@@ -1,0 +1,6 @@
+.venv/
+models/*.gguf
+data/
+__pycache__/
+*.pyc
+.DS_Store

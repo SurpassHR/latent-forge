@@ -1,0 +1,149 @@
+"""Caption stage: local VLM captioning through an OpenAI-compatible server.
+
+Works with `ldp serve` (llama.cpp llama-server) and with LM Studio's local
+server — anything exposing POST /v1/chat/completions with image_url support.
+No cloud APIs, no multimodal LLM services: everything runs on this machine.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import sys
+import time
+
+from pathlib import Path
+
+import requests
+
+from tqdm import tqdm
+
+# JoyCaption Beta One official usage: system "You are a helpful image captioner.",
+# temperature 0.6, top_p 0.9 (fancyfeast/llama-joycaption-beta-one-hf-llava model card).
+SYSTEM_PROMPT = "You are a helpful image captioner."
+
+CAPTION_MODES = {
+    "long": "Write a long descriptive caption for this image in a formal tone.",
+    "casual": "Write a descriptive caption for this image in a casual tone.",
+    "booru": "Write a list of Booru tags for this image.",
+    "sd": "Write a short Stable Diffusion prompt for this image.",
+}
+
+
+class CaptionClient:
+    def __init__(
+        self,
+        base_url: str,
+        model: str = "",
+        mode: str = "long",
+        max_tokens: int = 512,
+        temperature: float = 0.6,
+        top_p: float = 0.9,
+        timeout: float = 180.0,
+        custom_prompt: str = "",
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.prompt = custom_prompt or CAPTION_MODES.get(mode, CAPTION_MODES["long"])
+        self.max_tokens = max_tokens
+        self.temperature = temperature
+        self.top_p = top_p
+        self.timeout = timeout
+
+    def check_server(self) -> str:
+        """Verify the server is up; resolve model id if not given."""
+        resp = requests.get(f"{self.base_url}/models", timeout=10)
+        resp.raise_for_status()
+        models = [m["id"] for m in resp.json().get("data", [])]
+        if self.model:
+            if models and self.model not in models:
+                print(f"[caption] warning: {self.model!r} not in server models {models}")
+            return self.model
+        if models:
+            return models[0]
+        return "local-vlm"
+
+    def caption_image(self, image_path: Path) -> str:
+        data_uri = "data:image/jpeg;base64," + base64.b64encode(image_path.read_bytes()).decode()
+        payload = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                        {"type": "text", "text": self.prompt},
+                    ],
+                },
+            ],
+        }
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = requests.post(
+                    f"{self.base_url}/chat/completions", json=payload, timeout=self.timeout
+                )
+                resp.raise_for_status()
+                text = resp.json()["choices"][0]["message"]["content"]
+                return " ".join(text.split())  # collapse newlines/extra spaces
+            except Exception as exc:  # noqa: BLE001 - network/model errors are retryable
+                last_exc = exc
+                time.sleep(3.0 * (attempt + 1))
+        raise RuntimeError(f"captioning failed for {image_path.name}: {last_exc}")
+
+
+def caption_dir(
+    raw_dir: Path,
+    base_url: str,
+    model: str = "",
+    mode: str = "long",
+    max_tokens: int = 512,
+    overwrite: bool = False,
+    progress=None,
+) -> Path:
+    """Caption every image in raw_dir, writing captions.json incrementally."""
+    out_path = raw_dir / "captions.json"
+    results: dict[str, dict] = {}
+    if out_path.exists() and not overwrite:
+        results = json.loads(out_path.read_text())
+
+    client = CaptionClient(base_url, model=model, mode=mode, max_tokens=max_tokens)
+    resolved_model = client.check_server()
+    print(f"[caption] server {base_url} model={resolved_model} mode={mode}")
+
+    images = sorted(
+        p
+        for p in raw_dir.iterdir()
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    )
+    todo = [p for p in images if overwrite or p.name not in results]
+    print(f"[caption] {len(todo)} to caption ({len(images) - len(todo)} already done)")
+    if progress:
+        progress({"type": "caption_start", "total": len(todo),
+                  "already_done": len(images) - len(todo),
+                  "server": base_url, "model": resolved_model, "mode": mode})
+
+    failed = 0
+    iterator = tqdm(todo, desc="caption", unit="img") if progress is None else todo
+    for idx, path in enumerate(iterator, 1):
+        try:
+            text = client.caption_image(path)
+            results[path.name] = {"caption": text, "mode": mode, "model": resolved_model}
+        except RuntimeError as exc:
+            print(f"\n  {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
+        if progress:
+            progress({"type": "caption_image", "done": idx, "total": len(todo), "file": path.name})
+    out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    print(f"[caption] done: {len(results)} captions, {failed} failed -> {out_path}")
+    if progress:
+        progress({"type": "caption_done", "ok": len(todo) - failed, "failed": failed,
+                  "total_captions": len(results)})
+    return out_path

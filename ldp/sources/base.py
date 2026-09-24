@@ -1,0 +1,97 @@
+"""Shared types and HTTP helpers for data sources."""
+
+from __future__ import annotations
+
+import time
+import requests
+
+from dataclasses import dataclass, field
+
+# Honest UA for JSON APIs: danbooru/gelbooru block browser UAs on non-browser
+# TLS fingerprints, but allow identified tools.
+USER_AGENT = "ldp/0.1 (local LoRA dataset pipeline)"
+BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+ALLOWED_EXTS = {"jpg", "jpeg", "png", "webp"}
+
+
+@dataclass
+class Post:
+    """One image candidate returned by a source."""
+
+    id: str
+    url: str
+    tags: list[str] = field(default_factory=list)
+    rating: str = ""  # normalized: g/s/q/e, empty if unknown
+    md5: str = ""
+    width: int = 0
+    height: int = 0
+    source: str = ""
+
+    @property
+    def ext(self) -> str:
+        tail = self.url.split("?", 1)[0].rsplit(".", 1)[-1].lower()
+        return tail if tail in ALLOWED_EXTS else "jpg"
+
+
+class HttpError(RuntimeError):
+    pass
+
+
+class Http:
+    """Polite HTTP client with retries and a per-host minimum interval."""
+
+    def __init__(self, min_interval: float = 1.0, timeout: float = 30.0, retries: int = 3):
+        self.min_interval = min_interval
+        self.timeout = timeout
+        self.retries = retries
+        self._last_request = 0.0
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": USER_AGENT})
+
+    def _pace(self):
+        wait = self.min_interval - (time.monotonic() - self._last_request)
+        if wait > 0:
+            time.sleep(wait)
+
+    def get(self, url: str, **kwargs) -> requests.Response:
+        kwargs.setdefault("timeout", self.timeout)
+        last_exc: Exception | None = None
+        for attempt in range(self.retries):
+            self._pace()
+            self._last_request = time.monotonic()
+            try:
+                resp = self.session.get(url, **kwargs)
+                if resp.status_code == 429:
+                    raise HttpError(f"429 rate limited: {url}")
+                resp.raise_for_status()
+                return resp
+            except (requests.RequestException, HttpError) as exc:
+                last_exc = exc
+                time.sleep(2.0 * (attempt + 1))
+        raise HttpError(f"GET failed after {self.retries} attempts: {url} ({last_exc})")
+
+    def get_json(self, url: str, params: dict | None = None):
+        resp = self.get(url, params=params)
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise HttpError(f"non-JSON response from {url}: {resp.text[:200]!r}") from exc
+
+
+class BaseSource:
+    """A searchable image source. Subclasses implement search()."""
+
+    name = "base"
+
+    def __init__(self, api_key: str = "", user_id: str = "", prefer_sample: bool = False):
+        self.api_key = api_key
+        self.user_id = user_id
+        self.prefer_sample = prefer_sample  # sources with samples may honor this
+        self.http = Http()
+
+    def search(self, tags: list[str], limit: int) -> list[Post]:
+        raise NotImplementedError

@@ -1,0 +1,91 @@
+# LoRA Dataset Studio
+
+本地 LoRA 图像训练集一站式工具：**Web 界面选主题 → 自动采集 → 本地打标 → kohya 格式数据集 → 画廊查看**。
+打标由本地 JoyCaption（llama.cpp GGUF + Metal）完成，**不使用任何云端多模态 LLM API**。
+
+## 界面功能
+
+- **多数据源**：Danbooru / Bing / Gelbooru / rule34.xxx 可**同时勾选**，**每个源独立填写
+  标签/关键词**；数量自动分配、前源不足后源补足、跨源感知去重（dhash）；
+  bing 自动剔除 booru 元标签
+- **人工审核**：抓取完成后任务暂停，逐张查看并「采用 / 排除」（🔍 放大看细节），
+  确认后才开始打标；被排除的图片移入 `data/raw/<任务名>/_rejected/` 保留可查
+- **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词
+- **实时进度**：抓取 → 审核 → 打标 → 组装 进度条 + 逐张日志（WebSocket 推送）
+- **数据集画廊**：缩略图网格，点开看大图与完整标注
+- 服务状态徽标；任务中断刷新页面自动重新接上（含审核暂停中的任务）
+
+## 启动
+
+```bash
+# 首次：安装依赖 + 下载模型（约 5.8GB，详见下方"模型"）
+uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt
+
+# 启动
+.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000
+# 打开 http://127.0.0.1:8000
+```
+
+模型目录解析顺序：`./models` → `../lora-dataset-pipeline/models`（已有模型则无需重复下载）。
+
+## 模型（JoyCaption Beta One，本地推理）
+
+```bash
+mkdir -p models && cd models
+BASE="https://huggingface.co/concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf/resolve/main"
+curl -L -C - -o llama-joycaption-beta-one-mmproj-f16.gguf "$BASE/llama-joycaption-beta-one-llava-mmproj-model-f16.gguf"
+curl -L -C - -o llama-joycaption-beta-one-Q4_K.gguf       "$BASE/Llama-Joycaption-Beta-One-Hf-Llava-Q4_K.gguf"
+cd ..
+```
+
+需要 `brew install llama.cpp`（Metal 推理）。16GB Mac 上打标约 10s/张。
+
+## 命令行（同一引擎）
+
+```bash
+.venv/bin/python -m ldp.cli run --source danbooru,bing --tags "hatsune_miku rating:general" \
+  --name miku --limit 50 --ratings g --trigger miku --mode long
+```
+
+子命令：`fetch` / `caption` / `build` / `serve` / `run`。`--source` 支持逗号分隔多源
+（`fetch_multi`：数量均分、不足补齐、跨源去重）。CLI 模式没有审核环节，适合全自动场景；
+Web 界面默认带人工审核。
+
+## 数据源
+
+| source | 认证 | 说明 |
+|---|---|---|
+| `danbooru` | 匿名 ≤2 tag | `rating:general` 写进标签即可 SFW |
+| `gelbooru` | **必须** API key（gelbooru.com 账号页） | |
+| `rule34xxx` | **必须** API key（rule34.xxx 账号页） | NSFW 为主，仅限合法合规用途 |
+| `rule34world` | — | API 当前 404 不可用 |
+| `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
+
+## 目录结构
+
+```
+lora-dataset-studio/
+├── server.py            # FastAPI 后端（任务/进度/画廊 API）
+├── web/                 # 前端（原生 HTML/CSS/JS，无构建）
+├── ldp/                 # 流水线引擎（fetch/caption/build/serve）
+├── data/
+│   ├── raw/<任务名>/     # 原图 + meta.jsonl + captions.json（可换参数重新 build）
+│   └── dataset/<任务名>/ # kohya 格式：0000.jpg + 0000.txt
+└── models/              # JoyCaption GGUF
+```
+
+## API
+
+- `GET /api/presets` 主题预设
+- `GET /api/server` 打标服务状态
+- `POST /api/jobs` 创建任务（`sources` 数组）· `GET /api/jobs/{id}` 状态 · `WS /ws/jobs/{id}` 实时事件
+- `GET /api/jobs/{id}/review` 待审核图片 · `POST /api/jobs/{id}/review` 提交排除清单 · `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
+- `GET /api/datasets` 数据集列表 · `GET /api/datasets/{name}` 画廊明细
+
+## 故障排查
+
+- 页面打不开：确认 uvicorn 进程存活；端口占用换 `--port`
+- 打标卡住：首次启动 llama-server 需 ~20s Metal 编译；看日志里的「打标服务就绪」
+- danbooru 403：本工具已用诚实 UA 处理；仍失败多为代理/网络问题
+- 想复用 LM Studio：先加载 JoyCaption GGUF，任务运行时它会自动探测 8765/1234 端口，
+  或手动 `ldp caption --base-url http://localhost:1234/v1`

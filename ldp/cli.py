@@ -1,0 +1,165 @@
+"""CLI entry point: ldp fetch|caption|build|serve|run"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+from pathlib import Path
+
+from . import __version__
+
+
+def _models_dir() -> Path:
+    """models/ relative to cwd, falling back to the project root."""
+    local = Path("models")
+    if local.is_dir():
+        return local
+    return Path(__file__).resolve().parent.parent / "models"
+
+
+def _tags_arg(value: str) -> list[str]:
+    return [t for t in value.replace(",", " ").split() if t]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="ldp", description="Local LoRA dataset pipeline (fetch -> caption -> build)"
+    )
+    parser.add_argument("--version", action="version", version=f"ldp {__version__}")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("fetch", help="fetch images from a source")
+    p.add_argument("--source", required=True,
+                   help="one or more of danbooru/gelbooru/rule34xxx/rule34world/bing (comma separated)")
+    p.add_argument("--tags", required=True, help="search tags/keywords (comma or space separated)")
+    p.add_argument("--limit", type=int, default=50,
+                   help="total target across sources when multiple given")
+    p.add_argument("--out", required=True, help="raw directory for this run, e.g. data/raw/miku")
+    p.add_argument("--ratings", default="", help="keep only these ratings, e.g. 'g,s' (SFW: 'g,s')")
+    p.add_argument("--min-size", type=int, default=512)
+    p.add_argument("--full-res", action="store_true", help="prefer original over 850px sample")
+    p.add_argument("--api-key", default="", help="source API key (danbooru/gelbooru)")
+    p.add_argument("--user-id", default="", help="source user id (danbooru/gelbooru)")
+    p.add_argument("--safe", default="strict", choices=["strict", "moderate", "off"],
+                   help="bing safe search level")
+
+    p = sub.add_parser("caption", help="caption images with a local VLM server")
+    p.add_argument("--in-dir", required=True, help="raw directory produced by fetch")
+    p.add_argument("--base-url", default="http://127.0.0.1:8765/v1",
+                   help="OpenAI-compatible server (ldp serve: :8765, LM Studio: :1234)")
+    p.add_argument("--model", default="", help="model id (default: first model on server)")
+    p.add_argument("--mode", default="long", choices=["long", "casual", "booru", "sd"])
+    p.add_argument("--max-tokens", type=int, default=512)
+    p.add_argument("--overwrite", action="store_true", help="re-caption already captioned images")
+
+    p = sub.add_parser("build", help="assemble kohya-style dataset (image + .txt pairs)")
+    p.add_argument("--in-dir", required=True, help="raw directory with meta.jsonl/captions.json")
+    p.add_argument("--out", required=True, help="dataset directory, e.g. data/dataset/miku")
+    p.add_argument("--trigger", default="", help="trigger word prepended to every caption")
+    p.add_argument("--no-tags", action="store_true", help="exclude booru source tags")
+    p.add_argument("--keep-underscores", action="store_true")
+
+    p = sub.add_parser("serve", help="run llama-server with local JoyCaption GGUFs")
+    p.add_argument("--models-dir", default=None, help="dir with *.gguf (default: ./models)")
+    p.add_argument("--model", default="", help="specific gguf filename")
+    p.add_argument("--port", type=int, default=8765)
+
+    p = sub.add_parser("run", help="one-shot: fetch -> caption -> build")
+    p.add_argument("--source", required=True)
+    p.add_argument("--tags", required=True)
+    p.add_argument("--name", required=True, help="run name; uses data/raw/<name> and data/dataset/<name>")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--ratings", default="", help="e.g. 'g,s' for SFW sources")
+    p.add_argument("--trigger", default="", help="trigger word for the dataset")
+    p.add_argument("--mode", default="long", choices=["long", "casual", "booru", "sd"])
+    p.add_argument("--no-tags", action="store_true")
+    p.add_argument("--base-url", default="", help="reuse an external server instead of starting one")
+    p.add_argument("--min-size", type=int, default=512)
+    p.add_argument("--api-key", default="")
+    p.add_argument("--user-id", default="")
+    p.add_argument("--safe", default="strict", choices=["strict", "moderate", "off"])
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "fetch":
+        from .fetch import fetch, fetch_multi
+        sources = [s.strip() for s in args.source.split(",") if s.strip()]
+        fn = fetch if len(sources) == 1 else fetch_multi
+        fn(
+            sources[0] if len(sources) == 1 else sources,
+            _tags_arg(args.tags), args.limit, Path(args.out),
+            ratings=args.ratings, min_size=args.min_size, full_res=args.full_res,
+            api_key=args.api_key, user_id=args.user_id,
+        )
+        return 0
+
+    if args.cmd == "caption":
+        from .caption import caption_dir
+        caption_dir(Path(args.in_dir), args.base_url, model=args.model,
+                    mode=args.mode, max_tokens=args.max_tokens, overwrite=args.overwrite)
+        return 0
+
+    if args.cmd == "build":
+        from .build import build_dataset
+        build_dataset(Path(args.in_dir), Path(args.out), trigger=args.trigger,
+                      with_tags=not args.no_tags, keep_underscores=args.keep_underscores)
+        return 0
+
+    if args.cmd == "serve":
+        from .serve import find_models, LlamaServer
+        model, mmproj = find_models(_models_dir(), args.model)
+        print(f"[serve] model={model.name} mmproj={mmproj.name}")
+        server = LlamaServer(model, mmproj, port=args.port)
+        try:
+            server.wait_ready()
+            print(f"[serve] ready at {server.url} (Ctrl-C to stop)")
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.stop()
+        return 0
+
+    if args.cmd == "run":
+        from .build import build_dataset
+        from .caption import caption_dir
+        from .fetch import fetch, fetch_multi
+        from .serve import find_models, LlamaServer
+
+        raw_dir = Path("data/raw") / args.name
+        ds_dir = Path("data/dataset") / args.name
+        sources = [s.strip() for s in args.source.split(",") if s.strip()]
+        if len(sources) == 1:
+            fetch(sources[0], _tags_arg(args.tags), args.limit, raw_dir,
+                  ratings=args.ratings, min_size=args.min_size,
+                  api_key=args.api_key, user_id=args.user_id)
+        else:
+            fetch_multi(sources, _tags_arg(args.tags), args.limit, raw_dir,
+                        ratings=args.ratings, min_size=args.min_size,
+                        api_key=args.api_key, user_id=args.user_id)
+
+        server = None
+        base_url = args.base_url
+        if not base_url:
+            model, mmproj = find_models(_models_dir())
+            print(f"[run] starting local llama-server: {model.name}")
+            server = LlamaServer(model, mmproj)
+            server.wait_ready()
+            base_url = server.url
+        try:
+            caption_dir(raw_dir, base_url, mode=args.mode)
+            build_dataset(raw_dir, ds_dir, trigger=args.trigger, with_tags=not args.no_tags)
+        finally:
+            if server:
+                server.stop()
+        return 0
+    return 1
+
+
+import time  # noqa: E402  (used by serve cmd loop)
+
+if __name__ == "__main__":
+    sys.exit(main())

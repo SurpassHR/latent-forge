@@ -12,8 +12,15 @@
   确认后才开始打标；被排除的图片移入 `data/raw/<任务名>/_rejected/` 保留可查
 - **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词
 - **实时进度**：抓取 → 审核 → 打标 → 组装 进度条 + 逐张日志（WebSocket 推送）
-- **数据集画廊**：缩略图网格，点开看大图与完整标注
+- **数据集画廊（CRUD）**：封面卡片列表；点开看网格，未打标图像带「未打标」徽标；
+  单图可编辑标注、重新打标（本地模型）、删除，支持上传新图，数据集可重建/删除
 - 服务状态徽标；任务中断刷新页面自动重新接上（含审核暂停中的任务）
+
+## 测试
+
+```bash
+.venv/bin/python -m pytest tests/ -q   # 38 例：去重/校验/并行抓取/组装/画廊 API
+```
 
 ## 启动
 
@@ -76,11 +83,15 @@ lora-dataset-studio/
 
 ## API
 
-- `GET /api/presets` 主题预设
-- `GET /api/server` 打标服务状态
-- `POST /api/jobs` 创建任务（`sources` 数组）· `GET /api/jobs/{id}` 状态 · `WS /ws/jobs/{id}` 实时事件
-- `GET /api/jobs/{id}/review` 待审核图片 · `POST /api/jobs/{id}/review` 提交排除清单 · `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
-- `GET /api/datasets` 数据集列表 · `GET /api/datasets/{name}` 画廊明细
+- `GET /api/presets` 已移除（v0.2.0 起不再有主题预设）
+- `GET /api/server` 打标服务状态 · `GET /api/version` 版本
+- `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取）
+- `GET/POST /api/jobs/{id}/review` 审核列表/提交 · `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
+- `WS /ws/jobs/{id}` 实时事件
+- `GET /api/datasets` 列表 · `GET /api/datasets/{name}` 明细
+- `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图
+- `POST /api/datasets/{name}/items` 上传 · `POST .../items/{file}/recaption` 重打标
+- `DELETE /api/datasets/{name}` 删除数据集 · `POST /api/datasets/{name}/rebuild` 重建
 
 ## 故障排查
 

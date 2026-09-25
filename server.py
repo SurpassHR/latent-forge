@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -753,6 +753,9 @@ def submit_review(job_id: str, body: ReviewBody):
 
 _FRAME_FILE_RE = re.compile(r"^[\w\-]+\.(webm|mp4|mov|m4v)$", re.I)
 
+# cached video poster frames, kept beside the raw files (never listed as media)
+_THUMB_DIR = ".thumbs"
+
 
 class FramesBody(BaseModel):
     frames: list[str] = Field(min_length=1, max_length=16)
@@ -874,6 +877,66 @@ def _ffprobe_duration(path: Path) -> float | None:
         return float(r.stdout.strip())
     except Exception:
         return None
+
+
+def _video_poster(raw_dir: Path, video: Path) -> bytes | None:
+    """One cached JPEG still from a video, extracted with ffmpeg.
+
+    The review grid shows these instead of live `<video>` elements: a page
+    with dozens of videos opens one connection per video, but a browser only
+    runs a handful per host, so most of them never load and look unplayable.
+    ffmpeg grabs a frame ~12% in, which is more representative than the first
+    frame. Best-effort: None without ffmpeg.
+    """
+    cache = raw_dir / _THUMB_DIR / f"{video.stem}.jpg"
+    if cache.is_file():
+        try:
+            return cache.read_bytes()
+        except OSError:
+            return None
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    duration = _ffprobe_duration(video) or 0.0
+    seek = duration * 0.12 if duration > 1.0 else 0.0
+    for at in ((seek, 0.0) if seek else (0.0,)):
+        try:
+            r = subprocess.run(
+                [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{at:.3f}",
+                 "-i", str(video), "-frames:v", "1", "-vf", "scale=480:-2",
+                 "-q:v", "4", "-f", "mjpeg", "-"],
+                timeout=60, capture_output=True, check=True)
+        except Exception:
+            continue
+        if len(r.stdout) > 1024:
+            try:
+                cache.parent.mkdir(exist_ok=True)
+                cache.write_bytes(r.stdout)
+            except OSError:
+                pass
+            return r.stdout
+    return None
+
+
+@app.get("/api/jobs/{job_id}/review/{file}/thumb")
+def review_video_thumb(job_id: str, file: str):
+    """Poster frame for a review video (cached on disk after the first hit)."""
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if not _FRAME_FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw_dir = DATA_DIR / "raw" / job.name
+    video = raw_dir / file
+    if not video.is_file() or video.suffix.lower() not in fetch.VIDEO_EXTS:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if job.review_files is not None and file not in job.review_files:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    data = _video_poster(raw_dir, video)
+    if not data:
+        return JSONResponse({"error": "服务器无法生成视频封面（需要 ffmpeg）"}, status_code=503)
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=600"})
 
 
 class EvenFramesBody(BaseModel):

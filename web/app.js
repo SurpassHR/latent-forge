@@ -2,6 +2,16 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Tearing down a <video> source (closing the frame modal) aborts the in-flight
+// media fetch; Firefox surfaces that abort as an unhandled rejection. It is
+// console noise, not a failure — swallow it.
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  if (r && (r.name === "AbortError" || /media resource/i.test(String(r.message)))) {
+    e.preventDefault();
+  }
+});
+
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
 const APP_VERSION = "0.3.3";
@@ -12,6 +22,8 @@ let rejectedFiles = new Set();
 // which review listing is currently rendered ("jobId:round"); rejected
 // selections survive tab switches within a round and reset on a new round
 let reviewRenderKey = null;
+// signature of the review grid currently on screen (skip needless rebuilds)
+let reviewGridSig = null;
 
 /* ---------- views & hash router ----------
  * #/collect   采集表单 + 运行进度
@@ -272,8 +284,20 @@ let reconnectTries = 0;
 let wsWanted = false;
 
 function connectJob(jobId) {
-  if (ws) { wsWanted = false; ws.close(); }
+  const sameJob = currentJobId === jobId;
   currentJobId = jobId;
+  wsWanted = true;
+  // Landing on #/review announces the same job twice on load (the page
+  // bootstrap and the review page's adopt). Tearing the socket down again
+  // aborts the handshake that is still in flight — which Firefox reports as
+  // "can't establish a connection... interrupted while the page was loading"
+  // — and the abandoned socket then drives a reconnect loop. Never reconnect
+  // a job we are already connected to.
+  if (sameJob && ws && ws.readyState <= WebSocket.OPEN) {
+    setFormDisabled(true);
+    return;
+  }
+  if (ws) { wsWanted = false; ws.close(); }
   wsWanted = true;
   showRunPanel();
   setFormDisabled(true);
@@ -282,29 +306,39 @@ function connectJob(jobId) {
 
 function openWs() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws/jobs/${currentJobId}`);
-  ws.onopen = () => { reconnectTries = 0; };
-  ws.onmessage = (e) => handleEvent(JSON.parse(e.data));
-  ws.onclose = () => {
-    setFormDisabled(false);
-    // a server restart re-issues job ids; keep re-resolving by name so an
-    // open page survives restarts instead of silently dying
-    if (wsWanted) scheduleReconnect();
+  const sock = new WebSocket(`${proto}://${location.host}/ws/jobs/${currentJobId}`);
+  ws = sock;
+  sock.onopen = () => { reconnectTries = 0; };
+  sock.onmessage = (e) => handleEvent(JSON.parse(e.data));
+  // only the socket we still care about may ask for a reconnect: an abandoned
+  // socket must not keep firing once a newer one has replaced it. While the
+  // job is still ours the form stays locked — a transient drop is not a finish.
+  sock.onclose = () => {
+    if (sock !== ws) return;
+    if (!wsWanted) { setFormDisabled(false); return; }
+    if (reconnectTries === 0) addLog("与服务器的实时连接中断，正在重连…", "l-err");
+    scheduleReconnect();
   };
 }
 
 function scheduleReconnect() {
   if (reconnectTries >= 200) { setFormDisabled(false); return; }
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  // short first retry: a handshake lost to a busy socket pool succeeds at
+  // once, and a real server restart is noticed within the first second.
+  // Jittered so a restart does not get a synchronised retry storm.
+  const base = Math.min(6000, 400 * 2 ** Math.min(reconnectTries, 4));
+  const delay = Math.round(base * (0.6 + Math.random() * 0.8));
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     reconnectTries += 1;
     let active = null;
+    let reachable = true;
     try {
       const jobs = await fetch("/api/jobs").then((r) => r.json());
       active = jobs.find((j) => j.id === currentJobId)
         || jobs.find((j) => currentJobName && j.name === currentJobName);
-    } catch { /* server unreachable: retry */ }
+    } catch { reachable = false; /* server unreachable: keep retrying */ }
     if (active && ["queued", "running", "review"].includes(active.status)) {
       currentJobName = active.name;
       const wasOtherId = active.id !== currentJobId;
@@ -314,10 +348,14 @@ function scheduleReconnect() {
       if (wasOtherId && active.status === "review" && parseHash().view === "review") {
         loadReview();
       }
-    } else {
+    } else if (reachable) {
       setFormDisabled(false);  // the job is gone for good
+    } else {
+      // the server is still coming back up: dropping the retry here would
+      // strand the page on a restart that lasts longer than one backoff
+      scheduleReconnect();
     }
-  }, 3000);
+  }, delay);
 }
 
 const SKIP_LABELS = {
@@ -460,6 +498,7 @@ async function adoptReviewJob() {
 
 function renderReviewEmpty(note) {
   reviewRenderKey = null;
+  reviewGridSig = null;
   $("review-empty").classList.remove("hidden");
   $("review-grid").classList.add("hidden");
   $("review-grid").innerHTML = "";
@@ -476,6 +515,16 @@ function renderReview(data) {
     rejectedFiles = new Set();
     reviewRenderKey = key;
   }
+  // Re-rendering rebuilds every card and re-requests every thumbnail; skip it
+  // when the listing is unchanged (the review page is refreshed on each WS
+  // event, so this happens a lot).
+  const sig = data.items.map((i) => i.file).join("\n");
+  const grid = $("review-grid");
+  if (reviewGridSig === sig && grid.childElementCount === data.items.length) {
+    updateReviewCount(data.items.length);
+    return;
+  }
+  reviewGridSig = sig;
   $("review-empty").classList.add("hidden");
   $("review-grid").classList.remove("hidden");
   $("review-actions").classList.remove("hidden");
@@ -483,7 +532,6 @@ function renderReview(data) {
   $("btn-review-refetch").classList.toggle("hidden", data.can_refetch === false);
   $("review-sub").textContent = `任务 ${data.job_id} · 第 ${data.round + 1} 轮`;
   $("review-status").textContent = "";
-  const grid = $("review-grid");
   grid.innerHTML = "";
   const toggleReject = (el, item) => {
     el.classList.toggle("rejected");
@@ -500,16 +548,25 @@ function renderReview(data) {
     const meta = `${item.source} · ${item.width}×${item.height}${item.rating ? " · " + item.rating : ""}`;
     const tags = `<div class="r-tags" title="${item.tags.join(", ")}">${item.tags.slice(0, 4).join(", ")}</div>`;
     if (isVideo) {
+      // Show a server-rendered poster instead of a live <video>: dozens of
+      // eager media loads only get a handful of connections per host, so most
+      // of them never load at all (Firefox is the strictest about it). The
+      // real video loads on demand in the frame modal.
+      const thumb = `/api/jobs/${encodeURIComponent(data.job_id)}/review/`
+        + `${encodeURIComponent(item.file)}/thumb`;
       el.innerHTML = `
-        <video src="${item.url}#t=0.1" preload="metadata" muted playsinline></video>
+        <div class="r-thumb">
+          <img src="${thumb}" loading="lazy" alt="">
+          <span class="r-videobadge">▶ 视频</span>
+        </div>
         <div class="r-meta">${meta}</div>
         ${tags}
-        <button class="r-zoom" title="放大 / 截帧">🔍</button>
+        <button class="r-zoom" title="播放 / 截帧">🔍</button>
         <button class="r-clip" title="截取图像">✂ 截帧</button>
         <button class="r-reject" title="排除该视频">✕</button>
         <div class="r-mask"><span>✕</span></div>`;
-      // clicks on the player itself must not toggle rejection
-      el.onclick = (e) => { if (e.target.closest("video")) return; toggleReject(el, item); };
+      el.querySelector("img").onerror = () => el.classList.add("no-poster");
+      el.onclick = () => toggleReject(el, item);
       el.querySelector(".r-clip").onclick = (e) => { e.stopPropagation(); openFrameModal(item); };
       el.querySelector(".r-zoom").onclick = (e) => { e.stopPropagation(); openFrameModal(item); };
       el.querySelector(".r-reject").onclick = (e) => { e.stopPropagation(); toggleReject(el, item); };
@@ -558,10 +615,12 @@ function openFrameModal(item) {
   clearTimeout(frameLoadTimer);
   frameLoadTimer = setTimeout(() => {
     if (v.readyState < 1) {
-      setFrameStatus("视频加载超时：请确认服务已启动，刷新页面后重试", true);
+      setFrameStatus("视频加载超时：浏览器解不开这个文件，用下面的「匀速取帧」"
+                     + "（服务器 ffmpeg）一样能截帧", true);
     }
   }, 10000);
-  v.onerror = () => setFrameStatus("视频加载失败：文件可能已被移动或损坏，可取消后重新打开", true);
+  v.onerror = () => setFrameStatus("视频加载失败：浏览器不支持该编码，用下面的「匀速取帧」"
+                                   + "（服务器 ffmpeg）一样能截帧", true);
   v.onloadedmetadata = () => {
     clearTimeout(frameLoadTimer);
     if (v.duration) setFrameStatus(`时长 ${v.duration.toFixed(1)} 秒 · ${v.videoWidth}×${v.videoHeight}`);

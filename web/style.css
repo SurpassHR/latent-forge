@@ -235,9 +235,20 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .r-item.rejected .r-mask { opacity: 1; }
 .r-item.rejected img, .r-item.rejected video { filter: grayscale(.7); }
 
-/* video review cards */
-.r-item video {
-  width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: #16181f;
+/* video review cards: a server-rendered poster, not a live <video>.
+   The badge lives inside .r-thumb so it cannot collide with the top-left
+   hover buttons (截帧 / 放大), which are anchored to the card. */
+.r-thumb { position: relative; }
+.r-thumb img { display: block; }
+.r-item.no-poster .r-thumb img { display: none; }
+.r-item.no-poster .r-thumb::before {
+  content: "▶"; display: grid; place-items: center; aspect-ratio: 1;
+  background: #16181f; color: #6b7280; font-size: 34px;
+}
+.r-item .r-videobadge {
+  position: absolute; bottom: 6px; left: 6px;
+  font-size: 10px; font-weight: 700; color: #fff; padding: 3px 7px;
+  border-radius: 999px; background: rgba(22, 24, 31, .62);
 }
 .r-clip, .r-reject {
   position: absolute; border: none; cursor: pointer;

@@ -36,11 +36,13 @@
   if (!video) { document.getElementById("rows").innerHTML =
     "<p class='frame-hint'>该任务里没有视频</p>"; return; }
   document.getElementById("direct").innerHTML =
-    `<p>第三种不行时，试试<b><a target="_blank" href="${video.url}">直接打开视频文件</a></b>（新标签页，走浏览器自带播放器）</p>`;
+    `<p>都加载不出来时，试试<b><a target="_blank" href="${video.url}">直接打开视频文件</a></b>（新标签页，走浏览器自带播放器）</p>
+     <p>下面每一行对应一个视频，若「元数据」一直加载不出来，说明浏览器的连接池被占满
+     或解码器不支持 —— 直接用截帧面板里的「匀速取帧」（服务器 ffmpeg）即可。</p>`;
   const variants = [
     ["A · 直接 src（最简）", video.url, "metadata"],
-    ["B · src + #t=0.1 媒体片段（审核网格用的方式）", video.url + "#t=0.1", "metadata"],
-    ["C · src + ?t= 缓存穿透 + preload=auto（截帧面板用的方式）", video.url + "?t=" + Date.now(), "auto"],
+    ["B · src + ?t= 缓存穿透 + preload=auto（截帧面板用的方式）",
+      video.url + "?t=" + Date.now(), "auto"],
   ];
   const names = ["空", "加载中", "元数据已加载", "可播放(缓冲中)", "可播放", "已结束"];
   variants.forEach(([label, src, preload]) => {

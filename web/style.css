@@ -262,14 +262,31 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 
 /* frame extraction modal */
 #frame-modal .modal-box { grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr); }
+/* the player column: min-height:0 keeps its content from forcing the modal row
+   taller than the window (the video above it is sized in a fixed box, so the
+   modal grows with the side column instead) */
+#frame-modal .modal-box > div:first-child {
+  display: flex; flex-direction: column; min-height: 0;
+}
 .frame-player {
-  display: grid; place-items: center; overflow: hidden;
-  min-height: 220px; max-height: 56vh;
+  position: relative; overflow: hidden;
+  /* a definite height, deliberately: percentage/flex-derived heights leave the
+     video unclamped (a 720x1280 clip painted 878px tall and got cropped), and
+     an explicit budget keeps the whole box inside the window */
+  height: min(56vh, calc(100vh - 220px));
+  min-height: 160px;
   background: #16181f; border-radius: 10px;
 }
 #frame-video {
-  width: auto; height: auto; max-width: 100%; max-height: 56vh;
-  display: block; background: #16181f;
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; display: block; background: transparent;
+}
+/* Keep the three actions reachable however long the side column gets: they
+   pin to the bottom while the rest of the column scrolls under them. */
+#frame-modal .editor-actions {
+  position: sticky; bottom: -24px; margin-top: 0;
+  padding: 14px 0 24px; background: var(--card);
+  box-shadow: 0 -10px 12px -8px rgba(20, 22, 30, .12);
 }
 .frame-status { font-size: 12.5px; color: #a3a8b8; padding: 0 12px 12px; text-align: center; }
 .frame-status.err { color: var(--warn); }
@@ -383,10 +400,19 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .modal-box {
   background: var(--card); border-radius: 18px; overflow: hidden;
   display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(240px, .9fr);
-  max-width: 860px; width: 100%; max-height: 84vh; box-shadow: 0 24px 70px rgba(0,0,0,.3);
+  /* minmax(0,1fr) is what makes max-height below actually bind: a plain auto
+     row is sized to its content, so the box just clipped the overflowing
+     column and its buttons became unreachable. With a shrinkable row the
+     columns get a real height and scroll internally instead. */
+  grid-template-rows: minmax(0, 1fr);
+  max-width: 860px; width: 100%; max-height: calc(100vh - 48px);
+  box-shadow: 0 24px 70px rgba(0,0,0,.3);
 }
-.modal-box img { width: 100%; height: 100%; object-fit: contain; background: #16181f; }
-.modal-side { padding: 24px; overflow-y: auto; }
+/* only the two big preview images — a bare `.modal-box img` also outranked
+   `.frame-thumb img` (same specificity, later rule) and collapsed the
+   captured-frame thumbnails of the frame modal */
+.modal-box > img { width: 100%; height: 100%; object-fit: contain; background: #16181f; }
+.modal-side { padding: 24px; overflow-y: auto; min-height: 0; }
 .modal-side h3 { margin-bottom: 12px; }
 .modal-side p { font-size: 13px; line-height: 1.9; color: var(--ink-soft); white-space: pre-wrap; margin-bottom: 20px; }
 
@@ -399,5 +425,12 @@ footer a { color: var(--ink-soft); }
   header { flex-wrap: wrap; }
   .main-nav { order: 3; width: 100%; margin-left: 0; }
   .two-col { grid-template-columns: 1fr; }
-  .modal-box { grid-template-columns: 1fr; }
+  .modal-box {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+  }
+  /* the id rule above outranks a bare .modal-box, so the frame modal has to be
+     restated here or it never stacks on narrow windows */
+  #frame-modal .modal-box { grid-template-columns: 1fr; }
+  #frame-modal .frame-player { height: min(40vh, calc(100vh - 340px)); }
 }

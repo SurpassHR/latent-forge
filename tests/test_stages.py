@@ -19,6 +19,7 @@ from PIL import Image
 
 import server as server_mod
 from ldp.filters import Deduper
+from tests.test_upscale import stub_comfy  # noqa: F401  (fixture reuse)
 from tests.test_filters import make_png, spaced_hash
 
 
@@ -790,6 +791,47 @@ class TestDatasetDeleteGuards:
         wait_status(job, "canceled")
         assert client.delete("/api/datasets/demo").status_code == 200
         assert not dataset.is_dir()
+
+
+class TestPresetBookkeeping:
+    """The dataset remembers which base it was prepared for, without inventing a
+    half-filled fetch config that would later fail validation."""
+
+    def test_upscale_stage_keeps_the_preset_out_of_a_missing_cfg(self, client, tmp_path,
+                                                                 stub_comfy):
+        url, _state = stub_comfy
+        # a dataset with no recorded fetch config at all
+        ds = tmp_path / "dataset" / "noconfig"
+        ds.mkdir(parents=True)
+        raw = tmp_path / "raw" / "noconfig"
+        raw.mkdir(parents=True)
+        (raw / "a.jpg").write_bytes(make_png(size=(400, 300)))
+        (ds / "dataset_info.json").write_text(json.dumps({"images": 0}))
+
+        r = client.post("/api/datasets/noconfig/stages/upscale",
+                        json={"preset": "sd15", "base_url": url})
+        assert r.status_code == 200
+        job = server_mod.manager.jobs[r.json()["job_id"]]
+        for _ in range(100):
+            if job.status in {"done", "error"}:
+                break
+            time.sleep(0.05)
+        assert job.status == "done", job.events
+        info = json.loads((ds / "dataset_info.json").read_text())
+        assert info["preset"] == "sd15"
+        assert info["hr_variants"] == 1
+        assert "cfg" not in info  # never fabricate a partial fetch config
+
+    def test_pack_stage_uses_the_recorded_top_level_preset(self, client, dataset):
+        info_path = dataset / "dataset_info.json"
+        info = json.loads(info_path.read_text())
+        info.pop("cfg", None)
+        info["preset"] = "sd15"
+        info_path.write_text(json.dumps(info))
+        r = client.post("/api/datasets/demo/stages/pack", json={})
+        assert r.status_code == 200
+        assert r.json()["preset"] == "sd15"
+        assert "resolution = 512" in (dataset / "train_network.toml").read_text()
 
 
 class TestCancelDormantJob:

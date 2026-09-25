@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.3.8";
+const APP_VERSION = "0.3.9";
 
 let ws = null;
 let currentJobId = null;

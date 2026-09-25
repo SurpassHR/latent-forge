@@ -133,6 +133,25 @@ class TestNormalize:
         assert norm_mod.variant_counts(raw) == {"src": 0, "norm": 0, "hr": 1}
 
 
+class TestBuildRecordsShippedSize:
+    def test_items_json_describes_the_variant_pixels(self, tmp_path):
+        raw = tmp_path / "raw_size"
+        raw.mkdir()
+        _write(raw / "a.png", Image.new("RGB", (640, 480), (10, 10, 10)))
+        (raw / "_norm").mkdir()
+        _write(raw / "_norm" / "a.png", Image.new("RGB", (320, 200), (10, 10, 10)))
+        (raw / "meta.jsonl").write_text(json.dumps(
+            {"file": "a.png", "tags": ["1girl"], "source": "danbooru",
+             "width": 640, "height": 480}) + "\n")
+        out = tmp_path / "dataset" / "sized"
+        build_dataset(raw, out, trigger="t")
+        item = json.loads((out / "items.json").read_text())[0]
+        assert item["variant"] == "norm"
+        assert (item["width"], item["height"]) == (320, 200)  # not the meta.jsonl size
+        with Image.open(out / item["file"]) as im:
+            assert im.size == (item["width"], item["height"])
+
+
 class TestBuildUsesDerivative:
     def test_dataset_gets_the_normalized_pixels(self, tmp_path):
         raw = tmp_path / "raw_e"

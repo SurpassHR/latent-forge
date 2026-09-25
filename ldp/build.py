@@ -8,7 +8,22 @@ import shutil
 
 from pathlib import Path
 
+from PIL import Image
+
 from .normalize import variant_counts, variant_for
+
+
+def _pixel_size(path: Path) -> tuple[int, int]:
+    """Actual pixel size of the file that ends up in the dataset.
+
+    The manifest must describe the *shipped* pixels: normalize/upscale change
+    them, and meta.jsonl still holds the original fetch sizes.
+    """
+    try:
+        with Image.open(path) as im:
+            return im.width, im.height
+    except Exception:  # noqa: BLE001 - a broken file is reported by preflight
+        return 0, 0
 
 # booru metadata tags that carry no visual meaning and hurt training
 DEFAULT_TAG_BLACKLIST = {
@@ -79,10 +94,13 @@ def build_dataset(
         dest = out_dir / f"{n:04d}{source.suffix.lower()}"
         shutil.copy2(source, dest)
         dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
+        width, height = _pixel_size(dest)
         items.append({
             "file": dest.name,
             "src": image.name,
             "variant": variant,
+            "width": width,
+            "height": height,
             "tags": tags,
             "caption": cap.strip(),
             "captioned": bool(cap),
@@ -175,7 +193,9 @@ def append_to_dataset(
         dest = out_dir / f"{n:04d}{source.suffix.lower()}"
         shutil.copy2(source, dest)
         dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
-        item = {"file": dest.name, "src": fname, "variant": variant, "tags": tags,
+        width, height = _pixel_size(dest)
+        item = {"file": dest.name, "src": fname, "variant": variant,
+                "width": width, "height": height, "tags": tags,
                 "caption": cap.strip(), "captioned": bool(cap)}
         items.append(item)
         appended.append(item)

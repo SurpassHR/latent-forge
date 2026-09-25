@@ -679,7 +679,7 @@ class JobManager:
         d = DATA_DIR / "dataset" / name
         info_path = d / "dataset_info.json"
         info = json.loads(info_path.read_text()) if info_path.exists() else {}
-        preset = resolve_preset(job.params.get("preset") or (info.get("cfg") or {}).get("preset"))
+        preset = resolve_preset(job.params.get("preset") or _recorded_preset(info))
         force = bool(job.params.get("force"))
         base_url = job.params.get("base_url") or DEFAULT_COMFYUI_URL
         options = UpscaleOptions(
@@ -705,7 +705,11 @@ class JobManager:
         info = {}
         if info_path.exists():
             info = json.loads(info_path.read_text())
-        info.setdefault("cfg", {})["preset"] = preset.id
+        cfg = info.get("cfg")
+        if isinstance(cfg, dict) and cfg.get("name"):
+            cfg["preset"] = preset.id          # keep the fetch config re-runnable
+        else:
+            info["preset"] = preset.id         # no fetch config: store it on its own
         info["hr_variants"] = summary["upscaled"]
         info_path.parent.mkdir(parents=True, exist_ok=True)
         info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
@@ -1380,6 +1384,19 @@ def list_datasets():
     return out
 
 
+def _recorded_preset(info: dict) -> str:
+    """The training base a dataset recorded, if any.
+
+    Assembled datasets keep it inside the recorded fetch config (``cfg.preset``);
+    a raw collection that only ran the upscale/pack stages keeps the top-level
+    ``preset``. Never invent a partial ``cfg`` just to store one field.
+    """
+    cfg = info.get("cfg")
+    if isinstance(cfg, dict):
+        return str(cfg.get("preset") or info.get("preset") or "")
+    return str(info.get("preset") or "")
+
+
 def _live_info(job: Job) -> dict:
     return {"live": True, "kind": job.kind, "stage": job.stage,
             "stage_status": "review" if job.status == "review" else "running",
@@ -1656,7 +1673,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         raw_dir = DATA_DIR / "raw" / name
         if not raw_dir.is_dir():
             return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
-        preset = resolve_preset(body.preset)
+        preset = resolve_preset(body.preset or _recorded_preset(info))
         summary = normalize_dir(raw_dir, preset, trim=not body.no_trim,
                                 overwrite=body.force)
         # deliberately no implicit rebuild: assembling renumbers items and
@@ -1668,7 +1685,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
                 "note": "衍生图已生成；数据集需要「重建」后才会用上新像素"}
     if stage == "pack":
         raw_dir = DATA_DIR / "raw" / name
-        preset = resolve_preset(body.preset)
+        preset = resolve_preset(body.preset or _recorded_preset(info))
         report = write_pack(
             d, preset, raw_dir=raw_dir if raw_dir.is_dir() else None,
             trigger=(info.get("cfg") or {}).get("trigger") or info.get("trigger", ""),
@@ -1682,7 +1699,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         raw_dir = DATA_DIR / "raw" / name
         if not raw_dir.is_dir():
             return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
-        preset = resolve_preset(body.preset or (info.get("cfg") or {}).get("preset"))
+        preset = resolve_preset(body.preset or _recorded_preset(info))
         plan = plan_upscale(raw_dir, preset)
         done = [e for e in plan["entries"]
                 if e["needed"] and (raw_dir / "_hr" / e["file"]).is_file()]

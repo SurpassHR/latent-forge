@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.9 (2026-09-25)
+
+- **补齐阶段①/④的元数据回写**：`build` 现在把**实际入集文件的像素尺寸**写进 `items.json`
+  （`width`/`height`）。几何整理/放大之后 `meta.jsonl` 里仍是抓取时的原始尺寸，清单此前描述的是
+  旧值；`normalize.json` 与 `_hr/manifest.json` 继续记录每次变换的前后尺寸
+- **不再伪造半截的采集配置**：放大阶段原来用 `info.setdefault("cfg", {})["preset"] = …` 记录预设，
+  对一个没有采集配置的数据集就会写出 `cfg = {"preset": …}`，之后补抓时 `JobConfig` 校验必然失败
+  （提示「原始采集配置已失效」）。现在只有存在原始采集配置时才写进 `cfg.preset`，否则写顶层
+  `preset`；normalize / pack / upscale 三个阶段统一用 `_recorded_preset()` 读取
+- 回归测试：入集尺寸取自衍生图、无采集配置时预设写顶层且不产生 `cfg`、pack 阶段能读到顶层预设
+  —— 共 **118 passed**
+
 ## v0.3.8 (2026-09-25)
 
 - **修复「采集还没组装成数据集时点删除 → 404」**：画廊卡片原来只按 live/orphan 分两种按钮，

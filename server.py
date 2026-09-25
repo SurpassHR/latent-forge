@@ -7,7 +7,13 @@ Then open http://127.0.0.1:8000
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
+import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -17,11 +23,12 @@ from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ldp import fetch
-from ldp.build import build_dataset
+from ldp.build import append_to_dataset, build_dataset
 from ldp.caption import caption_dir
+from ldp.filters import Deduper
 from ldp.serve import LlamaServer, find_models
 
 ROOT = Path(__file__).resolve().parent
@@ -54,11 +61,92 @@ class JobConfig(BaseModel):
     safe: str = "strict"
 
 
+ACTIVE_STATUSES = {"queued", "running", "review"}
+
+# overall progress range each stage maps into, per job kind
+STAGE_RANGES = {
+    "pipeline": {"fetch": (0.0, 0.3), "caption": (0.3, 0.9), "build": (0.9, 1.0)},
+    "topup": {"fetch": (0.0, 0.6), "caption": (0.6, 0.95), "build": (0.95, 1.0)},
+    "recover": {"fetch": (0.0, 0.3), "caption": (0.3, 0.9), "build": (0.9, 1.0)},
+    "caption": {"caption": (0.0, 1.0)},
+}
+
+
+def _raw_image_names(raw_dir: Path) -> set[str]:
+    if not raw_dir.is_dir():
+        return set()
+    return {p.name for p in raw_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in fetch.IMAGE_EXTS}
+
+
+def _media_names(raw_dir: Path) -> set[str]:
+    """Image + video files: everything the review gate can present."""
+    if not raw_dir.is_dir():
+        return set()
+    return {p.name for p in raw_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in fetch.MEDIA_EXTS}
+
+
+def _meta_rows(raw_dir: Path) -> list[dict]:
+    path = raw_dir / "meta.jsonl"
+    rows = []
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    return rows
+
+
+def _park_unextracted_videos(raw_dir: Path, job: Job):
+    """Videos left un-extracted cannot be captioned/built — park them."""
+    vids = sorted(p.name for p in raw_dir.iterdir()
+                  if p.is_file() and p.suffix.lower() in fetch.VIDEO_EXTS)
+    if not vids:
+        return
+    reject_dir = raw_dir / "_rejected"
+    reject_dir.mkdir(exist_ok=True)
+    for fname in vids:
+        (raw_dir / fname).rename(reject_dir / fname)
+    job.emit({"type": "log",
+              "message": f"{len(vids)} 个视频未截帧，已移入 _rejected/"})
+
+
+def _source_breakdown(raw_dir: Path, files) -> str:
+    """"danbooru 3 · bing 12" style yield summary for a set of raw files."""
+    rows = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
+    counts: dict[str, int] = {}
+    for fname in files:
+        src = rows.get(fname, {}).get("source") or "未知"
+        counts[src] = counts.get(src, 0) + 1
+    return " · ".join(f"{k} {v}" for k, v in sorted(counts.items())) if counts else "无"
+
+
 class Job:
-    def __init__(self, job_id: str, cfg: JobConfig):
+    """One resumable unit of work over a named dataset.
+
+    kind="pipeline": full fetch -> review -> caption -> build flow.
+    kind="topup":    re-run the fetch stage on an existing dataset — fetch new
+                     images, review them, caption only the newcomers and append
+                     them to the assembled dataset (manual edits survive).
+    kind="caption":  re-run the caption stage on an existing dataset.
+
+    Every kind that fetches pauses at the human review gate; the review's
+    refetch action moves rejected images aside and re-runs the fetch stage for
+    replacements, looping back into review. The dataset stays visible in the
+    gallery in whatever stage it currently is.
+    """
+
+    def __init__(self, job_id: str, cfg: JobConfig | None, kind: str = "pipeline",
+                 params: dict | None = None):
         self.id = job_id
         self.cfg = cfg
-        self.status = "queued"  # queued|running|review|captioning|building|done|error|canceled
+        self.kind = kind
+        self.params = params or {}
+        self.status = "queued"  # queued|running|review|done|error|canceled
+        self.stage = "fetch"  # fetch|caption|build (review pauses within fetch)
+        self.progress = 0.0
         self.error = ""
         self.created = time.time()
         self.events: list[dict] = []  # progress events + log lines, in order
@@ -66,6 +154,41 @@ class Job:
         self.review_event = threading.Event()
         self.review_decisions: dict | None = None
         self.canceled = False
+        self.round = 0
+        # files offered to the review gate; None = everything in the raw dir
+        self.review_files: list[str] | None = None
+        self.baseline: set[str] = set()  # raw files that predate this job
+        self.baseline_taken = False
+        # dormant = restored from disk after a restart: the thread is not
+        # running and the job waits (review gate) until the user opens it
+        self.dormant = False
+        self.target = int(self.params.get("count") or (cfg.limit if cfg else 0))
+
+    @property
+    def name(self) -> str:
+        return self.cfg.name if self.cfg else str(self.params.get("name", ""))
+
+    def save(self):
+        """Persist lifecycle state so a restart can resume the job."""
+        try:
+            d = DATA_DIR / "raw" / self.name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "job.json").write_text(json.dumps({
+                "name": self.name,
+                "kind": self.kind,
+                "params": self.params,
+                "cfg": self.cfg.model_dump() if self.cfg else None,
+                "target": self.target,
+                "created": self.created,
+                "status": self.status,
+                "stage": self.stage,
+                "round": self.round,
+                "baseline": sorted(self.baseline),
+                "baseline_taken": self.baseline_taken,
+                "review_files": self.review_files,
+            }, ensure_ascii=False, indent=1))
+        except OSError:
+            pass
 
     def emit(self, event: dict):
         event = {"ts": time.time(), **event}
@@ -77,8 +200,11 @@ class Job:
             return {
                 "id": self.id,
                 "status": self.status,
+                "stage": self.stage,
+                "progress": self.progress,
+                "kind": self.kind,
                 "error": self.error,
-                "cfg": self.cfg.model_dump(),
+                "cfg": self.cfg.model_dump() if self.cfg else None,
                 "events": self.events[since:],
                 "next": len(self.events),
             }
@@ -91,12 +217,60 @@ class JobManager:
         self.server_refcount = 0
         self._lock = threading.Lock()
 
-    def create(self, cfg: JobConfig) -> Job:
-        job = Job(uuid.uuid4().hex[:12], cfg)
+    def create(self, cfg: JobConfig | None, kind: str = "pipeline",
+               params: dict | None = None) -> Job:
+        job = Job(uuid.uuid4().hex[:12], cfg, kind=kind, params=params)
         self.jobs[job.id] = job
-        t = threading.Thread(target=self._run, args=(job,), daemon=True)
-        t.start()
+        job.save()
+        self._start(job)
         return job
+
+    def _start(self, job: Job, skip_fetch: bool = False):
+        t = threading.Thread(target=self._run, args=(job, skip_fetch), daemon=True)
+        t.start()
+
+    def load_orphans(self):
+        """Recreate jobs that were interrupted by a restart as dormant jobs.
+
+        Only non-terminal states come back, parked at the review gate with
+        their recorded config; opening the review page resumes them.
+        """
+        raw_root = DATA_DIR / "raw"
+        if not raw_root.is_dir():
+            return
+        for d in raw_root.iterdir():
+            if not d.is_dir():
+                continue
+            jp = d / "job.json"
+            if not jp.exists():
+                continue
+            try:
+                data = json.loads(jp.read_text())
+            except ValueError:
+                continue
+            if data.get("status") not in ACTIVE_STATUSES:
+                continue
+            name = data.get("name") or d.name
+            if any(_job_name(j) == name for j in self.jobs.values()):
+                continue
+            cfg = None
+            if data.get("cfg"):
+                try:
+                    cfg = JobConfig.model_validate(data["cfg"])
+                except ValidationError:
+                    pass
+            job = Job(uuid.uuid4().hex[:12], cfg, kind=data.get("kind", "pipeline"),
+                      params=data.get("params") or {})
+            job.target = int(data.get("target") or job.target)
+            job.created = data.get("created", job.created)
+            job.round = int(data.get("round") or 0)
+            job.baseline = set(data.get("baseline") or [])
+            job.baseline_taken = bool(data.get("baseline_taken"))
+            job.review_files = data.get("review_files")
+            job.status = "review"
+            job.stage = "fetch"
+            job.dormant = True
+            self.jobs[job.id] = job
 
     # ---- llama-server lifecycle (shared across jobs and gallery recaption) ----
     def ensure_server(self, emit=None) -> str:
@@ -128,93 +302,338 @@ class JobManager:
                 self.server.stop()
                 self.server = None
 
-    # ---- the pipeline ----
-    def _run(self, job: Job):
-        cfg = job.cfg
-        raw_dir = DATA_DIR / "raw" / cfg.name
-        out_dir = DATA_DIR / "dataset" / cfg.name
-
-        def raw_count() -> int:
-            return fetch.count_images(raw_dir)
-
+    # ---- the stages ----
+    def _progress_fn(self, job: Job, raw_dir: Path):
+        """Map per-stage events into the job's overall 0..1 progress."""
         def progress(ev: dict):
             with job._lock:
                 ev_type = ev.get("type", "")
-                if ev_type == "caption_start":
-                    stage, frac = "caption", 0.0
-                elif ev_type == "caption_image":
-                    stage, frac = "caption", min(1.0, ev["done"] / max(1, ev["total"]))
-                elif ev_type == "caption_done":
-                    stage, frac = "caption", 1.0
-                elif ev_type == "build_start":
-                    stage, frac = "build", 0.5
-                elif ev_type == "build_done":
-                    stage, frac = "build", 1.0
-                else:  # all fetch events: progress = files on disk / target
-                    stage, frac = "fetch", min(1.0, raw_count() / max(1, cfg.limit))
+                if ev_type.startswith("caption"):
+                    stage = "caption"
+                    if ev_type == "caption_start":
+                        frac = 0.0
+                    elif ev_type == "caption_image":
+                        frac = min(1.0, ev["done"] / max(1, ev["total"]))
+                    else:
+                        frac = 1.0
+                elif ev_type.startswith("build"):
+                    stage = "build"
+                    frac = 0.5 if ev_type == "build_start" else 1.0
+                else:  # fetch events: progress = new files on disk / target
+                    stage = "fetch"
+                    kept = len(_media_names(raw_dir) - job.baseline)
+                    frac = min(1.0, kept / max(1, job.target))
+                lo, hi = STAGE_RANGES[job.kind][stage]
+                job.stage = stage
+                job.progress = round(lo + (hi - lo) * frac, 3)
                 ev["stage"] = stage
-                ev["progress"] = round(
-                    0.3 * frac if stage == "fetch"
-                    else 0.3 + 0.6 * frac if stage == "caption"
-                    else 0.9 + 0.1 * frac, 3)
+                ev["progress"] = job.progress
             job.emit(ev)
+        return progress
 
-        job.status = "running"
-        job.emit({"type": "log", "message": "任务开始: " + " + ".join(
-            f"{s.name}({s.tags})" for s in cfg.sources) + f" / 目标 {cfg.limit} 张"})
+    def _run(self, job: Job, skip_fetch: bool = False):
         try:
-            tags_map = {
-                s.name: [t for t in s.tags.replace(",", " ").split() if t]
-                for s in cfg.sources
-            }
-            fetch.fetch_multi([s.name for s in cfg.sources], tags_map[cfg.sources[0].name],
-                              cfg.limit, raw_dir, ratings=cfg.ratings, min_size=cfg.min_size,
-                              tags_map=tags_map, progress=progress)
-
-            n_images = raw_count()
-            if n_images == 0:
-                raise RuntimeError("没有抓到任何符合条件的图片，请调整标签或放宽过滤条件")
-
-            # ---- human review gate ----
-            job.status = "review"
-            job.emit({"type": "review_needed", "count": n_images,
-                      "message": f"抓取完成，{n_images} 张图片待人工审核"})
-
-            job.review_event.wait()
-            if job.canceled:
-                job.status = "canceled"
-                job.emit({"type": "canceled", "message": "任务已在审核阶段取消"})
+            if job.kind == "caption":
+                self._run_caption_stage(job)
                 return
-
-            rejected = (job.review_decisions or {}).get("rejected", [])
-            approved = n_images - len(rejected)
-            if approved <= 0:
-                raise RuntimeError("所有图片都被拒绝，没有可打标的内容")
-            reject_dir = raw_dir / "_rejected"
-            reject_dir.mkdir(exist_ok=True)
-            for fname in rejected:
-                src = raw_dir / fname
-                if src.exists():
-                    src.rename(reject_dir / fname)
-            job.status = "running"
-            job.emit({"type": "review_done", "approved": approved, "rejected": len(rejected),
-                      "message": f"审核完成：通过 {approved} 张，排除 {len(rejected)} 张"})
-
-            url = self.ensure_server(job.emit)
-            try:
-                caption_dir(raw_dir, url, mode=cfg.mode, progress=progress)
-            finally:
-                self.release_server()
-
-            build_dataset(raw_dir, out_dir, trigger=cfg.trigger,
-                          with_tags=cfg.with_tags, progress=progress)
-            job.emit({"type": "done", "dataset": cfg.name,
-                      "message": f"数据集就绪: data/dataset/{cfg.name}（{approved} 张）"})
-            job.status = "done"
+            # recover jobs continue from already-fetched images: straight to
+            # the review gate (they have no recorded source config to fetch with)
+            if not self._run_fetch_review(job, skip_fetch=skip_fetch or job.kind == "recover"):
+                return  # canceled at the review gate
+            if job.kind == "topup":
+                self._finish_topup(job)
+            elif job.kind == "recover":
+                self._finish_recover(job)
+            else:
+                self._caption_and_build(job)
         except Exception as exc:  # noqa: BLE001 - job failures surface in the UI
             job.status = "error"
             job.error = str(exc)
             job.emit({"type": "error", "message": str(exc)})
+            job.save()
+
+    def _run_fetch_review(self, job: Job, skip_fetch: bool = False) -> bool:
+        """The fetch stage, ending at the human review gate.
+
+        Review can loop: the refetch action moves rejected images into
+        _rejected/ and re-runs the fetch stage for replacements (also covering
+        any shortfall), then presents the new batch for review again.
+        Returns False if the job was canceled at the gate. `skip_fetch` is
+        used when resuming an interrupted job: go straight to the gate with
+        whatever has already been fetched.
+        """
+        cfg = job.cfg
+        raw_dir = DATA_DIR / "raw" / job.name
+        if not job.baseline_taken:
+            job.baseline = _raw_image_names(raw_dir)
+            job.baseline_taken = True
+            job.save()
+        tags_map = None
+        if cfg:
+            tags_map = {
+                s.name: [t for t in s.tags.replace(",", " ").split() if t]
+                for s in cfg.sources
+            }
+        job.status = "running" if not skip_fetch else "review"
+        if skip_fetch:
+            all_raw = _raw_image_names(raw_dir)
+            # recover: every image in the dir IS the collection (baseline was
+            # just taken); resumed jobs show what's new since their baseline
+            kept = len(all_raw) if job.kind == "recover" else len(all_raw - job.baseline)
+            job.emit({"type": "log",
+                      "message": f"任务恢复：使用已抓取的 {kept} 张图片，等待人工审核"})
+        else:
+            if job.kind == "topup":
+                opening = "补抓任务: " + " + ".join(f"{s.name}({s.tags})" for s in cfg.sources) \
+                    + f" / 目标新增 {job.target} 张"
+            else:
+                opening = "任务开始: " + " + ".join(f"{s.name}({s.tags})" for s in cfg.sources) \
+                    + f" / 目标 {cfg.limit} 张"
+            job.emit({"type": "log", "message": opening})
+
+        fetch_plan = 0 if skip_fetch else job.target
+        while True:
+            if fetch_plan:
+                # seed dedupe state with everything already kept so later
+                # rounds don't re-download near-duplicates of surviving images
+                deduper = Deduper()
+                for row in _meta_rows(raw_dir):
+                    deduper.register(row.get("md5", ""), row.get("dhash", ""))
+                fetch.fetch_multi([s.name for s in cfg.sources],
+                                  tags_map[cfg.sources[0].name], fetch_plan, raw_dir,
+                                  ratings=cfg.ratings, min_size=cfg.min_size,
+                                  tags_map=tags_map, deduper=deduper,
+                                  progress=self._progress_fn(job, raw_dir))
+
+            new_files = sorted(_media_names(raw_dir) - job.baseline)
+            job.review_files = new_files if job.kind == "topup" else None
+            shown = len(new_files) if job.kind == "topup" else len(_media_names(raw_dir))
+            shown_files = new_files if job.kind == "topup" else _media_names(raw_dir)
+            job.stage = "fetch"
+            job.progress = STAGE_RANGES[job.kind]["fetch"][1]
+            job.status = "review"
+            prefix = "任务已恢复，" if skip_fetch and job.round == 0 else ""
+            job.emit({"type": "review_needed", "count": shown, "round": job.round,
+                      "message": f"{prefix}抓取完成，{shown} 张图片待人工审核"
+                                 f"（{_source_breakdown(raw_dir, shown_files)}）"
+                                 + (f"（第 {job.round + 1} 轮）" if job.round else "")})
+            job.save()
+
+            job.review_event.wait()
+            job.review_event.clear()
+            if job.canceled:
+                job.status = "canceled"
+                job.emit({"type": "canceled", "message": "任务已在审核阶段取消"})
+                job.save()
+                return False
+
+            decisions = job.review_decisions or {}
+            moved_names: list[str] = []
+            if decisions.get("rejected"):
+                reject_dir = raw_dir / "_rejected"
+                reject_dir.mkdir(exist_ok=True)
+                for fname in decisions["rejected"]:
+                    src = raw_dir / fname
+                    if src.exists():
+                        src.rename(reject_dir / fname)
+                        moved_names.append(fname)
+                job.emit({"type": "log",
+                          "message": f"已排除 {len(moved_names)} 张（移入 _rejected/）"})
+            last_rejected = len(moved_names)
+
+            if decisions.get("action") != "refetch":
+                # videos never enter the dataset directly: whatever the user
+                # did not extract frames from is parked with the rejections
+                _park_unextracted_videos(raw_dir, job)
+                job.save()
+                break
+            kept = len(_media_names(raw_dir) - job.baseline)
+            # honor the refetch request: always replace the excluded images,
+            # plus top up to the target on top — never silently treat it as
+            # an approve (e.g. when the raw dir already holds >= target images)
+            if not cfg:
+                job.emit({"type": "log",
+                          "message": "该任务未记录采集配置，无法补抓；可直接确认进入打标"})
+                job.save()
+                continue
+            fetch_plan = max(job.target - kept, len(moved_names))
+            if fetch_plan:
+                job.round += 1
+                job.status = "running"
+                job.emit({"type": "log", "message":
+                          f"重新执行抓取阶段：将抓取 {fetch_plan} 张"
+                          f"（替换 {len(moved_names)} 张排除图，"
+                          f"补齐 {max(job.target - kept, 0)} 张缺口）"})
+                job.save()
+                continue
+            job.emit({"type": "review_needed", "count": shown, "round": job.round,
+                      "message": "已达到目标数量且没有排除项，无需补抓，"
+                                 "可直接确认进入打标或继续排除"})
+            job.save()
+            continue
+
+        job.status = "running"
+        if job.kind == "topup":
+            kept = len(_raw_image_names(raw_dir) - job.baseline)
+            job.emit({"type": "review_done", "approved": kept, "rejected": last_rejected,
+                      "message": f"审核完成：本轮新增 {kept} 张"})
+        else:
+            n_images = len(_raw_image_names(raw_dir))
+            if n_images == 0:
+                raise RuntimeError("所有图片都被排除，没有可打标的内容")
+            job.emit({"type": "review_done", "approved": n_images, "rejected": last_rejected,
+                      "message": f"审核完成：通过 {n_images} 张，排除 {last_rejected} 张"})
+        return True
+
+    def _caption_and_build(self, job: Job):
+        cfg = job.cfg
+        raw_dir = DATA_DIR / "raw" / cfg.name
+        out_dir = DATA_DIR / "dataset" / cfg.name
+        url = self.ensure_server(job.emit)
+        try:
+            caption_dir(raw_dir, url, mode=cfg.mode,
+                        progress=self._progress_fn(job, raw_dir))
+        finally:
+            self.release_server()
+        build_dataset(raw_dir, out_dir, trigger=cfg.trigger, with_tags=cfg.with_tags,
+                      progress=self._progress_fn(job, raw_dir))
+        info_path = out_dir / "dataset_info.json"
+        info = json.loads(info_path.read_text())
+        info["cfg"] = cfg.model_dump()  # recorded so the fetch stage can be re-run later
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+        n = len(_raw_image_names(raw_dir))
+        job.emit({"type": "done", "dataset": cfg.name,
+                  "message": f"数据集就绪: data/dataset/{cfg.name}（{n} 张）"})
+        job.status = "done"
+        job.save()
+
+    def _finish_recover(self, job: Job):
+        """Resume an unregistered/aborted fetch: caption what's there and build."""
+        name = job.name
+        raw_dir = DATA_DIR / "raw" / name
+        out_dir = DATA_DIR / "dataset" / name
+        mode = job.params.get("mode") or "long"
+        url = self.ensure_server(job.emit)
+        try:
+            caption_dir(raw_dir, url, mode=mode,
+                        progress=self._progress_fn(job, raw_dir))
+        finally:
+            self.release_server()
+        build_dataset(raw_dir, out_dir, trigger=job.params.get("trigger", ""),
+                      with_tags=True, progress=self._progress_fn(job, raw_dir))
+        n = len(_raw_image_names(raw_dir))
+        job.emit({"type": "done", "dataset": name,
+                  "message": f"数据集就绪: data/dataset/{name}（{n} 张）"})
+        job.status = "done"
+        job.save()
+
+    def _finish_topup(self, job: Job):
+        cfg = job.cfg
+        raw_dir = DATA_DIR / "raw" / cfg.name
+        out_dir = DATA_DIR / "dataset" / cfg.name
+        new_files = sorted(_raw_image_names(raw_dir) - job.baseline)
+        if not new_files:
+            job.status = "done"
+            job.emit({"type": "done", "dataset": cfg.name,
+                      "message": "本轮没有新增图片，数据集保持不变"})
+            job.save()
+            return
+        url = self.ensure_server(job.emit)
+        try:
+            caption_dir(raw_dir, url, mode=cfg.mode,
+                        progress=self._progress_fn(job, raw_dir))
+        finally:
+            self.release_server()
+        if out_dir.is_dir():
+            # append only the newcomers: manual edits in items.json survive
+            info = json.loads((out_dir / "dataset_info.json").read_text()) \
+                if (out_dir / "dataset_info.json").exists() else {}
+            progress = self._progress_fn(job, raw_dir)
+            progress({"type": "build_start", "out": str(out_dir)})
+            append_to_dataset(raw_dir, out_dir, new_files,
+                              trigger=info.get("trigger", "") or cfg.trigger,
+                              with_tags=cfg.with_tags)
+            progress({"type": "build_done", "images": len(new_files), "out": str(out_dir)})
+            message = f"补抓完成：新增 {len(new_files)} 张已并入数据集 data/dataset/{cfg.name}"
+        else:
+            build_dataset(raw_dir, out_dir, trigger=cfg.trigger, with_tags=cfg.with_tags,
+                          progress=self._progress_fn(job, raw_dir))
+            info_path = out_dir / "dataset_info.json"
+            info = json.loads(info_path.read_text())
+            info["cfg"] = cfg.model_dump()
+            info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+            message = f"补抓完成：数据集已重建: data/dataset/{cfg.name}"
+        job.status = "done"
+        job.emit({"type": "done", "dataset": cfg.name, "message": message})
+        job.save()
+
+    def _run_caption_stage(self, job: Job):
+        name = job.params["name"]
+        d = DATA_DIR / "dataset" / name
+        if not d.is_dir():
+            raise RuntimeError("数据集不存在")
+        info_path = d / "dataset_info.json"
+        info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        mode = job.params.get("mode") or (info.get("cfg") or {}).get("mode") or "long"
+        force = bool(job.params.get("force"))
+        job.status = "running"
+        job.emit({"type": "log", "message": f"重跑打标阶段: {name}"
+                                            f"（模式 {mode}，{'覆盖全部' if force else '仅补未打标'}）"})
+        items = _load_items(d)
+        raw_dir = Path(info["from"]) if info.get("from") else None
+        if raw_dir is not None and not raw_dir.is_dir():
+            raw_dir = None
+        progress = self._progress_fn(job, raw_dir or d)
+        failed = 0
+        url = self.ensure_server(job.emit)
+        try:
+            if raw_dir is not None and any(i.get("src") for i in items):
+                # dataset built from a fetch run: caption the raw dir
+                # (resume-safe), then sync captions into items by src name
+                caption_dir(raw_dir, url, mode=mode, overwrite=force, progress=progress)
+                caps_path = raw_dir / "captions.json"
+                caps = json.loads(caps_path.read_text()) if caps_path.exists() else {}
+                for item in items:
+                    row = caps.get(item.get("src") or "")
+                    if not row or (item.get("captioned") and not force):
+                        continue
+                    item["caption"] = row.get("caption", "")
+                    item["captioned"] = bool(item["caption"])
+                    _store_item(d, item, items, info.get("trigger", ""))
+            else:
+                targets = [i for i in items if force or not i.get("captioned")]
+                total = len(targets)
+                progress({"type": "caption_start", "total": total, "already_done": 0,
+                          "model": "local", "mode": mode})
+                client = CaptionClient(url, mode=mode)
+                client.check_server()
+                for idx, item in enumerate(targets, 1):
+                    try:
+                        text = client.caption_image(d / item["file"])
+                    except RuntimeError as exc:
+                        print(exc, file=sys.stderr)
+                        failed += 1
+                        continue
+                    item["caption"] = text
+                    item["captioned"] = True
+                    _store_item(d, item, items, info.get("trigger", ""))
+                    progress({"type": "caption_image", "done": idx, "total": total,
+                              "file": item["file"]})
+                progress({"type": "caption_done", "ok": total - failed, "failed": failed,
+                          "total_captions": total - failed})
+        finally:
+            self.release_server()
+
+        items = _load_items(d)
+        used = sum(1 for i in items if i.get("captioned"))
+        info.update({"images": len(items), "captioned": used,
+                     "uncaptioned": len(items) - used})
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+        job.status = "done"
+        job.emit({"type": "done", "dataset": name,
+                  "message": f"打标阶段完成: {used}/{len(items)} 张已有标注"
+                             + (f"，{failed} 张失败可再次重跑" if failed else "")})
+        job.save()
 
 
 manager = JobManager()
@@ -231,12 +650,25 @@ def server_status():
         return {"running": False}
 
 
+def _job_name(job: Job) -> str:
+    return job.cfg.name if job.cfg else str(job.params.get("name", ""))
+
+
+def _active_job_for(name: str) -> Job | None:
+    return next((j for j in manager.jobs.values()
+                 if _job_name(j) == name and j.status in ACTIVE_STATUSES), None)
+
+
 @app.post("/api/jobs")
 def create_job(cfg: JobConfig):
     valid = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing"}
     bad = [s.name for s in cfg.sources if s.name not in valid]
     if bad:
         return JSONResponse({"error": f"未知数据源: {', '.join(bad)}"}, status_code=400)
+    if _active_job_for(cfg.name):
+        return JSONResponse(
+            {"error": f"数据集「{cfg.name}」已有进行中的任务，请等它完成或换个名字"},
+            status_code=400)
     job = manager.create(cfg)
     return {"id": job.id}
 
@@ -244,8 +676,9 @@ def create_job(cfg: JobConfig):
 @app.get("/api/jobs")
 def list_jobs():
     return [
-        {"id": j.id, "status": j.status, "name": j.cfg.name,
-         "sources": [f"{s.name}({s.tags})" for s in j.cfg.sources],
+        {"id": j.id, "status": j.status, "kind": j.kind, "stage": j.stage,
+         "name": _job_name(j),
+         "sources": [f"{s.name}({s.tags})" for s in j.cfg.sources] if j.cfg else [],
          "created": j.created, "error": j.error}
         for j in sorted(manager.jobs.values(), key=lambda x: -x.created)
     ]
@@ -261,38 +694,46 @@ def job_state(job_id: str, since: int = 0):
 
 class ReviewBody(BaseModel):
     rejected: list[str] = []
+    action: str = "approve"  # approve | refetch (re-run the fetch stage for replacements)
 
 
 @app.get("/api/jobs/{job_id}/review")
 def review_images(job_id: str):
-    """Images awaiting human review, with metadata for judging."""
+    """Images awaiting human review, with metadata for judging.
+
+    Opening the review page also resumes a dormant (restart-recovered) job:
+    its thread starts and parks at the review gate with the fetched images.
+    """
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    raw_dir = DATA_DIR / "raw" / job.cfg.name
-    meta: dict[str, dict] = {}
-    meta_path = raw_dir / "meta.jsonl"
-    if meta_path.exists():
-        for line in meta_path.read_text().splitlines():
-            try:
-                row = json.loads(line)
-                meta[row["file"]] = row
-            except ValueError:
-                continue
+    if job.dormant:
+        job.dormant = False
+        manager._start(job, skip_fetch=True)
+    raw_dir = DATA_DIR / "raw" / job.name
+    meta = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
+    # topup jobs only review the freshly fetched images, not the whole dataset
+    allowed = set(job.review_files) if job.review_files is not None else None
     items = []
-    for img in sorted(p for p in raw_dir.iterdir()
-                      if p.is_file() and p.suffix.lower() in fetch.IMAGE_EXTS):
-        row = meta.get(img.name, {})
-        items.append({
-            "file": img.name,
-            "url": f"/data/raw/{job.cfg.name}/{img.name}",
-            "source": row.get("source", ""),
-            "width": row.get("width", 0),
-            "height": row.get("height", 0),
-            "rating": row.get("rating", ""),
-            "tags": row.get("tags", [])[:10],
-        })
-    return {"job_id": job.id, "status": job.status, "items": items}
+    if raw_dir.is_dir():
+        for img in sorted(p for p in raw_dir.iterdir()
+                          if p.is_file() and p.suffix.lower() in fetch.MEDIA_EXTS):
+            if allowed is not None and img.name not in allowed:
+                continue
+            row = meta.get(img.name, {})
+            items.append({
+                "file": img.name,
+                "url": f"/data/raw/{job.name}/{img.name}",
+                "media": ("video" if img.suffix.lower() in fetch.VIDEO_EXTS
+                          else "image"),
+                "source": row.get("source", ""),
+                "width": row.get("width", 0),
+                "height": row.get("height", 0),
+                "rating": row.get("rating", ""),
+                "tags": row.get("tags", [])[:10],
+            })
+    return {"job_id": job.id, "status": job.status, "round": job.round,
+            "can_refetch": job.cfg is not None, "items": items}
 
 
 @app.post("/api/jobs/{job_id}/review")
@@ -303,9 +744,188 @@ def submit_review(job_id: str, body: ReviewBody):
         return JSONResponse({"error": "job not found"}, status_code=404)
     if job.status != "review":
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"}, status_code=400)
-    job.review_decisions = {"rejected": body.rejected}
+    if body.action not in {"approve", "refetch"}:
+        return JSONResponse({"error": "action 必须是 approve 或 refetch"}, status_code=400)
+    job.review_decisions = {"rejected": body.rejected, "action": body.action}
     job.review_event.set()
     return {"ok": True}
+
+
+_FRAME_FILE_RE = re.compile(r"^[\w\-]+\.(webm|mp4|mov|m4v)$", re.I)
+
+
+class FramesBody(BaseModel):
+    frames: list[str] = Field(min_length=1, max_length=16)
+
+
+@app.post("/api/jobs/{job_id}/review/{file}/frames")
+def extract_video_frames(job_id: str, file: str, body: FramesBody):
+    """Save browser-captured frames of a review video as new image items.
+
+    Each frame is a data URL produced by the client's canvas. The video
+    itself is parked in _rejected once its frames are extracted; the frames
+    enter the review as ordinary images (adopt or reject them there).
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    if not _FRAME_FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw_dir = DATA_DIR / "raw" / job.name
+    video = raw_dir / file
+    if not video.is_file():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if job.review_files is not None and file not in job.review_files:
+        return JSONResponse({"error": "not found"}, status_code=404)
+
+    vmeta = next((r for r in _meta_rows(raw_dir) if r.get("file") == file), {})
+    saved = []
+    stem = Path(file).stem
+    for i, data_url in enumerate(body.frames):
+        header, _, b64 = data_url.partition(",")
+        ext = ".jpg" if "image/jpeg" in header else ".png" if "image/png" in header else ""
+        if not ext or not b64:
+            continue
+        try:
+            raw = base64.b64decode(b64)
+        except Exception:
+            continue
+        if len(raw) < 2048 or len(raw) > 20 * 1024 * 1024:
+            continue
+        fname = f"{stem}_f{i}{ext}"
+        n = 0
+        while (raw_dir / fname).exists():
+            n += 1
+            fname = f"{stem}_f{i}_{n}{ext}"
+        (raw_dir / fname).write_bytes(raw)
+        with (raw_dir / "meta.jsonl").open("a") as fh:
+            fh.write(json.dumps({
+                "post_id": f"{file}:{fname}", "file": fname, "url": "",
+                "tags": vmeta.get("tags", []), "rating": vmeta.get("rating", ""),
+                "md5": hashlib.md5(raw).hexdigest(), "dhash": "",
+                "width": 0, "height": 0,
+                "source": vmeta.get("source") or file.split("_", 1)[0],
+                "media": "image",
+            }) + "\n")
+        saved.append(fname)
+        if job.review_files is not None:
+            job.review_files.append(fname)
+    if not saved:
+        return JSONResponse({"error": "没有有效的截帧数据"}, status_code=400)
+    if job.review_files is not None and file in job.review_files:
+        job.review_files.remove(file)
+    _park_video(raw_dir, file)
+    job.emit({"type": "log",
+              "message": f"视频 {file} 截取 {len(saved)} 帧进入审核（视频已排除）"})
+    return {"ok": True, "frames": saved}
+
+
+def _park_video(raw_dir: Path, file: str):
+    reject_dir = raw_dir / "_rejected"
+    reject_dir.mkdir(exist_ok=True)
+    src = raw_dir / file
+    if src.exists():
+        src.rename(reject_dir / file)
+
+
+def _store_extracted_frames(job: Job, raw_dir: Path, file: str,
+                            images: list[bytes]) -> list[str]:
+    """Save extracted stills as review image items; park the source video."""
+    vmeta = next((r for r in _meta_rows(raw_dir) if r.get("file") == file), {})
+    stem = Path(file).stem
+    saved = []
+    for i, raw in enumerate(images):
+        fname = f"{stem}_f{i}.jpg"
+        n = 0
+        while (raw_dir / fname).exists():
+            n += 1
+            fname = f"{stem}_f{i}_{n}.jpg"
+        (raw_dir / fname).write_bytes(raw)
+        with (raw_dir / "meta.jsonl").open("a") as fh:
+            fh.write(json.dumps({
+                "post_id": f"{file}:{fname}", "file": fname, "url": "",
+                "tags": vmeta.get("tags", []), "rating": vmeta.get("rating", ""),
+                "md5": hashlib.md5(raw).hexdigest(), "dhash": "",
+                "width": 0, "height": 0,
+                "source": vmeta.get("source") or file.split("_", 1)[0],
+                "media": "image",
+            }) + "\n")
+        saved.append(fname)
+        if job.review_files is not None:
+            job.review_files.append(fname)
+    if job.review_files is not None and file in job.review_files:
+        job.review_files.remove(file)
+    _park_video(raw_dir, file)
+    return saved
+
+
+def _ffprobe_duration(path: Path) -> float | None:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(path)],
+            timeout=30, capture_output=True, check=True)
+        return float(r.stdout.strip())
+    except Exception:
+        return None
+
+
+class EvenFramesBody(BaseModel):
+    count: int = Field(default=6, ge=1, le=16)
+
+
+@app.post("/api/jobs/{job_id}/review/{file}/frames/even")
+def extract_even_frames(job_id: str, file: str, body: EvenFramesBody):
+    """Server-side frame sampling for videos the browser cannot decode.
+
+    Extracts `count` evenly-spaced stills with ffmpeg; the video is parked
+    like in the manual flow. Works without any browser codec support.
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    if not _FRAME_FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw_dir = DATA_DIR / "raw" / job.name
+    video = raw_dir / file
+    if not video.is_file():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if job.review_files is not None and file not in job.review_files:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return JSONResponse({"error": "服务器未安装 ffmpeg，无法服务器截帧"}, status_code=503)
+    duration = _ffprobe_duration(video)
+    if not duration or duration <= 0:
+        return JSONResponse({"error": "无法读取视频时长（文件可能损坏）"}, status_code=400)
+
+    images = []
+    for i in range(body.count):
+        t = duration * (i + 0.5) / body.count
+        try:
+            r = subprocess.run(
+                [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{t:.3f}",
+                 "-i", str(video), "-frames:v", "1", "-q:v", "2", "-f", "mjpeg", "-"],
+                timeout=60, capture_output=True, check=True)
+            if len(r.stdout) > 2048:
+                images.append(r.stdout)
+        except Exception:
+            continue
+    if not images:
+        return JSONResponse({"error": "ffmpeg 截帧失败"}, status_code=500)
+    saved = _store_extracted_frames(job, raw_dir, file, images)
+    job.emit({"type": "log",
+              "message": f"视频 {file} 服务器匀速截取 {len(saved)} 帧进入审核（视频已排除）"})
+    return {"ok": True, "frames": saved}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -343,9 +963,6 @@ async def job_ws(ws: WebSocket, job_id: str):
 
 
 # ---------------- dataset gallery CRUD ----------------
-
-import shutil
-import re
 
 from fastapi import UploadFile, File
 
@@ -422,52 +1039,193 @@ def version():
     return {"version": __version__}
 
 
+# ---------------- persisted UI settings (server-side, not localStorage) ----------------
+
+VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing"}
+
+
+class UiSettings(BaseModel):
+    """Collect-form and misc control state, saved to data/ui_settings.json."""
+    sources: list[str] | None = None
+    sourceTags: dict[str, str] | None = None
+    limit: int | None = Field(default=None, ge=1, le=500)
+    ratings: str | None = Field(default=None, max_length=32)
+    mode: str | None = Field(default=None, max_length=32)
+    trigger: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=64)
+    topupCount: int | None = Field(default=None, ge=1, le=500)
+
+
+def _settings_path() -> Path:
+    return DATA_DIR / "ui_settings.json"
+
+
+@app.get("/api/settings")
+def get_settings():
+    p = _settings_path()
+    if p.exists():
+        try:
+            return json.loads(p.read_text())
+        except ValueError:
+            pass
+    return {}
+
+
+@app.put("/api/settings")
+@app.post("/api/settings")  # POST exists for navigator.sendBeacon, which cannot PUT
+def put_settings(body: UiSettings):
+    data = body.model_dump(exclude_none=True)
+    if "sources" in data:
+        data["sources"] = [s for s in data["sources"] if s in VALID_SOURCES]
+        if not data["sources"]:
+            data.pop("sources")  # keep the last non-empty selection
+    if "sourceTags" in data:
+        data["sourceTags"] = {k: v[:200] for k, v in data["sourceTags"].items()
+                              if k in VALID_SOURCES and isinstance(v, str)}
+    p = _settings_path()
+    existing: dict = {}
+    if p.exists():
+        try:
+            existing = json.loads(p.read_text())
+        except ValueError:
+            pass
+    existing.update(data)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(existing, ensure_ascii=False, indent=1))
+    return {"ok": True}
+
+
 @app.get("/api/datasets")
 def list_datasets():
+    """Datasets from disk, merged with in-flight jobs so a dataset shows up in
+    the gallery in whatever stage it is in (fetch/caption/build)."""
     root = DATA_DIR / "dataset"
-    if not root.is_dir():
-        return []
     out = []
-    for d in sorted(root.iterdir(), key=lambda p: -p.stat().st_mtime):
-        if not d.is_dir():
+    if root.is_dir():
+        for d in sorted(root.iterdir(), key=lambda p: -p.stat().st_mtime):
+            if not d.is_dir():
+                continue
+            items = _load_items(d)
+            if not items:
+                continue
+            info = {}
+            info_path = d / "dataset_info.json"
+            if info_path.exists():
+                info = json.loads(info_path.read_text())
+            cover = next((i["file"] for i in items
+                          if (d / i["file"]).is_file()), None)
+            out.append({
+                "name": d.name,
+                "images": len(items),
+                "captioned": sum(1 for i in items if i.get("captioned")),
+                "trigger": info.get("trigger", ""),
+                "cover": f"/data/dataset/{d.name}/{cover}" if cover else "",
+                "mtime": d.stat().st_mtime,
+            })
+    by_name = {c["name"]: c for c in out}
+    for job in manager.jobs.values():
+        if job.status not in ACTIVE_STATUSES:
             continue
-        items = _load_items(d)
-        if not items:
-            continue
-        info = {}
-        info_path = d / "dataset_info.json"
-        if info_path.exists():
-            info = json.loads(info_path.read_text())
-        cover = next((i["file"] for i in items
-                      if (d / i["file"]).is_file()), None)
-        out.append({
-            "name": d.name,
-            "images": len(items),
-            "captioned": sum(1 for i in items if i.get("captioned")),
-            "trigger": info.get("trigger", ""),
-            "cover": f"/data/dataset/{d.name}/{cover}" if cover else "",
-            "mtime": d.stat().st_mtime,
-        })
+        name = _job_name(job)
+        live = {"live": True, "kind": job.kind, "stage": job.stage,
+                "stage_status": "review" if job.status == "review" else "running",
+                "progress": job.progress, "dormant": job.dormant}
+        card = by_name.get(name)
+        if card is None:
+            # nothing assembled yet: build the card from the raw fetch dir
+            raw_dir = DATA_DIR / "raw" / name
+            raws = sorted(_raw_image_names(raw_dir))
+            caps_path = raw_dir / "captions.json"
+            captioned = len(json.loads(caps_path.read_text())) \
+                if caps_path.exists() else 0
+            card = {"name": name, "images": len(raws), "captioned": captioned,
+                    "trigger": job.cfg.trigger if job.cfg else "",
+                    "cover": f"/data/raw/{name}/{raws[0]}" if raws else "",
+                    "mtime": time.time(), **live}
+            out.append(card)
+            by_name[name] = card
+        else:
+            card.update(live)
+    # raw dirs with fetched images but no live job: interrupted or unregistered
+    # collections — they stay visible as records and can be recovered
+    covered = {c["name"] for c in out} | {_job_name(j) for j in manager.jobs.values()}
+    raw_root = DATA_DIR / "raw"
+    if raw_root.is_dir():
+        for d in sorted(raw_root.iterdir(), key=lambda p: -p.stat().st_mtime):
+            if not d.is_dir() or d.name in covered:
+                continue
+            imgs = sorted(_raw_image_names(d))
+            if not imgs:
+                continue
+            jp = {}
+            if (d / "job.json").exists():
+                try:
+                    jp = json.loads((d / "job.json").read_text())
+                except ValueError:
+                    pass
+            if jp.get("status") == "done":
+                continue  # assembled once; its dataset card (or deletion) speaks
+            note = {"canceled": "已放弃", "error": "出错", "running": "已中断",
+                    "queued": "已中断"}.get(jp.get("status"), "未登记")
+            caps_path = d / "captions.json"
+            captioned = len(json.loads(caps_path.read_text())) \
+                if caps_path.exists() else 0
+            out.append({
+                "name": d.name, "images": len(imgs), "captioned": captioned,
+                "trigger": "", "cover": f"/data/raw/{d.name}/{imgs[0]}",
+                "mtime": d.stat().st_mtime,
+                "orphan": True, "note": note,
+            })
+    out.sort(key=lambda c: (not c.get("live", False), -c["mtime"]))
     return out
+
+
+def _live_info(job: Job) -> dict:
+    return {"live": True, "kind": job.kind, "stage": job.stage,
+            "stage_status": "review" if job.status == "review" else "running",
+            "progress": job.progress}
 
 
 @app.get("/api/datasets/{name}")
 def dataset_detail(name: str):
     d = _dataset_dir(name)
-    if not d:
+    job = _active_job_for(name)
+    live = _live_info(job) if job else {}
+    if d:
+        info = {}
+        info_path = d / "dataset_info.json"
+        if info_path.exists():
+            info = json.loads(info_path.read_text())
+        items = _load_items(d)
+        for item in items:
+            item["url"] = f"/data/dataset/{name}/{item['file']}"
+            item["built"] = True
+        return {
+            "name": name,
+            "trigger": info.get("trigger", ""),
+            "items": items,
+            **live,
+        }
+    # not assembled yet — show the fetch/caption stage view from the raw dir
+    raw_dir = DATA_DIR / "raw" / name
+    if not job and not raw_dir.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
-    info = {}
-    info_path = d / "dataset_info.json"
-    if info_path.exists():
-        info = json.loads(info_path.read_text())
-    items = _load_items(d)
-    for item in items:
-        item["url"] = f"/data/dataset/{name}/{item['file']}"
-    return {
-        "name": name,
-        "trigger": info.get("trigger", ""),
-        "items": items,
-    }
+    meta = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
+    caps_path = raw_dir / "captions.json"
+    caps = json.loads(caps_path.read_text()) if caps_path.exists() else {}
+    items = []
+    for fname in sorted(_raw_image_names(raw_dir)):
+        row = meta.get(fname, {})
+        cap = caps.get(fname, {}).get("caption", "")
+        items.append({
+            "file": fname, "src": fname, "tags": row.get("tags", []),
+            "caption": cap, "captioned": bool(cap), "built": False,
+            "url": f"/data/raw/{name}/{fname}",
+        })
+    return {"name": name, "trigger": "", "built": False,
+            "stage": live.get("stage", "fetch"),
+            "recoverable": job is None,
+            "items": items, **live}
 
 
 class CaptionBody(BaseModel):
@@ -604,7 +1362,112 @@ def rebuild_dataset(name: str, body: RebuildBody):
         return JSONResponse({"error": "原始采集目录不存在，无法重建"}, status_code=400)
     build_dataset(raw_dir, d, trigger=body.trigger or info.get("trigger", ""),
                   with_tags=body.with_tags)
-    return {"ok": True, "info": json.loads((d / "dataset_info.json").read_text())}
+    new_info = json.loads((d / "dataset_info.json").read_text())
+    if info.get("cfg"):
+        # keep the recorded fetch config so the fetch stage can still be re-run
+        new_info["cfg"] = info["cfg"]
+        (d / "dataset_info.json").write_text(json.dumps(new_info, ensure_ascii=False, indent=2))
+    return {"ok": True, "info": new_info}
+
+
+class StageBody(BaseModel):
+    count: int | None = Field(default=None, ge=1, le=500)  # fetch: how many to add
+    mode: str | None = None  # caption: captioning mode, defaults to the job's
+    force: bool = False  # caption: also re-caption already captioned items
+
+
+@app.post("/api/datasets/{name}/stages/{stage}")
+def rerun_stage(name: str, stage: str, body: StageBody):
+    """Re-execute one stage of a dataset's lifecycle.
+
+    fetch:   top the dataset up with fresh images via the recorded source
+             config; the new batch goes through the review gate (with the
+             same reject -> refetch loop) and is appended after captioning.
+    caption: re-run local captioning — fills uncaptioned items, or all of
+             them with force=true; then syncs captions into the .txt files.
+    build:   use POST /api/datasets/{name}/rebuild instead.
+    """
+    d = _dataset_dir(name)
+    if not d:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    busy = _active_job_for(name)
+    if busy:
+        return JSONResponse(
+            {"error": f"该数据集有进行中的任务（阶段 {busy.stage}），请等它完成"},
+            status_code=400)
+    info = json.loads((d / "dataset_info.json").read_text()) \
+        if (d / "dataset_info.json").exists() else {}
+    if stage == "fetch":
+        cfg_data = info.get("cfg")
+        if not cfg_data:
+            return JSONResponse(
+                {"error": "该数据集没有记录原始采集配置，无法补抓"}, status_code=400)
+        try:
+            cfg = JobConfig.model_validate(cfg_data)
+        except ValidationError:
+            return JSONResponse({"error": "原始采集配置已失效，无法补抓"}, status_code=400)
+        raw_dir = DATA_DIR / "raw" / name
+        count = body.count or max(cfg.limit - fetch.count_images(raw_dir), 1)
+        job = manager.create(cfg, kind="topup", params={"count": count})
+        return {"job_id": job.id, "count": count}
+    if stage == "caption":
+        mode = body.mode or (info.get("cfg") or {}).get("mode") or "long"
+        job = manager.create(None, kind="caption",
+                             params={"name": name, "mode": mode, "force": body.force})
+        return {"job_id": job.id, "mode": mode, "force": body.force}
+    return JSONResponse(
+        {"error": "未知阶段: {0}（可选 fetch / caption；build 用 /rebuild）".format(stage)},
+        status_code=400)
+
+
+class RecoverBody(BaseModel):
+    trigger: str = Field(default="", max_length=64)
+    mode: str = Field(default="long", max_length=32)
+
+
+@app.post("/api/datasets/{name}/recover")
+def recover_raw_dataset(name: str, body: RecoverBody):
+    """Continue an unregistered/aborted fetch: review -> caption -> build.
+
+    The images were collected but no job record survived (older version,
+    process killed); this runs them through the review gate and assembles
+    the dataset. Refetching is unavailable without the recorded config.
+    """
+    if not _NAME_RE.match(name or "") or not (DATA_DIR / "raw" / name).is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if _dataset_dir(name):
+        return JSONResponse({"error": "该数据集已组装"}, status_code=400)
+    busy = _active_job_for(name)
+    if busy:
+        return JSONResponse(
+            {"error": f"该数据集有进行中的任务（阶段 {busy.stage}）"}, status_code=400)
+    if not _raw_image_names(DATA_DIR / "raw" / name):
+        return JSONResponse({"error": "该采集目录没有图片"}, status_code=400)
+    job = manager.create(None, kind="recover",
+                         params={"name": name, "trigger": body.trigger,
+                                 "mode": body.mode})
+    return {"job_id": job.id}
+
+
+@app.delete("/api/raw/{name}")
+def delete_raw_collection(name: str):
+    """Discard an unregistered/aborted fetch record together with its images."""
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if _dataset_dir(name):
+        return JSONResponse({"error": "该名称已有数据集，请改用数据集删除"}, status_code=400)
+    if _active_job_for(name):
+        return JSONResponse({"error": "该采集有进行中的任务"}, status_code=400)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    shutil.rmtree(raw)
+    return {"ok": True}
+
+
+@app.on_event("startup")
+def _load_interrupted_jobs():
+    manager.load_orphans()  # revive jobs interrupted by a restart (parked at review)
 
 
 app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")

@@ -5,21 +5,36 @@
 
 ## 界面功能
 
+- **三页面布局**：顶部导航「采集 / 人工审核 / 数据集画廊」，hash 路由（`#/collect`、
+  `#/review`、`#/gallery/{name}`），刷新后停留在当前页面
+- **控件状态持久化**：数据源勾选、各源标签、目标数量、内容分级、打标模式、触发词、
+  任务名、补抓数量默认值自动保存到服务端 `data/ui_settings.json`（不用 localStorage，
+  换浏览器/设备也生效），修改即存、刷新恢复
 - **多数据源**：Danbooru / Bing / Gelbooru / rule34.xxx 可**同时勾选**，**每个源独立填写
   标签/关键词**；数量自动分配、前源不足后源补足、跨源感知去重（dhash）；
   bing 自动剔除 booru 元标签
-- **人工审核**：抓取完成后任务暂停，逐张查看并「采用 / 排除」（🔍 放大看细节），
-  确认后才开始打标；被排除的图片移入 `data/raw/<任务名>/_rejected/` 保留可查
+- **阶段化生命周期**：数据集显式分为**抓取 → 打标 → 组装**三个阶段，处于任意阶段
+  都会出现在画廊（live 卡片带阶段徽标 + 进度，未组装时可打开看原图）；
+  任务状态持久化到 `data/raw/<任务名>/job.json`，**服务重启后中断任务自动恢复**，
+  历史无记录采集以「未登记 · 可恢复」卡片进画廊，可一键恢复组装或丢弃
+- **人工审核（独立页）**：抓取完成后任务暂停，整页大图网格逐张「采用 / 排除」（🔍 放大看细节），
+  操作栏吸顶；**视频帖可播放预览，「✂ 截帧」在面板里拖动进度条抓取想要的画面**
+  （可截多张，帧作为图片进入审核，视频本体自动排除，不截帧的视频确认时自动排除）；
+  点「排除并补抓」把不满意的图片移入 `data/raw/<任务名>/_rejected/` 并**重新抓取等量
+  替换**，再进入下一轮审核，多轮确认后才打标；抓取不足目标数时也可零排除补抓；
+  待审核时导航出现计数徽标、采集页出现「前往审核」引导
+- **任意阶段可重跑**：数据集详情页可「补抓图片」（走审核后增量并入，手工编辑不丢失）、
+  「重跑打标」（只补未打标，本地模型）、「重建」（换触发词/标签开关重新组装）
 - **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词
 - **实时进度**：抓取 → 审核 → 打标 → 组装 进度条 + 逐张日志（WebSocket 推送）
-- **数据集画廊（CRUD）**：封面卡片列表；点开看网格，未打标图像带「未打标」徽标；
+- **数据集画廊（CRUD，独立页）**：封面卡片列表；点开看整页网格，未打标图像带「未打标」徽标；
   单图可编辑标注、重新打标（本地模型）、删除，支持上传新图，数据集可重建/删除
-- 服务状态徽标；任务中断刷新页面自动重新接上（含审核暂停中的任务）
+- 服务状态徽标；任务中断刷新页面自动重新接上（审核暂停中的任务直接回到审核页）
 
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest tests/ -q   # 38 例：去重/校验/并行抓取/组装/画廊 API
+.venv/bin/python -m pytest tests/ -q   # 62 例：去重/校验/并行抓取/组装/画廊 API/阶段生命周期/设置持久化
 ```
 
 ## 启动
@@ -29,6 +44,11 @@
 uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt
 
 # 启动
+# 生产环境由 launchd 托管（推荐，开机自启 + 崩溃自动拉起）：
+#   服务定义: ~/Library/LaunchAgents/com.lora-dataset-studio.plist（端口 8000）
+#   停止: launchctl bootout gui/$(id -u)/com.lora-dataset-studio
+#   启动: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lora-dataset-studio.plist
+# 手动前台运行（调试用）：
 .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000
 # 打开 http://127.0.0.1:8000
 ```
@@ -62,8 +82,8 @@ Web 界面默认带人工审核。
 
 | source | 认证 | 说明 |
 |---|---|---|
-| `danbooru` | 匿名 ≤2 tag | `rating:general` 写进标签即可 SFW |
-| `gelbooru` | **必须** API key（gelbooru.com 账号页） | |
+| `danbooru` | 匿名 ≤2 tag | `rating:general` 写进标签即可 SFW；webm/mp4 视频帖会被抓取，审核时可截帧 |
+| `gelbooru` | **必须** API key（gelbooru.com 账号页） | 视频帖同样支持 |
 | `rule34xxx` | **必须** API key（rule34.xxx 账号页） | NSFW 为主，仅限合法合规用途 |
 | `rule34world` | — | API 当前 404 不可用 |
 | `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
@@ -85,12 +105,20 @@ lora-dataset-studio/
 
 - `GET /api/presets` 已移除（v0.2.0 起不再有主题预设）
 - `GET /api/server` 打标服务状态 · `GET /api/version` 版本
-- `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取）
-- `GET/POST /api/jobs/{id}/review` 审核列表/提交 · `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
+- `GET/PUT /api/settings` 界面控件状态持久化（`PUT` 保存，`POST` 等价供 sendBeacon 使用）
+- `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取；
+  同名数据集进行中时拒绝）
+- `GET/POST /api/jobs/{id}/review` 审核列表/提交（`action: "approve" | "refetch"`，
+  refetch 排除后重新抓取替换并循环审核）· `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
 - `WS /ws/jobs/{id}` 实时事件
-- `GET /api/datasets` 列表 · `GET /api/datasets/{name}` 明细
+- `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
+  · `GET /api/datasets/{name}` 明细（未组装时返回原始抓取视图）
 - `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图
 - `POST /api/datasets/{name}/items` 上传 · `POST .../items/{file}/recaption` 重打标
+- `POST /api/datasets/{name}/stages/fetch` 补抓（`{count}`，走审核后增量并入）
+  · `POST /api/datasets/{name}/stages/caption` 重跑打标（`{mode?, force?}`）
+- `POST /api/datasets/{name}/recover` 恢复未登记采集（审核 → 打标 → 组装）
+  · `DELETE /api/raw/{name}` 丢弃未登记采集记录
 - `DELETE /api/datasets/{name}` 删除数据集 · `POST /api/datasets/{name}/rebuild` 重建
 
 ## 故障排查

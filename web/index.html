@@ -7,6 +7,10 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div id="stale-banner" class="hidden">
+  <span id="stale-banner-text">页面版本已过期 —— 当前运行的是旧版界面，填写内容可能不会被保存</span>
+  <button id="btn-stale-reload" class="btn-primary small">刷新加载新版</button>
+</div>
 <div class="bg-glow"></div>
 
 <header>
@@ -17,94 +21,129 @@
       <p>自动采集 · 本地打标 · kohya 训练集</p>
     </div>
   </div>
+  <nav class="main-nav">
+    <button class="nav-tab" data-view="collect">采集</button>
+    <button class="nav-tab" data-view="review">人工审核<span id="nav-review-badge" class="nav-badge hidden"></span></button>
+    <button class="nav-tab" data-view="gallery">数据集画廊</button>
+  </nav>
   <div id="server-pill" class="pill off"><span class="dot"></span>打标服务未运行</div>
 </header>
 
 <main>
-  <section class="col-left">
-    <div class="card">
-      <h2>采集配置</h2>
-      <div class="form-grid">
-        <div class="field-full">
-          <span class="field-label">数据源 <small>可多选，自动分配数量并跨源去重</small></span>
-          <div id="source-chips" class="chips"></div>
-        </div>
-        <div class="field-full">
-          <span class="field-label">各源标签 / 关键词 <small>每个数据源独立填写；danbooru 匿名最多 2 个</small></span>
-          <div id="source-tags"></div>
-        </div>
-        <label>目标数量 <small>各源合计</small>
-          <input id="f-limit" type="number" min="1" max="500" value="10">
-        </label>
-        <label>内容分级
-          <select id="f-ratings">
-            <option value="g">SFW（仅全年龄）</option>
-            <option value="g,s">SFW+（含敏感）</option>
-            <option value="">不过滤</option>
-          </select>
-        </label>
-        <label>打标模式
-          <select id="f-mode">
-            <option value="long">长描述（自然语言）</option>
-            <option value="casual">口语描述</option>
-            <option value="booru">Booru 标签</option>
-            <option value="sd">短 SD Prompt</option>
-          </select>
-        </label>
-        <label>触发词 <small>可选</small>
-          <input id="f-trigger" type="text" placeholder="如 miku">
-        </label>
-        <label>任务名称
-          <input id="f-name" type="text" placeholder="如 miku_v1">
-        </label>
-        <div class="btn-row">
-          <button id="btn-start" class="btn-primary">开始采集打标</button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="col-right">
-    <div class="card">
-      <h2>运行进度</h2>
-      <div id="run-empty" class="empty">
-        <div class="empty-icon">✧</div>
-        <p>选好数据源、填好各源关键词后<br>点击「开始采集打标」，这里会实时显示进度</p>
-      </div>
-      <div id="run-panel" class="hidden">
-        <div class="steps">
-          <div class="step" data-stage="fetch"><span class="step-num">1</span>抓取图片</div>
-          <div class="step" data-stage="caption"><span class="step-num">2</span>本地打标</div>
-          <div class="step" data-stage="build"><span class="step-num">3</span>组装数据集</div>
-        </div>
-        <div class="progress-track">
-          <div id="progress-bar" class="progress-bar" style="width:0%"></div>
-        </div>
-        <div class="run-meta">
-          <span id="run-status" class="status-badge running">运行中</span>
-          <span id="run-percent">0%</span>
-        </div>
-        <div id="log" class="log"></div>
-
-        <div id="review-panel" class="hidden">
-          <div class="review-head">
-            <span id="review-count" class="review-count"></span>
-            <div class="review-actions">
-              <button id="btn-review-cancel" class="btn-ghost danger">放弃任务</button>
-              <button id="btn-review-approve" class="btn-primary small">确认，开始打标</button>
-            </div>
+  <!-- ① 采集：配置 + 运行进度 -->
+  <section id="view-collect" class="view two-col">
+    <section class="col-left">
+      <div class="card">
+        <h2>采集配置</h2>
+        <div class="form-grid">
+          <div class="field-full">
+            <span class="field-label">数据源 <small>可多选，自动分配数量并跨源去重</small></span>
+            <div id="source-chips" class="chips"></div>
           </div>
-          <div id="review-grid" class="review-grid"></div>
-          <p class="review-hint">单击图片切换「采用 / 排除」，点 🔍 放大查看细节</p>
+          <div class="field-full">
+            <span class="field-label">各源标签 / 关键词 <small>每个数据源独立填写；danbooru 匿名最多 2 个</small></span>
+            <div id="source-tags"></div>
+          </div>
+          <label>目标数量 <small>各源合计</small>
+            <input id="f-limit" type="number" min="1" max="500" value="10">
+          </label>
+          <label>内容分级
+            <select id="f-ratings">
+              <option value="g">SFW（仅全年龄）</option>
+              <option value="g,s">SFW+（含敏感）</option>
+              <option value="">不过滤</option>
+            </select>
+          </label>
+          <label>打标模式
+            <select id="f-mode">
+              <option value="long">长描述（自然语言）</option>
+              <option value="casual">口语描述</option>
+              <option value="booru">Booru 标签</option>
+              <option value="sd">短 SD Prompt</option>
+            </select>
+          </label>
+          <label>触发词 <small>可选</small>
+            <input id="f-trigger" type="text" placeholder="如 miku">
+          </label>
+          <label>任务名称
+            <input id="f-name" type="text" placeholder="如 miku_v1">
+          </label>
+          <div class="btn-row">
+            <button id="btn-start" class="btn-primary">开始采集打标</button>
+          </div>
         </div>
       </div>
+    </section>
+
+    <section class="col-right">
+      <div class="card">
+        <h2>运行进度</h2>
+        <div id="run-empty" class="empty">
+          <div class="empty-icon">✧</div>
+          <p>选好数据源、填好各源关键词后<br>点击「开始采集打标」，这里会实时显示进度</p>
+        </div>
+        <div id="run-panel" class="hidden">
+          <div class="steps">
+            <div class="step" data-stage="fetch"><span class="step-num">1</span>抓取图片</div>
+            <div class="step" data-stage="caption"><span class="step-num">2</span>本地打标</div>
+            <div class="step" data-stage="build"><span class="step-num">3</span>组装数据集</div>
+          </div>
+          <div class="progress-track">
+            <div id="progress-bar" class="progress-bar" style="width:0%"></div>
+          </div>
+          <div class="run-meta">
+            <span id="run-status" class="status-badge running">运行中</span>
+            <span id="run-percent">0%</span>
+          </div>
+          <div id="log" class="log"></div>
+
+          <div id="review-cta" class="hidden">
+            <span id="review-cta-text"></span>
+            <button id="btn-go-review" class="btn-primary small">前往审核</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <!-- ② 人工审核：独立整页 -->
+  <section id="view-review" class="view hidden">
+    <div class="card review-page">
+      <div class="review-bar">
+        <div>
+          <h2>人工审核</h2>
+          <div id="review-sub" class="review-sub"></div>
+        </div>
+        <div class="review-bar-right">
+          <span id="review-count" class="review-count"></span>
+          <span id="review-status" class="review-status"></span>
+          <div class="review-actions" id="review-actions">
+            <button id="btn-review-cancel" class="btn-ghost danger">放弃任务</button>
+            <button id="btn-review-refetch" class="btn-ghost">排除并补抓</button>
+            <button id="btn-review-approve" class="btn-primary small">确认，开始打标</button>
+          </div>
+        </div>
+      </div>
+      <div id="review-empty" class="empty hidden">
+        <div class="empty-icon">✓</div>
+        <p>当前没有等待人工审核的任务<br>任务抓取完成后会暂停在这里，等你逐张确认</p>
+      </div>
+          <div id="review-grid" class="review-grid"></div>
+          <p class="review-hint">单击图片切换「采用 / 排除」，点 🔍 放大查看细节；
+            视频卡片点「✂ 截帧」提取想要的画面（不截帧的视频确认时自动排除）；
+            排除后可「排除并补抓」重新抓取替换，多轮确认后再进入打标</p>
     </div>
   </section>
 
-  <section class="col-wide">
-    <div class="card">
-      <h2>数据集画廊</h2>
-      <div id="datasets" class="dataset-grid"></div>
+  <!-- ③ 数据集画廊：独立整页（列表 ⇄ 详情） -->
+  <section id="view-gallery" class="view hidden">
+    <div class="card gallery-page">
+      <div id="gallery-list">
+        <div class="page-head">
+          <h2>数据集画廊</h2>
+        </div>
+        <div id="datasets" class="dataset-grid"></div>
+      </div>
       <div id="gallery" class="hidden">
         <div class="gallery-head">
           <div>
@@ -113,7 +152,10 @@
           </div>
           <div class="gallery-actions">
             <input type="file" id="upload-input" multiple accept=".jpg,.jpeg,.png,.webp" class="hidden">
-            <label for="upload-input" class="btn-ghost upload-label">＋ 上传图片</label>
+            <label for="upload-input" id="upload-label" class="btn-ghost upload-label">＋ 上传图片</label>
+            <button id="btn-recover" class="btn-ghost">恢复组装</button>
+            <button id="btn-refetch" class="btn-ghost">补抓图片</button>
+            <button id="btn-recaption-batch" class="btn-ghost">重跑打标</button>
             <button id="btn-rebuild" class="btn-ghost">重建</button>
             <button id="btn-del-dataset" class="btn-ghost danger">删除数据集</button>
             <button id="gallery-back" class="btn-ghost">← 返回列表</button>
@@ -151,6 +193,34 @@
         <button id="btn-recaption" class="btn-ghost">重新打标</button>
         <button id="btn-del-item" class="btn-ghost danger">删除图片</button>
         <button id="editor-close" class="btn-ghost">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="frame-modal" class="modal hidden">
+  <div class="modal-box">
+    <div>
+      <div class="frame-player">
+        <video id="frame-video" controls playsinline preload="auto"></video>
+      </div>
+      <div id="frame-status" class="frame-status hidden"></div>
+    </div>
+    <div class="modal-side">
+      <h3 id="frame-name"></h3>
+      <div class="editor-label">已截取的帧</div>
+      <div id="frame-thumbs" class="frame-thumbs"></div>
+      <p class="frame-hint">拖动进度条到想要的画面，点「截取此帧」；可截多张。
+        完成后视频本体将被排除，截出的帧作为普通图片进入审核。</p>
+      <div class="editor-label">浏览器播放不了？</div>
+      <div class="frame-fallback">
+        <input id="frame-even-count" type="number" min="1" max="16" value="6">
+        <button id="btn-frames-even" class="btn-ghost">匀速取帧（服务器 ffmpeg 处理）</button>
+      </div>
+      <div class="editor-actions">
+        <button id="btn-capture-frame" class="btn-primary small">截取此帧</button>
+        <button id="btn-frames-done" class="btn-ghost">完成，采用截帧</button>
+        <button id="btn-frames-cancel" class="btn-ghost">取消</button>
       </div>
     </div>
   </div>

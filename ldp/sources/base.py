@@ -16,6 +16,7 @@ BROWSER_UA = (
 )
 
 ALLOWED_EXTS = {"jpg", "jpeg", "png", "webp"}
+VIDEO_EXTS = {"webm", "mp4", "mov", "m4v"}
 
 
 @dataclass
@@ -34,7 +35,9 @@ class Post:
     @property
     def ext(self) -> str:
         tail = self.url.split("?", 1)[0].rsplit(".", 1)[-1].lower()
-        return tail if tail in ALLOWED_EXTS else "jpg"
+        if tail in ALLOWED_EXTS or tail in VIDEO_EXTS:
+            return tail
+        return "jpg"
 
 
 class HttpError(RuntimeError):

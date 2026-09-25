@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 
 from pathlib import Path
@@ -99,3 +100,86 @@ def build_dataset(
     if progress:
         progress({"type": "build_done", "images": n, "out": str(out_dir)})
     return out_dir
+
+
+_IDX_RE = re.compile(r"^(\d{4})\.")
+
+
+def _next_index(out_dir: Path) -> int:
+    return max((int(m.group(1)) for p in out_dir.iterdir()
+                if (m := _IDX_RE.match(p.name))), default=-1) + 1
+
+
+def append_to_dataset(
+    raw_dir: Path,
+    out_dir: Path,
+    files: list[str],
+    trigger: str = "",
+    with_tags: bool = True,
+    keep_underscores: bool = False,
+    captions_file: str = "captions.json",
+) -> list[dict]:
+    """Append specific raw images to an existing dataset as new numbered items.
+
+    Used when the fetch stage is re-run to top a dataset up: items.json keeps
+    all manual edits untouched and only the new files are added, numbered
+    after the current max index. Files already present (by src name) are
+    skipped. Returns the appended items.
+    """
+    items_path = out_dir / "items.json"
+    if items_path.exists():
+        items = json.loads(items_path.read_text())
+    else:  # legacy dataset without a manifest: reconstruct from disk
+        items = []
+        for img in sorted(out_dir.iterdir()):
+            if img.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and img.is_file():
+                txt = img.with_suffix(".txt")
+                caption = txt.read_text().strip() if txt.exists() else ""
+                items.append({"file": img.name, "src": None, "tags": [],
+                              "caption": caption, "captioned": bool(caption)})
+
+    meta: dict[str, dict] = {}
+    meta_path = raw_dir / "meta.jsonl"
+    if meta_path.exists():
+        for line in meta_path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+                meta[row["file"]] = row
+            except (ValueError, KeyError):
+                continue
+    caps_path = raw_dir / captions_file
+    captions = json.loads(caps_path.read_text()) if caps_path.exists() else {}
+
+    known_src = {i["src"] for i in items if i.get("src")}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    n = _next_index(out_dir)
+    appended: list[dict] = []
+    for fname in sorted(files):
+        if fname in known_src:
+            continue
+        image = raw_dir / fname
+        if not image.is_file() or image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+            continue
+        row = meta.get(fname, {})
+        tags = _clean_tags(row.get("tags", []), keep_underscores) if with_tags else []
+        cap = captions.get(fname, {}).get("caption", "")
+        parts = ([trigger] if trigger else []) + tags + ([cap.strip()] if cap else [])
+        dest = out_dir / f"{n:04d}{image.suffix.lower()}"
+        shutil.copy2(image, dest)
+        dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
+        item = {"file": dest.name, "src": fname, "tags": tags,
+                "caption": cap.strip(), "captioned": bool(cap)}
+        items.append(item)
+        appended.append(item)
+        n += 1
+
+    if not appended:
+        return []
+    items_path.write_text(json.dumps(items, ensure_ascii=False, indent=1))
+    info_path = out_dir / "dataset_info.json"
+    if info_path.exists():
+        info = json.loads(info_path.read_text())
+        used = sum(1 for i in items if i.get("captioned"))
+        info.update({"images": len(items), "captioned": used, "uncaptioned": len(items) - used})
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+    return appended

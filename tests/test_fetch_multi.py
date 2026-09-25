@@ -1,6 +1,7 @@
 """Tests for parallel multi-source fetching with fake sources (no network)."""
 
 import json
+import shutil
 import threading
 import types
 
@@ -127,6 +128,30 @@ class TestFetchMulti:
         assert "fetch_source_error" in types_ev
         err = next(e for e in events if e["type"] == "fetch_source_error")
         assert err["source"] == "bad"
+        # the per-source summary makes a silent zero-yield source visible
+        summary = next(e for e in events if e["type"] == "fetch_sources_summary")
+        assert summary["counts"] == {"bad": 0, "good": 2}
+        assert summary["errors"] == {"bad": "boom"}
+
+    def test_skip_reasons_reported(self, install_fake_sources, tmp_path):
+        # rating="e" posts fail the default SFW ratings filter and are the
+        # classic invisible-yield trap; fetch_done must say why
+        events = []
+        install_fake_sources({
+            "src_a": FakeSource("src_a", [
+                types.SimpleNamespace(id=str(i), url=f"https://x/{i}.png",
+                                      tags=["kw"], rating="e", md5=f"e{i}",
+                                      width=640, height=480, source="src_a",
+                                      ext="png")
+                for i in range(3)
+            ]),
+        })
+        out = tmp_path / "run"
+        fetch_multi(["src_a"], ["kw"], 2, out, ratings="g,s", progress=events.append)
+        assert count_images(out) == 0
+        done = next(e for e in events if e["type"] == "fetch_done")
+        assert done["kept"] == 0
+        assert done["skip_reasons"] == {"rating": 2}  # both candidates failed SFW
 
     def test_meta_jsonl_written_per_image(self, install_fake_sources, tmp_path):
         install_fake_sources({
@@ -139,6 +164,46 @@ class TestFetchMulti:
         rows = [json.loads(l) for l in (out / "meta.jsonl").read_text().splitlines()]
         assert len(rows) == 2
         assert all(r["source"] == "src_a" and r["md5"] for r in rows)
+
+
+    def test_video_post_saved_without_image_validation(self, install_fake_sources, tmp_path):
+        install_fake_sources({
+            "src_a": FakeSource("src_a", [
+                post("src_a", 0, "https://x/v.webm", "v0"),
+                post("src_a", 1, "https://x/i.png", "i1"),
+            ]),
+        })
+        out = tmp_path / "run"
+        fetch_multi(["src_a"], ["kw"], 2, out)
+        assert (out / "src_a_0.webm").exists()
+        assert (out / "src_a_1.png").exists()
+        rows = {json.loads(l)["file"]: json.loads(l)
+                for l in (out / "meta.jsonl").read_text().splitlines()}
+        assert rows["src_a_0.webm"]["media"] == "video"
+        assert rows["src_a_1.png"]["media"] == "image"
+
+
+class TestFaststart:
+    def test_remux_moves_moov_front(self, tmp_path):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("ffmpeg not installed")
+        import subprocess
+        src = tmp_path / "tail.mp4"
+        subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error",
+             "-f", "lavfi", "-i", "testsrc=duration=0.3:size=320x240:rate=10",
+             "-pix_fmt", "yuv420p", str(src)],
+            check=True, capture_output=True)
+        assert src.read_bytes().find(b"moov") > src.stat().st_size // 2  # tail by default
+        fetch_mod._faststart(src)
+        assert src.read_bytes().find(b"moov") < src.stat().st_size // 2  # now front
+
+    def test_webm_skipped(self, tmp_path):
+        p = tmp_path / "v.webm"
+        p.write_bytes(b"\x00" * 4096)
+        fetch_mod._faststart(p)
+        assert p.read_bytes() == b"\x00" * 4096  # untouched, container not remuxed
 
 
 class TestFetchParallelism:

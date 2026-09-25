@@ -17,28 +17,6 @@ def client(tmp_path, monkeypatch):
     return TestClient(server_mod.app)
 
 
-@pytest.fixture
-def dataset(tmp_path):
-    """An existing dataset with 2 items (one captioned, one not)."""
-    ds = tmp_path / "dataset" / "demo"
-    ds.mkdir(parents=True)
-    (ds / "0000.jpg").write_bytes(make_png(color=(10, 20, 30)))
-    (ds / "0000.txt").write_text("miku, 1girl, hatsune miku, A teal haired girl.\n")
-    (ds / "0001.png").write_bytes(make_png(color=(90, 90, 90)))
-    (ds / "0001.txt").write_text("miku, sunset\n")
-    (ds / "dataset_info.json").write_text(json.dumps(
-        {"images": 2, "trigger": "miku", "captioned": 1, "uncaptioned": 1,
-         "from": str(tmp_path / "raw_demo")}))
-    (ds / "items.json").write_text(json.dumps([
-        {"file": "0000.jpg", "src": "danbooru_1.jpg",
-         "tags": ["1girl", "hatsune miku"], "caption": "A teal haired girl.",
-         "captioned": True},
-        {"file": "0001.png", "src": "bing_2.png",
-         "tags": ["sunset"], "caption": "", "captioned": False},
-    ]))
-    return ds
-
-
 class TestRead:
     def test_list_datasets(self, client, dataset):
         r = client.get("/api/datasets")
@@ -158,4 +136,46 @@ class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.2.0"
+        assert r.json()["version"] == "0.3.3"
+
+
+class TestSettings:
+    def test_get_empty_by_default(self, client):
+        assert client.get("/api/settings").json() == {}
+
+    def test_put_then_get_roundtrip(self, client, tmp_path):
+        r = client.put("/api/settings", json={
+            "sources": ["danbooru", "bing", "bogus-source"],
+            "sourceTags": {"danbooru": "hatsune_miku", "hacker": "x"},
+            "limit": 20, "ratings": "g,s", "mode": "booru",
+            "trigger": "miku", "name": "run_v1", "topupCount": 8,
+        })
+        assert r.status_code == 200
+        data = client.get("/api/settings").json()
+        assert data["sources"] == ["danbooru", "bing"]  # unknown source dropped
+        assert data["sourceTags"] == {"danbooru": "hatsune_miku"}
+        assert data["limit"] == 20 and data["ratings"] == "g,s"
+        assert data["mode"] == "booru" and data["trigger"] == "miku"
+        assert data["name"] == "run_v1" and data["topupCount"] == 8
+        assert json.loads((tmp_path / "ui_settings.json").read_text()) == data
+
+    def test_post_beacon_alias(self, client):
+        r = client.post("/api/settings", json={"limit": 7})
+        assert r.status_code == 200
+        assert client.get("/api/settings").json()["limit"] == 7
+
+    def test_partial_update_merges(self, client):
+        client.put("/api/settings", json={"limit": 5, "mode": "sd"})
+        client.put("/api/settings", json={"trigger": "miku"})
+        data = client.get("/api/settings").json()
+        assert data["limit"] == 5 and data["mode"] == "sd" and data["trigger"] == "miku"
+
+    def test_invalid_values_422(self, client):
+        assert client.put("/api/settings", json={"limit": 9999}).status_code == 422
+        assert client.put("/api/settings", json={"limit": "ten"}).status_code == 422
+        assert client.put("/api/settings", json={"sourceTags": "not-a-dict"}).status_code == 422
+
+    def test_empty_sources_keeps_last_selection(self, client):
+        client.put("/api/settings", json={"sources": ["danbooru"]})
+        client.put("/api/settings", json={"sources": []})
+        assert client.get("/api/settings").json()["sources"] == ["danbooru"]

@@ -1,4 +1,46 @@
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest
+
+import server as server_mod
+from tests.test_filters import make_png
+
+
+@pytest.fixture(autouse=True)
+def fresh_manager(monkeypatch):
+    """Isolate the module-level JobManager (and any real in-flight jobs)
+    between tests."""
+    monkeypatch.setattr(server_mod.manager, "jobs", {})
+    monkeypatch.setattr(server_mod.manager, "server", None)
+    monkeypatch.setattr(server_mod.manager, "server_refcount", 0)
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    """An existing dataset with 2 items (one captioned, one not)."""
+    ds = tmp_path / "dataset" / "demo"
+    ds.mkdir(parents=True)
+    (ds / "0000.jpg").write_bytes(make_png(color=(10, 20, 30)))
+    (ds / "0000.txt").write_text("miku, 1girl, hatsune miku, A teal haired girl.\n")
+    (ds / "0001.png").write_bytes(make_png(color=(90, 90, 90)))
+    (ds / "0001.txt").write_text("miku, sunset\n")
+    (ds / "dataset_info.json").write_text(json.dumps(
+        {"images": 2, "trigger": "miku", "captioned": 1, "uncaptioned": 1,
+         "from": str(tmp_path / "raw_demo"),
+         "cfg": {"name": "demo", "mode": "long", "limit": 4, "ratings": "g,s",
+                 "min_size": 512, "trigger": "miku", "with_tags": True,
+                 "safe": "strict",
+                 "sources": [{"name": "danbooru",
+                              "tags": "hatsune_miku rating:general"}]}}))
+    (ds / "items.json").write_text(json.dumps([
+        {"file": "0000.jpg", "src": "danbooru_1.jpg",
+         "tags": ["1girl", "hatsune miku"], "caption": "A teal haired girl.",
+         "captioned": True},
+        {"file": "0001.png", "src": "bing_2.png",
+         "tags": ["sunset"], "caption": "", "captioned": False},
+    ]))
+    return ds

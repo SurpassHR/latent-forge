@@ -63,14 +63,28 @@ class Deduper:
             return bool(md5) and md5 in self.md5s
 
     def is_duplicate(self, md5: str, dhash_hex: str) -> str | None:
-        """Return a reason string if duplicate, else None. Registers the image."""
+        """Return a reason string if duplicate, else None. Registers the image.
+
+        `dhash_hex` may be empty (videos / extracted frames): only the md5
+        check applies then."""
         with self._lock:
             if md5 and md5 in self.md5s:
                 return "md5 duplicate"
-            for seen in self.hashes:
-                if hamming(seen, dhash_hex) <= self.threshold:
-                    return "perceptual duplicate"
+            if dhash_hex:
+                for seen in self.hashes:
+                    if hamming(seen, dhash_hex) <= self.threshold:
+                        return "perceptual duplicate"
             if md5:
                 self.md5s.add(md5)
-            self.hashes.append(dhash_hex)
+            if dhash_hex:
+                self.hashes.append(dhash_hex)
             return None
+
+    def register(self, md5: str, dhash_hex: str) -> None:
+        """Seed from already-kept images so a later fetch round on the same
+        directory still dedupes against them (meta.jsonl has md5 + dhash)."""
+        with self._lock:
+            if md5:
+                self.md5s.add(md5)
+            if dhash_hex and dhash_hex not in self.hashes:
+                self.hashes.append(dhash_hex)

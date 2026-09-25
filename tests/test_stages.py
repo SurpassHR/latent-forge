@@ -276,6 +276,75 @@ class TestRefetchLoop:
         assert not (server_mod.DATA_DIR / "dataset" / "cancel_a").exists()
 
 
+class TestDeleteReviewItem:
+    """The ✕ on a review card deletes that media on the spot (DELETE …/review/{file})."""
+
+    def test_delete_removes_item_and_counts_for_refetch(self, client, tmp_path,
+                                                       stub_fetch, stub_caption,
+                                                       stub_llama):
+        r = client.post("/api/jobs", json={
+            "name": "delete_a", "sources": [{"name": "danbooru", "tags": "miku"}],
+            "limit": 4})
+        job = server_mod.manager.jobs[r.json()["id"]]
+        wait_status(job, "review")
+        raw = tmp_path / "raw" / "delete_a"
+
+        listing = client.get(f"/api/jobs/{job.id}/review").json()
+        assert len(listing["items"]) == 4
+        gone = [i["file"] for i in listing["items"][:2]]
+
+        for name in gone:
+            r = client.delete(f"/api/jobs/{job.id}/review/{name}")
+            assert r.status_code == 200
+            assert r.json()["deleted"] == name
+            assert not (raw / name).exists()
+            assert (raw / "_rejected" / name).exists()
+
+        # the listing and the job record both see them as excluded right away
+        listing = client.get(f"/api/jobs/{job.id}/review").json()
+        assert len(listing["items"]) == 2
+        assert not set(gone) & {i["file"] for i in listing["items"]}
+        assert job.deleted == gone
+
+        # refetch replaces exactly the two deleted items
+        client.post(f"/api/jobs/{job.id}/review", json={"action": "refetch"})
+        wait_review_round(job, 1)
+        assert len(stub_fetch) == 2
+        assert stub_fetch[1]["limit"] == 2
+        assert client.get(f"/api/jobs/{job.id}/review").json()["round"] == 1
+
+        client.post(f"/api/jobs/{job.id}/review", json={"action": "approve"})
+        wait_status(job, "done")
+        items = json.loads((tmp_path / "dataset" / "delete_a" / "items.json").read_text())
+        assert len(items) == 4  # 2 kept + 2 replacements, none of the deleted ones
+
+    def test_delete_guards(self, client, tmp_path, stub_fetch, stub_caption, stub_llama):
+        r = client.post("/api/jobs", json={
+            "name": "delete_guard", "sources": [{"name": "danbooru", "tags": "miku"}],
+            "limit": 2})
+        job = server_mod.manager.jobs[r.json()["id"]]
+        wait_status(job, "review")
+        raw = tmp_path / "raw" / "delete_guard"
+
+        # a name that is not in the review set, a traversal attempt and a
+        # missing job are all refused
+        assert client.delete(f"/api/jobs/{job.id}/review/nope.png").status_code == 404
+        # an encoded traversal is refused by the router and, if it ever reached
+        # the endpoint, by the "bare file name only" guard
+        assert client.delete(
+            f"/api/jobs/{job.id}/review/..%2Fjob.json").status_code in (404, 405)
+        assert server_mod.delete_review_item(job.id, "../job.json").status_code == 404
+        assert server_mod.delete_review_item(job.id, "sub/nope.png").status_code == 404
+        assert client.delete("/api/jobs/nosuchjob/review/x.png").status_code == 404
+        # nothing was parked by the refused calls
+        assert not (raw / "_rejected").exists()
+
+        # a job outside the review gate cannot drop media
+        client.post(f"/api/jobs/{job.id}/review", json={"action": "approve"})
+        wait_status(job, "done")
+        assert client.delete(f"/api/jobs/{job.id}/review/x.png").status_code == 400
+
+
 class TestGalleryAnyStage:
     def test_inflight_job_shows_as_live_card(self, client, tmp_path, stub_caption,
                                              stub_llama, monkeypatch):

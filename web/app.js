@@ -14,13 +14,14 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.3.3";
+const APP_VERSION = "0.3.4";
 
 let ws = null;
 let currentJobId = null;
-let rejectedFiles = new Set();
-// which review listing is currently rendered ("jobId:round"); rejected
-// selections survive tab switches within a round and reset on a new round
+// how many media items the ✕ threw out in the round currently on screen
+let reviewDeleted = 0;
+// which review listing is currently rendered ("jobId:round"); the deleted
+// counter survives tab switches within a round and resets on a new round
 let reviewRenderKey = null;
 // signature of the review grid currently on screen (skip needless rebuilds)
 let reviewGridSig = null;
@@ -240,7 +241,7 @@ function showRunPanel() {
   $("run-empty").classList.add("hidden");
   $("run-panel").classList.remove("hidden");
   $("log").innerHTML = "";
-  rejectedFiles = new Set();
+  reviewDeleted = 0;
   hideReviewCta();
   setSteps("", 0);
   $("progress-bar").style.width = "0%";
@@ -512,7 +513,7 @@ function renderReview(data) {
   const key = `${data.job_id}:${data.round}`;
   if (reviewRenderKey !== key) {
     // a new job or a new refetch round starts with a clean slate
-    rejectedFiles = new Set();
+    reviewDeleted = 0;
     reviewRenderKey = key;
   }
   // Re-rendering rebuilds every card and re-requests every thumbnail; skip it
@@ -521,7 +522,7 @@ function renderReview(data) {
   const sig = data.items.map((i) => i.file).join("\n");
   const grid = $("review-grid");
   if (reviewGridSig === sig && grid.childElementCount === data.items.length) {
-    updateReviewCount(data.items.length);
+    updateReviewCount();
     return;
   }
   reviewGridSig = sig;
@@ -533,20 +534,17 @@ function renderReview(data) {
   $("review-sub").textContent = `任务 ${data.job_id} · 第 ${data.round + 1} 轮`;
   $("review-status").textContent = "";
   grid.innerHTML = "";
-  const toggleReject = (el, item) => {
-    el.classList.toggle("rejected");
-    rejectedFiles.has(item.file)
-      ? rejectedFiles.delete(item.file)
-      : rejectedFiles.add(item.file);
-    updateReviewCount(data.items.length);
-  };
   data.items.forEach((item) => {
     const el = document.createElement("div");
     el.className = "r-item";
-    if (rejectedFiles.has(item.file)) el.classList.add("rejected");
+    el.dataset.file = item.file;
     const isVideo = item.media === "video";
     const meta = `${item.source} · ${item.width}×${item.height}${item.rating ? " · " + item.rating : ""}`;
     const tags = `<div class="r-tags" title="${item.tags.join(", ")}">${item.tags.slice(0, 4).join(", ")}</div>`;
+    // "delete" is immediate and final for this round: no amber/red state, the
+    // card is gone, and only the ✕ button can do it (a stray click on the
+    // picture itself must not drop an item)
+    const delTitle = isVideo ? "删除该视频（移入 _rejected/）" : "删除该图片（移入 _rejected/）";
     if (isVideo) {
       // Show a server-rendered poster instead of a live <video>: dozens of
       // eager media loads only get a handful of connections per host, so most
@@ -563,21 +561,19 @@ function renderReview(data) {
         ${tags}
         <button class="r-zoom" title="播放 / 截帧">🔍</button>
         <button class="r-clip" title="截取图像">✂ 截帧</button>
-        <button class="r-reject" title="排除该视频">✕</button>
-        <div class="r-mask"><span>✕</span></div>`;
+        <button class="r-reject" title="${delTitle}">✕</button>`;
       el.querySelector("img").onerror = () => el.classList.add("no-poster");
-      el.onclick = () => toggleReject(el, item);
       el.querySelector(".r-clip").onclick = (e) => { e.stopPropagation(); openFrameModal(item); };
       el.querySelector(".r-zoom").onclick = (e) => { e.stopPropagation(); openFrameModal(item); };
-      el.querySelector(".r-reject").onclick = (e) => { e.stopPropagation(); toggleReject(el, item); };
+      el.querySelector(".r-reject").onclick = (e) => { e.stopPropagation(); deleteReviewItem(el, item); };
     } else {
       el.innerHTML = `
         <img src="${item.url}" loading="lazy" alt="">
         <div class="r-meta">${meta}</div>
         ${tags}
         <button class="r-zoom" title="放大查看">🔍</button>
-        <div class="r-mask"><span>✕</span></div>`;
-      el.onclick = () => toggleReject(el, item);
+        <button class="r-reject" title="${delTitle}">✕</button>`;
+      el.querySelector(".r-reject").onclick = (e) => { e.stopPropagation(); deleteReviewItem(el, item); };
       el.querySelector(".r-zoom").onclick = (e) => {
         e.stopPropagation();
         $("modal-img").src = item.url;
@@ -588,7 +584,7 @@ function renderReview(data) {
     }
     grid.appendChild(el);
   });
-  updateReviewCount(data.items.length);
+  updateReviewCount();
 }
 
 /* ---------- video frame extraction (review) ---------- */
@@ -721,22 +717,59 @@ async function submitFrames() {
   }
 }
 
-function updateReviewCount(total) {
-  $("review-count").textContent =
-    `共 ${total} 张 · 采用 ${total - rejectedFiles.size} · 排除 ${rejectedFiles.size}`;
+function updateReviewCount() {
+  const total = $("review-grid").childElementCount;
+  $("review-count").textContent = reviewDeleted
+    ? `共 ${total} 张 · 已删除 ${reviewDeleted} 张`
+    : `共 ${total} 张`;
+}
+
+// The ✕ deletes on the spot: the server parks the file in _rejected/ and the
+// card is dropped from the grid. Nothing is marked red or "pending" — either
+// the media is still in the round or it is gone (recoverable on disk, and the
+// number can be fetched back with 补抓替换).
+async function deleteReviewItem(el, item) {
+  const btn = el.querySelector(".r-reject");
+  if (btn) btn.disabled = true;
+  let body = {};
+  try {
+    const res = await fetch(
+      `/api/jobs/${currentJobId}/review/${encodeURIComponent(item.file)}`,
+      { method: "DELETE" });
+    body = await res.json();
+    if (!res.ok || body.error) {
+      if (btn) btn.disabled = false;
+      $("review-status").textContent = body.error || "删除失败：请确认服务已启动";
+      return;
+    }
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    $("review-status").textContent = "删除失败：请确认服务已启动";
+    return;
+  }
+  reviewDeleted += 1;
+  el.remove();
+  // keep the "listing unchanged, skip the rebuild" signature in sync with the
+  // server, which already reports one item fewer
+  reviewGridSig = [...$("review-grid").children].map((c) => c.dataset.file).join("\n");
+  updateReviewCount();
+  $("review-status").textContent = $("review-grid").childElementCount
+    ? `已删除 ${item.file}（移入 _rejected/）`
+    : "本轮媒体已全部删除：点「补抓替换」补回数量，或「放弃任务」";
 }
 
 async function submitReview(action = "approve") {
   const res = await fetch(`/api/jobs/${currentJobId}/review`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rejected: [...rejectedFiles], action }),
+    body: JSON.stringify({ action }),
   });
   const data = await res.json();
   if (data.error) { alert(data.error); return; }
   if (action === "refetch") {
-    $("review-status").textContent =
-      `已提交排除 ${rejectedFiles.size} 张，重新抓取替换中，新图到位后回到本页…`;
+    $("review-status").textContent = reviewDeleted
+      ? `补抓替换中：服务端会补回已删除的 ${reviewDeleted} 张，新图到位后回到本页…`
+      : "补抓替换中：新图到位后回到本页…";
   } else {
     // approved: the pipeline moves on to captioning — watch it on the collect view
     navigate("#/collect");

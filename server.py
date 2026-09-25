@@ -157,6 +157,9 @@ class Job:
         self.round = 0
         # files offered to the review gate; None = everything in the raw dir
         self.review_files: list[str] | None = None
+        # media the user threw out one by one (✕ button): already parked in
+        # _rejected/, but still counted so a refetch replaces their number
+        self.deleted: list[str] = []
         self.baseline: set[str] = set()  # raw files that predate this job
         self.baseline_taken = False
         # dormant = restored from disk after a restart: the thread is not
@@ -186,6 +189,7 @@ class Job:
                 "baseline": sorted(self.baseline),
                 "baseline_taken": self.baseline_taken,
                 "review_files": self.review_files,
+                "deleted": self.deleted,
             }, ensure_ascii=False, indent=1))
         except OSError:
             pass
@@ -267,6 +271,7 @@ class JobManager:
             job.baseline = set(data.get("baseline") or [])
             job.baseline_taken = bool(data.get("baseline_taken"))
             job.review_files = data.get("review_files")
+            job.deleted = list(data.get("deleted") or [])
             job.status = "review"
             job.stage = "fetch"
             job.dormant = True
@@ -428,7 +433,10 @@ class JobManager:
                 return False
 
             decisions = job.review_decisions or {}
-            moved_names: list[str] = []
+            # media the user deleted one by one (✕) is already parked; it still
+            # counts as excluded so a refetch replaces exactly that many
+            moved_names: list[str] = list(job.deleted)
+            job.deleted = []
             if decisions.get("rejected"):
                 reject_dir = raw_dir / "_rejected"
                 reject_dir.mkdir(exist_ok=True)
@@ -751,6 +759,42 @@ def submit_review(job_id: str, body: ReviewBody):
     return {"ok": True}
 
 
+@app.delete("/api/jobs/{job_id}/review/{file}")
+def delete_review_item(job_id: str, file: str):
+    """Throw one media item out of the review set, right away (the ✕ button).
+
+    The file is parked in <raw>/_rejected/ — exactly what the batch exclusion
+    and the final approve do — so the listing, the counters and the refetch
+    plan all see it as gone at once, and a misclick is still recoverable on
+    disk. The name is remembered on the job until the review decision, so
+    "refetch" replaces these as well (their absence already shows up in the
+    target/kept deficit, this keeps the count exact).
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    # a bare file name only: never let a crafted path escape the raw dir
+    if not file or Path(file).name != file:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw_dir = DATA_DIR / "raw" / job.name
+    media = raw_dir / file
+    if not media.is_file() or media.suffix.lower() not in fetch.MEDIA_EXTS:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if job.review_files is not None and file not in job.review_files:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if job.review_files is not None:
+        job.review_files.remove(file)
+    _park_media(raw_dir, file)
+    job.deleted.append(file)
+    job.emit({"type": "log",
+              "message": f"已删除 {file}（移入 _rejected/，可「补抓替换」补回数量）"})
+    job.save()
+    return {"ok": True, "deleted": file, "deleted_count": len(job.deleted)}
+
+
 _FRAME_FILE_RE = re.compile(r"^[\w\-]+\.(webm|mp4|mov|m4v)$", re.I)
 
 # cached video poster frames, kept beside the raw files (never listed as media)
@@ -820,13 +864,14 @@ def extract_video_frames(job_id: str, file: str, body: FramesBody):
         return JSONResponse({"error": "没有有效的截帧数据"}, status_code=400)
     if job.review_files is not None and file in job.review_files:
         job.review_files.remove(file)
-    _park_video(raw_dir, file)
+    _park_media(raw_dir, file)
     job.emit({"type": "log",
               "message": f"视频 {file} 截取 {len(saved)} 帧进入审核（视频已排除）"})
     return {"ok": True, "frames": saved}
 
 
-def _park_video(raw_dir: Path, file: str):
+def _park_media(raw_dir: Path, file: str):
+    """Move one raw media file out of the review set into _rejected/."""
     reject_dir = raw_dir / "_rejected"
     reject_dir.mkdir(exist_ok=True)
     src = raw_dir / file
@@ -861,7 +906,7 @@ def _store_extracted_frames(job: Job, raw_dir: Path, file: str,
             job.review_files.append(fname)
     if job.review_files is not None and file in job.review_files:
         job.review_files.remove(file)
-    _park_video(raw_dir, file)
+    _park_media(raw_dir, file)
     return saved
 
 

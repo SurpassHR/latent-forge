@@ -136,7 +136,7 @@ class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.3.3"
+        assert r.json()["version"] == "0.3.4"
 
 
 class TestSettings:

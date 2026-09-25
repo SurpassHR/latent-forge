@@ -17,11 +17,12 @@
   都会出现在画廊（live 卡片带阶段徽标 + 进度，未组装时可打开看原图）；
   任务状态持久化到 `data/raw/<任务名>/job.json`，**服务重启后中断任务自动恢复**，
   历史无记录采集以「未登记 · 可恢复」卡片进画廊，可一键恢复组装或丢弃
-- **人工审核（独立页）**：抓取完成后任务暂停，整页大图网格逐张「采用 / 排除」（🔍 放大看细节），
+- **人工审核（独立页）**：抓取完成后任务暂停，整页大图网格逐张过目（🔍 放大看细节），
   操作栏吸顶；**视频帖可播放预览，「✂ 截帧」在面板里拖动进度条抓取想要的画面**
   （可截多张，帧作为图片进入审核，视频本体自动排除，不截帧的视频确认时自动排除）；
-  点「排除并补抓」把不满意的图片移入 `data/raw/<任务名>/_rejected/` 并**重新抓取等量
-  替换**，再进入下一轮审核，多轮确认后才打标；抓取不足目标数时也可零排除补抓；
+  每张卡片右上角的「✕」**点了就删**——该媒体立刻移入 `data/raw/<任务名>/_rejected/`
+  并从网格消失（不留红色标记，误删可在磁盘上找回）；点「补抓替换」把删掉的数量
+  **重新抓取补回**，再进入下一轮审核，多轮确认后才打标；抓取不足目标数时也可零删除补抓；
   待审核时导航出现计数徽标、采集页出现「前往审核」引导
 - **任意阶段可重跑**：数据集详情页可「补抓图片」（走审核后增量并入，手工编辑不丢失）、
   「重跑打标」（只补未打标，本地模型）、「重建」（换触发词/标签开关重新组装）
@@ -48,12 +49,16 @@ uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt
 #   服务定义: ~/Library/LaunchAgents/com.lora-dataset-studio.plist（端口 8000）
 #   停止: launchctl bootout gui/$(id -u)/com.lora-dataset-studio
 #   启动: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lora-dataset-studio.plist
+#   改了 server.py 后必须重启进程才会生效（web/ 静态文件不用）：
+#     launchctl kickstart -k gui/$(id -u)/com.lora-dataset-studio
 # 手动前台运行（调试用）：
 .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000
 # 打开 http://127.0.0.1:8000
 ```
 
 模型目录解析顺序：`./models` → `../lora-dataset-pipeline/models`（已有模型则无需重复下载）。
+没有 ffmpeg 时视频封面（`/thumb`）与抓取后的 `+faststart` 重排会静默跳过：手动启动的
+shell 里有 ffmpeg 即可，launchd 托管时由 plist 的 `EnvironmentVariables/PATH` 提供。
 
 ## 模型（JoyCaption Beta One，本地推理）
 
@@ -109,7 +114,9 @@ lora-dataset-studio/
 - `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取；
   同名数据集进行中时拒绝）
 - `GET/POST /api/jobs/{id}/review` 审核列表/提交（`action: "approve" | "refetch"`，
-  refetch 排除后重新抓取替换并循环审核）· `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
+  refetch 把已删除/已排除的数量重新抓取替换并循环审核）·
+  `DELETE /api/jobs/{id}/review/{file}` 删除单个媒体（立刻移入 `_rejected/`）·
+  `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
 - `WS /ws/jobs/{id}` 实时事件
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
   · `GET /api/datasets/{name}` 明细（未组装时返回原始抓取视图）

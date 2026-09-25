@@ -208,7 +208,8 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 }
 .r-item {
   position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
-  cursor: pointer; background: #fbfbfd; transition: all .15s;
+  /* the card itself is not a control any more: excluding happens on ✕ only */
+  background: #fbfbfd; transition: all .15s;
 }
 .r-item:hover { border-color: #c9c9f2; transform: translateY(-1px); }
 .r-item img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
@@ -223,17 +224,6 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
   background: rgba(22, 24, 31, .55); color: #fff; opacity: 0; transition: opacity .15s;
 }
 .r-item:hover .r-zoom { opacity: 1; }
-.r-item .r-mask {
-  position: absolute; inset: 0; display: grid; place-items: center;
-  background: rgba(220, 38, 38, .35); opacity: 0; transition: opacity .15s; pointer-events: none;
-}
-.r-item .r-mask span {
-  width: 34px; height: 34px; border-radius: 50%; background: var(--warn); color: #fff;
-  font-size: 16px; display: grid; place-items: center; font-weight: 700;
-}
-.r-item.rejected { border-color: var(--warn); }
-.r-item.rejected .r-mask { opacity: 1; }
-.r-item.rejected img, .r-item.rejected video { filter: grayscale(.7); }
 
 /* video review cards: a server-rendered poster, not a live <video>.
    The badge lives inside .r-thumb so it cannot collide with the top-left
@@ -257,8 +247,11 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
   transition: opacity .15s; white-space: nowrap;
 }
 .r-clip { top: 6px; left: 6px; }
-.r-reject { top: 6px; right: 40px; width: 26px; padding: 0; }
+.r-reject { top: 6px; right: 40px; width: 26px; padding: 0; font-size: 13px; }
 .r-item:hover .r-clip, .r-item:hover .r-reject { opacity: 1; }
+/* the ✕ is a plain dark button: deletion is immediate and leaves no red/amber
+   state behind (neither on the card nor on the button) */
+.r-reject:hover { background: rgba(22, 24, 31, .85); }
 
 /* frame extraction modal */
 #frame-modal .modal-box { grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr); }

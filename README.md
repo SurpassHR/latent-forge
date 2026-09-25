@@ -26,6 +26,16 @@
   待审核时导航出现计数徽标、采集页出现「前往审核」引导
 - **任意阶段可重跑**：数据集详情页可「补抓图片」（走审核后增量并入，手工编辑不丢失）、
   「重跑打标」（只补未打标，本地模型）、「重建」（换触发词/标签开关重新组装）
+- **训练底座预设（可选）**：采集表单可挑 SD1.5 / SDXL·Illustrious / Flux·Qwen-Image，
+  预设决定 kohya 桶参数与放大目标短边；选「不启用」则只出图 + `.txt`
+- **几何整理 + 训练包**：数据集页可「几何整理」（去边框、限制长边，**永不放大**，产物落
+  `raw/<任务>/_norm/`）与「生成训练包」——产出 kohya `train_network.toml`（含
+  `enable_bucket` 全部桶参数）和训练前自检 `preflight.md`（尺寸分布、桶内裁剪、
+  caption 覆盖率、重复/损坏文件），组装时自动优先取用 `_hr` > `_norm` > 原图
+- **等比放大（外部 SeedVR2 / ComfyUI）**：studio 只做客户端——按预设门控（短边 < 训练
+  分辨率的图才处理）提交到 ComfyUI（`/upload/image` → `/prompt` → `/history` → `/view`），
+  结果落 `raw/<任务>/_hr/` 并记 manifest；原图保留、已有结果跳过、失败可续跑，
+  数据集页有「等比放大」和 ComfyUI 地址输入（本机 16GB 不加载扩散权重）
 - **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词
 - **实时进度**：抓取 → 审核 → 打标 → 组装 进度条 + 逐张日志（WebSocket 推送）
 - **数据集画廊（CRUD，独立页）**：封面卡片列表；点开看整页网格，未打标图像带「未打标」徽标；
@@ -119,18 +129,33 @@ lora-dataset-studio/
   `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
 - `WS /ws/jobs/{id}` 实时事件
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
-  · `GET /api/datasets/{name}` 明细（未组装时返回原始抓取视图）
+  · `GET /api/datasets/{name}` 明细（未组装时返回原始抓取视图；`has_raw` = 是否还有原始采集目录）
 - `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图
 - `POST /api/datasets/{name}/items` 上传 · `POST .../items/{file}/recaption` 重打标
 - `POST /api/datasets/{name}/stages/fetch` 补抓（`{count}`，走审核后增量并入）
   · `POST /api/datasets/{name}/stages/caption` 重跑打标（`{mode?, force?}`）
+  · `POST .../stages/normalize` 几何整理（`{preset, no_trim?, force?}`）
+  · `POST .../stages/pack` 生成训练包（`{preset, repeats?, batch_size?, tag_dropout?}`）
+  · `POST .../stages/upscale` 等比放大（`{preset, base_url?, force?}`，返回 job_id）
+- `GET /api/presets` 训练底座预设列表（`resolution` / `bucket_min|max` / `bucket_reso_steps` /
+  `upscale_short_edge`）；`POST /api/jobs` 与阶段接口都接受 `preset`（`""` = 不启用）
+- `GET /api/comfyui/status` ComfyUI 可达性（`?url=`，默认 `$COMFYUI_BASE_URL` 或
+  `http://127.0.0.1:8188`）；放大用的模型可用 `$SEEDVR2_DIT_MODEL` / `$SEEDVR2_VAE_MODEL` /
+  `$SEEDVR2_DEVICE` 覆盖
 - `POST /api/datasets/{name}/recover` 恢复未登记采集（审核 → 打标 → 组装）
   · `DELETE /api/raw/{name}` 丢弃未登记采集记录
-- `DELETE /api/datasets/{name}` 删除数据集 · `POST /api/datasets/{name}/rebuild` 重建
+- `DELETE /api/datasets/{name}` 删除数据集（`?raw=1` 同时删除 `data/raw/<name>` 原始采集，
+  否则画廊会留一张「未登记」卡片）· `POST /api/datasets/{name}/rebuild` 重建
 
 ## 故障排查
 
 - 页面打不开：确认 uvicorn 进程存活；端口占用换 `--port`
+- **页面行为和代码对不上 / 日志里 "error while attempting to bind ... address already in use"**：
+  8000 端口被别的东西占着，launchd 服务会一直启动失败（crash-loop），页面连的是那个旧进程。
+  查 `lsof -nP -iTCP:8000 -sTCP:LISTEN`：正常应看到
+  `.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000`；如果看到手工启动的
+  `python -m uvicorn server:app --port 8000`，把它停掉，launchd 会自动接管（`/tmp/lds_8000.log`）。
+  版本号不一致时页面顶部会提示「服务端版本落后」，刷新即可
 - 打标卡住：首次启动 llama-server 需 ~20s Metal 编译；看日志里的「打标服务就绪」
 - danbooru 403：本工具已用诚实 UA 处理；仍失败多为代理/网络问题
 - 想复用 LM Studio：先加载 JoyCaption GGUF，任务运行时它会自动探测 8765/1234 端口，

@@ -29,7 +29,13 @@ from ldp import fetch
 from ldp.build import append_to_dataset, build_dataset
 from ldp.caption import caption_dir
 from ldp.filters import Deduper
+from ldp.normalize import normalize_dir, variant_counts
+from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
+from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models
+from ldp.trainpack import write_pack
+from ldp.upscale import ComfyUIClient, ComfyUIError, UpscaleOptions
+from ldp.upscale import DEFAULT_COMFYUI_URL, plan_upscale, upscale_dir
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -59,6 +65,10 @@ class JobConfig(BaseModel):
     trigger: str = ""
     with_tags: bool = True
     safe: str = "strict"
+    # training base preset ("" = keep the old behaviour: no geometry stage).
+    # When set, the pipeline normalizes the reviewed set before captioning and
+    # the dataset ships with a kohya config for that preset.
+    preset: str = ""
 
 
 ACTIVE_STATUSES = {"queued", "running", "review"}
@@ -341,6 +351,9 @@ class JobManager:
             if job.kind == "caption":
                 self._run_caption_stage(job)
                 return
+            if job.kind == "upscale":
+                self._run_upscale_stage(job)
+                return
             # recover jobs continue from already-fetched images: straight to
             # the review gate (they have no recorded source config to fetch with)
             if not self._run_fetch_review(job, skip_fetch=skip_fetch or job.kind == "recover"):
@@ -427,9 +440,10 @@ class JobManager:
             job.review_event.wait()
             job.review_event.clear()
             if job.canceled:
-                job.status = "canceled"
-                job.emit({"type": "canceled", "message": "任务已在审核阶段取消"})
-                job.save()
+                if job.status != "canceled":  # cancel_job() normally got there first
+                    job.status = "canceled"
+                    job.emit({"type": "canceled", "message": "任务已在审核阶段取消"})
+                    job.save()
                 return False
 
             decisions = job.review_decisions or {}
@@ -497,6 +511,15 @@ class JobManager:
         cfg = job.cfg
         raw_dir = DATA_DIR / "raw" / cfg.name
         out_dir = DATA_DIR / "dataset" / cfg.name
+        preset = resolve_preset(cfg.preset) if cfg.preset else None
+        if preset:
+            job.emit({"type": "log", "message":
+                      f"几何整理：按预设 {preset.label} 去边框/限制长边"
+                      f"（≤{preset.bucket_max}px，只缩不放）"})
+            summary = normalize_dir(raw_dir, preset)
+            job.emit({"type": "log", "message":
+                      f"几何整理完成：归一化 {summary['normalized']} 张 · "
+                      f"无需处理 {summary['unchanged']} 张 · 失败 {summary['failed']} 张"})
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
@@ -508,7 +531,13 @@ class JobManager:
         info_path = out_dir / "dataset_info.json"
         info = json.loads(info_path.read_text())
         info["cfg"] = cfg.model_dump()  # recorded so the fetch stage can be re-run later
+        info["variants"] = variant_counts(raw_dir)
         info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+        if preset:
+            report = write_pack(out_dir, preset, raw_dir=raw_dir, trigger=cfg.trigger)
+            job.emit({"type": "log", "message":
+                      f"训练包已生成：train_network.toml + preflight（{report['status']}，"
+                      f"{len(report['warnings'])} 条提示）"})
         n = len(_raw_image_names(raw_dir))
         job.emit({"type": "done", "dataset": cfg.name,
                   "message": f"数据集就绪: data/dataset/{cfg.name}（{n} 张）"})
@@ -643,10 +672,53 @@ class JobManager:
                              + (f"，{failed} 张失败可再次重跑" if failed else "")})
         job.save()
 
+    def _run_upscale_stage(self, job: Job):
+        """Drive a remote ComfyUI: proportional upscale into raw/<name>/_hr/."""
+        name = job.params["name"]
+        raw_dir = DATA_DIR / "raw" / name
+        d = DATA_DIR / "dataset" / name
+        info_path = d / "dataset_info.json"
+        info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        preset = resolve_preset(job.params.get("preset") or (info.get("cfg") or {}).get("preset"))
+        force = bool(job.params.get("force"))
+        base_url = job.params.get("base_url") or DEFAULT_COMFYUI_URL
+        options = UpscaleOptions(
+            dit_model=job.params.get("dit_model") or UpscaleOptions.dit_model,
+            vae_model=job.params.get("vae_model") or UpscaleOptions.vae_model,
+            device=job.params.get("device") or UpscaleOptions.device,
+        )
+        job.status = "running"
+        plan = plan_upscale(raw_dir, preset)
+        job.emit({"type": "log", "message":
+                  f"等比放大: 预设 {preset.label}，目标短边 {preset.upscale_short_edge}px，"
+                  f"需处理 {plan['needed']}/{plan['total']} 张（ComfyUI {base_url}）"})
+        job.save()
+        summary = upscale_dir(raw_dir, preset, client=ComfyUIClient(base_url),
+                              force=force, options=options,
+                              progress=lambda ev: job.emit(ev))
+        if summary.get("total") == 0:
+            job.emit({"type": "done", "dataset": name, "message": summary.get("message", "")})
+            job.status = "done"
+            job.save()
+            return
+        # the dataset is assembled from the originals until it is rebuilt
+        info = {}
+        if info_path.exists():
+            info = json.loads(info_path.read_text())
+        info.setdefault("cfg", {})["preset"] = preset.id
+        info["hr_variants"] = summary["upscaled"]
+        info_path.parent.mkdir(parents=True, exist_ok=True)
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+        job.status = "done"
+        job.emit({"type": "done", "dataset": name, "message":
+                  f"放大完成: 新生成 {summary['upscaled']} 张 · 复用 {summary['skipped']} 张 · "
+                  f"失败 {summary['failed']} 张 -> data/raw/{name}/_hr/"
+                  + ("（数据集需「重建」后才会用上放大图）" if summary["upscaled"] else "")})
+        job.save()
+
 
 manager = JobManager()
 app = FastAPI(title="LoRA Dataset Studio")
-
 
 @app.get("/api/server")
 def server_status():
@@ -673,6 +745,11 @@ def create_job(cfg: JobConfig):
     bad = [s.name for s in cfg.sources if s.name not in valid]
     if bad:
         return JSONResponse({"error": f"未知数据源: {', '.join(bad)}"}, status_code=400)
+    if cfg.preset and not preset_is_known(cfg.preset):
+        return JSONResponse(
+            {"error": f"未知训练底座预设: {cfg.preset}（可选 "
+                      f"{'、'.join(p['id'] for p in preset_list())}）"},
+            status_code=400)
     if _active_job_for(cfg.name):
         return JSONResponse(
             {"error": f"数据集「{cfg.name}」已有进行中的任务，请等它完成或换个名字"},
@@ -1045,6 +1122,14 @@ def cancel_job(job_id: str):
         return JSONResponse({"error": "只能在审核阶段取消任务"}, status_code=400)
     job.canceled = True
     job.review_event.set()
+    # Mark it canceled right here: a dormant job restored after a restart has no
+    # thread waiting on the gate, and a running one would only notice a moment
+    # later — either way the UI's next call (delete / discard) must not see it
+    # as still active.
+    job.status = "canceled"
+    job.dormant = False
+    job.emit({"type": "canceled", "message": "任务已在审核阶段取消"})
+    job.save()
     return {"ok": True}
 
 
@@ -1162,6 +1247,10 @@ class UiSettings(BaseModel):
     trigger: str | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, max_length=64)
     topupCount: int | None = Field(default=None, ge=1, le=500)
+    # training base preset: "" = 不启用几何整理/训练包（保持旧行为）
+    preset: str | None = Field(default=None, max_length=32)
+    # ComfyUI used by the upscale stage ("" = env COMFYUI_BASE_URL / default)
+    comfyuiUrl: str | None = Field(default=None, max_length=200)
 
 
 def _settings_path() -> Path:
@@ -1228,6 +1317,8 @@ def list_datasets():
                 "captioned": sum(1 for i in items if i.get("captioned")),
                 "trigger": info.get("trigger", ""),
                 "cover": f"/data/dataset/{d.name}/{cover}" if cover else "",
+                "built": True,
+                "has_raw": (DATA_DIR / "raw" / d.name).is_dir(),
                 "mtime": d.stat().st_mtime,
             })
     by_name = {c["name"]: c for c in out}
@@ -1249,7 +1340,7 @@ def list_datasets():
             card = {"name": name, "images": len(raws), "captioned": captioned,
                     "trigger": job.cfg.trigger if job.cfg else "",
                     "cover": f"/data/raw/{name}/{raws[0]}" if raws else "",
-                    "mtime": time.time(), **live}
+                    "built": False, "mtime": time.time(), **live}
             out.append(card)
             by_name[name] = card
         else:
@@ -1281,6 +1372,7 @@ def list_datasets():
             out.append({
                 "name": d.name, "images": len(imgs), "captioned": captioned,
                 "trigger": "", "cover": f"/data/raw/{d.name}/{imgs[0]}",
+                "built": False,
                 "mtime": d.stat().st_mtime,
                 "orphan": True, "note": note,
             })
@@ -1311,6 +1403,7 @@ def dataset_detail(name: str):
         return {
             "name": name,
             "trigger": info.get("trigger", ""),
+            "has_raw": (DATA_DIR / "raw" / name).is_dir(),
             "items": items,
             **live,
         }
@@ -1445,12 +1538,37 @@ async def upload_items(name: str, files: list[UploadFile] = File(...),
 
 
 @app.delete("/api/datasets/{name}")
-def delete_dataset(name: str):
+def delete_dataset(name: str, raw: bool = False):
+    """Delete an assembled dataset.
+
+    The raw fetch directory is a separate record (the gallery shows it as an
+    "未登记/可恢复" card), so deleting only the assembled dataset made the same
+    name reappear in the gallery right after the delete. `?raw=1` removes that
+    record too — the UI asks for it explicitly, because those are the fetched
+    source images and cannot be recovered.
+    """
     d = _dataset_dir(name)
     if not d:
+        if (DATA_DIR / "raw" / name).is_dir():
+            return JSONResponse(
+                {"error": "该名称还没有组装好的数据集（只有原始采集），请用「丢弃采集」"},
+                status_code=404)
         return JSONResponse({"error": "not found"}, status_code=404)
+    busy = _active_job_for(name)
+    if busy:
+        return JSONResponse(
+            {"error": f"该数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
+            status_code=400)
+    raw_dir = DATA_DIR / "raw" / name
+    raw_removed = False
+    if raw and raw_dir.is_dir():
+        # only ever the canonical raw dir for this name, never a path recorded
+        # in dataset_info.json ("from" can point anywhere)
+        shutil.rmtree(raw_dir)
+        raw_removed = True
     shutil.rmtree(d)
-    return {"ok": True}
+    return {"ok": True, "raw_removed": raw_removed,
+            "raw_dir": str(raw_dir) if raw_removed else ""}
 
 
 class RebuildBody(BaseModel):
@@ -1481,7 +1599,15 @@ def rebuild_dataset(name: str, body: RebuildBody):
 class StageBody(BaseModel):
     count: int | None = Field(default=None, ge=1, le=500)  # fetch: how many to add
     mode: str | None = None  # caption: captioning mode, defaults to the job's
-    force: bool = False  # caption: also re-caption already captioned items
+    force: bool = False  # caption: also re-caption already captioned items /
+                         # normalize: redo existing derivatives
+    preset: str = ""  # normalize + pack: training base preset
+    no_trim: bool = False  # normalize: keep uniform borders
+    repeats: int = Field(default=10, ge=1, le=100)  # pack: num_repeats
+    batch_size: int = Field(default=1, ge=1, le=64)  # pack: batch_size
+    tag_dropout: float = Field(default=0.0, ge=0.0, le=1.0)  # pack
+    no_shuffle: bool = False  # pack: shuffle_caption = false
+    base_url: str = ""  # upscale: ComfyUI base url ("" = COMFYUI_BASE_URL/default)
 
 
 @app.post("/api/datasets/{name}/stages/{stage}")
@@ -1493,6 +1619,9 @@ def rerun_stage(name: str, stage: str, body: StageBody):
              same reject -> refetch loop) and is appended after captioning.
     caption: re-run local captioning — fills uncaptioned items, or all of
              them with force=true; then syncs captions into the .txt files.
+    normalize: geometry pass over the raw set (trim borders, cap the long edge);
+             runs in place, idempotent, no upscaling. `preset` picks the cap.
+    pack:    write train_network.toml + preflight report for the chosen preset.
     build:   use POST /api/datasets/{name}/rebuild instead.
     """
     d = _dataset_dir(name)
@@ -1523,9 +1652,75 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         job = manager.create(None, kind="caption",
                              params={"name": name, "mode": mode, "force": body.force})
         return {"job_id": job.id, "mode": mode, "force": body.force}
+    if stage == "normalize":
+        raw_dir = DATA_DIR / "raw" / name
+        if not raw_dir.is_dir():
+            return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
+        preset = resolve_preset(body.preset)
+        summary = normalize_dir(raw_dir, preset, trim=not body.no_trim,
+                                overwrite=body.force)
+        # deliberately no implicit rebuild: assembling renumbers items and
+        # would drop manual caption edits. The dataset page offers 重建 for that.
+        return {"ok": True, "stage": "normalize", "preset": preset.id,
+                "total": summary["total"], "normalized": summary["normalized"],
+                "unchanged": summary["unchanged"], "cached": summary["cached"],
+                "failed": summary["failed"], "long_edge_cap": preset.bucket_max,
+                "note": "衍生图已生成；数据集需要「重建」后才会用上新像素"}
+    if stage == "pack":
+        raw_dir = DATA_DIR / "raw" / name
+        preset = resolve_preset(body.preset)
+        report = write_pack(
+            d, preset, raw_dir=raw_dir if raw_dir.is_dir() else None,
+            trigger=(info.get("cfg") or {}).get("trigger") or info.get("trigger", ""),
+            train_kwargs={"num_repeats": body.repeats, "batch_size": body.batch_size,
+                          "tag_dropout": body.tag_dropout,
+                          "shuffle_caption": not body.no_shuffle})
+        return {"ok": True, "stage": "pack", "preset": preset.id,
+                "train_config": report["train_config"], "status": report["status"],
+                "warnings": report["warnings"], "report": report}
+    if stage == "upscale":
+        raw_dir = DATA_DIR / "raw" / name
+        if not raw_dir.is_dir():
+            return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
+        preset = resolve_preset(body.preset or (info.get("cfg") or {}).get("preset"))
+        plan = plan_upscale(raw_dir, preset)
+        done = [e for e in plan["entries"]
+                if e["needed"] and (raw_dir / "_hr" / e["file"]).is_file()]
+        pending = plan["needed"] - len(done)
+        if not plan["needed"]:
+            return {"ok": True, "stage": "upscale", "needed": 0, "pending": 0,
+                    "message": f"没有需要放大的图（都已经达到 {preset.resolution}px 训练分辨率）"}
+        if pending == 0 and not body.force:
+            return {"ok": True, "stage": "upscale", "needed": plan["needed"],
+                    "pending": 0, "cached": len(done),
+                    "message": f"{plan['needed']} 张需要放大的图都已有 _hr 结果，无需重复处理"
+                               f"（要重做：ldp upscale --force，或换更强的预设）"}
+        job = manager.create(None, kind="upscale", params={
+            "name": name, "preset": preset.id, "force": body.force,
+            "base_url": body.base_url or "",
+        })
+        return {"job_id": job.id, "stage": "upscale", "preset": preset.id,
+                "needed": plan["needed"], "pending": pending, "total": plan["total"],
+                "target_short_edge": preset.upscale_short_edge}
     return JSONResponse(
-        {"error": "未知阶段: {0}（可选 fetch / caption；build 用 /rebuild）".format(stage)},
+        {"error": "未知阶段: {0}（可选 fetch / caption / normalize / pack / upscale；"
+                  "build 用 /rebuild）".format(stage)},
         status_code=400)
+
+
+@app.get("/api/comfyui/status")
+def comfyui_status(url: str = ""):
+    """Is the ComfyUI that would run the upscale stage reachable right now?"""
+    client = ComfyUIClient(url or DEFAULT_COMFYUI_URL, timeout=4.0)
+    ok, detail = client.reachable()
+    return {"reachable": ok, "url": client.base_url, "detail": detail,
+            "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model}
+
+
+@app.get("/api/presets")
+def list_presets():
+    """Training-base presets for the UI selector and the geometry/upscale targets."""
+    return {"default": DEFAULT_PRESET, "presets": preset_list()}
 
 
 class RecoverBody(BaseModel):

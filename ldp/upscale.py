@@ -1,0 +1,354 @@
+"""Upscale stage: proportional (aspect-preserving) upscaling through a remote ComfyUI.
+
+The studio never loads diffusion weights locally (this box is an M1 Pro / 16GB
+and already hosts the 8B captioner). Instead it drives a ComfyUI instance —
+local or on the GPU box — with the same REST calls the ComfyUI frontend uses:
+
+    POST /upload/image   → put the source into ComfyUI's input dir
+    POST /prompt         → queue a SeedVR2 workflow (API format)
+    GET  /history/{id}   → poll until the prompt has outputs
+    GET  /view           → download the produced image
+
+Gating follows the training preset (:mod:`ldp.presets`): only media whose short
+edge is below the training resolution is queued, and the target short edge is
+``upscale_short_edge``. Results land in ``<raw>/_hr/<same name>`` (re-encoded to
+the source format so the build stage can swap them in transparently) with a
+per-file ``_hr/manifest.json``; the originals are never touched, existing
+derivatives are reused unless ``force`` is set.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import time
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import requests
+
+from PIL import Image
+
+from .presets import BasePreset, upscale_decision
+
+DEFAULT_COMFYUI_URL = os.environ.get("COMFYUI_BASE_URL", "http://127.0.0.1:8188")
+DEFAULT_DIT_MODEL = os.environ.get("SEEDVR2_DIT_MODEL", "seedvr2_ema_3b_fp8_e4m3fn.safetensors")
+DEFAULT_VAE_MODEL = os.environ.get("SEEDVR2_VAE_MODEL", "ema_vae_fp16.safetensors")
+DEFAULT_DEVICE = os.environ.get("SEEDVR2_DEVICE", "cuda:0")
+DEFAULT_OFFLOAD = os.environ.get("SEEDVR2_OFFLOAD_DEVICE", "cpu")
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+class ComfyUIError(RuntimeError):
+    """Anything that makes the remote ComfyUI unusable for this run."""
+
+
+@dataclass
+class UpscaleOptions:
+    dit_model: str = DEFAULT_DIT_MODEL
+    vae_model: str = DEFAULT_VAE_MODEL
+    device: str = DEFAULT_DEVICE
+    offload_device: str = DEFAULT_OFFLOAD
+    color_correction: str = "lab"  # 保色最稳（对比原图）
+    seed: int = 42
+    timeout: float = 900.0  # per image, generous: a 3B model on a small GPU is slow
+    poll_interval: float = 2.0
+    tiled: bool = True  # VAE tiling keeps large inputs from OOMing
+
+
+def compose_workflow(image_name: str, target_short_edge: int, *,
+                     filename_prefix: str = "lds_hr",
+                     options: UpscaleOptions | None = None,
+                     max_resolution: int = 0) -> dict:
+    """API-format SeedVR2 workflow: LoadImage → DiT/VAE → upscaler → SaveImage.
+
+    Deliberately minimal: one image, ``batch_size = 1`` (the 4n+1 rule only
+    matters for temporal batches), no pre-downscale — the caller has already
+    decided this file is worth upscaling. Node names/inputs match the
+    ComfyUI-SeedVR2 node pack (v2.5.x).
+    """
+    opt = options or UpscaleOptions()
+    return {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "2": {"class_type": "SeedVR2LoadDiTModel", "inputs": {
+            "model": opt.dit_model, "device": opt.device, "blocks_to_swap": 0,
+            "swap_io_components": False, "offload_device": opt.offload_device,
+            "cache_model": "sdpa", "attention_mode": "sdpa",
+        }},
+        "3": {"class_type": "SeedVR2LoadVAEModel", "inputs": {
+            "model": opt.vae_model, "device": opt.device,
+            "encode_tiled": opt.tiled, "encode_tile_size": 1024,
+            "encode_tile_overlap": 128,
+            "decode_tiled": opt.tiled, "decode_tile_size": 1024,
+            "decode_tile_overlap": 128, "tile_debug": "false",
+            "offload_device": opt.offload_device, "cache_model": False,
+        }},
+        "4": {"class_type": "SeedVR2VideoUpscaler", "inputs": {
+            "seed": opt.seed, "resolution": int(target_short_edge),
+            "max_resolution": int(max_resolution), "batch_size": 1,
+            "uniform_batch_size": False, "color_correction": opt.color_correction,
+            "temporal_overlap": 0, "prepend_frames": 0,
+            "input_noise_scale": 0, "latent_noise_scale": 0,
+            "offload_device": opt.offload_device, "enable_debug": False,
+            "image": ["1", 0], "dit": ["2", 0], "vae": ["3", 0],
+        }},
+        "5": {"class_type": "SaveImage", "inputs": {
+            "images": ["4", 0], "filename_prefix": filename_prefix,
+        }},
+    }
+
+
+class ComfyUIClient:
+    """The four ComfyUI endpoints this pipeline needs, with timeouts."""
+
+    def __init__(self, base_url: str = DEFAULT_COMFYUI_URL, *, timeout: float = 30.0):
+        self.base_url = (base_url or DEFAULT_COMFYUI_URL).rstrip("/")
+        self.timeout = timeout
+
+    # ---- health -------------------------------------------------------
+    def ping(self) -> dict:
+        """Return /system_stats; raises ComfyUIError when unreachable."""
+        try:
+            r = requests.get(f"{self.base_url}/system_stats", timeout=self.timeout)
+            r.raise_for_status()
+            return r.json()
+        except Exception as exc:  # noqa: BLE001 - surface a readable reason
+            raise ComfyUIError(f"ComfyUI 不可达（{self.base_url}）: {exc}") from exc
+
+    def reachable(self) -> tuple[bool, str]:
+        try:
+            stats = self.ping()
+        except ComfyUIError as exc:
+            return False, str(exc)
+        dev = (stats.get("devices") or [{}])[0]
+        name = dev.get("name") or "unknown"
+        vram = dev.get("vram_total")
+        extra = f"，显存 {round(vram / 2**30)}GB" if isinstance(vram, (int, float)) and vram else ""
+        return True, f"{name}{extra}"
+
+    # ---- the pipeline --------------------------------------------------
+    def upload_image(self, path: Path, *, subfolder: str = "lds") -> str:
+        """Upload one file into ComfyUI's input dir; returns the name to load."""
+        try:
+            with path.open("rb") as fh:
+                r = requests.post(
+                    f"{self.base_url}/upload/image",
+                    files={"image": (path.name, fh, "application/octet-stream")},
+                    data={"overwrite": "true", "subfolder": subfolder},
+                    timeout=max(self.timeout, 120.0))
+            r.raise_for_status()
+            body = r.json()
+        except Exception as exc:  # noqa: BLE001
+            raise ComfyUIError(f"上传 {path.name} 到 ComfyUI 失败: {exc}") from exc
+        name = body.get("name") or path.name
+        sub = body.get("subfolder") or subfolder
+        return f"{sub}/{name}" if sub else name
+
+    def queue(self, workflow: dict) -> str:
+        try:
+            r = requests.post(f"{self.base_url}/prompt",
+                              json={"prompt": workflow}, timeout=self.timeout)
+            if r.status_code >= 400:
+                raise ComfyUIError(f"ComfyUI 拒绝了这个工作流（HTTP {r.status_code}）: "
+                                   f"{r.text[:400]}")
+            body = r.json()
+        except ComfyUIError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ComfyUIError(f"提交工作流失败: {exc}") from exc
+        if body.get("node_errors"):
+            raise ComfyUIError(f"工作流节点报错: {json.dumps(body['node_errors'], ensure_ascii=False)[:400]}")
+        prompt_id = body.get("prompt_id")
+        if not prompt_id:
+            raise ComfyUIError(f"ComfyUI 没有返回 prompt_id: {json.dumps(body)[:300]}")
+        return prompt_id
+
+    def history(self, prompt_id: str) -> dict:
+        try:
+            r = requests.get(f"{self.base_url}/history/{prompt_id}", timeout=self.timeout)
+            r.raise_for_status()
+            return r.json() or {}
+        except Exception as exc:  # noqa: BLE001
+            raise ComfyUIError(f"查询任务状态失败: {exc}") from exc
+
+    def wait(self, prompt_id: str, *, timeout: float = 900.0,
+             poll_interval: float = 2.0, on_poll=None) -> dict:
+        """Poll /history until the prompt produced outputs; returns them."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            entry = self.history(prompt_id).get(prompt_id)
+            if entry:
+                status = (entry.get("status") or {}).get("status_str")
+                if status == "error":
+                    msgs = (entry.get("status") or {}).get("messages") or []
+                    raise ComfyUIError(f"ComfyUI 执行失败: {json.dumps(msgs, ensure_ascii=False)[:400]}")
+                outputs = entry.get("outputs") or {}
+                images = [img for out in outputs.values()
+                          for img in (out.get("images") or [])]
+                if images:
+                    return images
+            if on_poll:
+                on_poll()
+            time.sleep(poll_interval)
+        raise ComfyUIError(f"等待 ComfyUI 超时（{timeout:.0f}s）")
+
+    def view(self, image: dict) -> bytes:
+        params = {"filename": image.get("filename", ""),
+                  "subfolder": image.get("subfolder", ""),
+                  "type": image.get("type", "output")}
+        try:
+            r = requests.get(f"{self.base_url}/view", params=params,
+                             timeout=max(self.timeout, 120.0))
+            r.raise_for_status()
+            return r.content
+        except Exception as exc:  # noqa: BLE001
+            raise ComfyUIError(f"下载放大结果失败: {exc}") from exc
+
+
+# ---------------------------------------------------------------- planning
+
+def plan_upscale(raw_dir: Path, preset: BasePreset, *,
+                 files: list[str] | None = None) -> dict:
+    """Which images need an upscale, and to what short edge (no network calls)."""
+    wanted = None if files is None else set(files)
+    entries: list[dict] = []
+    for path in sorted(raw_dir.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        if wanted is not None and path.name not in wanted:
+            continue
+        try:
+            with Image.open(path) as im:
+                width, height = im.size
+        except Exception as exc:  # noqa: BLE001
+            entries.append({"file": path.name, "needed": False,
+                            "reason": f"打不开: {type(exc).__name__}"})
+            continue
+        needed, target, reason = upscale_decision(preset, width, height)
+        entries.append({"file": path.name, "size": [width, height],
+                        "needed": needed, "target_short_edge": target,
+                        "reason": reason})
+    return {
+        "preset": preset.id,
+        "preset_label": preset.label,
+        "total": len(entries),
+        "needed": sum(1 for e in entries if e["needed"]),
+        "entries": entries,
+    }
+
+
+def _reencode(raw: bytes, suffix: str) -> bytes:
+    """Save ComfyUI's output back in the source format (jpg/webp/png)."""
+    suffix = suffix.lower()
+    if suffix in (".jpg", ".jpeg"):
+        with Image.open(io.BytesIO(raw)) as im:
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=95, subsampling=0)
+            return buf.getvalue()
+    if suffix == ".webp":
+        with Image.open(io.BytesIO(raw)) as im:
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="WEBP", quality=95)
+            return buf.getvalue()
+    return raw  # png: ComfyUI already saved one
+
+
+def upscale_dir(raw_dir: Path, preset: BasePreset, *,
+                client: ComfyUIClient | None = None, files: list[str] | None = None,
+                force: bool = False, options: UpscaleOptions | None = None,
+                progress=None) -> dict:
+    """Upscale the gated images into ``<raw>/_hr/`` and journal the run.
+
+    Idempotent: an existing ``_hr/<file>`` is reused unless ``force`` is set, so
+    a run interrupted half-way (or a whole server restart) resumes cleanly.
+    """
+    opt = options or UpscaleOptions()
+    comfy = client or ComfyUIClient()
+    plan = plan_upscale(raw_dir, preset, files=files)
+    targets = [e for e in plan["entries"] if e["needed"]]
+    out_dir = raw_dir / "_hr"
+    manifest_path = out_dir / "manifest.json"
+    manifest: dict = {"preset": preset.id, "dit_model": opt.dit_model,
+                      "vae_model": opt.vae_model, "color_correction": opt.color_correction,
+                      "files": {}}
+    if manifest_path.exists():
+        try:
+            old = json.loads(manifest_path.read_text())
+            manifest["files"] = old.get("files") or {}
+        except ValueError:
+            pass
+
+    if not targets:
+        return {"total": 0, "upscaled": 0, "skipped": 0, "failed": 0,
+                "planned": plan["needed"], "entries": [],
+                "message": "没有需要放大的图（都达到训练分辨率）"}
+
+    ok, why = comfy.reachable()
+    if not ok:
+        raise ComfyUIError(why)
+
+    summary = {"total": len(targets), "upscaled": 0, "skipped": 0, "failed": 0,
+               "planned": plan["needed"], "entries": []}
+    if progress:
+        progress({"type": "upscale_start", "total": len(targets),
+                  "preset": preset.id, "target_short_edge": preset.upscale_short_edge})
+    for idx, entry in enumerate(targets, 1):
+        name = entry["file"]
+        dest = out_dir / name
+        source = raw_dir / name
+        if dest.is_file() and not force:
+            summary["skipped"] += 1
+            summary["entries"].append({**entry, "status": "cached"})
+            if progress:
+                progress({"type": "upscale_image", "done": idx, "total": len(targets),
+                          "file": name, "status": "cached"})
+            continue
+        started = time.time()
+        record = {"src_size": entry.get("size"),
+                  "target_short_edge": entry.get("target_short_edge"),
+                  "dit_model": opt.dit_model, "color_correction": opt.color_correction}
+        try:
+            uploaded = comfy.upload_image(source)
+            workflow = compose_workflow(
+                uploaded, entry["target_short_edge"],
+                filename_prefix=f"lds_{source.stem}",
+                options=opt, max_resolution=0)
+            prompt_id = comfy.queue(workflow)
+            images = comfy.wait(prompt_id, timeout=opt.timeout,
+                                poll_interval=opt.poll_interval)
+            raw = comfy.view(images[0])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(_reencode(raw, source.suffix))
+            with Image.open(dest) as im:
+                record["size"] = [im.width, im.height]
+            record.update({"status": "ok", "prompt_id": prompt_id,
+                           "seconds": round(time.time() - started, 1)})
+            summary["upscaled"] += 1
+            manifest["files"][name] = record
+            if progress:
+                progress({"type": "upscale_image", "done": idx, "total": len(targets),
+                          "file": name, "status": "ok",
+                          "size": record.get("size"), "seconds": record["seconds"]})
+        except ComfyUIError as exc:
+            record.update({"status": "failed", "error": str(exc),
+                           "seconds": round(time.time() - started, 1)})
+            summary["failed"] += 1
+            summary["entries"].append({**entry, "status": "failed", "error": str(exc)})
+            manifest["files"][name] = record
+            if progress:
+                progress({"type": "upscale_image", "done": idx, "total": len(targets),
+                          "file": name, "status": "failed", "error": str(exc)})
+            continue
+        summary["entries"].append({**entry, "status": "ok"})
+
+    manifest["finished"] = time.time()
+    manifest["summary"] = {k: summary[k] for k in ("total", "upscaled", "skipped", "failed")}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    summary["manifest"] = str(manifest_path)
+    if progress:
+        progress({"type": "upscale_done", **{k: summary[k] for k in
+                                             ("total", "upscaled", "skipped", "failed")}})
+    return summary

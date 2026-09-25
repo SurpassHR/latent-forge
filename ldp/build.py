@@ -8,6 +8,8 @@ import shutil
 
 from pathlib import Path
 
+from .normalize import variant_counts, variant_for
+
 # booru metadata tags that carry no visual meaning and hurt training
 DEFAULT_TAG_BLACKLIST = {
     "highres", "absurdres", "commentary request", "commentary",
@@ -70,13 +72,17 @@ def build_dataset(
             parts.append(cap.strip())
             used_caption += 1
         # every reviewed-in image enters the dataset, captioned or not — the
-        # gallery flags uncaptioned ones so they can be re-captioned later
-        dest = out_dir / f"{n:04d}{image.suffix.lower()}"
-        shutil.copy2(image, dest)
+        # gallery flags uncaptioned ones so they can be re-captioned later.
+        # The best available derivative wins: upscaled (_hr) > normalized
+        # (_norm) > the reviewed source file.
+        source, variant = variant_for(raw_dir, image.name)
+        dest = out_dir / f"{n:04d}{source.suffix.lower()}"
+        shutil.copy2(source, dest)
         dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
         items.append({
             "file": dest.name,
             "src": image.name,
+            "variant": variant,
             "tags": tags,
             "caption": cap.strip(),
             "captioned": bool(cap),
@@ -90,6 +96,7 @@ def build_dataset(
         "captioned": used_caption,
         "uncaptioned": n - used_caption,
         "from": str(raw_dir),
+        "variants": variant_counts(raw_dir),
     }
     (out_dir / "dataset_info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
     (out_dir / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
@@ -164,10 +171,11 @@ def append_to_dataset(
         tags = _clean_tags(row.get("tags", []), keep_underscores) if with_tags else []
         cap = captions.get(fname, {}).get("caption", "")
         parts = ([trigger] if trigger else []) + tags + ([cap.strip()] if cap else [])
-        dest = out_dir / f"{n:04d}{image.suffix.lower()}"
-        shutil.copy2(image, dest)
+        source, variant = variant_for(raw_dir, fname)
+        dest = out_dir / f"{n:04d}{source.suffix.lower()}"
+        shutil.copy2(source, dest)
         dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
-        item = {"file": dest.name, "src": fname, "tags": tags,
+        item = {"file": dest.name, "src": fname, "variant": variant, "tags": tags,
                 "caption": cap.strip(), "captioned": bool(cap)}
         items.append(item)
         appended.append(item)

@@ -1,4 +1,4 @@
-"""CLI entry point: ldp fetch|caption|build|serve|run"""
+"""CLI entry point: ldp fetch|caption|build|serve|normalize|pack|upscale|run"""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .presets import DEFAULT_PRESET, PRESETS, resolve as resolve_preset
+from .upscale import DEFAULT_COMFYUI_URL
 
 
 def _models_dir() -> Path:
@@ -66,6 +68,33 @@ def main(argv=None):
     p.add_argument("--model", default="", help="specific gguf filename")
     p.add_argument("--port", type=int, default=8765)
 
+    p = sub.add_parser("normalize", help="geometry stage: trim borders, cap the long edge (no upscale)")
+    p.add_argument("--in-dir", required=True, help="raw directory")
+    p.add_argument("--preset", default=DEFAULT_PRESET,
+                   help="training base preset: " + "/".join(PRESETS))
+    p.add_argument("--no-trim", action="store_true", help="keep uniform borders")
+    p.add_argument("--overwrite", action="store_true", help="redo existing derivatives")
+
+    p = sub.add_parser("pack", help="write train_network.toml + preflight report")
+    p.add_argument("--dataset-dir", required=True, help="data/dataset/<name>")
+    p.add_argument("--raw-dir", default="", help="raw dir (for material-variant stats)")
+    p.add_argument("--preset", default=DEFAULT_PRESET)
+    p.add_argument("--trigger", default="")
+    p.add_argument("--repeats", type=int, default=10)
+    p.add_argument("--batch-size", type=int, default=1)
+    p.add_argument("--tag-dropout", type=float, default=0.0)
+    p.add_argument("--no-shuffle", action="store_true")
+
+    p = sub.add_parser("upscale", help="aspect-preserving upscale via a remote ComfyUI (SeedVR2)")
+    p.add_argument("--in-dir", required=True, help="raw directory")
+    p.add_argument("--preset", default=DEFAULT_PRESET, help="gating + target short edge")
+    p.add_argument("--comfy-url", default="", help="ComfyUI base url (default: $COMFYUI_BASE_URL)")
+    p.add_argument("--dit-model", default="", help="SeedVR2 DiT safetensors/gguf filename")
+    p.add_argument("--vae-model", default="", help="SeedVR2 VAE filename")
+    p.add_argument("--device", default="", help="torch device on the ComfyUI host, e.g. cuda:0")
+    p.add_argument("--force", action="store_true", help="redo images that already have an _hr file")
+    p.add_argument("--plan-only", action="store_true", help="only print what would be upscaled")
+
     p = sub.add_parser("run", help="one-shot: fetch -> caption -> build")
     p.add_argument("--source", required=True)
     p.add_argument("--tags", required=True)
@@ -106,6 +135,63 @@ def main(argv=None):
         build_dataset(Path(args.in_dir), Path(args.out), trigger=args.trigger,
                       with_tags=not args.no_tags, keep_underscores=args.keep_underscores)
         return 0
+
+    if args.cmd == "normalize":
+        from .normalize import normalize_dir
+        preset = resolve_preset(args.preset)
+        print(f"[normalize] preset={preset.label} (long edge cap {preset.bucket_max}px)")
+        summary = normalize_dir(Path(args.in_dir), preset, trim=not args.no_trim,
+                                overwrite=args.overwrite)
+        print(f"[normalize] {summary['total']} 张 -> 归一化 {summary['normalized']} · "
+              f"无需处理 {summary['unchanged']} · 复用缓存 {summary['cached']} · "
+              f"失败 {summary['failed']} -> {Path(args.in_dir) / 'normalize.json'}")
+        return 0
+
+    if args.cmd == "pack":
+        from .trainpack import write_pack
+        preset = resolve_preset(args.preset)
+        dataset_dir = Path(args.dataset_dir)
+        raw_dir = Path(args.raw_dir) if args.raw_dir else None
+        report = write_pack(
+            dataset_dir, preset, raw_dir=raw_dir, trigger=args.trigger,
+            train_kwargs={"num_repeats": args.repeats, "batch_size": args.batch_size,
+                          "tag_dropout": args.tag_dropout,
+                          "shuffle_caption": not args.no_shuffle})
+        print(f"[pack] {dataset_dir / report['train_config']} · "
+              f"preflight={report['status']}（{len(report['warnings'])} 条提示）")
+        for w in report["warnings"]:
+            print(f"  {w}")
+        return 0
+
+    if args.cmd == "upscale":
+        from .upscale import (ComfyUIClient, UpscaleOptions, plan_upscale,
+                              upscale_dir)
+        preset = resolve_preset(args.preset)
+        raw_dir = Path(args.in_dir)
+        plan = plan_upscale(raw_dir, preset)
+        print(f"[upscale] 预设 {preset.label} · 目标短边 {preset.upscale_short_edge}px · "
+              f"需处理 {plan['needed']}/{plan['total']} 张")
+        for entry in plan["entries"]:
+            flag = "→" if entry["needed"] else " "
+            print(f"  {flag} {entry['file']:32s} {entry.get('size') or '-'}  {entry['reason']}")
+        if args.plan_only or not plan["needed"]:
+            return 0
+        options = UpscaleOptions(**{k: v for k, v in {
+            "dit_model": args.dit_model, "vae_model": args.vae_model,
+            "device": args.device}.items() if v})
+        comfy = ComfyUIClient(args.comfy_url or DEFAULT_COMFYUI_URL)
+
+        def on_event(ev):
+            if ev["type"] == "upscale_image":
+                print(f"  [{ev['done']}/{ev['total']}] {ev['file']} · {ev['status']}"
+                      + (f" -> {ev.get('size')} ({ev.get('seconds')}s)" if ev.get("status") == "ok" else "")
+                      + (f" · {ev.get('error')}" if ev.get("error") else ""))
+
+        summary = upscale_dir(raw_dir, preset, client=comfy, force=args.force,
+                              options=options, progress=on_event)
+        print(f"[upscale] 新生成 {summary['upscaled']} · 复用 {summary['skipped']} · "
+              f"失败 {summary['failed']} -> {raw_dir / '_hr'}")
+        return 1 if summary["failed"] else 0
 
     if args.cmd == "serve":
         from .serve import find_models, LlamaServer

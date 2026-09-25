@@ -82,6 +82,104 @@ class TestDelete:
         assert client.get("/api/datasets/demo").status_code == 404
 
 
+class TestDeleteDatasetRegression:
+    """Deleting an assembled dataset used to leave its raw fetch dir behind, so
+    the same name popped straight back into the gallery as an "未登记" card and
+    the delete looked broken."""
+
+    @pytest.fixture
+    def with_raw(self, dataset, tmp_path):
+        raw = tmp_path / "raw" / "demo"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        (raw / "meta.jsonl").write_text(json.dumps(
+            {"file": "danbooru_1.jpg", "tags": ["1girl"], "source": "danbooru"}) + "\n")
+        return raw
+
+    def test_plain_delete_keeps_the_raw_record(self, client, with_raw, tmp_path):
+        assert client.delete("/api/datasets/demo").json()["raw_removed"] is False
+        assert not (tmp_path / "dataset" / "demo").exists()
+        assert with_raw.is_dir()
+        # documented behaviour: the raw collection stays visible as a record
+        cards = client.get("/api/datasets").json()
+        assert [c["name"] for c in cards] == ["demo"]
+        assert cards[0].get("orphan") is True
+
+    def test_delete_with_raw_removes_both_and_clears_the_gallery(self, client, with_raw, tmp_path):
+        r = client.delete("/api/datasets/demo?raw=1")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["raw_removed"] is True
+        assert not (tmp_path / "dataset" / "demo").exists()
+        assert not with_raw.exists()
+        # the name is gone from the gallery: this is what "delete" must mean
+        assert client.get("/api/datasets").json() == []
+        assert client.get("/api/datasets/demo").status_code == 404
+
+    def test_has_raw_flag_drives_the_extra_confirmation(self, client, dataset, with_raw, tmp_path):
+        assert client.get("/api/datasets/demo").json()["has_raw"] is True
+        client.delete("/api/datasets/demo?raw=1")
+        assert client.get("/api/datasets/demo").status_code == 404
+        # a dataset whose raw dir is already gone reports has_raw = false
+        ds = tmp_path / "dataset" / "lonely"
+        ds.mkdir(parents=True)
+        (ds / "0000.jpg").write_bytes(make_png())
+        (ds / "items.json").write_text(json.dumps(
+            [{"file": "0000.jpg", "src": None, "tags": [], "caption": "",
+              "captioned": False}]))
+        assert client.get("/api/datasets/lonely").json()["has_raw"] is False
+        assert client.delete("/api/datasets/lonely?raw=1").json()["raw_removed"] is False
+
+    def test_delete_never_touches_a_foreign_raw_dir(self, client, dataset, tmp_path):
+        # dataset_info.json["from"] may point anywhere; only the canonical
+        # data/raw/<name> may ever be removed
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (outside / "keep.jpg").write_bytes(make_png())
+        info_path = dataset / "dataset_info.json"
+        info = json.loads(info_path.read_text())
+        info["from"] = str(outside)
+        info_path.write_text(json.dumps(info))
+        assert client.delete("/api/datasets/demo?raw=1").status_code == 200
+        assert (outside / "keep.jpg").is_file()
+
+    def test_delete_missing_dataset_is_404(self, client):
+        assert client.delete("/api/datasets/nope").status_code == 404
+        assert client.delete("/api/datasets/nope?raw=1").status_code == 404
+
+    def test_cards_report_whether_a_dataset_is_assembled(self, client, dataset,
+                                                         tmp_path):
+        # built=True -> the card offers 重建 / 删除数据集
+        assert client.get("/api/datasets").json()[0]["built"] is True
+        # a raw collection with no dataset dir -> the card must offer 丢弃采集
+        # (offering 删除数据集 there only ever produced a 404)
+        raw = tmp_path / "raw" / "only_raw"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        cards = {c["name"]: c for c in client.get("/api/datasets").json()}
+        assert cards["only_raw"]["built"] is False
+        assert cards["only_raw"]["orphan"] is True
+
+    def test_delete_on_a_raw_only_name_explains_instead_of_plain_404(self, client, tmp_path):
+        raw = tmp_path / "raw" / "only_raw"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        r = client.delete("/api/datasets/only_raw?raw=1")
+        assert r.status_code == 404
+        assert "丢弃采集" in r.json()["error"]
+        assert raw.is_dir()  # the refused call deleted nothing
+
+    def test_gallery_list_reports_has_raw_for_the_ui_dialog(self, client, dataset,
+                                                            tmp_path):
+        # the card's delete dialog needs to know whether to offer removing the
+        # raw collection as well
+        assert client.get("/api/datasets").json()[0]["has_raw"] is False
+        raw = tmp_path / "raw" / "demo"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        assert client.get("/api/datasets").json()[0]["has_raw"] is True
+
+
 class TestCreate:
     def test_upload_valid_and_invalid(self, client, dataset):
         png = make_png()
@@ -136,7 +234,7 @@ class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.3.4"
+        assert r.json()["version"] == "0.3.8"
 
 
 class TestSettings:

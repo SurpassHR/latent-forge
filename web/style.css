@@ -348,6 +348,40 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .gallery-stats { font-size: 12px; color: var(--ink-soft); margin-top: 4px; }
 .gallery-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .upload-label { cursor: pointer; display: inline-flex; align-items: center; }
+/* in-page dialog (replaces window.confirm/alert/prompt) */
+#dlg { align-items: center; justify-content: center; }
+#dlg .dlg-box {
+  background: #fff; border-radius: 14px; box-shadow: var(--shadow);
+  padding: 20px 22px; max-width: 460px; width: calc(100% - 40px);
+}
+#dlg h3 { margin: 0 0 8px; font-size: 15px; }
+#dlg p { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--ink-soft);
+  white-space: pre-wrap; }
+#dlg .dlg-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px;
+  line-height: 1.5; margin-bottom: 14px; cursor: pointer; }
+#dlg .dlg-check input { margin-top: 2px; }
+#dlg .dlg-input { width: 100%; margin-bottom: 14px; padding: 7px 9px; font-size: 13px; }
+#dlg .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#dlg .btn-primary.danger-solid { background: var(--warn); border-color: var(--warn); }
+
+/* training pack: geometry pass (bucketing prep) + kohya config + preflight */
+.trainpack {
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+  margin-bottom: 14px; background: #fbfbfd;
+}
+.trainpack-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trainpack-head select { padding: 5px 8px; font-size: 12px; max-width: 260px; }
+.trainpack-head .btn-ghost { padding: 5px 10px; font-size: 11.5px; }
+.trainpack-sep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+#comfy-url { flex: 1 1 220px; min-width: 180px; padding: 5px 8px; font-size: 12px; }
+.comfy-status { font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; }
+.comfy-status.on { color: #15803d; }
+.comfy-status.off { color: var(--warn); }
+.pack-report {
+  margin: 10px 0 0; padding: 10px; border-radius: 8px; background: #16181f; color: #d5f5d5;
+  font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; line-height: 1.55;
+  white-space: pre-wrap; max-height: 220px; overflow: auto;
+}
 .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
 .g-item {
   position: relative;

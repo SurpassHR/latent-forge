@@ -1,5 +1,104 @@
 # Changelog
 
+## v0.3.8 (2026-09-25)
+
+- **修复「采集还没组装成数据集时点删除 → 404」**：画廊卡片原来只按 live/orphan 分两种按钮，
+  一个**有任务但还没组装**的采集（抓取完成停在审核、或服务重启后恢复的任务）被当成数据集卡片，
+  给了「重建 / 删除数据集」——但 `data/dataset/<name>` 并不存在，两个按钮都只能拿到 404
+  （实际点到的就是 `DELETE /api/datasets/run_mugr8v2g?raw=1` → `{"error":"not found"}`）。
+  现在后端给每张卡片返回 `built`（磁盘上是否真有数据集），界面据此分三类：
+  已组装 → 打开 / 重建 / 删除数据集；有任务未组装 → 打开 / **前往审核** / **丢弃采集**；
+  孤儿采集 → 打开 / 恢复组装 / 丢弃采集。该名称只有原始采集时，`DELETE /api/datasets/{name}`
+  返回可读提示（「请用『丢弃采集』」）而不是裸 404
+- **修复：取消「重启恢复的任务」不生效**。这类 dormant 任务没有线程在审核门等待，`cancel` 只设了
+  标志位，状态永远停在 `review` → 之后所有删除/丢弃都被「该采集有进行中的任务」挡成 400。
+  现在 `cancel` 直接落状态（含保存与日志），运行中的任务取消也不再和随后的删除抢时序
+- 数据集页的「未组装」视图新增**丢弃采集**按钮（此前那个页面除了「打开」没有任何删除入口）
+- 回归测试：卡片 `built` 标志、只有原始采集时的 404 文案、dormant 任务取消后立即可丢弃、
+  取消写入日志与状态 —— 共 **115 passed**
+
+## v0.3.7 (2026-09-25)
+
+- **修复「删除 / 丢弃点了没反应」**——三个问题叠在一起：
+  1. 破坏性操作依赖 `window.confirm/alert/prompt`。浏览器可以把后续对话框静默屏蔽
+     （Firefox/Zen 的「阻止此页面创建更多对话框」），被屏蔽的 `confirm()` 直接返回 false，
+     于是整个动作提前 return：**既没有弹框，也没有任何提示**。现在全部改为**页内对话框**
+     （新增 `web/dialog.js` + `#dlg`，支持复选框和文本输入），在页面里渲染、不可能被屏蔽；
+     失败信息也显示在页内，不再依赖 `alert`。删除数据集从"两次串行 confirm"合并成
+     **一个对话框**（见下）
+  2. 删除数据集原来只删 `data/dataset/<name>`，抓取目录 `data/raw/<name>` 还在——画廊立刻
+     用同名渲染一张「未登记 · 可恢复」卡片，看起来就像没删掉。现在对话框里带一个默认勾选的
+     「同时删除原始采集记录 `data/raw/<name>`（已抓取的图片，不可恢复）」；
+     接口 `DELETE /api/datasets/{name}?raw=1` 支持一并删除（**只删规范路径，绝不碰
+     `dataset_info.json.from` 指向的外部目录**）
+  3. 数据集/采集有进行中任务时接口返回 400，界面上没有任何出路。现在对话框会说明任务所处阶段：
+     停在**审核阶段**的任务提供「放弃任务并删除 / 丢弃」（先 cancel 再删）；**正在运行**的任务
+     明确告知无法中途放弃、请等它结束。删除成功但保留原始采集时也会说明该卡片仍在画廊
+- 处理函数接线改为容错（`on(id, fn)` / `setHandler`：元素不存在就跳过），并把破坏性操作的接线
+  排在新增控件之前——任何一个控件缺失（例如新旧静态文件被缓存错配）不会再让后面的按钮全部失效
+- `GET /api/datasets` 列表卡片与 `GET /api/datasets/{name}` 明细都返回 `has_raw`，界面据此决定
+  要不要把「同时删除原始采集」这一点摆出来
+- **版本号提升到 0.3.7**：这一轮 `server.py` 有改动，不涨版本号则「服务端落后」横幅不会出现。
+  实际就踩到了这一点：8000 端口被一个手工启动的旧进程占着，launchd 服务一直 bind 失败
+  crash-loop，页面连的是旧代码；README 故障排查已补上排查方法
+- 回归测试：`TestDeleteDatasetRegression`（纯删保留原始记录 / `?raw=1` 彻底清空画廊 /
+  `has_raw` 标志 / 绝不动外部目录 / 404）、`TestDatasetDeleteGuards`（任务在跑时 400，
+  取消后可删）——共 **111 passed**
+
+## v0.3.6 (2026-09-25)
+
+- **等比放大阶段（外部 SeedVR2 / ComfyUI）**：studio 不加载任何扩散权重，只驱动一台
+  ComfyUI（本机或 GPU 机器）——`POST /upload/image` → `POST /prompt`（API 格式工作流：
+  LoadImage → `SeedVR2LoadDiTModel`/`SeedVR2LoadVAEModel` → `SeedVR2VideoUpscaler`
+  （`resolution` = 目标短边、`batch_size=1`）→ **`SaveImage`**，刻意不用 `PreviewImage`，
+  否则产物只进 ComfyUI 临时缓存）→ `GET /history/{id}` 轮询 → `GET /view` 取图，
+  再按源格式回写（jpg/webp 重新编码，png 原样）到 `raw/<任务>/_hr/<同名文件>`，并记
+  `_hr/manifest.json`（模型、目标短边、耗时、prompt_id、单张错误）
+- **按预设分档门控**：只有短边 < 训练分辨率的图才排队，目标短边取预设的
+  `upscale_short_edge`（SD1.5 768 / SDXL 1280 / Flux 1536）；**原图永不覆盖**，已有
+  `_hr` 的图跳过（`force` 才重做），单张失败只记错不影响其它图，可断点续跑
+- **入口**：`ldp upscale`（`--plan-only` 只列清单）、`POST /api/datasets/{n}/stages/upscale`
+  （任务型，WS 逐张推送进度）、`GET /api/comfyui/status`（可达性 + 设备显存）、数据集页
+  「等比放大」按钮 + ComfyUI 地址输入（随 UI 设置持久化）；组装仍按 `_hr` > `_norm` >
+  源文件 取像素，完成后提示「重建后生效」
+- 测试：新增 `tests/test_upscale.py`，用本地 stub ComfyUI 覆盖上传/排队/轮询/取图全链路、
+  门控、幂等与 `force`、失败隔离、不可达报错（共 104 passed）
+- **修复「删除数据集」看起来没生效**：`DELETE /api/datasets/{name}` 只删 `data/dataset/<name>`，
+  而抓取目录 `data/raw/<name>` 还在——画廊随即用同一名字渲染成一张「未登记 · 可恢复」卡片，
+  看上去就像删除失败。现在接口支持 `?raw=1` 一并删除原始采集记录（**只删规范路径
+  `data/raw/<name>`，绝不碰 `dataset_info.json.from` 指向的外部目录**），数据集页删除时
+  弹第二个确认问「是否同时删除原始采集记录」：确定 = 连图一起删（不可恢复），取消 = 只删
+  数据集、保留原始采集（仍是「未登记」卡片，可「恢复组装」或「丢弃」）。另外数据集有进行中
+  任务时删除会被拒绝（400，提示先结束或放弃任务），`GET /api/datasets/{name}` 新增
+  `has_raw` 供界面判断是否需要问第二个确认
+- 回归测试：`TestDeleteDatasetRegression`（纯删保留原始记录 / `?raw=1` 后画廊里彻底消失 /
+  `has_raw` 标志 / 绝不动外部目录 / 404）与 `TestDatasetDeleteGuards`（有任务在跑时 400，
+  任务取消后可删）——共 **110 passed**
+
+## v0.3.5 (2026-09-25)
+
+- **训练底座预设（可选）**：采集表单新增「训练底座」下拉——`SD 1.5`(512 / 桶 256–1024)、
+  `SDXL·Illustrious`(1024 / 桶 512–1536)、`Flux·Qwen-Image`(1024 / 桶 512–2048，VAE 16 对齐)，
+  选「不启用」保持旧行为（只出图 + `.txt`）。预设决定 kohya 的 `resolution` /
+  `min|max_bucket_reso` / `bucket_reso_steps`，以及等比放大的目标短边；随 UI 设置持久化，
+  后端拒绝未知预设（`GET /api/presets`）
+- **几何整理阶段（桶化准备）**：`ldp normalize`、`POST /api/datasets/{n}/stages/normalize`、
+  数据集页「几何整理」。去均匀边框（四角同色才算边框；不透明图最多裁 40%、透明边最多 90% 作
+  保险）、长边限制到 `max_bucket_reso`、透明合成白底，**永不放大**；产物写
+  `raw/<任务>/_norm/`，决策写 `normalize.json`，幂等（已有派生图直接复用，`force` 才重做）；
+  选了预设的任务会在打标之前自动执行这一步
+- **训练包 + 训练前自检**：`ldp pack`、`POST /api/datasets/{n}/stages/pack`、数据集页
+  「生成训练包」，产出 `train_network.toml`（`enable_bucket`/`bucket_no_upscale`/
+  `min|max_bucket_reso`/`bucket_reso_steps`/`num_repeats`/`batch_size`/`shuffle_caption`/
+  `keep_tokens`/`caption_tag_dropout_rate`，镜像 kohya `docs/config_README-en.md` 的键位）与
+  `preflight.json`/`preflight.md`（尺寸分布、桶内裁剪估计、caption 覆盖率、触发词首位率、
+  md5 重复、打不开的文件、标签长尾；结论 `ok`/`warn`/`fail`）
+- **组装自动选用衍生素材**：`build` 按 `_hr`（放大）> `_norm`（几何整理）> 源文件 取像素，
+  `items.json` 记录 `variant`，`src` 始终保留原始文件名（补抓/重建不会错位），
+  `dataset_info.json` 增加素材版本计数
+- 方案文档 `docs/dataset-pipeline-plan.md`：阶段图、每步验收线、SeedVR2 放大 worker 的
+  任务清单（studio 直连 ComfyUI，待确认地址）
+
 ## v0.3.4 (2026-09-25)
 
 - **审核卡片的「✕」点了就删**：原先只是把卡片标成红色（排除态），要等「排除并补抓」

@@ -345,6 +345,62 @@ class TestDeleteReviewItem:
         assert client.delete(f"/api/jobs/{job.id}/review/x.png").status_code == 400
 
 
+class TestGeometryAndPackStages:
+    """The preset-driven tail of the pipeline: geometry pass + training pack."""
+
+    def test_normalize_stage_writes_derivatives_without_touching_the_dataset(
+            self, client, tmp_path, dataset):
+        raw = tmp_path / "raw" / "demo"
+        raw.mkdir(parents=True)
+        img = Image.new("RGB", (400, 300), (255, 255, 255))
+        img.paste(Image.new("RGB", (380, 280), (30, 90, 200)), (10, 10))
+        img.save(raw / "bing_2.png")
+        before = (dataset / "items.json").read_text()
+
+        r = client.post("/api/datasets/demo/stages/normalize", json={"preset": "sd15"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["normalized"] == 1 and body["failed"] == 0
+        assert body["long_edge_cap"] == 1024
+        assert (raw / "_norm" / "bing_2.png").is_file()
+        # the shipped dataset is left alone: rebuilding renumbers items and
+        # would throw away manual caption edits
+        assert (dataset / "items.json").read_text() == before
+
+    def test_pack_stage_writes_toml_and_preflight(self, client, dataset):
+        r = client.post("/api/datasets/demo/stages/pack",
+                        json={"preset": "sdxl", "repeats": 4, "batch_size": 2})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["train_config"] == "train_network.toml"
+        assert body["status"] in {"ok", "warn", "fail"}
+        assert (dataset / "train_network.toml").is_file()
+        assert (dataset / "preflight.md").is_file()
+        assert "resolution = 1024" in (dataset / "train_network.toml").read_text()
+        report = json.loads((dataset / "preflight.json").read_text())
+        assert report["preset"]["id"] == "sdxl"
+
+    def test_pipeline_with_preset_runs_geometry_and_pack(
+            self, client, tmp_path, stub_fetch, stub_caption, stub_llama):
+        r = client.post("/api/jobs", json={
+            "name": "preset_run", "sources": [{"name": "danbooru", "tags": "miku"}],
+            "limit": 3, "trigger": "miku", "preset": "sd15"})
+        assert r.status_code == 200
+        job = server_mod.manager.jobs[r.json()["id"]]
+        wait_status(job, "review")
+        client.post(f"/api/jobs/{job.id}/review", json={"action": "approve"})
+        wait_status(job, "done")
+
+        raw = tmp_path / "raw" / "preset_run"
+        ds = tmp_path / "dataset" / "preset_run"
+        assert (raw / "normalize.json").is_file()
+        assert (ds / "train_network.toml").is_file()
+        assert (ds / "preflight.md").is_file()
+        assert json.loads((ds / "dataset_info.json").read_text())["cfg"]["preset"] == "sd15"
+        # the geometry stage is announced in the job log
+        assert any("几何整理" in e.get("message", "") for e in job.events)
+
+
 class TestGalleryAnyStage:
     def test_inflight_job_shows_as_live_card(self, client, tmp_path, stub_caption,
                                              stub_llama, monkeypatch):
@@ -713,3 +769,60 @@ class TestStageGuards:
         r = client.post(f"/api/jobs/{job.id}/review",
                         json={"rejected": [], "action": "bogus"})
         assert r.status_code == 400
+
+
+class TestDatasetDeleteGuards:
+    def test_delete_refused_while_a_job_is_active(self, client, tmp_path, dataset,
+                                                  stub_fetch, stub_caption, stub_llama):
+        # an existing dataset (fixture) plus a live job with the same name: the
+        # delete must not pull the directory out from under the running thread
+        r = client.post("/api/jobs", json={
+            "name": "demo", "sources": [{"name": "danbooru", "tags": "miku"}],
+            "limit": 2})
+        job = server_mod.manager.jobs[r.json()["id"]]
+        wait_status(job, "review")
+        blocked = client.delete("/api/datasets/demo?raw=1")
+        assert blocked.status_code == 400
+        assert "进行中" in blocked.json()["error"]
+        assert dataset.is_dir()
+
+        client.post(f"/api/jobs/{job.id}/cancel")
+        wait_status(job, "canceled")
+        assert client.delete("/api/datasets/demo").status_code == 200
+        assert not dataset.is_dir()
+
+
+class TestCancelDormantJob:
+    """A job restored after a restart waits at the gate with no thread; cancelling
+    it must take effect immediately, otherwise it stays "review" forever and every
+    delete / discard keeps answering 400."""
+
+    def _dormant_job(self, tmp_path, name="dorm_a"):
+        raw = tmp_path / "raw" / name
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        (raw / "meta.jsonl").write_text(json.dumps(
+            {"file": "danbooru_1.jpg", "tags": ["1girl"], "source": "danbooru"}) + "\n")
+        job = server_mod.Job("jobid123456", None, kind="pipeline",
+                             params={"name": name, "count": 1})
+        job.status = "review"
+        job.dormant = True
+        server_mod.manager.jobs[job.id] = job
+        return job, raw
+
+    def test_cancel_dormant_job_clears_it(self, client, tmp_path):
+        job, raw = self._dormant_job(tmp_path)
+        assert server_mod._active_job_for("dorm_a") is job
+        r = client.post(f"/api/jobs/{job.id}/cancel")
+        assert r.status_code == 200
+        assert job.status == "canceled" and job.dormant is False
+        assert server_mod._active_job_for("dorm_a") is None
+        # ... and the collection can now be discarded in one go
+        assert client.delete("/api/raw/dorm_a").status_code == 200
+        assert not raw.is_dir()
+
+    def test_cancel_dormant_job_shows_up_in_the_log(self, client, tmp_path):
+        job, _raw = self._dormant_job(tmp_path, name="dorm_b")
+        client.post(f"/api/jobs/{job.id}/cancel")
+        assert any(e.get("type") == "canceled" for e in job.events)
+        assert client.get(f"/api/jobs/{job.id}").json()["status"] == "canceled"

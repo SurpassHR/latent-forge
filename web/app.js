@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.3.9";
+const APP_VERSION = "0.4.2";
 
 let ws = null;
 let currentJobId = null;
@@ -133,11 +133,15 @@ let reviewGridSig = null;
 /* ---------- views & hash router ----------
  * #/collect   采集表单 + 运行进度
  * #/review    人工审核（整页网格）
+ * #/crop      桶裁剪工作台（处理步：逐张裁到训练桶比例）
+ * #/caption   打标（处理步：本地 JoyCaption 补打 / 重跑）
+ * #/upscale   等比放大（处理步：SeedVR2 / ComfyUI）
  * #/gallery   数据集画廊列表
  * #/gallery/{name}  画廊详情
+ * The nav order mirrors the pipeline: 裁剪 → 打标 → 放大.
  */
 
-const VIEWS = ["collect", "review", "gallery"];
+const VIEWS = ["collect", "review", "crop", "caption", "upscale", "gallery"];
 
 function parseHash() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
@@ -162,6 +166,12 @@ function route() {
     else renderGalleryList();
   } else if (view === "review") {
     loadReview();
+  } else if (view === "crop") {
+    loadCropPage();
+  } else if (view === "caption") {
+    loadCaptionPage();
+  } else if (view === "upscale") {
+    loadUpscalePage();
   }
 }
 
@@ -199,8 +209,11 @@ function currentSettings() {
     trigger: $("f-trigger").value.trim(),
     name: $("f-name").value.trim(),
     topupCount: lastTopupCount,
-    preset: $("f-preset").value || "",
-    comfyuiUrl: $("comfy-url").value.trim(),
+    // the training base is picked per job at the review/crop step now, not in
+    // the collect form; the auto-upscale step and the ComfyUI address are the
+    // collect-time choices that do persist
+    upscale: !!($("f-upscale") || {}).checked,
+    comfyuiUrl: (($("ups-comfy-url") || {}).value || "").trim(),
   };
 }
 
@@ -234,16 +247,17 @@ async function loadSettings() {
     if (typeof s.trigger === "string") $("f-trigger").value = s.trigger;
     if (typeof s.name === "string") $("f-name").value = s.name;
     if (typeof s.topupCount === "number" && s.topupCount >= 1) lastTopupCount = s.topupCount;
-    if (typeof s.preset === "string") savedPreset = s.preset;
-    if (typeof s.comfyuiUrl === "string") $("comfy-url").value = s.comfyuiUrl;
+    if (typeof s.upscale === "boolean" && $("f-upscale")) $("f-upscale").checked = s.upscale;
+    if (typeof s.comfyuiUrl === "string" && $("ups-comfy-url")) $("ups-comfy-url").value = s.comfyuiUrl;
   } catch { /* server unreachable: defaults are fine */ }
 }
 
 /* ---------- ComfyUI (the upscale stage runs there, not here) ---------- */
 
 async function loadComfyStatus() {
-  const el = $("comfy-status");
-  const url = $("comfy-url").value.trim();
+  const el = $("ups-comfy-status");
+  const url = (($("ups-comfy-url") || {}).value || "").trim();
+  if (!el) return false;
   el.textContent = "检测中…";
   el.className = "comfy-status";
   try {
@@ -263,29 +277,36 @@ async function loadComfyStatus() {
 /* ---------- training-base presets (geometry target + kohya bucket params) ---------- */
 
 let presets = [];
-let defaultPreset = "";
-let savedPreset = null;  // last choice from /api/settings ("" = 不启用)
+// preset currently attached to the job at the review/crop step (null = no job);
+// it is chosen per job there — the collect form no longer asks for one
+let jobPresetValue = null;
 
 async function loadPresets() {
   try {
     const body = await fetch("/api/presets").then((r) => r.json());
     presets = body.presets || [];
-    defaultPreset = body.default || "";
-  } catch { presets = []; defaultPreset = ""; }
+  } catch { presets = []; }
   const options = '<option value="">不启用（仅出图 + .txt）</option>'
     + presets.map((p) => `<option value="${p.id}" title="${p.note || ""}">`
       + `${p.label}</option>`).join("");
-  for (const id of ["f-preset", "pack-preset"]) {
+  for (const id of ["pack-preset", "review-preset", "crop-preset"]) {
     const sel = $(id);
     if (!sel) continue;
     const current = sel.value;
     sel.innerHTML = options;
     sel.value = current && presets.some((p) => p.id === current) ? current : "";
   }
-  // the saved choice wins; a fresh form starts on the server-side default
-  const desired = savedPreset === null ? defaultPreset : savedPreset;
-  if (desired && presets.some((p) => p.id === desired)) {
-    for (const id of ["f-preset", "pack-preset"]) if ($(id)) $(id).value = desired;
+  // the upscale step starts from "use the dataset's own recorded preset"
+  const upsSel = $("ups-preset");
+  if (upsSel) {
+    const current = upsSel.value;
+    upsSel.innerHTML = '<option value="">沿用数据集记录</option>'
+      + presets.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
+    upsSel.value = current;
+  }
+  // the review/crop step shows the job's own preset, never a form default
+  if (jobPresetValue !== null) {
+    for (const id of ["review-preset", "crop-preset"]) if ($(id)) $(id).value = jobPresetValue;
   }
 }
 
@@ -358,8 +379,8 @@ async function pollServer() {
 /* ---------- job control ---------- */
 
 function setFormDisabled(disabled) {
-  ["f-limit", "f-ratings", "f-mode", "f-trigger", "f-name", "f-preset", "btn-start"]
-    .forEach((id) => ($(id).disabled = disabled));
+  ["f-limit", "f-ratings", "f-mode", "f-trigger", "f-name", "f-upscale", "btn-start"]
+    .forEach((id) => { const el = $(id); if (el) el.disabled = disabled; });
   document.querySelectorAll("#source-chips .chip")
     .forEach((el) => (el.disabled = disabled));
   document.querySelectorAll("#source-tags .st-input")
@@ -378,7 +399,7 @@ async function startJob() {
     ratings: $("f-ratings").value,
     mode: $("f-mode").value,
     trigger: $("f-trigger").value.trim(),
-    preset: $("f-preset").value || "",
+    upscale: !!($("f-upscale") || {}).checked,
   };
   if (!payload.sources.length) { uiAlert("请至少选择一个数据源"); return; }
   const empty = payload.sources.find((s) => !s.tags);
@@ -402,6 +423,7 @@ function showRunPanel() {
   $("log").innerHTML = "";
   reviewDeleted = 0;
   hideReviewCta();
+  setUpscaleStep(false);   // the job's events reveal whether it opted in
   setSteps("", 0);
   $("progress-bar").style.width = "0%";
   $("run-percent").textContent = "0%";
@@ -414,10 +436,19 @@ function setStatus(cls, text) {
   el.textContent = text;
 }
 
+// the pipeline's upscale step only exists on jobs that opted in — the step
+// strip shrinks to the stages this job actually runs
+function setUpscaleStep(visible) {
+  const el = document.querySelector('.step[data-stage="upscale"]');
+  if (el) el.classList.toggle("hidden", !visible);
+}
+
 function setSteps(activeStage, progress) {
-  const order = ["fetch", "caption", "build"];
+  const steps = [...document.querySelectorAll(".step")]
+    .filter((el) => !el.classList.contains("hidden"));
+  const order = steps.map((el) => el.dataset.stage);
   const activeIdx = order.indexOf(activeStage);
-  document.querySelectorAll(".step").forEach((el) => {
+  steps.forEach((el) => {
     const idx = order.indexOf(el.dataset.stage);
     // review = fetch finished, later stages not started yet
     const isDone = activeStage === "review" ? idx === 0
@@ -558,6 +589,7 @@ function handleEvent(ev) {
     case "fetch_all_done":
       addLog(`多源抓取完成：共 ${ev.total} 张（目标 ${ev.target}）`, "l-info"); break;
     case "review_needed":
+      setUpscaleStep(!!ev.upscale);
       setSteps("review");
       setStatus("review", "待人工审核");
       setReviewBadge(ev.count);
@@ -673,6 +705,8 @@ async function adoptReviewJob() {
 function renderReviewEmpty(note) {
   reviewRenderKey = null;
   reviewGridSig = null;
+  jobPresetValue = null;
+  setUpscaleStep(false);
   $("review-empty").classList.remove("hidden");
   $("review-grid").classList.add("hidden");
   $("review-grid").innerHTML = "";
@@ -689,6 +723,10 @@ function renderReview(data) {
     reviewDeleted = 0;
     reviewRenderKey = key;
   }
+  // the preset lives in the review bar — it drives the bucket-crop estimates
+  // and the geometry/训练包 stages — and is editable at the gate
+  setJobPreset(data.preset || "");
+  setUpscaleStep(!!data.upscale);
   // Re-rendering rebuilds every card and re-requests every thumbnail; skip it
   // when the listing is unchanged (the review page is refreshed on each WS
   // event, so this happens a lot).
@@ -712,7 +750,7 @@ function renderReview(data) {
     el.className = "r-item";
     el.dataset.file = item.file;
     const isVideo = item.media === "video";
-    const meta = `${item.source} · ${item.width}×${item.height}${item.rating ? " · " + item.rating : ""}`;
+    const meta = reviewMeta(item);
     const tags = `<div class="r-tags" title="${item.tags.join(", ")}">${item.tags.slice(0, 4).join(", ")}</div>`;
     // "delete" is immediate and final for this round: no amber/red state, the
     // card is gone, and only the ✕ button can do it (a stray click on the
@@ -741,15 +779,17 @@ function renderReview(data) {
       el.querySelector(".r-reject").onclick = (e) => { e.stopPropagation(); deleteReviewItem(el, item); };
     } else {
       el.innerHTML = `
-        <img src="${item.url}" loading="lazy" alt="">
+        <img src="${reviewMediaUrl(item)}" loading="lazy" alt="">
         <div class="r-meta">${meta}</div>
         ${tags}
         <button class="r-zoom" title="放大查看">🔍</button>
+        <button class="r-crop" title="${item.cropped ? "重新裁剪 / 恢复原图" : "裁剪到训练桶的宽高比"}">✂ 裁剪</button>
         <button class="r-reject" title="${delTitle}">✕</button>`;
       el.querySelector(".r-reject").onclick = (e) => { e.stopPropagation(); deleteReviewItem(el, item); };
+      el.querySelector(".r-crop").onclick = (e) => { e.stopPropagation(); openCropModal(item); };
       el.querySelector(".r-zoom").onclick = (e) => {
         e.stopPropagation();
-        $("modal-img").src = item.url;
+        $("modal-img").src = reviewMediaUrl(item);
         $("modal-name").textContent = `${item.source} · ${item.width}×${item.height}`;
         $("modal-caption").textContent = item.tags.join(", ");
         $("modal").classList.remove("hidden");
@@ -955,6 +995,638 @@ async function cancelReview() {
   navigate("#/collect");
 }
 
+/* ---------- bucket crop (review) ----------
+ * The 「✂ 裁剪」 button opens a draggable crop rectangle over the image. The box
+ * is kept as fractions of the source image so it survives any display change;
+ * with a ratio selected it stays locked to that aspect **in source pixels**, i.e.
+ * to a training-bucket shape, so kohya's bucketing will not silently cut the
+ * subject at training time. Saving crops the raw file in place on the server —
+ * the pre-crop original stays in _original/ and 「恢复原图」 copies it back — so
+ * the caption stage describes exactly the pixels that will be trained on.
+ *
+ * bucketFitPreview mirrors ldp/trainpack.bucket_fit for the live line; the
+ * server returns its own (authoritative) numbers with every save.
+ */
+
+// ratio options as their <select> values (w/h in source pixels)
+const CROP_RATIO_OPTIONS = ["1", "0.8", "1.25", "0.75", "1.3333",
+  "0.6667", "1.5", "0.5625", "1.7778"];
+const CROP_RATIO_LABELS = {
+  "": "自由", "1": "1:1 正方形", "0.8": "4:5 竖幅", "1.25": "5:4 横幅",
+  "0.75": "3:4 竖幅", "1.3333": "4:3 横幅", "0.6667": "2:3 竖幅",
+  "1.5": "3:2 横幅", "0.5625": "9:16 竖长", "1.7778": "16:9 横长",
+};
+
+// one crop engine serves both surfaces: the review-page modal and the #/crop
+// workbench. Only one of them is interactive at a time, so the state below is
+// shared; cropHost says which DOM the engine paints into.
+let cropHost = "modal";
+const CROP_HOST_ELS = {
+  modal: { img: "crop-img", rect: "crop-rect", aspect: "crop-aspect",
+           info: "crop-info", name: "crop-name", restore: "btn-crop-restore" },
+  page: { img: "crop-page-img", rect: "crop-page-rect", aspect: "crop-page-aspect",
+          info: "crop-page-info", name: "crop-page-name", restore: "btn-crop-page-restore" },
+};
+const C = () => {
+  const m = CROP_HOST_ELS[cropHost];
+  return { img: $(m.img), rect: $(m.rect), aspect: $(m.aspect),
+           info: $(m.info), name: $(m.name), restore: $(m.restore) };
+};
+
+function fillAspectSelects() {
+  const html = Object.entries(CROP_RATIO_LABELS)
+    .map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
+  for (const id of ["crop-aspect", "crop-page-aspect"]) {
+    const sel = $(id);
+    if (sel) sel.innerHTML = html;
+  }
+}
+
+let cropItem = null;                          // review item being cropped
+let cropBox = { x: 0, y: 0, w: 1, h: 1 };     // fractions of the source image
+let cropAspect = 0;                           // w/h in source pixels; 0 = free
+let cropDrag = null;                          // active move/resize session
+
+function reviewMediaUrl(item) {
+  return item.cropV ? `${item.url}?v=${item.cropV}` : item.url;
+}
+
+function reviewMeta(item) {
+  return `${item.source} · ${item.width}×${item.height}`
+    + (item.cropped ? " · 已裁剪" : "")
+    + (item.rating ? " · " + item.rating : "");
+}
+
+function refreshReviewCard(item) {
+  const el = $("review-grid").querySelector(`[data-file="${CSS.escape(item.file)}"]`);
+  if (!el) return;
+  const img = el.querySelector("img");
+  if (img) img.src = reviewMediaUrl(item);
+  const meta = el.querySelector(".r-meta");
+  if (meta) meta.textContent = reviewMeta(item);
+  const btn = el.querySelector(".r-crop");
+  if (btn) btn.title = item.cropped ? "重新裁剪 / 恢复原图" : "裁剪到训练桶的宽高比";
+}
+
+function bucketFitPreview(w, h) {
+  const presetId = jobPresetValue || "";
+  const p = presets.find((q) => q.id === presetId);
+  if (!p || !w || !h) return null;
+  // mirrors ldp/trainpack.bucket_fit — keep the two in sync
+  const scale = Math.sqrt((p.resolution * p.resolution) / (w * h));
+  const snap = (v) => Math.max(p.bucket_steps, Math.round(v / p.bucket_steps) * p.bucket_steps);
+  const bw = Math.min(Math.max(snap(w * scale), p.bucket_min), p.bucket_max);
+  const bh = Math.min(Math.max(snap(h * scale), p.bucket_min), p.bucket_max);
+  const cover = Math.max(bw / w, bh / h);
+  const crop = 1 - (bw * bh) / ((w * cover) * (h * cover));
+  return { w: bw, h: bh, crop: Math.max(0, crop) };
+}
+
+function renderCropInfo() {
+  const { img, info } = C();
+  const w = Math.round(cropBox.w * img.naturalWidth);
+  const h = Math.round(cropBox.h * img.naturalHeight);
+  const b = bucketFitPreview(w, h);
+  info.textContent = b
+    ? `裁剪后 ${w}×${h} · 进桶约 ${b.w}×${b.h}`
+      + (b.crop > 0.005 ? ` · 训练时预计再裁 ${(b.crop * 100).toFixed(1)}%` : " · 进桶不再裁剪")
+    : `裁剪后 ${w}×${h} · 在审核栏选「训练底座」可预估进桶`;
+}
+
+// the aspect lock applies to source pixels; convert it to fraction space
+// (the displayed image keeps the source aspect, so the rectangle matches both)
+function cropFracRatio() {
+  const img = C().img;
+  return cropAspect * img.naturalHeight / img.naturalWidth;
+}
+
+function clampBox(box) {
+  const w = Math.min(Math.max(box.w, 0.02), 1);
+  const h = Math.min(Math.max(box.h, 0.02), 1);
+  return {
+    x: Math.min(Math.max(box.x, 0), 1 - w),
+    y: Math.min(Math.max(box.y, 0), 1 - h),
+    w, h,
+  };
+}
+
+function maxCenteredBox() {
+  const r = cropFracRatio();
+  let w = 1, h = 1 / r;
+  if (h > 1) { h = 1; w = r; }
+  return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+}
+
+// re-fit the current box to a newly selected ratio: same center, grown to the
+// largest aspect-locked box inside the old one (never jumps to full frame)
+function refitToAspect() {
+  if (!cropAspect) return;
+  const r = cropFracRatio();
+  const cx = cropBox.x + cropBox.w / 2;
+  const cy = cropBox.y + cropBox.h / 2;
+  let w = cropBox.w, h = w / r;
+  if (h > cropBox.h) { h = cropBox.h; w = h * r; }
+  cropBox = clampBox({ x: cx - w / 2, y: cy - h / 2, w, h });
+}
+
+function renderCropRect() {
+  const { img, rect } = C();
+  if (!img.clientWidth) return;
+  rect.style.left = `${cropBox.x * img.clientWidth}px`;
+  rect.style.top = `${cropBox.y * img.clientHeight}px`;
+  rect.style.width = `${cropBox.w * img.clientWidth}px`;
+  rect.style.height = `${cropBox.h * img.clientHeight}px`;
+  renderCropInfo();
+}
+
+// load one item into whichever surface is active (modal or #/crop workbench)
+function loadCropTarget(item) {
+  cropItem = item;
+  const { img, name, restore } = C();
+  img.onload = () => {
+    // default: the largest centered crop at the ratio closest to the image
+    const natAR = img.naturalWidth / img.naturalHeight;
+    const best = CROP_RATIO_OPTIONS
+      .map((v) => ({ v, d: Math.abs(Math.log(parseFloat(v) / natAR)) }))
+      .sort((a, b) => a.d - b.d)[0];
+    C().aspect.value = best.v;
+    cropAspect = parseFloat(best.v);
+    cropBox = maxCenteredBox();
+    renderCropRect();
+  };
+  // always reload: the pixels may have just changed under a previous crop
+  img.src = `${item.url}?t=${Date.now()}`;
+  name.textContent = `${item.source} · ${item.width}×${item.height}`;
+  restore.classList.toggle("hidden", !item.cropped);
+}
+
+function openCropModal(item) {
+  if (item.media === "video") return;
+  cropHost = "modal";
+  loadCropTarget(item);
+  $("crop-modal").classList.remove("hidden");
+}
+
+function cropPointerDown(e, mode) {
+  e.preventDefault();
+  const img = C().img;
+  const box = { ...cropBox };
+  cropDrag = {
+    mode,                                    // "move" | "nw" | "ne" | "sw" | "se"
+    bounds: img.getBoundingClientRect(),
+    start: box,
+    startPt: { x: e.clientX, y: e.clientY },
+    anchor: mode === "move" ? null : {
+      x: mode.includes("w") ? box.x + box.w : box.x,
+      y: mode.includes("n") ? box.y + box.h : box.y,
+    },
+  };
+  window.addEventListener("pointermove", cropPointerMove);
+  window.addEventListener("pointerup", cropPointerUp);
+}
+
+function cropPointerMove(e) {
+  const d = cropDrag;
+  if (!d) return;
+  const { bounds, start } = d;
+  if (d.mode === "move") {
+    const dx = (e.clientX - d.startPt.x) / bounds.width;
+    const dy = (e.clientY - d.startPt.y) / bounds.height;
+    cropBox = clampBox({ ...start, x: start.x + dx, y: start.y + dy });
+  } else {
+    const fx = (e.clientX - bounds.left) / bounds.width;
+    const fy = (e.clientY - bounds.top) / bounds.height;
+    const a = d.anchor;
+    const leftward = d.mode.includes("w");   // the moving corner is on the left
+    const upward = d.mode.includes("n");
+    const maxW = leftward ? a.x : 1 - a.x;
+    const maxH = upward ? a.y : 1 - a.y;
+    const r = cropFracRatio();
+    let w = Math.abs(fx - a.x);
+    let h = Math.abs(fy - a.y);
+    if (r > 0) {
+      // the pointer drives the width, the locked height follows — then fit
+      // whichever side runs out of room first
+      h = w / r;
+      if (h > maxH) { h = maxH; w = h * r; }
+      if (w > maxW) { w = maxW; h = w / r; }
+      w = Math.max(w, 16 / bounds.width, (16 / bounds.height) * r);
+      h = w / r;
+    } else {
+      w = Math.max(w, 16 / bounds.width);
+      h = Math.max(h, 16 / bounds.height);
+    }
+    cropBox = clampBox({
+      x: leftward ? a.x - w : a.x,
+      y: upward ? a.y - h : a.y,
+      w, h,
+    });
+  }
+  renderCropRect();
+}
+
+function cropPointerUp() {
+  cropDrag = null;
+  window.removeEventListener("pointermove", cropPointerMove);
+  window.removeEventListener("pointerup", cropPointerUp);
+}
+
+function cropStatusLine() {
+  return parseHash().view === "crop" ? $("crop-status") : $("review-status");
+}
+
+async function saveCrop(advance = false) {
+  const host = cropHost;
+  const btns = host === "page"
+    ? [$("btn-crop-page-save"), $("btn-crop-page-save-next")]
+    : [$("btn-crop-save")];
+  btns.forEach((b) => { if (b) b.disabled = true; });
+  try {
+    const res = await fetch(
+      `/api/jobs/${encodeURIComponent(currentJobId)}/review/`
+      + `${encodeURIComponent(cropItem.file)}/crop`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x: cropBox.x, y: cropBox.y, w: cropBox.w, h: cropBox.h }),
+      });
+    const j = await res.json();
+    if (!res.ok || j.error) {
+      C().info.textContent = j.error || "裁剪失败：请确认服务已启动";
+      return;
+    }
+    cropItem.width = j.size[0];
+    cropItem.height = j.size[1];
+    cropItem.cropped = true;
+    cropItem.src_size = j.orig_size;
+    cropItem.cropV = Date.now();
+    const note =
+      `已裁剪 ${cropItem.file}：${j.from_size[0]}×${j.from_size[1]} → ${j.size[0]}×${j.size[1]}`
+      + (j.bucket ? `（进桶约 ${j.bucket.w}×${j.bucket.h}）` : "（原图备份在 _original/）");
+    if (host === "modal") {
+      refreshReviewCard(cropItem);
+      $("crop-modal").classList.add("hidden");
+    } else {
+      updateCropPageAfterSave(advance, note, j);
+    }
+    const status = cropStatusLine();
+    if (status) status.textContent = note;
+  } catch {
+    C().info.textContent = "裁剪失败：请确认服务已启动";
+  } finally {
+    btns.forEach((b) => { if (b) b.disabled = false; });
+  }
+}
+
+async function restoreCrop() {
+  if (!cropItem || !cropItem.cropped) return;
+  const host = cropHost;
+  const btn = C().restore;
+  btn.disabled = true;
+  try {
+    const res = await fetch(
+      `/api/jobs/${encodeURIComponent(currentJobId)}/review/`
+      + `${encodeURIComponent(cropItem.file)}/crop`, { method: "DELETE" });
+    const j = await res.json();
+    if (!res.ok || j.error) {
+      C().info.textContent = j.error || "恢复失败：请确认服务已启动";
+      return;
+    }
+    cropItem.width = j.size[0];
+    cropItem.height = j.size[1];
+    cropItem.cropped = false;
+    cropItem.cropV = Date.now();
+    const note = `已恢复 ${cropItem.file} 原图（${j.size[0]}×${j.size[1]}）`;
+    if (host === "modal") {
+      refreshReviewCard(cropItem);
+      $("crop-modal").classList.add("hidden");
+    } else {
+      renderCropStrip();
+      loadCropItem(cropPageIndex);
+    }
+    const status = cropStatusLine();
+    if (status) status.textContent = note;
+  } catch {
+    C().info.textContent = "恢复失败：请确认服务已启动";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// the training-base preset of the job at the review/crop step: editable there
+// because the collect form no longer asks for one
+async function saveJobPreset(selId) {
+  if (!currentJobId) return;
+  const preset = ($(selId) || {}).value || "";
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(currentJobId)}/preset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset }),
+    });
+    const j = await res.json();
+    if (j.error) { uiAlert(j.error); return; }
+    setJobPreset(preset);
+    const label = preset
+      ? (presets.find((p) => p.id === preset) || {}).label || preset
+      : "不启用";
+    const status = cropStatusLine();
+    if (status) status.textContent =
+      `训练底座：${label}（审核通过后按它做几何整理/生成训练包）`;
+  } catch {
+    uiAlert("设置失败：请确认服务已启动");
+  }
+}
+
+// the shared "which preset is on the job" bookkeeping for the review/crop step
+function setJobPreset(value) {
+  jobPresetValue = value || "";
+  for (const id of ["review-preset", "crop-preset"]) {
+    const sel = $(id);
+    if (sel) sel.value = jobPresetValue;
+  }
+}
+
+/* ---------- #/crop workbench: the bucket-crop processing step ---------- */
+
+let cropPageItems = [];    // image-only review items for the #/crop workbench
+let cropPageIndex = 0;
+
+async function loadCropPage() {
+  let data = null;
+  if (currentJobId) {
+    const res = await fetch(`/api/jobs/${currentJobId}/review`);
+    const body = await res.json();
+    if (!body.error && body.status === "review") data = body;
+  }
+  if (!data) {
+    const adopted = await adoptReviewJob();
+    if (adopted && adopted.status === "review") data = adopted;
+  }
+  if (!data) {
+    renderCropEmpty("当前没有等待人工审核的任务 —— 抓取完成停在审核后，这里就是裁剪这一步");
+    return;
+  }
+  renderCropPage(data);
+}
+
+function renderCropEmpty(note) {
+  cropPageItems = [];
+  setJobPreset("");
+  $("crop-empty").classList.remove("hidden");
+  $("crop-body").classList.add("hidden");
+  $("crop-actions").classList.add("hidden");
+  $("crop-sub").textContent = "";
+  $("crop-count").textContent = "";
+  $("crop-status").textContent = note || "";
+}
+
+function renderCropPage(data) {
+  setJobPreset(data.preset || "");
+  $("crop-actions").classList.remove("hidden");
+  $("crop-empty").classList.add("hidden");
+  $("crop-body").classList.remove("hidden");
+  $("crop-sub").textContent = `任务 ${data.job_id} · 第 ${data.round + 1} 轮`;
+  const items = data.items.filter((i) => i.media === "image");
+  // stay on the image the user was working on when the listing refreshes
+  const keep = cropPageItems[cropPageIndex] && cropPageItems[cropPageIndex].file;
+  cropPageItems = items;
+  if (!items.length) {
+    renderCropEmpty("本批没有可裁剪的图片（视频请先到人工审核页「✂ 截帧」）");
+    return;
+  }
+  let idx = keep ? items.findIndex((i) => i.file === keep) : cropPageIndex;
+  if (idx < 0) idx = 0;
+  renderCropStrip();
+  loadCropItem(Math.min(idx, items.length - 1));
+}
+
+function renderCropStrip() {
+  const strip = $("crop-strip");
+  if (!strip) return;
+  strip.innerHTML = "";
+  cropPageItems.forEach((item, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `strip-item${i === cropPageIndex ? " on" : ""}${item.cropped ? " done" : ""}`;
+    b.title = item.file + (item.cropped ? "（已裁剪）" : "");
+    b.innerHTML = `<img src="${reviewMediaUrl(item)}" loading="lazy" alt="">`
+      + (item.cropped ? '<span class="strip-check">✓</span>' : "");
+    b.onclick = () => loadCropItem(i);
+    strip.appendChild(b);
+  });
+  const done = cropPageItems.filter((i) => i.cropped).length;
+  const count = $("crop-count");
+  if (count) count.textContent = `${cropPageIndex + 1} / ${cropPageItems.length} · 已裁剪 ${done}`;
+}
+
+function updateCropPageAfterSave(advance, note, j) {
+  renderCropStrip();
+  if (advance) {
+    if (cropPageIndex < cropPageItems.length - 1) loadCropItem(cropPageIndex + 1);
+  } else {
+    loadCropItem(cropPageIndex);   // re-show the same image (pixels changed)
+  }
+}
+
+function loadCropItem(i) {
+  if (!cropPageItems.length) return;
+  cropPageIndex = Math.max(0, Math.min(i, cropPageItems.length - 1));
+  const item = cropPageItems[cropPageIndex];
+  cropHost = "page";
+  loadCropTarget(item);
+  renderCropStrip();
+  const status = $("crop-status");
+  if (status) status.textContent = item.cropped
+    ? `${item.file} 已裁剪（可重新裁剪或恢复原图）`
+    : `${item.file} 待裁剪`;
+}
+
+/* ---------- #/upscale: the SeedVR2 / ComfyUI processing step ---------- */
+
+async function loadUpscalePage() {
+  await loadComfyStatus();
+  let list = [];
+  try {
+    list = await fetch("/api/datasets").then((r) => r.json());
+  } catch { list = []; }
+  const sel = $("ups-dataset");
+  const current = sel.value;
+  sel.innerHTML = '<option value="">（选择数据集）</option>'
+    + list.filter((d) => d.built && d.has_raw)
+         .map((d) => `<option value="${d.name}">${d.name}（${d.images} 张）</option>`).join("");
+  if ([...sel.options].some((o) => o.value === current)) sel.value = current;
+  onUpsDatasetChange();
+}
+
+async function onUpsDatasetChange() {
+  const name = $("ups-dataset").value;
+  const note = $("ups-note");
+  if (!name) {
+    note.textContent = "选择数据集后按「开始等比放大」；只有短边低于训练分辨率的图会送进 ComfyUI。";
+    return;
+  }
+  let detail = {};
+  try {
+    detail = await fetch(`/api/datasets/${encodeURIComponent(name)}`).then((r) => r.json());
+  } catch {}
+  const recorded = (detail.cfg && detail.cfg.preset) || detail.preset || "";
+  const label = recorded
+    ? (presets.find((p) => p.id === recorded) || {}).label || recorded
+    : "未记录（请在上面选择）";
+  note.textContent = `数据集「${name}」记录的训练底座：${label}；放大产物落 _hr/，完成后需「重建」才会进入数据集。`;
+}
+
+async function startUpscale() {
+  const name = $("ups-dataset").value;
+  if (!name) { uiAlert("请先选择数据集"); return; }
+  const btn = $("btn-ups-start");
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/datasets/${encodeURIComponent(name)}/stages/upscale`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        preset: $("ups-preset").value || "",
+        base_url: (($("ups-comfy-url") || {}).value || "").trim(),
+      }),
+    });
+    const j = await res.json();
+    if (!res.ok || j.error) { uiAlert(j.error || "启动失败"); return; }
+    if (!j.job_id) {
+      $("ups-status").textContent = "";
+      stageLog(j.message || "没有需要放大的图", $("ups-log"));
+      return;
+    }
+    stageLog(`开始：${name} → 目标短边 ${j.target_short_edge ?? "?"}px，`
+      + `需处理 ${j.needed ?? "?"}/${j.total ?? "?"} 张`, $("ups-log"));
+    pollStageJob(j.job_id, $("ups-log"), $("ups-status"));
+  } catch {
+    uiAlert("启动失败：请确认服务已启动");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------- stage runners shared by #/caption and #/upscale ---------- */
+
+// one event journal + status poller at a time: the timer lives here so a page
+// switch never leaves two pollers fighting over the same job
+let stageJobTimer = null;
+
+function stageLog(line, el) {
+  if (!el) return;
+  if (el.textContent.trim() === "等待开始…") el.textContent = "";
+  el.textContent += (el.textContent ? "\n" : "") + line;
+  el.scrollTop = el.scrollHeight;
+}
+
+function describeStageEvent(ev) {
+  if (ev.message) return ev.message;
+  switch (ev.type) {
+    case "caption_start":
+      return `打标开始：${ev.total} 张`
+        + (ev.already_done ? `（已打标 ${ev.already_done} 张跳过）` : "")
+        + ` · ${(ev.model || "").split("/").pop()} · ${ev.mode}`;
+    case "caption_image":
+      return `[${ev.done}/${ev.total}] ${ev.file}`;
+    case "caption_done":
+      return `打标完成：成功 ${ev.ok}，失败 ${ev.failed}`;
+    case "upscale_start":
+      return `排队 ${ev.total} 张…`;
+    case "upscale_image":
+      return `[${ev.done}/${ev.total}] ${ev.file}`;
+    default:
+      return null;
+  }
+}
+
+function pollStageJob(jobId, logEl, statusEl) {
+  if (stageJobTimer) clearInterval(stageJobTimer);
+  let next = 0;
+  const tick = async () => {
+    let s;
+    try {
+      s = await fetch(`/api/jobs/${jobId}?since=${next}`).then((r) => r.json());
+    } catch { return; }
+    if (s.error) { clearInterval(stageJobTimer); stageJobTimer = null; return; }
+    next = s.next;
+    (s.events || []).forEach((ev) => {
+      const line = describeStageEvent(ev);
+      if (line) stageLog(line, logEl);
+    });
+    const labels = { running: "进行中", queued: "排队中", done: "完成",
+                     error: "出错", canceled: "已取消" };
+    if (statusEl) statusEl.textContent = s.status === "error"
+      ? `出错：${s.error || ""}` : (labels[s.status] || s.status);
+    if (["done", "error", "canceled"].includes(s.status)) {
+      clearInterval(stageJobTimer);
+      stageJobTimer = null;
+    }
+  };
+  tick();
+  stageJobTimer = setInterval(tick, 1500);
+}
+
+/* ---------- #/caption: the local captioning processing step ---------- */
+
+async function loadCaptionPage() {
+  let list = [];
+  try {
+    list = await fetch("/api/datasets").then((r) => r.json());
+  } catch { list = []; }
+  const sel = $("cap-dataset");
+  const current = sel.value;
+  sel.innerHTML = '<option value="">（选择数据集）</option>'
+    + list.filter((d) => d.built)
+         .map((d) => `<option value="${d.name}">${d.name}（已打标 ${d.captioned}/${d.images}）</option>`)
+         .join("");
+  if ([...sel.options].some((o) => o.value === current)) sel.value = current;
+  onCapDatasetChange();
+}
+
+async function onCapDatasetChange() {
+  const name = $("cap-dataset").value;
+  const note = $("cap-note");
+  if (!name) {
+    note.textContent = "选择数据集后按「开始打标」；默认只补未打标的图，勾「全部重跑」才会覆盖已有描述。";
+    return;
+  }
+  let detail = {};
+  try {
+    detail = await fetch(`/api/datasets/${encodeURIComponent(name)}`).then((r) => r.json());
+  } catch {}
+  const items = detail.items || [];
+  const done = items.filter((i) => i.captioned).length;
+  const mode = (detail.cfg && detail.cfg.mode) || "long";
+  const modeSel = $("cap-mode");
+  if (modeSel) modeSel.value = mode;
+  note.textContent = `数据集「${name}」已打标 ${done}/${items.length}（记录模式：${mode}）；`
+    + "描述由本地 JoyCaption 生成，未打标的图会补打，已打标的不重跑（除非勾「全部重跑」）。";
+}
+
+async function startCaption() {
+  const name = $("cap-dataset").value;
+  if (!name) { uiAlert("请先选择数据集"); return; }
+  const btn = $("btn-cap-start");
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/datasets/${encodeURIComponent(name)}/stages/caption`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: $("cap-mode").value, force: $("cap-force").checked }),
+    });
+    const j = await res.json();
+    if (!res.ok || j.error) { uiAlert(j.error || "启动失败"); return; }
+    stageLog(`开始打标：${name}（模式 ${j.mode}${j.force ? "，覆盖全部" : "，仅补未打标"}）`,
+             $("cap-log"));
+    pollStageJob(j.job_id, $("cap-log"), $("cap-status"));
+  } catch {
+    uiAlert("启动失败：请确认服务已启动");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ---------- dataset gallery (its own page) ---------- */
 
 let currentDataset = null;
@@ -1112,14 +1784,11 @@ async function renderGalleryDetail(name) {
   $("btn-normalize").classList.toggle("hidden", currentRawView);
   $("btn-pack").classList.toggle("hidden", currentRawView);
   $("pack-preset").classList.toggle("hidden", currentRawView);
-  $("btn-upscale").classList.toggle("hidden", currentRawView);
-  $("comfy-url").classList.toggle("hidden", currentRawView);
-  $("comfy-status").classList.toggle("hidden", currentRawView);
+  $("btn-goto-upscale").classList.toggle("hidden", currentRawView);
   $("pack-report").classList.add("hidden");
   // remember the dataset's own preset if it recorded one
   const dsPreset = (data.cfg && data.cfg.preset) || "";
   if (dsPreset && presets.some((p) => p.id === dsPreset)) $("pack-preset").value = dsPreset;
-  if (!currentRawView) loadComfyStatus();
   $("gallery-list").classList.add("hidden");
   $("gallery").classList.remove("hidden");
   const grid = $("gallery-items");
@@ -1233,6 +1902,86 @@ on("btn-frames-done", submitFrames);
 on("btn-frames-even", extractEvenFrames);
 on("btn-frames-cancel", closeFrameModal);
 on("frame-modal", (e) => { if (e.target === $("frame-modal")) closeFrameModal(); });
+on("btn-crop-save", () => saveCrop(false));
+on("btn-crop-restore", restoreCrop);
+on("btn-crop-close", () => $("crop-modal").classList.add("hidden"));
+on("crop-modal", (e) => { if (e.target === $("crop-modal")) $("crop-modal").classList.add("hidden"); });
+
+// #/crop workbench buttons
+on("btn-crop-prev", () => loadCropItem(cropPageIndex - 1));
+on("btn-crop-next", () => loadCropItem(cropPageIndex + 1));
+on("btn-crop-skip", () => loadCropItem(cropPageIndex + 1));
+on("btn-crop-goto-review", () => navigate("#/review"));
+on("btn-crop-page-save", () => saveCrop(false));
+on("btn-crop-page-save-next", () => saveCrop(true));
+on("btn-crop-page-restore", restoreCrop);
+
+// #/caption page buttons & selects
+on("btn-cap-start", startCaption);
+setHandler("cap-dataset", "change", onCapDatasetChange);
+
+// #/upscale page buttons & selects
+on("btn-ups-check", loadComfyStatus);
+on("btn-ups-start", startUpscale);
+setHandler("ups-dataset", "change", onUpsDatasetChange);
+setHandler("ups-preset", "change", () => {});
+setHandler("ups-comfy-url", "change", () => {
+  scheduleSaveSettings();
+  loadComfyStatus();
+});
+
+// selects and crop rectangles use their own events
+if ($("review-preset")) $("review-preset").addEventListener("change", () => saveJobPreset("review-preset"));
+if ($("crop-preset")) $("crop-preset").addEventListener("change", () => saveJobPreset("crop-preset"));
+
+[["crop-aspect", "modal"], ["crop-page-aspect", "page"]].forEach(([id, host]) => {
+  const sel = $(id);
+  if (!sel) return;
+  sel.addEventListener("change", () => {
+    cropHost = host;
+    cropAspect = parseFloat(sel.value) || 0;
+    refitToAspect();
+    renderCropRect();
+  });
+});
+
+[["crop-rect", "modal"], ["crop-page-rect", "page"]].forEach(([id, host]) => {
+  const rect = $(id);
+  if (!rect) return;
+  rect.addEventListener("pointerdown", (e) => {
+    if (e.target.classList.contains("crop-handle")) return;
+    cropHost = host;
+    cropPointerDown(e, "move");
+  });
+  rect.querySelectorAll(".crop-handle").forEach((h) =>
+    h.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      cropHost = host;
+      cropPointerDown(e, h.dataset.handle);
+    }));
+});
+
+window.addEventListener("resize", () => {
+  if (cropHost === "modal" && $("crop-modal") && !$("crop-modal").classList.contains("hidden")) {
+    renderCropRect();
+  } else if (parseHash().view === "crop") {
+    renderCropRect();
+  }
+});
+
+window.addEventListener("keydown", (e) => {
+  if (parseHash().view !== "crop" || cropDrag) return;
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if ($("crop-modal") && !$("crop-modal").classList.contains("hidden")) return;
+  if (e.key === "ArrowLeft") {
+    loadCropItem(cropPageIndex - 1);
+    e.preventDefault();
+  } else if (e.key === "ArrowRight") {
+    loadCropItem(cropPageIndex + 1);
+    e.preventDefault();
+  }
+});
 on("gallery-back", () => navigate("#/gallery"));
 on("btn-save-caption", saveCaption);
 on("btn-recaption", recaptionItem);
@@ -1360,39 +2109,12 @@ $("btn-pack").onclick = async () => {
   }
 };
 
-// upscale stage: the heavy lifting happens on the ComfyUI host, the studio
-// only queues, polls and collects the results into raw/<name>/_hr/
-$("btn-upscale").onclick = async () => {
-  const preset = $("pack-preset").value;
-  if (!preset) { uiAlert("请先选择训练底座（决定哪些图需要放大、放大到多少）"); return; }
-  const reachable = await loadComfyStatus();
-  if (!reachable) {
-    const go = await uiConfirm(`ComfyUI 不可达（${$("comfy-url").value.trim() || "默认地址"}）。\n`
-      + "仍然提交？任务会带着明确错误结束。", {title: "ComfyUI 不可达", ok: "仍然提交"});
-    if (!go) return;
-  }
-  const btn = $("btn-upscale");
-  btn.disabled = true;
-  btn.textContent = "提交中…";
-  try {
-    const r = await fetch(`/api/datasets/${encodeURIComponent(currentDataset)}/stages/upscale`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ preset, base_url: $("comfy-url").value.trim() }),
-    });
-    const j = await r.json();
-    if (j.error) { uiAlert(j.error); return; }
-    if (!j.job_id) { showPackReport(j.message || "没有需要放大的图"); return; }
-    showPackReport(`已提交 ${j.pending}/${j.needed} 张待放大（预设 ${j.preset}，`
-      + `目标短边 ${j.target_short_edge}px）；进度见「采集」页日志，`
-      + "完成后点「重建」让数据集用上放大图。");
-    currentJobName = currentDataset;
-    navigate("#/collect");
-    connectJob(j.job_id);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "等比放大";
-  }
-};
+// upscale stage button in gallery toolbar: jump to #/upscale with current dataset preselected
+on("btn-goto-upscale", () => {
+  const sel = $("ups-dataset");
+  if (sel && currentDataset) sel.value = currentDataset;
+  navigate("#/upscale");
+});
 
 $("upload-input").onchange = (e) => {
   if (e.target.files.length) handleUpload([...e.target.files]);
@@ -1404,7 +2126,8 @@ window.addEventListener("hashchange", route);
 loadSettings().then(() => {
   renderSourceChips();
   renderSourceTags();
-  loadPresets();  // fills #f-preset / #pack-preset and applies the saved choice
+  fillAspectSelects();
+  loadPresets();
 });
 route();
 loadDatasets();
@@ -1441,14 +2164,17 @@ function versionLt(a, b) {
 
 // persist every control change (debounced), plus a beacon on page close so
 // the last keystrokes are not lost
-["f-limit", "f-ratings", "f-mode", "f-trigger", "f-name", "f-preset"].forEach((id) => {
-  $(id).addEventListener("input", scheduleSaveSettings);
-  $(id).addEventListener("change", scheduleSaveSettings);
+["f-limit", "f-ratings", "f-mode", "f-trigger", "f-name", "f-upscale"].forEach((id) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("input", scheduleSaveSettings);
+  el.addEventListener("change", scheduleSaveSettings);
 });
-$("comfy-url").addEventListener("change", () => {
-  scheduleSaveSettings();
-  loadComfyStatus();
-});
+if ($("ups-comfy-url")) {
+  $("ups-comfy-url").addEventListener("change", () => {
+    scheduleSaveSettings();
+  });
+}
 window.addEventListener("beforeunload", () => {
   navigator.sendBeacon("/api/settings",
     new Blob([JSON.stringify(currentSettings())], { type: "application/json" }));

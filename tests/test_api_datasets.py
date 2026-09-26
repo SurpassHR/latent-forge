@@ -37,6 +37,15 @@ class TestRead:
         assert items[1]["url"].endswith("0001.png")
         assert r.json()["trigger"] == "miku"
 
+    def test_detail_reports_preset_from_dataset_info(self, client, dataset):
+        info_path = dataset / "dataset_info.json"
+        info = json.loads(info_path.read_text())
+        info["cfg"] = {"preset": "sdxl"}
+        info_path.write_text(json.dumps(info))
+        r = client.get("/api/datasets/demo")
+        assert r.status_code == 200
+        assert r.json()["preset"] == "sdxl"
+
     def test_legacy_dataset_without_items_json(self, client, dataset):
         (dataset / "items.json").unlink()
         r = client.get("/api/datasets/demo")
@@ -234,7 +243,15 @@ class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.3.9"
+        assert r.json()["version"] == "0.4.2"
+
+    def test_page_and_backend_versions_stay_in_sync(self, client):
+        # the stale-page banner only works when web/app.js APP_VERSION == __version__
+        import re
+        from pathlib import Path
+        js = Path(server_mod.ROOT, "web", "app.js").read_text()
+        page = re.search(r'const APP_VERSION = "([^"]+)"', js).group(1)
+        assert page == client.get("/api/version").json()["version"]
 
 
 class TestSettings:

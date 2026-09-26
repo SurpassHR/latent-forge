@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.lora-dataset-studio</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/xmsthc/Projects/Code/Tasks/lora-dataset-studio</string>
+  <!-- launchd 默认 PATH 不含 Homebrew，进程里 shutil.which("ffmpeg") 会返回 None：
+       视频封面生成与抓取后的 +faststart 重排都会静默跳过（moov 在尾部时 Firefox 必须
+       下完整个文件才能播放）。显式把 Homebrew 目录放进 PATH。 -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/xmsthc/Projects/Code/Tasks/lora-dataset-studio/.venv/bin/python</string>
+    <string>-m</string>
+    <string>uvicorn</string>
+    <string>server:app</string>
+    <string>--host</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>8000</string>
+    <string>--timeout-graceful-shutdown</string>
+    <string>5</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/lds_8000.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/lds_8000.log</string>
+</dict>
+</plist>

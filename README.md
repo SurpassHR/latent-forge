@@ -5,39 +5,55 @@
 
 ## 界面功能
 
-- **三页面布局**：顶部导航「采集 / 人工审核 / 数据集画廊」，hash 路由（`#/collect`、
-  `#/review`、`#/gallery/{name}`），刷新后停留在当前页面
+- **六页面布局**：顶部导航「采集 / 人工审核 / 裁剪 / 打标 / 放大 / 数据集画廊」，hash 路由（`#/collect`、
+  `#/review`、`#/crop`、`#/caption`、`#/upscale`、`#/gallery/{name}`），**顺序即流水线
+  （裁剪 → 打标 → 放大）**，刷新后停留在当前页面
 - **控件状态持久化**：数据源勾选、各源标签、目标数量、内容分级、打标模式、触发词、
-  任务名、补抓数量默认值自动保存到服务端 `data/ui_settings.json`（不用 localStorage，
+  任务名、补抓数量默认值、ComfyUI 地址自动保存到服务端 `data/ui_settings.json`（不用 localStorage，
   换浏览器/设备也生效），修改即存、刷新恢复
 - **多数据源**：Danbooru / Bing / Gelbooru / rule34.xxx 可**同时勾选**，**每个源独立填写
   标签/关键词**；数量自动分配、前源不足后源补足、跨源感知去重（dhash）；
   bing 自动剔除 booru 元标签
-- **阶段化生命周期**：数据集显式分为**抓取 → 打标 → 组装**三个阶段，处于任意阶段
-  都会出现在画廊（live 卡片带阶段徽标 + 进度，未组装时可打开看原图）；
+- **阶段化生命周期**：数据集显式分为**抓取 → 审核/裁剪 → 打标 → 等比放大（可选）→ 组装**各处理步，
+  处于任意阶段都会出现在画廊（live 卡片带阶段徽标 + 进度，未组装时可打开看原图）；
   任务状态持久化到 `data/raw/<任务名>/job.json`，**服务重启后中断任务自动恢复**，
   历史无记录采集以「未登记 · 可恢复」卡片进画廊，可一键恢复组装或丢弃
 - **人工审核（独立页）**：抓取完成后任务暂停，整页大图网格逐张过目（🔍 放大看细节），
-  操作栏吸顶；**视频帖可播放预览，「✂ 截帧」在面板里拖动进度条抓取想要的画面**
+  操作栏吸顶；卡片「✂ 裁剪」打开裁剪弹窗；
+  **视频帖可播放预览，「✂ 截帧」在面板里拖动进度条抓取想要的画面**
   （可截多张，帧作为图片进入审核，视频本体自动排除，不截帧的视频确认时自动排除）；
   每张卡片右上角的「✕」**点了就删**——该媒体立刻移入 `data/raw/<任务名>/_rejected/`
   并从网格消失（不留红色标记，误删可在磁盘上找回）；点「补抓替换」把删掉的数量
   **重新抓取补回**，再进入下一轮审核，多轮确认后才打标；抓取不足目标数时也可零删除补抓；
   待审核时导航出现计数徽标、采集页出现「前往审核」引导
+- **裁剪处理步（`#/crop` 路由工作台 + 审核页弹窗）**：审核通过前逐张精细裁剪——拖拽裁剪框
+  （可锁 1:1 / 4:5 / 3:4 / 16:9 等桶比例）把图片裁到训练桶的宽高比，实时显示
+  「裁剪后 WxH · 进桶约 WxH · 预计再裁 %」；底部胶卷缩略图展示裁剪进度与状态（支持键盘 ← → 快速切图、
+  「保存并下一张」连裁）；保存后原图自动备份到 `_original/`、随时「恢复原图」，
+  **打标描述的就是裁剪后的画面**，训练进桶时也不会再被中心裁掉主体
+- **打标处理步（`#/caption` 路由，裁剪与放大之间）**：本地 JoyCaption 生成描述（≈10s/张）；
+  数据集下拉（显示已打标 N/M）、打标模式（默认沿用数据集记录）、「开始打标」默认只补未打标、
+  勾「全部重跑」覆盖已有描述，实时进度日志；流水线任务会自动跑这一步，这里用于对已有采集补打/重跑
+- **等比放大处理步（`#/upscale` 独立路由 + 流水线自动步）**：studio 作为 ComfyUI 客户端，按预设门控
+  （短边低于训练分辨率的图才处理）提交 SeedVR2 / ComfyUI 流程，产物落 `raw/<任务>/_hr/`、
+  组装时自动优先选用（输入取几何整理后的 `_norm`，几何成果不丢）；
+  采集表单勾「**审核通过后自动等比放大**」即接入流水线——打标后自动跑放大步再组装，
+  运行进度步骤条出现「等比放大」环节；**未选训练底座或 ComfyUI 不可达时只记日志跳过、
+  流水线照常组装**（审核成果不丢），稍后可在「放大」页补跑再「重建」。
+  「放大」页提供数据集下拉、底座选择（默认沿用数据集记录）、ComfyUI 连接探测与实时进度日志；
+  画廊工具栏亦可一键跳转
 - **任意阶段可重跑**：数据集详情页可「补抓图片」（走审核后增量并入，手工编辑不丢失）、
   「重跑打标」（只补未打标，本地模型）、「重建」（换触发词/标签开关重新组装）
-- **训练底座预设（可选）**：采集表单可挑 SD1.5 / SDXL·Illustrious / Flux·Qwen-Image，
-  预设决定 kohya 桶参数与放大目标短边；选「不启用」则只出图 + `.txt`
+- **训练底座预设（按需指定）**：**无需在采集阶段填写**，改由审核/裁剪工作台（`review-preset` / `crop-preset`）
+  或数据集处理页指定（SD1.5 / SDXL·Illustrious / Flux·Qwen-Image）；
+  预设决定 kohya 桶参数与放大目标短边；任务创建后在审核阶段随时可改，不启用则只出图 + `.txt`
 - **几何整理 + 训练包**：数据集页可「几何整理」（去边框、限制长边，**永不放大**，产物落
   `raw/<任务>/_norm/`）与「生成训练包」——产出 kohya `train_network.toml`（含
   `enable_bucket` 全部桶参数）和训练前自检 `preflight.md`（尺寸分布、桶内裁剪、
   caption 覆盖率、重复/损坏文件），组装时自动优先取用 `_hr` > `_norm` > 原图
-- **等比放大（外部 SeedVR2 / ComfyUI）**：studio 只做客户端——按预设门控（短边 < 训练
-  分辨率的图才处理）提交到 ComfyUI（`/upload/image` → `/prompt` → `/history` → `/view`），
-  结果落 `raw/<任务>/_hr/` 并记 manifest；原图保留、已有结果跳过、失败可续跑，
-  数据集页有「等比放大」和 ComfyUI 地址输入（本机 16GB 不加载扩散权重）
-- **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词
-- **实时进度**：抓取 → 审核 → 打标 → 组装 进度条 + 逐张日志（WebSocket 推送）
+- **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词、是否自动等比放大
+  （训练底座从采集阶段解耦，改为审核/裁剪阶段按需选择）
+- **实时进度**：抓取 → 打标 → 等比放大（按任务显隐）→ 组装 进度条 + 逐张日志（WebSocket 推送）
 - **数据集画廊（CRUD，独立页）**：封面卡片列表；点开看整页网格，未打标图像带「未打标」徽标；
   单图可编辑标注、重新打标（本地模型）、删除，支持上传新图，数据集可重建/删除
 - 服务状态徽标；任务中断刷新页面自动重新接上（审核暂停中的任务直接回到审核页）
@@ -45,7 +61,7 @@
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest tests/ -q   # 62 例：去重/校验/并行抓取/组装/画廊 API/阶段生命周期/设置持久化
+.venv/bin/python -m pytest tests/ -q   # 131 例：去重/校验/并行抓取/组装/画廊 API/阶段生命周期/审核裁剪/设置持久化
 ```
 
 ## 启动
@@ -54,21 +70,17 @@
 # 首次：安装依赖 + 下载模型（约 5.8GB，详见下方"模型"）
 uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt
 
-# 启动
-# 生产环境由 launchd 托管（推荐，开机自启 + 崩溃自动拉起）：
-#   服务定义: ~/Library/LaunchAgents/com.lora-dataset-studio.plist（端口 8000）
-#   停止: launchctl bootout gui/$(id -u)/com.lora-dataset-studio
-#   启动: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.lora-dataset-studio.plist
-#   改了 server.py 后必须重启进程才会生效（web/ 静态文件不用）：
-#     launchctl kickstart -k gui/$(id -u)/com.lora-dataset-studio
-# 手动前台运行（调试用）：
+# 唯一启动入口（改了 server.py 需重启此进程；web/ 静态文件刷新页面即可）
 .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000
 # 打开 http://127.0.0.1:8000
 ```
 
 模型目录解析顺序：`./models` → `../lora-dataset-pipeline/models`（已有模型则无需重复下载）。
-没有 ffmpeg 时视频封面（`/thumb`）与抓取后的 `+faststart` 重排会静默跳过：手动启动的
-shell 里有 ffmpeg 即可，launchd 托管时由 plist 的 `EnvironmentVariables/PATH` 提供。
+没有 ffmpeg 时视频封面（`/thumb`）与抓取后的 `+faststart` 重排会静默跳过：在有 ffmpeg 的
+shell 里启动即可（`shutil.which("ffmpeg")` 按当前 PATH 查找）。
+需要开机常驻时可选用 [docs/com.lora-dataset-studio.plist](docs/com.lora-dataset-studio.plist)
+注册 launchd 服务——**当前未启用**（不随登录自启）；注意 `KeepAlive` 会和手动启动抢
+8000 端口，两种方式二选一。
 
 ## 模型（JoyCaption Beta One，本地推理）
 
@@ -118,14 +130,17 @@ lora-dataset-studio/
 
 ## API
 
-- `GET /api/presets` 已移除（v0.2.0 起不再有主题预设）
 - `GET /api/server` 打标服务状态 · `GET /api/version` 版本
 - `GET/PUT /api/settings` 界面控件状态持久化（`PUT` 保存，`POST` 等价供 sendBeacon 使用）
 - `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取；
-  同名数据集进行中时拒绝）
+  `upscale: true` 开启流水线自动放大步，`preset` 可选；同名数据集进行中时拒绝）
 - `GET/POST /api/jobs/{id}/review` 审核列表/提交（`action: "approve" | "refetch"`，
   refetch 把已删除/已排除的数量重新抓取替换并循环审核）·
   `DELETE /api/jobs/{id}/review/{file}` 删除单个媒体（立刻移入 `_rejected/`）·
+  `POST /api/jobs/{id}/review/{file}/crop` 桶裁剪（`{x,y,w,h}` 取当前图的比例框，
+  就地裁剪、原图备份 `_original/`、失效 `_norm`/`_hr` 衍生图，返回新尺寸与进桶估计）·
+  `DELETE /api/jobs/{id}/review/{file}/crop` 恢复原图 ·
+  `POST /api/jobs/{id}/preset` 审核阶段改训练底座（`{preset}`，`""` = 不启用）·
   `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
 - `WS /ws/jobs/{id}` 实时事件
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
@@ -150,12 +165,19 @@ lora-dataset-studio/
 ## 故障排查
 
 - 页面打不开：确认 uvicorn 进程存活；端口占用换 `--port`
-- **页面行为和代码对不上 / 日志里 "error while attempting to bind ... address already in use"**：
-  8000 端口被别的东西占着，launchd 服务会一直启动失败（crash-loop），页面连的是那个旧进程。
-  查 `lsof -nP -iTCP:8000 -sTCP:LISTEN`：正常应看到
-  `.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000`；如果看到手工启动的
-  `python -m uvicorn server:app --port 8000`，把它停掉，launchd 会自动接管（`/tmp/lds_8000.log`）。
-  版本号不一致时页面顶部会提示「服务端版本落后」，刷新即可
+- **`killport 8000` 提示 freed，再启动还是 "address already in use"**：
+  先查谁占着：`lsof -nP -iTCP:8000 -sTCP:LISTEN`。本项目**只有一个启动入口（uvicorn）**，
+  杀掉旧进程再启动即可；若机器上曾经注册过 launchd 服务 `com.lora-dataset-studio`
+  （`KeepAlive=true`，杀掉后毫秒级重新拉起抢回端口），先彻底卸载再手动启动：
+
+  ```bash
+  launchctl bootout gui/$(id -u)/com.lora-dataset-studio   # 已卸载过会报 "No such process"，无妨
+  rm -f ~/Library/LaunchAgents/com.lora-dataset-studio.plist
+  ```
+
+  同理，**手动 uvicorn 还在运行时不要再注册 launchd**，否则两边抢端口（bind 失败的那边
+  crash-loop，页面可能连的是旧进程）。改了 `server.py` 必须重启 uvicorn 进程才生效
+  （`web/` 静态文件刷新即可）；版本不一致时页面顶部会提示「服务端版本落后」
 - 打标卡住：首次启动 llama-server 需 ~20s Metal 编译；看日志里的「打标服务就绪」
 - danbooru 403：本工具已用诚实 UA 处理；仍失败多为代理/网络问题
 - 想复用 LM Studio：先加载 JoyCaption GGUF，任务运行时它会自动探测 8765/1234 端口，

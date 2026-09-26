@@ -137,6 +137,13 @@ def normalize_one(raw_dir: Path, name: str, preset: preset_mod.BasePreset,
         elif fmt == "WEBP":
             save_kwargs = {"quality": 95}
         img.save(dst, format=fmt, **save_kwargs)
+        # a fresh geometry pass makes any existing upscale stale: it was
+        # derived from the older pixels and build prefers _hr over _norm, so
+        # keeping it would ship content the geometry pass just changed
+        stale_hr = variant_dir(raw_dir, "hr") / name
+        if stale_hr.is_file():
+            stale_hr.unlink()
+            entry["dropped_hr"] = True
         entry["variant"] = "norm"
         return entry
     except Exception as exc:  # noqa: BLE001 - one bad file must not stop the stage

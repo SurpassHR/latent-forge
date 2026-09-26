@@ -28,12 +28,14 @@ from pydantic import BaseModel, Field, ValidationError
 from ldp import fetch
 from ldp.build import append_to_dataset, build_dataset
 from ldp.caption import caption_dir
+from ldp.crop import crop_fractions, read_journal as read_crops
+from ldp.crop import restore_image
 from ldp.filters import Deduper
 from ldp.normalize import normalize_dir, variant_counts
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models
-from ldp.trainpack import write_pack
+from ldp.trainpack import bucket_fit, write_pack
 from ldp.upscale import ComfyUIClient, ComfyUIError, UpscaleOptions
 from ldp.upscale import DEFAULT_COMFYUI_URL, plan_upscale, upscale_dir
 
@@ -69,6 +71,11 @@ class JobConfig(BaseModel):
     # When set, the pipeline normalizes the reviewed set before captioning and
     # the dataset ships with a kohya config for that preset.
     preset: str = ""
+    # run the pipeline's automatic upscale step (SeedVR2 via ComfyUI) between
+    # captioning and assembling. Needs a preset (that is what the step targets)
+    # and a reachable ComfyUI; when either is missing the flow logs why it
+    # skipped and carries on — a reviewed set must not die on an external GPU.
+    upscale: bool = False
 
 
 ACTIVE_STATUSES = {"queued", "running", "review"}
@@ -79,6 +86,17 @@ STAGE_RANGES = {
     "topup": {"fetch": (0.0, 0.6), "caption": (0.6, 0.95), "build": (0.95, 1.0)},
     "recover": {"fetch": (0.0, 0.3), "caption": (0.3, 0.9), "build": (0.9, 1.0)},
     "caption": {"caption": (0.0, 1.0)},
+}
+
+# jobs that also run the pipeline's upscale step squeeze the caption/build
+# ranges to make room for it (caption → upscale → build keeps the bar monotone)
+STAGE_RANGES_UPSCALE = {
+    "pipeline": {"fetch": (0.0, 0.3), "caption": (0.3, 0.7),
+                 "upscale": (0.7, 0.9), "build": (0.9, 1.0)},
+    "topup": {"fetch": (0.0, 0.6), "caption": (0.6, 0.8),
+              "upscale": (0.8, 0.95), "build": (0.95, 1.0)},
+    "recover": {"fetch": (0.0, 0.3), "caption": (0.3, 0.7),
+                "upscale": (0.7, 0.9), "build": (0.9, 1.0)},
 }
 
 
@@ -318,6 +336,32 @@ class JobManager:
                 self.server = None
 
     # ---- the stages ----
+    @staticmethod
+    def _wants_upscale(job: Job) -> bool:
+        """Did this job opt into the pipeline's automatic upscale step?"""
+        if job.cfg is not None:
+            return bool(job.cfg.upscale)
+        return bool(job.params.get("upscale"))
+
+    def _ranges(self, job: Job) -> dict:
+        """Progress slices for this job (with the upscale slice when opted in)."""
+        if self._wants_upscale(job) and job.kind in STAGE_RANGES_UPSCALE:
+            return STAGE_RANGES_UPSCALE[job.kind]
+        return STAGE_RANGES.get(job.kind, {})
+
+    def _comfy_base_url(self) -> str:
+        """Where the pipeline's automatic upscale step looks for ComfyUI.
+
+        The address is a control setting (data/ui_settings.json), shared with
+        the 「放大」页; env COMFYUI_BASE_URL / the built-in default fallback.
+        """
+        try:
+            saved = json.loads(_settings_path().read_text())
+            url = (saved.get("comfyuiUrl") or "").strip()
+        except (OSError, ValueError):
+            url = ""
+        return url or DEFAULT_COMFYUI_URL
+
     def _progress_fn(self, job: Job, raw_dir: Path):
         """Map per-stage events into the job's overall 0..1 progress."""
         def progress(ev: dict):
@@ -331,6 +375,14 @@ class JobManager:
                         frac = min(1.0, ev["done"] / max(1, ev["total"]))
                     else:
                         frac = 1.0
+                elif ev_type.startswith("upscale"):
+                    stage = "upscale"
+                    if ev_type == "upscale_start":
+                        frac = 0.0
+                    elif ev_type == "upscale_image":
+                        frac = min(1.0, ev["done"] / max(1, ev["total"]))
+                    else:
+                        frac = 1.0
                 elif ev_type.startswith("build"):
                     stage = "build"
                     frac = 0.5 if ev_type == "build_start" else 1.0
@@ -338,7 +390,7 @@ class JobManager:
                     stage = "fetch"
                     kept = len(_media_names(raw_dir) - job.baseline)
                     frac = min(1.0, kept / max(1, job.target))
-                lo, hi = STAGE_RANGES[job.kind][stage]
+                lo, hi = self._ranges(job).get(stage) or (0.0, 1.0)
                 job.stage = stage
                 job.progress = round(lo + (hi - lo) * frac, 3)
                 ev["stage"] = stage
@@ -428,10 +480,11 @@ class JobManager:
             shown = len(new_files) if job.kind == "topup" else len(_media_names(raw_dir))
             shown_files = new_files if job.kind == "topup" else _media_names(raw_dir)
             job.stage = "fetch"
-            job.progress = STAGE_RANGES[job.kind]["fetch"][1]
+            job.progress = self._ranges(job).get("fetch", (0.0, 0.3))[1]
             job.status = "review"
             prefix = "任务已恢复，" if skip_fetch and job.round == 0 else ""
             job.emit({"type": "review_needed", "count": shown, "round": job.round,
+                      "upscale": self._wants_upscale(job),
                       "message": f"{prefix}抓取完成，{shown} 张图片待人工审核"
                                  f"（{_source_breakdown(raw_dir, shown_files)}）"
                                  + (f"（第 {job.round + 1} 轮）" if job.round else "")})
@@ -507,25 +560,76 @@ class JobManager:
                       "message": f"审核完成：通过 {n_images} 张，排除 {last_rejected} 张"})
         return True
 
+    def _normalize_before_caption(self, job: Job, raw_dir: Path, preset,
+                                  files: list[str] | None = None):
+        """Geometry pass on the reviewed set; captions then see final pixels."""
+        job.emit({"type": "log", "message":
+                  f"几何整理：按预设 {preset.label} 去边框/限制长边"
+                  f"（≤{preset.bucket_max}px，只缩不放）"})
+        summary = normalize_dir(raw_dir, preset, files=files)
+        job.emit({"type": "log", "message":
+                  f"几何整理完成：归一化 {summary['normalized']} 张 · "
+                  f"无需处理 {summary['unchanged']} 张 · 失败 {summary['failed']} 张"})
+
+    def _upscale_before_build(self, job: Job, raw_dir: Path, preset,
+                              files: list[str] | None = None):
+        """The pipeline's automatic upscale step (between caption and build).
+
+        Best-effort by design: a missing preset, an unreachable or half-broken
+        ComfyUI must not throw away a reviewed set, so the step logs why it
+        skipped and the flow carries on to assembling — 「放大」页 can redo it
+        later and 重建 picks the results up.
+        """
+        if preset is None:
+            job.emit({"type": "log", "message":
+                      "等比放大跳过：未选训练底座（不知道目标分辨率）；"
+                      "可在「放大」页选训练底座重跑后「重建」数据集"})
+            return
+        plan = plan_upscale(raw_dir, preset, files=files)
+        if not plan["needed"]:
+            job.emit({"type": "log", "message":
+                      f"等比放大：{plan['total']} 张都达到训练分辨率"
+                      f"（短边 ≥ {preset.resolution}px），跳过"})
+            return
+        base_url = self._comfy_base_url()
+        client = ComfyUIClient(base_url)
+        ok, why = client.reachable()
+        if not ok:
+            job.emit({"type": "log", "message":
+                      f"等比放大跳过：{plan['needed']}/{plan['total']} 张低于训练分辨率，"
+                      f"但 ComfyUI 不可达（{why}）；可在「放大」页重跑后「重建」数据集"})
+            return
+        job.emit({"type": "log", "message":
+                  f"等比放大：{plan['needed']}/{plan['total']} 张低于训练分辨率，"
+                  f"目标短边 {preset.upscale_short_edge}px（ComfyUI {base_url}）"})
+        try:
+            summary = upscale_dir(raw_dir, preset, client=client, files=files,
+                                  options=UpscaleOptions(),
+                                  progress=self._progress_fn(job, raw_dir))
+        except ComfyUIError as exc:
+            job.emit({"type": "log", "message":
+                      f"等比放大中断：{exc}（已完成的放大图会保留）；"
+                      f"可在「放大」页重跑后「重建」数据集"})
+            return
+        job.emit({"type": "log", "message":
+                  f"等比放大完成：新生成 {summary['upscaled']} 张 · 复用 {summary['skipped']} 张 · "
+                  f"失败 {summary['failed']} 张 -> data/raw/{job.name}/_hr/"})
+
     def _caption_and_build(self, job: Job):
         cfg = job.cfg
         raw_dir = DATA_DIR / "raw" / cfg.name
         out_dir = DATA_DIR / "dataset" / cfg.name
         preset = resolve_preset(cfg.preset) if cfg.preset else None
         if preset:
-            job.emit({"type": "log", "message":
-                      f"几何整理：按预设 {preset.label} 去边框/限制长边"
-                      f"（≤{preset.bucket_max}px，只缩不放）"})
-            summary = normalize_dir(raw_dir, preset)
-            job.emit({"type": "log", "message":
-                      f"几何整理完成：归一化 {summary['normalized']} 张 · "
-                      f"无需处理 {summary['unchanged']} 张 · 失败 {summary['failed']} 张"})
+            self._normalize_before_caption(job, raw_dir, preset)
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
+        if self._wants_upscale(job):
+            self._upscale_before_build(job, raw_dir, preset)
         build_dataset(raw_dir, out_dir, trigger=cfg.trigger, with_tags=cfg.with_tags,
                       progress=self._progress_fn(job, raw_dir))
         info_path = out_dir / "dataset_info.json"
@@ -550,14 +654,33 @@ class JobManager:
         raw_dir = DATA_DIR / "raw" / name
         out_dir = DATA_DIR / "dataset" / name
         mode = job.params.get("mode") or "long"
+        # the review gate can set a preset on a recover job (there is no fetch
+        # config to carry one)
+        preset = resolve_preset(job.params["preset"]) if job.params.get("preset") else None
+        if preset:
+            self._normalize_before_caption(job, raw_dir, preset)
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
+        if self._wants_upscale(job):
+            self._upscale_before_build(job, raw_dir, preset)
         build_dataset(raw_dir, out_dir, trigger=job.params.get("trigger", ""),
                       with_tags=True, progress=self._progress_fn(job, raw_dir))
+        if preset:
+            info_path = out_dir / "dataset_info.json"
+            info = json.loads(info_path.read_text()) if info_path.exists() else {}
+            # no fetch config exists here: record the preset at the top level
+            # (same convention as the upscale stage — never fake a partial cfg)
+            info["preset"] = preset.id
+            info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+            report = write_pack(out_dir, preset, raw_dir=raw_dir,
+                                trigger=job.params.get("trigger", ""))
+            job.emit({"type": "log", "message":
+                      f"训练包已生成：train_network.toml + preflight（{report['status']}，"
+                      f"{len(report['warnings'])} 条提示）"})
         n = len(_raw_image_names(raw_dir))
         job.emit({"type": "done", "dataset": name,
                   "message": f"数据集就绪: data/dataset/{name}（{n} 张）"})
@@ -575,12 +698,20 @@ class JobManager:
                       "message": "本轮没有新增图片，数据集保持不变"})
             job.save()
             return
+        # only the newcomers get the geometry pass: their captions must match
+        # the final pixels (the review gate may have just picked a preset; the
+        # full set is one 「几何整理」 away on the dataset page)
+        preset = resolve_preset(cfg.preset) if cfg.preset else None
+        if preset:
+            self._normalize_before_caption(job, raw_dir, preset, files=new_files)
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
+        if self._wants_upscale(job):
+            self._upscale_before_build(job, raw_dir, preset, files=new_files)
         if out_dir.is_dir():
             # append only the newcomers: manual edits in items.json survive
             info = json.loads((out_dir / "dataset_info.json").read_text()) \
@@ -591,6 +722,13 @@ class JobManager:
                               trigger=info.get("trigger", "") or cfg.trigger,
                               with_tags=cfg.with_tags)
             progress({"type": "build_done", "images": len(new_files), "out": str(out_dir)})
+            if info.get("cfg") is not None:
+                # the review gate can change the preset: keep the recorded
+                # fetch config in sync for the normalize/pack stages
+                info = json.loads((out_dir / "dataset_info.json").read_text())
+                info["cfg"]["preset"] = cfg.preset
+                (out_dir / "dataset_info.json").write_text(
+                    json.dumps(info, ensure_ascii=False, indent=2))
             message = f"补抓完成：新增 {len(new_files)} 张已并入数据集 data/dataset/{cfg.name}"
         else:
             build_dataset(raw_dir, out_dir, trigger=cfg.trigger, with_tags=cfg.with_tags,
@@ -801,6 +939,7 @@ def review_images(job_id: str):
         manager._start(job, skip_fetch=True)
     raw_dir = DATA_DIR / "raw" / job.name
     meta = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
+    crops = read_crops(raw_dir)
     # topup jobs only review the freshly fetched images, not the whole dataset
     allowed = set(job.review_files) if job.review_files is not None else None
     items = []
@@ -810,19 +949,27 @@ def review_images(job_id: str):
             if allowed is not None and img.name not in allowed:
                 continue
             row = meta.get(img.name, {})
+            crop = crops.get(img.name) or {}
+            width, height = row.get("width", 0), row.get("height", 0)
+            if crop.get("size"):
+                width, height = crop["size"]
             items.append({
                 "file": img.name,
                 "url": f"/data/raw/{job.name}/{img.name}",
                 "media": ("video" if img.suffix.lower() in fetch.VIDEO_EXTS
                           else "image"),
                 "source": row.get("source", ""),
-                "width": row.get("width", 0),
-                "height": row.get("height", 0),
+                "width": width,
+                "height": height,
+                "cropped": bool(crop),
+                "src_size": crop.get("orig_size") or None,
                 "rating": row.get("rating", ""),
                 "tags": row.get("tags", [])[:10],
             })
     return {"job_id": job.id, "status": job.status, "round": job.round,
-            "can_refetch": job.cfg is not None, "items": items}
+            "can_refetch": job.cfg is not None, "items": items,
+            "preset": job.cfg.preset if job.cfg else job.params.get("preset", ""),
+            "upscale": JobManager._wants_upscale(job)}
 
 
 @app.post("/api/jobs/{job_id}/review")
@@ -874,6 +1021,127 @@ def delete_review_item(job_id: str, file: str):
               "message": f"已删除 {file}（移入 _rejected/，可「补抓替换」补回数量）"})
     job.save()
     return {"ok": True, "deleted": file, "deleted_count": len(job.deleted)}
+
+
+class CropBody(BaseModel):
+    # crop rectangle as fractions (0..1) of the current image
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    w: float = Field(gt=0.0, le=1.0)
+    h: float = Field(gt=0.0, le=1.0)
+
+
+def _review_image(job: Job, file: str):
+    """Validate one review image name and resolve it; returns (path, error)."""
+    # a bare file name only: never let a crafted path escape the raw dir
+    if not file or Path(file).name != file:
+        return None, JSONResponse({"error": "not found"}, status_code=404)
+    raw_dir = DATA_DIR / "raw" / job.name
+    img = raw_dir / file
+    if not img.is_file() or img.suffix.lower() not in fetch.IMAGE_EXTS:
+        return None, JSONResponse({"error": "not found"}, status_code=404)
+    if job.review_files is not None and file not in job.review_files:
+        return None, JSONResponse({"error": "not found"}, status_code=404)
+    return img, None
+
+
+def _job_bucket(job: Job, width: int, height: int) -> dict | None:
+    """The kohya bucket a WxH image lands in for the job's preset, if any."""
+    preset_id = job.cfg.preset if job.cfg else job.params.get("preset", "")
+    if not preset_id:
+        return None
+    bw, bh, crop, upscaled = bucket_fit(width, height, resolve_preset(preset_id))
+    return {"w": bw, "h": bh, "crop": round(crop, 4), "upscaled": bool(upscaled)}
+
+
+@app.post("/api/jobs/{job_id}/review/{file}/crop")
+def crop_review_item(job_id: str, file: str, body: CropBody):
+    """Crop one reviewed image to the chosen rectangle (the 「✂ 裁剪」 button).
+
+    The box comes in as fractions of the current image; the file is cropped in
+    place — the pre-crop original is kept in ``_original/`` for 「恢复原图」 —
+    so the caption stage captions exactly the pixels training will see. The
+    response reports the new size and the bucket the crop lands in.
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    _, err = _review_image(job, file)
+    if err:
+        return err
+    raw_dir = DATA_DIR / "raw" / job.name
+    try:
+        entry = crop_fractions(raw_dir, file, body.x, body.y, body.w, body.h)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"error": f"无法读取图片：{exc}"}, status_code=400)
+    job.emit({"type": "log",
+              "message": f"✂ 裁剪 {file}: {entry['from_size'][0]}×{entry['from_size'][1]}"
+                         f" → {entry['size'][0]}×{entry['size'][1]}"
+                         f"（原图备份在 _original/）"})
+    return {"ok": True, "file": file, "size": entry["size"],
+            "from_size": entry["from_size"], "orig_size": entry["orig_size"],
+            "bucket": _job_bucket(job, entry["size"][0], entry["size"][1])}
+
+
+@app.delete("/api/jobs/{job_id}/review/{file}/crop")
+def restore_review_item(job_id: str, file: str):
+    """Undo the crop on one image: copy the pristine original back."""
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    _, err = _review_image(job, file)
+    if err:
+        return err
+    raw_dir = DATA_DIR / "raw" / job.name
+    try:
+        entry = restore_image(raw_dir, file)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    job.emit({"type": "log",
+              "message": f"已恢复 {file} 原图（{entry['size'][0]}×{entry['size'][1]}）"})
+    return {"ok": True, "file": file, "size": entry["size"], "restored": True}
+
+
+class JobPresetBody(BaseModel):
+    preset: str = Field(default="", max_length=32)
+
+
+@app.post("/api/jobs/{job_id}/preset")
+def set_job_preset(job_id: str, body: JobPresetBody):
+    """Change the training-base preset while the job waits at the review gate.
+
+    The preset is normally locked at job creation (the collect form is disabled
+    while a job is active), which left no way to pick or fix it during review.
+    It drives the bucket the crop tool suggests, the geometry pass before
+    captioning and the generated kohya config; "" turns those stages off.
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    preset = body.preset.strip().lower()
+    if preset and not preset_is_known(preset):
+        return JSONResponse(
+            {"error": f"未知训练底座预设: {body.preset}（可选 "
+                      f"{'、'.join(p['id'] for p in preset_list())}）"},
+            status_code=400)
+    if job.cfg is not None:
+        job.cfg.preset = preset
+    else:
+        job.params["preset"] = preset
+    label = next((p["label"] for p in preset_list() if p["id"] == preset), "不启用")
+    job.emit({"type": "log",
+              "message": f"训练底座预设改为「{label}」"
+                         f"（审核通过后按它做几何整理并生成训练包）"})
+    job.save()
+    return {"ok": True, "preset": preset}
 
 
 _FRAME_FILE_RE = re.compile(r"^[\w\-]+\.(webm|mp4|mov|m4v)$", re.I)
@@ -1253,6 +1521,8 @@ class UiSettings(BaseModel):
     topupCount: int | None = Field(default=None, ge=1, le=500)
     # training base preset: "" = 不启用几何整理/训练包（保持旧行为）
     preset: str | None = Field(default=None, max_length=32)
+    # run the pipeline's automatic upscale step on new jobs
+    upscale: bool | None = None
     # ComfyUI used by the upscale stage ("" = env COMFYUI_BASE_URL / default)
     comfyuiUrl: str | None = Field(default=None, max_length=200)
 
@@ -1420,6 +1690,8 @@ def dataset_detail(name: str):
         return {
             "name": name,
             "trigger": info.get("trigger", ""),
+            "preset": _recorded_preset(info),
+            "cfg": info.get("cfg"),
             "has_raw": (DATA_DIR / "raw" / name).is_dir(),
             "items": items,
             **live,

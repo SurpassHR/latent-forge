@@ -209,6 +209,20 @@ class ComfyUIClient:
 
 # ---------------------------------------------------------------- planning
 
+def upscale_source(raw_dir: Path, name: str) -> tuple[Path, str]:
+    """The pixels to feed the upscaler: the geometry-normalized copy wins.
+
+    ``_norm`` already trimmed the border and capped the long edge, and build
+    prefers ``_hr`` over ``_norm`` — so upscaling the raw file instead would
+    silently drop the geometry pass from the shipped dataset. ``_hr`` itself is
+    never an input.
+    """
+    norm = raw_dir / "_norm" / name
+    if norm.is_file():
+        return norm, "norm"
+    return raw_dir / name, "src"
+
+
 def plan_upscale(raw_dir: Path, preset: BasePreset, *,
                  files: list[str] | None = None) -> dict:
     """Which images need an upscale, and to what short edge (no network calls)."""
@@ -219,15 +233,18 @@ def plan_upscale(raw_dir: Path, preset: BasePreset, *,
             continue
         if wanted is not None and path.name not in wanted:
             continue
+        source, src_variant = upscale_source(raw_dir, path.name)
         try:
-            with Image.open(path) as im:
+            with Image.open(source) as im:
                 width, height = im.size
         except Exception as exc:  # noqa: BLE001
             entries.append({"file": path.name, "needed": False,
+                            "src_variant": src_variant,
                             "reason": f"打不开: {type(exc).__name__}"})
             continue
         needed, target, reason = upscale_decision(preset, width, height)
         entries.append({"file": path.name, "size": [width, height],
+                        "src_variant": src_variant,
                         "needed": needed, "target_short_edge": target,
                         "reason": reason})
     return {
@@ -297,7 +314,7 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
     for idx, entry in enumerate(targets, 1):
         name = entry["file"]
         dest = out_dir / name
-        source = raw_dir / name
+        source, src_variant = upscale_source(raw_dir, name)
         if dest.is_file() and not force:
             summary["skipped"] += 1
             summary["entries"].append({**entry, "status": "cached"})
@@ -306,7 +323,7 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                           "file": name, "status": "cached"})
             continue
         started = time.time()
-        record = {"src_size": entry.get("size"),
+        record = {"src_size": entry.get("size"), "src_variant": src_variant,
                   "target_short_edge": entry.get("target_short_edge"),
                   "dit_model": opt.dit_model, "color_correction": opt.color_correction}
         try:

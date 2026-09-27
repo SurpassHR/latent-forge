@@ -44,11 +44,26 @@ def _clean_tags(tags: list[str], keep_underscores: bool) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def compose_txt(trigger: str, caption: str) -> str:
+    """The .txt caption line: the trigger first, then the model's description.
+
+    Search tags/keywords are deliberately absent: they are the query used to
+    *find* images, not a description of them, and training on them teaches the
+    trigger as noise (tag-shaped datasets come from the booru caption mode).
+    They stay recorded in items.json as provenance chips.
+    """
+    parts = []
+    if trigger.strip():
+        parts.append(trigger.strip())
+    if caption.strip():
+        parts.append(caption.strip())
+    return ", ".join(parts)
+
+
 def build_dataset(
     raw_dir: Path,
     out_dir: Path,
     trigger: str = "",
-    with_tags: bool = True,
     keep_underscores: bool = False,
     captions_file: str = "captions.json",
     progress=None,
@@ -77,14 +92,11 @@ def build_dataset(
         if image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"} or not image.is_file():
             continue
         row = meta.get(image.name, {})
-        tags = _clean_tags(row.get("tags", []), keep_underscores) if with_tags else []
+        # the fetched tags stay in items.json as provenance chips; the caption
+        # itself is trigger + description only (see compose_txt)
+        tags = _clean_tags(row.get("tags", []), keep_underscores)
         cap = captions.get(image.name, {}).get("caption", "")
-        parts: list[str] = []
-        if trigger:
-            parts.append(trigger)
-        parts.extend(tags)
         if cap:
-            parts.append(cap.strip())
             used_caption += 1
         # every reviewed-in image enters the dataset, captioned or not — the
         # gallery flags uncaptioned ones so they can be re-captioned later.
@@ -93,7 +105,7 @@ def build_dataset(
         source, variant = variant_for(raw_dir, image.name)
         dest = out_dir / f"{n:04d}{source.suffix.lower()}"
         shutil.copy2(source, dest)
-        dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
+        dest.with_suffix(".txt").write_text(compose_txt(trigger, cap) + "\n")
         width, height = _pixel_size(dest)
         items.append({
             "file": dest.name,
@@ -110,7 +122,6 @@ def build_dataset(
     info = {
         "images": n,
         "trigger": trigger,
-        "with_source_tags": with_tags,
         "captioned": used_caption,
         "uncaptioned": n - used_caption,
         "from": str(raw_dir),
@@ -140,7 +151,6 @@ def append_to_dataset(
     out_dir: Path,
     files: list[str],
     trigger: str = "",
-    with_tags: bool = True,
     keep_underscores: bool = False,
     captions_file: str = "captions.json",
 ) -> list[dict]:
@@ -186,13 +196,13 @@ def append_to_dataset(
         if not image.is_file() or image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
             continue
         row = meta.get(fname, {})
-        tags = _clean_tags(row.get("tags", []), keep_underscores) if with_tags else []
+        # provenance chips only: the caption is trigger + description (compose_txt)
+        tags = _clean_tags(row.get("tags", []), keep_underscores)
         cap = captions.get(fname, {}).get("caption", "")
-        parts = ([trigger] if trigger else []) + tags + ([cap.strip()] if cap else [])
         source, variant = variant_for(raw_dir, fname)
         dest = out_dir / f"{n:04d}{source.suffix.lower()}"
         shutil.copy2(source, dest)
-        dest.with_suffix(".txt").write_text(", ".join(parts) + "\n")
+        dest.with_suffix(".txt").write_text(compose_txt(trigger, cap) + "\n")
         width, height = _pixel_size(dest)
         item = {"file": dest.name, "src": fname, "variant": variant,
                 "width": width, "height": height, "tags": tags,

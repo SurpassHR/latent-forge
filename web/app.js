@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.4.2";
+const APP_VERSION = "0.4.5";
 
 let ws = null;
 let currentJobId = null;
@@ -1780,9 +1780,10 @@ async function renderGalleryDetail(name) {
   // discarding the collection itself
   $("btn-discard-raw").classList.toggle("hidden", !currentRawView);
   $("upload-label").classList.toggle("hidden", currentRawView);
-  // 训练包（几何整理 + TOML + 自检）只对已组装的数据集出现
+  // 训练包（几何整理 + TOML + 自检 + 导出）只对已组装的数据集出现
   $("btn-normalize").classList.toggle("hidden", currentRawView);
   $("btn-pack").classList.toggle("hidden", currentRawView);
+  $("btn-export").classList.toggle("hidden", currentRawView);
   $("pack-preset").classList.toggle("hidden", currentRawView);
   $("btn-goto-upscale").classList.toggle("hidden", currentRawView);
   $("pack-report").classList.add("hidden");
@@ -2108,6 +2109,17 @@ $("btn-pack").onclick = async () => {
     btn.textContent = "生成训练包";
   }
 };
+
+// download the assembled jpg + txt pairs as one zip (kohya-ready)
+on("btn-export", () => {
+  if (!currentDataset) return;
+  const a = document.createElement("a");
+  a.href = `/api/datasets/${encodeURIComponent(currentDataset)}/export`;
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+});
 
 // upscale stage button in gallery toolbar: jump to #/upscale with current dataset preselected
 on("btn-goto-upscale", () => {

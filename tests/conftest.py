@@ -32,7 +32,7 @@ def dataset(tmp_path):
         {"images": 2, "trigger": "miku", "captioned": 1, "uncaptioned": 1,
          "from": str(tmp_path / "raw_demo"),
          "cfg": {"name": "demo", "mode": "long", "limit": 4, "ratings": "g,s",
-                 "min_size": 512, "trigger": "miku", "with_tags": True,
+                 "min_size": 512, "trigger": "miku",
                  "safe": "strict",
                  "sources": [{"name": "danbooru",
                               "tags": "hatsune_miku rating:general"}]}}))

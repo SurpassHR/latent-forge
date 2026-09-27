@@ -60,7 +60,6 @@ def main(argv=None):
     p.add_argument("--in-dir", required=True, help="raw directory with meta.jsonl/captions.json")
     p.add_argument("--out", required=True, help="dataset directory, e.g. data/dataset/miku")
     p.add_argument("--trigger", default="", help="trigger word prepended to every caption")
-    p.add_argument("--no-tags", action="store_true", help="exclude booru source tags")
     p.add_argument("--keep-underscores", action="store_true")
 
     p = sub.add_parser("serve", help="run llama-server with local JoyCaption GGUFs")
@@ -103,7 +102,6 @@ def main(argv=None):
     p.add_argument("--ratings", default="", help="e.g. 'g,s' for SFW sources")
     p.add_argument("--trigger", default="", help="trigger word for the dataset")
     p.add_argument("--mode", default="long", choices=["long", "casual", "booru", "sd"])
-    p.add_argument("--no-tags", action="store_true")
     p.add_argument("--base-url", default="", help="reuse an external server instead of starting one")
     p.add_argument("--min-size", type=int, default=512)
     p.add_argument("--api-key", default="")
@@ -133,7 +131,7 @@ def main(argv=None):
     if args.cmd == "build":
         from .build import build_dataset
         build_dataset(Path(args.in_dir), Path(args.out), trigger=args.trigger,
-                      with_tags=not args.no_tags, keep_underscores=args.keep_underscores)
+                      keep_underscores=args.keep_underscores)
         return 0
 
     if args.cmd == "normalize":
@@ -237,7 +235,7 @@ def main(argv=None):
             base_url = server.url
         try:
             caption_dir(raw_dir, base_url, mode=args.mode)
-            build_dataset(raw_dir, ds_dir, trigger=args.trigger, with_tags=not args.no_tags)
+            build_dataset(raw_dir, ds_dir, trigger=args.trigger)
         finally:
             if server:
                 server.stop()

@@ -4,3 +4,5 @@ data/
 __pycache__/
 *.pyc
 .DS_Store
+# workspace tool metadata (just a project UUID) — never repo content
+.freebuff/

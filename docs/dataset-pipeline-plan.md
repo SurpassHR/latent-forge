@@ -43,7 +43,8 @@
 | 审核/裁剪期改训练底座（v0.4.0+v0.4.1） | 审核页与裁剪页「训练底座」下拉；`POST /api/jobs/{id}/preset` | **采集表单无需填写预设**，改由后续审核/裁剪/数据集步骤按需选择与修改；决定裁剪进桶预估、几何整理与 `train_network.toml`；recover 任务记 `job.params.preset` |
 | 训练底座预设（**可选**） | `GET /api/presets`；审核/裁剪/放大页「训练底座」下拉；`JobConfig.preset` | `sd15`(512/256–1024/64)、`sdxl`(1024/512–1536/64)、`flux`(1024/512–2048/64，VAE 16 对齐)；`""` = 不启用，保持旧行为 |
 | 几何整理 | `ldp normalize`；`POST /api/datasets/{n}/stages/normalize`；数据集页「几何整理」 | 去均匀边框（角落同色才算边框；不透明图最多裁 40%、透明边最多 90%）、长边上限 = `max_bucket_reso`、透明合成白底；**永不放大**；产物 `raw/<n>/_norm/`，日志 `normalize.json`，幂等可续跑 |
-| 训练包 | `ldp pack`；`POST /api/datasets/{n}/stages/pack`；数据集页「生成训练包」 | 写 `train_network.toml`（`enable_bucket` / `resolution` / `min|max_bucket_reso` / `bucket_reso_steps` / `num_repeats` / `batch_size` / `shuffle_caption` / `keep_tokens` / `caption_tag_dropout_rate`）+ `preflight.json` + `preflight.md` |
+| 训练包 | `ldp pack`；`POST /api/datasets/{n}/stages/pack`；数据集页「生成训练包」 | 写 `train_network.toml`（`enable_bucket` / `resolution` / `min|max_bucket_reso` / `bucket_reso_steps` / `num_repeats` / `batch_size` / `shuffle_caption` / `keep_tokens` / `caption_tag_dropout_rate`）+ `preflight.json` + `preflight.md`。**注意：产出的是训练配置，不含图片** |
+| 导出 .zip（v0.4.3） | 数据集页「导出 .zip」；`GET /api/datasets/{n}/export` | 把已组装的 **jpg + txt 成对文件**打包下载（可直接当 kohya `image_dir`）；清单/配置文件不入包（绝对路径出包即失效）；未组装的采集报「尚未组装」 |
 | 训练前自检 | 同上（`preflight.md`） | 尺寸分布、桶内裁剪估计、caption 覆盖率、触发词首位率、md5 重复、打不开的文件、标签长尾；状态 `ok/warn/fail` |
 | 自动流水线 | 采集表单（可勾「审核通过后自动等比放大」）后 `POST /api/jobs` | 审核通过 → 几何整理 → 打标 → 等比放大（可选）→ 组装 → 训练包，日志逐步可见 |
 
@@ -53,7 +54,8 @@
 - 放大门控：短边 < `resolution` 才需要放大，目标短边 = `upscale_short_edge`（≤ `bucket_max`）。
 - 几何整理：边框被裁掉（±1% 安全边距）、长边被限制、小图**不放大**、透明边裁掉并合成 RGB、
   二次调用走缓存不改文件 mtime、`overwrite=true` 才重做。
-- 组装：数据集里的像素来自 `_norm`（`items.json.variant == "norm"`），`src` 仍是原始文件名。
+- 组装：数据集里的像素来自 `_norm`（`items.json.variant == "norm"`），`src` 仍是原始文件名；
+  `.txt` = 触发词 + 打标描述（**搜索标签/关键词不进 caption**，只留 `items.json` 溯源）。
 - 训练包：TOML 含全部 kohya 键、`image_dir` 是绝对路径；自检能报出重复 md5、空 caption、
   损坏文件、极端长宽比（裁剪 >3%）并把状态判为 `fail`。
 - 流水线：带 `preset` 的任务跑完 `done` 后，`raw/<n>/normalize.json`、`train_network.toml`、

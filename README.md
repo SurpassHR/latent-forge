@@ -47,10 +47,15 @@
 - **训练底座预设（按需指定）**：**无需在采集阶段填写**，改由审核/裁剪工作台（`review-preset` / `crop-preset`）
   或数据集处理页指定（SD1.5 / SDXL·Illustrious / Flux·Qwen-Image）；
   预设决定 kohya 桶参数与放大目标短边；任务创建后在审核阶段随时可改，不启用则只出图 + `.txt`
-- **几何整理 + 训练包**：数据集页可「几何整理」（去边框、限制长边，**永不放大**，产物落
-  `raw/<任务>/_norm/`）与「生成训练包」——产出 kohya `train_network.toml`（含
-  `enable_bucket` 全部桶参数）和训练前自检 `preflight.md`（尺寸分布、桶内裁剪、
-  caption 覆盖率、重复/损坏文件），组装时自动优先取用 `_hr` > `_norm` > 原图
+- **几何整理 + 训练包 + 导出**：数据集页可「几何整理」（去边框、限制长边，**永不放大**，产物落
+  `raw/<任务>/_norm/`）、「生成训练包」（**是训练配置，不是图片包**）——产出 kohya
+  `train_network.toml`（含 `enable_bucket` 全部桶参数）和训练前自检 `preflight.md`
+  （尺寸分布、桶内裁剪、caption 覆盖率、重复/损坏文件）；「**导出 .zip**」把已组装的
+  **jpg + txt 成对文件**打包下载，可直接当 kohya 的 `image_dir` 带去别的机器训练。
+  `.txt` 的组成为「**触发词 + 打标描述**」——**搜索标签/关键词永不进入 caption**
+  （它们只是找图用的查询词；标签风格数据集请用「打标模式 = Booru 标签」由模型生成），
+  抓回的标签仅作为溯源记录在 `items.json`（画廊标注面板可看）。
+  组装时自动优先取用 `_hr` > `_norm` > 原图
 - **采集配置**：目标数量、内容分级（默认 SFW）、打标模式、触发词、是否自动等比放大
   （训练底座从采集阶段解耦，改为审核/裁剪阶段按需选择）
 - **实时进度**：抓取 → 打标 → 等比放大（按任务显隐）→ 组装 进度条 + 逐张日志（WebSocket 推送）
@@ -161,6 +166,8 @@ lora-dataset-studio/
   · `DELETE /api/raw/{name}` 丢弃未登记采集记录
 - `DELETE /api/datasets/{name}` 删除数据集（`?raw=1` 同时删除 `data/raw/<name>` 原始采集，
   否则画廊会留一张「未登记」卡片）· `POST /api/datasets/{name}/rebuild` 重建
+  · `GET /api/datasets/{name}/export` 导出 .zip（已组装的 jpg + txt 成对文件，
+  `filename*` 支持中文名；未组装报 400）
 
 ## 故障排查
 

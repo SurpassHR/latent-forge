@@ -41,23 +41,34 @@ def test_all_images_enter_dataset_even_uncaptioned(raw_dir, tmp_path):
     assert (out / "items.json").exists()
 
 
-def test_txt_content_order_and_junk_tags(raw_dir, tmp_path):
+def test_txt_is_trigger_plus_caption_only(raw_dir, tmp_path):
     out = build_dataset(raw_dir, tmp_path / "ds", trigger="miku")
     # alphabetical order: bing_2.png -> 0000, danbooru_1.jpg -> 0001
     txt0 = (out / "0000.txt").read_text().strip()
-    assert txt0 == "miku, sunset"  # uncaptioned image still gets trigger+tags txt
+    assert txt0 == "miku"  # uncaptioned image still gets the trigger
     txt1 = (out / "0001.txt").read_text().strip()
-    # trigger first, junk tags (highres/absurdres) removed, underscores to spaces
-    assert txt1.startswith("miku, 1girl, hatsune miku,")
-    assert "highres" not in txt1 and "absurdres" not in txt1
-    assert txt1.endswith("A girl with teal hair sings.")
-
-
-def test_no_tags_mode(raw_dir, tmp_path):
-    out = build_dataset(raw_dir, tmp_path / "ds", trigger="miku", with_tags=False)
-    assert (out / "0000.txt").read_text().strip() == "miku"  # bing, uncaptioned
-    txt1 = (out / "0001.txt").read_text().strip()
+    # search tags/keywords never enter the caption — trigger + description only
     assert txt1 == "miku, A girl with teal hair sings."
+    # ...but they stay recorded as provenance chips (junk filtered, _ -> space)
+    items = json.loads((out / "items.json").read_text())
+    tags = {i["src"]: i["tags"] for i in items}
+    assert tags["danbooru_1.jpg"] == ["1girl", "hatsune miku"]
+    assert tags["bing_2.png"] == ["sunset"]
+
+
+def test_search_keywords_stay_out_of_the_caption(raw_dir, tmp_path):
+    # "hatsune_miku" is both the trigger and a fetched tag: only the trigger
+    # belongs in the .txt, and it lands exactly once
+    out = build_dataset(raw_dir, tmp_path / "ds", trigger="Hatsune_Miku")
+    txt1 = (out / "0001.txt").read_text().strip()
+    assert txt1 == "Hatsune_Miku, A girl with teal hair sings."
+
+
+def test_compose_txt_trims_and_handles_blanks():
+    from ldp.build import compose_txt
+    assert compose_txt("", "") == ""
+    assert compose_txt(" miku ", " A girl. ") == "miku, A girl."
+    assert compose_txt("miku", "") == "miku"
 
 
 def test_items_json_manifest(raw_dir, tmp_path):

@@ -2,6 +2,7 @@
 
 import io
 import json
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -66,7 +67,7 @@ class TestUpdate:
                          json={"caption": "A red sunset over mountains."})
         assert r.status_code == 200
         txt = (dataset / "0001.txt").read_text().strip()
-        assert txt == "miku, sunset, A red sunset over mountains."
+        assert txt == "miku, A red sunset over mountains."
         items = json.loads((dataset / "items.json").read_text())
         assert items[1]["captioned"] is True
 
@@ -220,6 +221,19 @@ class TestCreate:
         assert "stubbed caption" in (dataset / "0001.txt").read_text()
 
 
+    def test_patch_caption_keeps_search_tags_out(self, client, dataset):
+        # "hatsune miku" is a fetched tag on 0000 and the trigger of the job:
+        # the rewritten .txt is trigger + description, tags stay chips-only
+        info_path = dataset / "dataset_info.json"
+        info = json.loads(info_path.read_text())
+        info["trigger"] = "hatsune miku"
+        info_path.write_text(json.dumps(info))
+        r = client.patch("/api/datasets/demo/items/0000.jpg",
+                         json={"caption": "She sings."})
+        assert r.status_code == 200
+        assert (dataset / "0000.txt").read_text().strip() == "hatsune miku, She sings."
+
+
 class TestRebuild:
     def test_rebuild_without_raw_dir_400(self, client, dataset):
         r = client.post("/api/datasets/demo/rebuild", json={})
@@ -236,14 +250,47 @@ class TestRebuild:
         r = client.post("/api/datasets/demo/rebuild", json={"trigger": "remiku"})
         assert r.status_code == 200
         assert r.json()["info"]["trigger"] == "remiku"
-        assert (dataset / "0000.txt").read_text().startswith("remiku, 1girl")
+        txt = (dataset / "0000.txt").read_text().strip()
+        assert txt.startswith("remiku")
+        assert "1girl" not in txt  # search tags stay out of the caption
+
+
+class TestExport:
+    def test_export_zips_images_with_their_captions(self, client, dataset):
+        r = client.get("/api/datasets/demo/export")
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "application/zip"
+        assert "demo.zip" in r.headers["content-disposition"]
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            assert sorted(z.namelist()) == ["0000.jpg", "0000.txt",
+                                            "0001.png", "0001.txt"]
+            # the payload really is the shipped pair set
+            assert z.read("0000.jpg") == (dataset / "0000.jpg").read_bytes()
+
+    def test_export_needs_an_assembled_dataset(self, client, tmp_path):
+        assert client.get("/api/datasets/nope/export").status_code == 404
+        assert client.get("/api/datasets/..%2Fetc/export").status_code in (404, 422)
+        # a raw collection has no captions to pair: refuse with a hint instead
+        # of shipping half a dataset
+        raw = tmp_path / "raw" / "only_raw"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        r = client.get("/api/datasets/only_raw/export")
+        assert r.status_code == 400
+        assert "尚未组装" in r.json()["error"]
+
+    def test_export_of_an_imageless_dataset_is_refused(self, client, tmp_path):
+        (tmp_path / "dataset" / "bare").mkdir(parents=True)
+        r = client.get("/api/datasets/bare/export")
+        assert r.status_code == 400
+        assert "没有图片" in r.json()["error"]
 
 
 class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.4.2"
+        assert r.json()["version"] == "0.4.5"
 
     def test_page_and_backend_versions_stay_in_sync(self, client):
         # the stale-page banner only works when web/app.js APP_VERSION == __version__

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import re
 import shutil
@@ -17,8 +18,10 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
@@ -26,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from ldp import fetch
-from ldp.build import append_to_dataset, build_dataset
+from ldp.build import append_to_dataset, build_dataset, compose_txt
 from ldp.caption import caption_dir
 from ldp.crop import crop_fractions, read_journal as read_crops
 from ldp.crop import restore_image
@@ -65,7 +68,6 @@ class JobConfig(BaseModel):
     min_size: int = 512
     mode: str = "long"
     trigger: str = ""
-    with_tags: bool = True
     safe: str = "strict"
     # training base preset ("" = keep the old behaviour: no geometry stage).
     # When set, the pipeline normalizes the reviewed set before captioning and
@@ -630,7 +632,7 @@ class JobManager:
             self.release_server()
         if self._wants_upscale(job):
             self._upscale_before_build(job, raw_dir, preset)
-        build_dataset(raw_dir, out_dir, trigger=cfg.trigger, with_tags=cfg.with_tags,
+        build_dataset(raw_dir, out_dir, trigger=cfg.trigger,
                       progress=self._progress_fn(job, raw_dir))
         info_path = out_dir / "dataset_info.json"
         info = json.loads(info_path.read_text())
@@ -668,7 +670,7 @@ class JobManager:
         if self._wants_upscale(job):
             self._upscale_before_build(job, raw_dir, preset)
         build_dataset(raw_dir, out_dir, trigger=job.params.get("trigger", ""),
-                      with_tags=True, progress=self._progress_fn(job, raw_dir))
+                      progress=self._progress_fn(job, raw_dir))
         if preset:
             info_path = out_dir / "dataset_info.json"
             info = json.loads(info_path.read_text()) if info_path.exists() else {}
@@ -719,8 +721,7 @@ class JobManager:
             progress = self._progress_fn(job, raw_dir)
             progress({"type": "build_start", "out": str(out_dir)})
             append_to_dataset(raw_dir, out_dir, new_files,
-                              trigger=info.get("trigger", "") or cfg.trigger,
-                              with_tags=cfg.with_tags)
+                              trigger=info.get("trigger", "") or cfg.trigger)
             progress({"type": "build_done", "images": len(new_files), "out": str(out_dir)})
             if info.get("cfg") is not None:
                 # the review gate can change the preset: keep the recorded
@@ -731,7 +732,7 @@ class JobManager:
                     json.dumps(info, ensure_ascii=False, indent=2))
             message = f"补抓完成：新增 {len(new_files)} 张已并入数据集 data/dataset/{cfg.name}"
         else:
-            build_dataset(raw_dir, out_dir, trigger=cfg.trigger, with_tags=cfg.with_tags,
+            build_dataset(raw_dir, out_dir, trigger=cfg.trigger,
                           progress=self._progress_fn(job, raw_dir))
             info_path = out_dir / "dataset_info.json"
             info = json.loads(info_path.read_text())
@@ -1469,10 +1470,8 @@ def _save_items(d: Path, items: list[dict]):
 
 
 def _compose_txt(item: dict, trigger: str) -> str:
-    parts = ([trigger] if trigger else []) + list(item.get("tags") or [])
-    if item.get("caption"):
-        parts.append(item["caption"])
-    return ", ".join(parts)
+    # search tags/keywords never enter the caption (see ldp.build.compose_txt)
+    return compose_txt(trigger, item.get("caption") or "")
 
 
 def _store_item(d: Path, item: dict, items: list[dict], trigger: str):
@@ -1826,6 +1825,39 @@ async def upload_items(name: str, files: list[UploadFile] = File(...),
     return {"created": created, "failed": failed}
 
 
+@app.get("/api/datasets/{name}/export")
+def export_dataset(name: str):
+    """Download the assembled dataset as a zip: every image + its .txt.
+
+    This is the shippable pair set (kohya wants exactly image_dir with
+    <stem>.jpg + <stem>.txt); the manifest files (items.json, dataset_info.json,
+    train_network.toml) stay behind — their paths are local absolute paths.
+    """
+    d = _dataset_dir(name)
+    if not d:
+        if _NAME_RE.match(name or "") and (DATA_DIR / "raw" / name).is_dir():
+            return JSONResponse(
+                {"error": "该采集尚未组装数据集，无法导出（先在画廊「重建」组装）"},
+                status_code=400)
+        return JSONResponse({"error": "not found"}, status_code=404)
+    images = sorted(p for p in d.iterdir()
+                    if p.is_file() and p.suffix.lower() in _DATASET_EXTS)
+    if not images:
+        return JSONResponse({"error": "数据集里没有图片，无法导出"}, status_code=400)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for img in images:
+            z.write(img, img.name)
+            txt = img.with_suffix(".txt")
+            if txt.is_file():
+                z.write(txt, txt.name)
+    # non-ASCII dataset names need RFC 5987 encoding in the header
+    return Response(
+        buf.getvalue(), media_type="application/zip",
+        headers={"Content-Disposition":
+                 f"attachment; filename*=UTF-8''{quote(name)}.zip"})
+
+
 @app.delete("/api/datasets/{name}")
 def delete_dataset(name: str, raw: bool = False):
     """Delete an assembled dataset.
@@ -1862,7 +1894,6 @@ def delete_dataset(name: str, raw: bool = False):
 
 class RebuildBody(BaseModel):
     trigger: str = ""
-    with_tags: bool = True
 
 
 @app.post("/api/datasets/{name}/rebuild")
@@ -1875,8 +1906,7 @@ def rebuild_dataset(name: str, body: RebuildBody):
     raw_dir = Path(info.get("from") or "")
     if not raw_dir.is_dir():
         return JSONResponse({"error": "原始采集目录不存在，无法重建"}, status_code=400)
-    build_dataset(raw_dir, d, trigger=body.trigger or info.get("trigger", ""),
-                  with_tags=body.with_tags)
+    build_dataset(raw_dir, d, trigger=body.trigger or info.get("trigger", ""))
     new_info = json.loads((d / "dataset_info.json").read_text())
     if info.get("cfg"):
         # keep the recorded fetch config so the fetch stage can still be re-run

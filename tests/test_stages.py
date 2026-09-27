@@ -556,7 +556,8 @@ class TestRestartRecovery:
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "orphan_a" / "items.json").read_text())
         assert len(items) == 3 and all(i["captioned"] for i in items)
-        assert (tmp_path / "dataset" / "orphan_a" / "0000.txt").read_text().startswith("miku, 1girl")
+        txt = (tmp_path / "dataset" / "orphan_a" / "0000.txt").read_text()
+        assert txt.startswith("miku, caption for")  # trigger + description only
 
         # once assembled there is nothing left to recover
         assert client.post("/api/datasets/orphan_a/recover", json={}).status_code == 400

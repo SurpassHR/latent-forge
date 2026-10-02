@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.5.4";
+const APP_VERSION = "0.5.5";
 
 let ws = null;
 let currentJobId = null;
@@ -686,22 +686,49 @@ async function loadReview() {
       renderReviewEmpty("任务进行中（抓取/补抓中），新一批图片就绪后会出现在这里");
       return;
     } else {
-      renderReviewEmpty();
+      renderReviewEmpty(await parkedHint());
       return;
     }
   }
   renderReview(data);
 }
 
+/** Nothing is waiting at the gate — say where the shelved ones went instead of
+ * leaving a bare empty state. */
+async function parkedHint() {
+  try {
+    const jobs = await fetch("/api/jobs").then((r) => r.json());
+    const parked = jobs.filter((j) => j.status === "review" && j.parked);
+    if (!parked.length) return undefined;
+    return `有 ${parked.length} 个已暂存的采集（${parked.map((j) => j.name).join("、")}）：`
+      + "在「数据集画廊」点它们的「继续审核」即可回到上次的审核现场";
+  } catch (e) {
+    return undefined;
+  }
+}
+
 async function adoptReviewJob() {
-  // landed straight on #/review (e.g. after refresh) with no job connected yet
+  // landed straight on #/review (e.g. after refresh) with no job connected yet.
+  // A parked job is only entered on purpose (its gallery card), never adopted.
   const jobs = await fetch("/api/jobs").then((r) => r.json());
-  const waiting = jobs.find((j) => j.status === "review");
+  const waiting = jobs.find((j) => j.status === "review" && !j.parked);
   if (!waiting) return null;
   currentJobName = waiting.name;
   connectJob(waiting.id);
   const body = await fetch(`/api/jobs/${waiting.id}/review`).then((r) => r.json());
   return body.error ? null : body;
+}
+
+/** Gallery cards open their own job: with parked collections around, "the
+ * newest job waiting for review" is no longer necessarily the one clicked. */
+async function openJobReview(name) {
+  const jobs = await fetch("/api/jobs").then((r) => r.json());
+  const job = jobs.find((j) => j.name === name && j.status === "review")
+    || jobs.find((j) => j.name === name);
+  if (!job) { uiAlert(`「${name}」当前没有等待审核的任务`); return; }
+  currentJobName = job.name;
+  connectJob(job.id);
+  navigate("#/review");
 }
 
 function renderReviewEmpty(note) {
@@ -992,9 +1019,46 @@ async function submitReview(action = "approve") {
 }
 
 async function cancelReview() {
-  if (!(await uiConfirm("确定放弃本次任务？", {title: "放弃任务", ok: "放弃", danger: true}))) return;
+  if (!(await uiConfirm(
+    "确定放弃本次任务？已抓取的原图会保留在磁盘上（在画廊里可以「恢复组装」），只是不再走审核/打标流程。",
+    {title: "放弃任务", ok: "放弃", danger: true}))) return;
   await fetch(`/api/jobs/${currentJobId}/cancel`, { method: "POST" });
   navigate("#/collect");
+}
+
+/** Let go of the job this panel is watching, so the collect form is free for
+ * the next collection. Called by 暂存，稍后处理 and by a parked event arriving
+ * from another tab. The job keeps its files and review state on disk; the
+ * gallery card's 继续审核 picks it back up. */
+function detachJob() {
+  wsWanted = false;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnectTries = 0;
+  if (ws) { try { ws.close(); } catch (e) { /* socket already gone */ } ws = null; }
+  currentJobId = null;
+  currentJobName = null;
+  reviewRenderKey = null;
+  reviewGridSig = null;
+  setFormDisabled(false);
+  setReviewBadge(0);
+  hideReviewCta();
+  $("run-panel").classList.add("hidden");
+  $("run-empty").classList.remove("hidden");
+  loadDatasets();
+}
+
+async function parkReview() {
+  if (!(await uiConfirm(
+    "暂存本次任务？抓取结果与审核进度都会保留，之后可在「数据集画廊」点「继续审核」回到这里接着看。",
+    {title: "暂存，稍后处理", ok: "暂存"}))) return;
+  const name = currentJobName;
+  const res = await fetch(`/api/jobs/${currentJobId}/park`, { method: "POST" });
+  const data = await res.json();
+  if (data.error) { uiAlert(data.error); return; }
+  detachJob();
+  navigate("#/collect");
+  uiAlert(`已暂存${name ? `「${name}」` : ""}：抓取结果与审核进度都保留着，`
+    + "随时可在「数据集画廊」点「继续审核」回来。");
 }
 
 /* ---------- bucket crop (review) ----------
@@ -1641,7 +1705,10 @@ let galleryPoll = null;
 const STAGE_LABEL = { fetch: "抓取中", caption: "打标中", build: "组装中" };
 
 function liveLabel(d) {
-  if (d.stage_status === "review") return d.dormant ? "待人工审核（中断恢复）" : "待人工审核";
+  if (d.stage_status === "review") {
+    if (d.parked) return "已暂存 · 待审核";
+    return d.dormant ? "待人工审核（中断恢复）" : "待人工审核";
+  }
   return STAGE_LABEL[d.stage] || "进行中";
 }
 
@@ -1694,7 +1761,7 @@ function renderDatasetList(datasets) {
          <button class="btn-ghost danger d-del">删除数据集</button>`
       : `<button class="btn-ghost d-open">打开</button>
          ${d.live && d.stage_status === "review"
-             ? '<button class="btn-ghost d-review">前往审核</button>' : ""}
+             ? `<button class="btn-ghost d-review">${d.parked ? "继续审核" : "前往审核"}</button>` : ""}
          ${d.orphan ? '<button class="btn-ghost d-recover">恢复组装</button>' : ""}
          <button class="btn-ghost danger d-del-raw">丢弃采集</button>`;
     el.innerHTML = `
@@ -1706,7 +1773,7 @@ function renderDatasetList(datasets) {
       </div>`;
     el.querySelector(".d-open").onclick = (e) => { e.stopPropagation(); openGallery(d.name); };
     const reviewBtn = el.querySelector(".d-review");
-    if (reviewBtn) reviewBtn.onclick = (e) => { e.stopPropagation(); navigate("#/review"); };
+    if (reviewBtn) reviewBtn.onclick = (e) => { e.stopPropagation(); openJobReview(d.name); };
     const recoverBtn = el.querySelector(".d-recover");
     if (recoverBtn) recoverBtn.onclick = async (e) => {
       e.stopPropagation();
@@ -1897,6 +1964,7 @@ on("btn-go-review", () => navigate("#/review"));
 on("btn-start", startJob);
 on("btn-review-approve", () => submitReview("approve"));
 on("btn-review-refetch", () => submitReview("refetch"));
+on("btn-review-park", parkReview);
 on("btn-review-cancel", cancelReview);
 on("modal-close", () => $("modal").classList.add("hidden"));
 on("modal", (e) => { if (e.target === $("modal")) $("modal").classList.add("hidden"); });
@@ -2194,10 +2262,13 @@ window.addEventListener("beforeunload", () => {
     new Blob([JSON.stringify(currentSettings())], { type: "application/json" }));
 });
 
-// reconnect to a running/paused job after page refresh
+// reconnect to a running/paused job after page refresh. Parked jobs are
+// skipped on purpose: the user shelved them to do something else first, so
+// they must not pull the page to the review gate again (the gallery card's
+// 继续审核 is the way back in).
 fetch("/api/jobs").then((r) => r.json()).then((jobs) => {
   const active = jobs.find((j) =>
-    ["queued", "running", "review"].includes(j.status));
+    ["queued", "running", "review"].includes(j.status) && !j.parked);
   if (!active) return;
   currentJobName = active.name;
   connectJob(active.id);

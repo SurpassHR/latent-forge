@@ -290,7 +290,7 @@ class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.5.4"
+        assert r.json()["version"] == "0.5.5"
 
     def test_page_and_backend_versions_stay_in_sync(self, client):
         # the stale-page banner only works when web/app.js APP_VERSION == __version__

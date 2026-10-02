@@ -195,6 +195,11 @@ class Job:
         # dormant = restored from disk after a restart: the thread is not
         # running and the job waits (review gate) until the user opens it
         self.dormant = False
+        # parked = the user chose "暂存，稍后处理" at the review gate: same
+        # wait as dormant, but on purpose. The fetched files, the round and the
+        # deleted/cropped state all stay; the review page resumes it in place
+        # and the collect form is free for the next collection meanwhile.
+        self.parked = False
         self.target = int(self.params.get("count") or (cfg.limit if cfg else 0))
 
     @property
@@ -220,6 +225,7 @@ class Job:
                 "baseline_taken": self.baseline_taken,
                 "review_files": self.review_files,
                 "deleted": self.deleted,
+                "parked": self.parked,
             }, ensure_ascii=False, indent=1))
         except OSError:
             pass
@@ -305,6 +311,7 @@ class JobManager:
             job.status = "review"
             job.stage = "fetch"
             job.dormant = True
+            job.parked = bool(data.get("parked"))
             self.jobs[job.id] = job
 
     # ---- llama-server lifecycle (shared across jobs and gallery recaption) ----
@@ -499,6 +506,21 @@ class JobManager:
                     job.status = "canceled"
                     job.emit({"type": "canceled", "message": "任务已在审核阶段取消"})
                     job.save()
+                return False
+            if job.parked:
+                # the user shelved this round to start another collection: keep
+                # the batch, the round and the review state exactly as they are
+                # and let the thread end — opening the review page later starts
+                # a fresh one through the same skip_fetch path a restart uses.
+                # Emitted as a log line, not as an event type: the socket
+                # replays history on reconnect, and a replayed "parked" must not
+                # detach the UI from a job the review page just resumed.
+                job.status = "review"
+                job.dormant = True
+                job.save()
+                job.emit({"type": "log",
+                          "message": f"已暂存：{shown} 张图片与审核进度都保留，"
+                                     "可在「数据集画廊」点「继续审核」回来"})
                 return False
 
             decisions = job.review_decisions or {}
@@ -893,6 +915,13 @@ def create_job(cfg: JobConfig):
                       f"{'、'.join(p['id'] for p in preset_list())}）"},
             status_code=400)
     if _active_job_for(cfg.name):
+        parked = next((j for j in manager.jobs.values()
+                       if _job_name(j) == cfg.name and j.parked), None)
+        if parked:
+            return JSONResponse(
+                {"error": f"数据集「{cfg.name}」已暂存（待审核），"
+                          "可在画廊点「继续审核」或先「丢弃采集」后再用这个名字"},
+                status_code=400)
         return JSONResponse(
             {"error": f"数据集「{cfg.name}」已有进行中的任务，请等它完成或换个名字"},
             status_code=400)
@@ -906,7 +935,8 @@ def list_jobs():
         {"id": j.id, "status": j.status, "kind": j.kind, "stage": j.stage,
          "name": _job_name(j),
          "sources": [f"{s.name}({s.tags})" for s in j.cfg.sources] if j.cfg else [],
-         "created": j.created, "error": j.error}
+         "created": j.created, "error": j.error,
+         "dormant": j.dormant, "parked": j.parked}
         for j in sorted(manager.jobs.values(), key=lambda x: -x.created)
     ]
 
@@ -936,6 +966,7 @@ def review_images(job_id: str):
         return JSONResponse({"error": "job not found"}, status_code=404)
     if job.dormant:
         job.dormant = False
+        job.parked = False  # back at the gate for real, not shelved any more
         manager._start(job, skip_fetch=True)
     raw_dir = DATA_DIR / "raw" / job.name
     meta = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
@@ -982,6 +1013,14 @@ def submit_review(job_id: str, body: ReviewBody):
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"}, status_code=400)
     if body.action not in {"approve", "refetch"}:
         return JSONResponse({"error": "action 必须是 approve 或 refetch"}, status_code=400)
+    if job.dormant:
+        # parked (or restart-recovered): no thread is waiting on the gate, so
+        # setting the event alone would leave a stale decision that the next
+        # resume consumes straight away. Re-arm it and let the live gate read
+        # the decision instead.
+        job.dormant = False
+        job.parked = False
+        manager._start(job, skip_fetch=True)
     job.review_decisions = {"rejected": body.rejected, "action": body.action}
     job.review_event.set()
     return {"ok": True}
@@ -1385,6 +1424,29 @@ def extract_even_frames(job_id: str, file: str, body: EvenFramesBody):
     return {"ok": True, "frames": saved}
 
 
+@app.post("/api/jobs/{job_id}/park")
+def park_job(job_id: str):
+    """Shelve a job waiting at the review gate, keeping everything it fetched.
+
+    The collect form stays locked while a job is connected, so without this the
+    only way to start another collection was 放弃任务 — which reads as losing
+    the batch. A parked job keeps its files, round, deleted/cropped state and
+    config; the gallery card offers 继续审核, which resumes it in place through
+    the same dormant/skip_fetch path a restart uses.
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": "只能在审核阶段暂存任务"}, status_code=400)
+    job.parked = True
+    # a dormant job has no thread waiting on the gate; a live one wakes up and
+    # returns through the parked branch (no files touched either way)
+    job.review_event.set()
+    job.save()
+    return {"ok": True}
+
+
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str):
     job = manager.jobs.get(job_id)
@@ -1600,7 +1662,8 @@ def list_datasets():
         name = _job_name(job)
         live = {"live": True, "kind": job.kind, "stage": job.stage,
                 "stage_status": "review" if job.status == "review" else "running",
-                "progress": job.progress, "dormant": job.dormant}
+                "progress": job.progress, "dormant": job.dormant,
+                "parked": job.parked}
         card = by_name.get(name)
         if card is None:
             # nothing assembled yet: build the card from the raw fetch dir
@@ -1618,8 +1681,11 @@ def list_datasets():
         else:
             card.update(live)
     # raw dirs with fetched images but no live job: interrupted or unregistered
-    # collections — they stay visible as records and can be recovered
-    covered = {c["name"] for c in out} | {_job_name(j) for j in manager.jobs.values()}
+    # collections — they stay visible as records and can be recovered. Only
+    # active jobs are drawn as live cards, so a canceled/errored collection
+    # reappears here right away instead of after the next restart.
+    covered = {c["name"] for c in out} | {
+        _job_name(j) for j in manager.jobs.values() if j.status in ACTIVE_STATUSES}
     raw_root = DATA_DIR / "raw"
     if raw_root.is_dir():
         for d in sorted(raw_root.iterdir(), key=lambda p: -p.stat().st_mtime):

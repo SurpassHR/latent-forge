@@ -1,5 +1,51 @@
 # Changelog
 
+## v0.5.0 (2026-10-02)
+
+- **新增 `google` 图片搜索源**（界面 chip「Google · key/Chrome」）：Google 已不向浏览器以外的
+  客户端提供图片搜索——`google.com/search?tbm=isch` 对普通 HTTP 客户端只返回零结果的 JS 空壳
+  （`udm=2`、`gbv=1`、旧 `images/async` XHR 实测同样如此），而用 DevTools 驱动的浏览器
+  （无头**或有头**，连拿用户自己 Chrome profile 的副本、有头窗口跑也是一样）一律被送进
+  `/sorry` 机器人验证页（`navigator.webdriver` 就是破绽）。于是做了三条路线，按「有什么用什么」自动选：
+  **`customsearch`**（API key + CX，走 Google 官方 Custom Search JSON API；**官方已停止对新用户
+  开放、2027-01-01 下线**，只有存量 Programmable Search 引擎可用，单查询最多 100 个结果）、
+  **`serper`**（只需一个 key，走 serper.dev 的 Google 图片代理——现在还能申请到 key 的路线）
+  与 **`chrome`**（macOS 上无 key 时的兜底：**借用用户自己的 Chrome**——AppleScript 开窗口、
+  读结果、必要时翻页、关窗口；带真实 profile、无 CDP 指纹，因此不会被判定为机器人，
+  只需在 Chrome 菜单「视图 > 开发者 > 允许 Apple 事件中的 JavaScript」开一次开关）
+- 凭据取 `GOOGLE_API_KEY` + `GOOGLE_CX` 或 `SERPER_API_KEY` 环境变量，CLI 另有
+  `--api-key` / `--cx`；CX 在 → 官方 API，只有 key → Serper，都没有 → 本机 Chrome（macOS），
+  全都没有则报错并说明要设哪个变量
+- **`chrome` 后端的提取方式（这一版踩过的坑都在这）**：Google 现在的图片结果页
+  **几乎不再用 `/imgres?imgurl=` 锚点**（实测一页 652 张 `<img>`、504 个 `<a>`，只有 3 个带
+  `imgurl=`；旧的按锚点提取因此只捞到 1 张图），原图 URL 改藏在页面内联的**结果数据**里，
+  形如 `["https://…/x.png",1024,768]`（JSON 转义 `\u0026`），所以提取器改为扫这段载荷
+  （扩展名判定放在反转义之后，顺带把原图宽高一起带回来），锚点只作兜底；**滚动无用**
+  （它只渲染缩略图、不产生新载荷，实测滚 4 次载荷仍是 86 条），加深靠跟页面自己的
+  **「更多结果」链接**（手拼 `&start=` 会被回一个空结果页；hook XHR 也拿不到——加载器在
+  注入前就绑好了引用）。一次查询实测产出 **86–173 个原图候选**（随 Google 每次下发的载荷浮动），
+  limit=100 时 9.3 秒取满；载荷可能还在填充，所以首页读两次取更长的那个，且至少尝试翻一页
+- **已实测**：CSE 与 Serper 的请求形状用假 key 对真实服务跑通（分别返回 `400 API key not valid` /
+  `403 Unauthorized`）；`chrome` 后端由用户开好开关后真实抓取跑通——CLI 端到端 `--limit 25`
+  落地 **18 张**（尺寸最大 2926x4096，跳过 5 张小图与 2 个防盗链 403），窗口每次用完自动关闭
+  （实测窗口数 1 → 1）；提取器另有 node 回归测试（按真实载荷形状：转义 URL、重复项、
+  gstatic 缩略图、非图片链接、`/imgres` 锚点兜底）
+- **`post_id` 用图片 URL 的 sha1 前缀，不用位置序号**：Google 不提供帖子 id，而 bing 那种
+  「第 N 个结果」会在结果重排后漂移，让 `meta.jsonl` 的断点续抓误判（漏抓新图、或把旧图当新图
+  重下一遍）；URL 不会漂移；翻页取回的多批候选也让「补抓替换」能真正拿到新图（同一查询重跑
+  只会返回同一批，去重后本来是空的）
+- **web 搜索源的共同处理集中到一张表**：`WEB_KEYWORD_SOURCES` / `WEB_REFERERS`——bing 与 google
+  统一剔除 `rating:` 等 booru 元标签、下划线转空格，下载图片时带上与浏览器一致的 Referer
+  （原先两处硬编码 `"bing"` 字符串）
+- `Http` 支持 POST（`post`/`post_json`），且 **4xx（429 除外）不再重试**：坏 key、无权限、
+  配额用尽不会自愈，重试纯属浪费，且响应体现在会带进错误消息（配额/密钥类问题一眼可读）；
+  5xx 与 429 仍按原样重试
+- `server.py` 的 `create_job` 原本内联了一份 `VALID_SOURCES` 副本，改为复用同一常量
+- 测试：新增 `tests/test_google_source.py`（三后端解析/分页/去重/凭据与后端选择/端到端 fetch/
+  Chrome 中继的报错映射与行解析/node 跑真实载荷形状的提取器回归）与
+  `tests/test_sources_registry.py`（注册表 ⊆ `/api/jobs` 白名单、界面 chip ↔ 后端源一致性，
+  防「加了源忘了接线」）—— 全套 **171 passed**
+
 ## v0.4.5 (2026-09-25)
 
 - **搜索标签/关键词不再写入 caption**（用户规则：`不要把搜索标签和关键词加入caption`）：

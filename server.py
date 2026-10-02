@@ -884,8 +884,7 @@ def _active_job_for(name: str) -> Job | None:
 
 @app.post("/api/jobs")
 def create_job(cfg: JobConfig):
-    valid = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing"}
-    bad = [s.name for s in cfg.sources if s.name not in valid]
+    bad = [s.name for s in cfg.sources if s.name not in VALID_SOURCES]
     if bad:
         return JSONResponse({"error": f"未知数据源: {', '.join(bad)}"}, status_code=400)
     if cfg.preset and not preset_is_known(cfg.preset):
@@ -1505,7 +1504,7 @@ def version():
 
 # ---------------- persisted UI settings (server-side, not localStorage) ----------------
 
-VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing"}
+VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing", "google"}
 
 
 class UiSettings(BaseModel):

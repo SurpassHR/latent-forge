@@ -60,25 +60,46 @@ class Http:
         if wait > 0:
             time.sleep(wait)
 
-    def get(self, url: str, **kwargs) -> requests.Response:
+    def request(self, method: str, url: str, **kwargs) -> requests.Response:
         kwargs.setdefault("timeout", self.timeout)
         last_exc: Exception | None = None
         for attempt in range(self.retries):
             self._pace()
             self._last_request = time.monotonic()
             try:
-                resp = self.session.get(url, **kwargs)
-                if resp.status_code == 429:
-                    raise HttpError(f"429 rate limited: {url}")
-                resp.raise_for_status()
-                return resp
-            except (requests.RequestException, HttpError) as exc:
+                resp = self.session.request(method, url, **kwargs)
+            except requests.RequestException as exc:
                 last_exc = exc
                 time.sleep(2.0 * (attempt + 1))
-        raise HttpError(f"GET failed after {self.retries} attempts: {url} ({last_exc})")
+                continue
+            if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                # 4xx bar 429 is final: a bad key, an account with no access or
+                # a spent quota does not fix itself, and the body is where these
+                # APIs say which of them it is
+                raise HttpError(f"HTTP {resp.status_code} for {url}: {resp.text[:200]!r}")
+            if resp.status_code >= 400:
+                last_exc = HttpError(f"HTTP {resp.status_code} for {url}")
+                time.sleep(2.0 * (attempt + 1))
+                continue
+            return resp
+        raise HttpError(
+            f"{method} failed after {self.retries} attempts: {url} ({last_exc})")
+
+    def get(self, url: str, **kwargs) -> requests.Response:
+        return self.request("GET", url, **kwargs)
+
+    def post(self, url: str, **kwargs) -> requests.Response:
+        return self.request("POST", url, **kwargs)
 
     def get_json(self, url: str, params: dict | None = None):
-        resp = self.get(url, params=params)
+        return self._json(self.get(url, params=params), url)
+
+    def post_json(self, url: str, payload: dict | None = None,
+                  headers: dict | None = None):
+        return self._json(self.post(url, json=payload, headers=headers), url)
+
+    @staticmethod
+    def _json(resp: requests.Response, url: str):
         try:
             return resp.json()
         except ValueError as exc:

@@ -34,7 +34,8 @@ def main(argv=None):
 
     p = sub.add_parser("fetch", help="fetch images from a source")
     p.add_argument("--source", required=True,
-                   help="one or more of danbooru/gelbooru/rule34xxx/rule34world/bing (comma separated)")
+                   help="one or more of danbooru/gelbooru/rule34xxx/rule34world/bing/google "
+                        "(comma separated)")
     p.add_argument("--tags", required=True, help="search tags/keywords (comma or space separated)")
     p.add_argument("--limit", type=int, default=50,
                    help="total target across sources when multiple given")
@@ -42,8 +43,11 @@ def main(argv=None):
     p.add_argument("--ratings", default="", help="keep only these ratings, e.g. 'g,s' (SFW: 'g,s')")
     p.add_argument("--min-size", type=int, default=512)
     p.add_argument("--full-res", action="store_true", help="prefer original over 850px sample")
-    p.add_argument("--api-key", default="", help="source API key (danbooru/gelbooru)")
+    p.add_argument("--api-key", default="",
+                   help="source API key (danbooru/gelbooru/serper/google; $SERPER_API_KEY, $GOOGLE_API_KEY)")
     p.add_argument("--user-id", default="", help="source user id (danbooru/gelbooru)")
+    p.add_argument("--cx", default="",
+                   help="Google Programmable Search engine id (--source google; also $GOOGLE_CX)")
     p.add_argument("--safe", default="strict", choices=["strict", "moderate", "off"],
                    help="bing safe search level")
 
@@ -106,6 +110,7 @@ def main(argv=None):
     p.add_argument("--min-size", type=int, default=512)
     p.add_argument("--api-key", default="")
     p.add_argument("--user-id", default="")
+    p.add_argument("--cx", default="", help="Google Programmable Search engine id ($GOOGLE_CX)")
     p.add_argument("--safe", default="strict", choices=["strict", "moderate", "off"])
 
     args = parser.parse_args(argv)
@@ -118,7 +123,7 @@ def main(argv=None):
             sources[0] if len(sources) == 1 else sources,
             _tags_arg(args.tags), args.limit, Path(args.out),
             ratings=args.ratings, min_size=args.min_size, full_res=args.full_res,
-            api_key=args.api_key, user_id=args.user_id,
+            api_key=args.api_key, user_id=args.cx or args.user_id,
         )
         return 0
 
@@ -219,11 +224,11 @@ def main(argv=None):
         if len(sources) == 1:
             fetch(sources[0], _tags_arg(args.tags), args.limit, raw_dir,
                   ratings=args.ratings, min_size=args.min_size,
-                  api_key=args.api_key, user_id=args.user_id)
+                  api_key=args.api_key, user_id=args.cx or args.user_id)
         else:
             fetch_multi(sources, _tags_arg(args.tags), args.limit, raw_dir,
                         ratings=args.ratings, min_size=args.min_size,
-                        api_key=args.api_key, user_id=args.user_id)
+                        api_key=args.api_key, user_id=args.cx or args.user_id)
 
         server = None
         base_url = args.base_url

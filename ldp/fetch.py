@@ -23,6 +23,11 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTS = {f".{e}" for e in _VIDEO_EXTS_NO_DOT}
 MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
 
+# sources searching the open web instead of a booru: their keywords are natural
+# language, and the origin hosts often only serve the image with a Referer
+WEB_KEYWORD_SOURCES = {"bing", "google"}
+WEB_REFERERS = {"bing": "https://www.bing.com/", "google": "https://www.google.com/"}
+
 # serializes meta.jsonl appends across parallel source threads
 _META_LOCK = threading.Lock()
 
@@ -68,7 +73,7 @@ def count_images(out_dir: Path) -> int:
 
 def _tags_for_source(source_name: str, tags: list[str]) -> list[str]:
     """Booru-only meta tags make no sense as web-search keywords."""
-    if source_name == "bing":
+    if source_name in WEB_KEYWORD_SOURCES:
         return [t.replace("_", " ") for t in tags if not t.startswith("rating:")]
     return tags
 
@@ -149,7 +154,8 @@ def fetch(
 
             url = post.url
             try:
-                headers = {"Referer": "https://www.bing.com/"} if post.source == "bing" else {}
+                referer = WEB_REFERERS.get(post.source)
+                headers = {"Referer": referer} if referer else {}
                 resp = session.get(url, timeout=60, headers=headers)
                 resp.raise_for_status()
                 img_bytes = resp.content

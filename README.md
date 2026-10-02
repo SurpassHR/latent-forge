@@ -11,9 +11,9 @@
 - **控件状态持久化**：数据源勾选、各源标签、目标数量、内容分级、打标模式、触发词、
   任务名、补抓数量默认值、ComfyUI 地址自动保存到服务端 `data/ui_settings.json`（不用 localStorage，
   换浏览器/设备也生效），修改即存、刷新恢复
-- **多数据源**：Danbooru / Bing / Gelbooru / rule34.xxx 可**同时勾选**，**每个源独立填写
+- **多数据源**：Danbooru / Bing / Gelbooru / rule34.xxx / Google 可**同时勾选**，**每个源独立填写
   标签/关键词**；数量自动分配、前源不足后源补足、跨源感知去重（dhash）；
-  bing 自动剔除 booru 元标签
+  bing / google 自动剔除 booru 元标签
 - **阶段化生命周期**：数据集显式分为**抓取 → 审核/裁剪 → 打标 → 等比放大（可选）→ 组装**各处理步，
   处于任意阶段都会出现在画廊（live 卡片带阶段徽标 + 进度，未组装时可打开看原图）；
   任务状态持久化到 `data/raw/<任务名>/job.json`，**服务重启后中断任务自动恢复**，
@@ -117,8 +117,32 @@ Web 界面默认带人工审核。
 | `danbooru` | 匿名 ≤2 tag | `rating:general` 写进标签即可 SFW；webm/mp4 视频帖会被抓取，审核时可截帧 |
 | `gelbooru` | **必须** API key（gelbooru.com 账号页） | 视频帖同样支持 |
 | `rule34xxx` | **必须** API key（rule34.xxx 账号页） | NSFW 为主，仅限合法合规用途 |
-| `rule34world` | — | API 当前 404 不可用 |
+| `rule34world` | — | API 当前 404 不可用（界面上没有这个源，仅 CLI 可指定） |
 | `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
+| `google` | key，或 macOS 本机 Chrome（免 key） | Google 图片搜索；单查询最多取 100 张（CSE 上限） |
+
+### 关于 `google` 源
+
+Google 已经不给浏览器以外的客户端提供图片搜索了，所以这个源没有传统的抓取模式：
+`google.com/search?tbm=isch` 对普通 HTTP 客户端只返回一个空壳页（零结果），
+用 DevTools 驱动的浏览器（无头**或有头**，即使用你自己 Chrome profile 的副本）
+一律被送进 `/sorry` 机器人验证页（`navigator.webdriver` 暴露了它）——以上均已实测。
+剩下三条路线，源按「有什么用什么」自动选择：
+
+| 后端 | 需要 | 环境变量 / CLI | 说明 |
+|---|---|---|---|
+| `customsearch` | API key **+ CX** | `GOOGLE_API_KEY` + `GOOGLE_CX`，或 `--api-key` + `--cx` | Google 官方 Custom Search JSON API。**已停止对新用户开放，2027-01-01 下线**，只有早先建好的 Programmable Search 引擎还能用；每个查询最多 100 个结果 |
+| `serper` | 仅 API key | `SERPER_API_KEY`，或 `--api-key` | [serper.dev](https://serper.dev) 的 Google 图片代理（第三方、按量计费），是现在还能申请到 key 的路线 |
+| `chrome` | macOS + 已装 Google Chrome | 无需任何配置 | **借用你自己正在用的 Chrome**：AppleScript 开一个新窗口打开搜索结果页、从页面结果数据里读出原图链接、不够就沿「更多结果」翻页、然后关掉窗口。带的是你的真实 profile，没有 CDP / webdriver 指纹，因此不会被当作机器人。一次查询通常拿到 80–170 个候选（达不到目标数量时会有缺口提示，可换关键词或补抓） |
+
+优先级：CX 在 → 官方 API；只有 key → Serper；什么 key 都没有 → 本机 Chrome（macOS 上），
+都没有则报错并说明要设哪个环境变量。Web 界面下环境变量在**启动 studio 前** export
+（如 `SERPER_API_KEY=... .venv/bin/python -m uvicorn server:app --port 8000`）。
+
+**`chrome` 后端的一次性设置**：Chrome 菜单 **视图 > 开发者 > 允许 Apple 事件中的 JavaScript**
+（View > Developer > Allow JavaScript from Apple Events）。没开时任务日志会直接提示这一句。
+另外两点要知道：抓取时会**短暂弹出一个 Chrome 窗口**（结束自动关闭，不会动你现有标签页），
+以及 macOS 首次使用会弹「允许控制 Google Chrome」的授权（已授权过一次就不用再点）。
 
 ## 目录结构
 

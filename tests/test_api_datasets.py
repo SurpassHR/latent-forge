@@ -290,7 +290,7 @@ class TestMisc:
     def test_version_endpoint(self, client):
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.5.1"
+        assert r.json()["version"] == "0.5.4"
 
     def test_page_and_backend_versions_stay_in_sync(self, client):
         # the stale-page banner only works when web/app.js APP_VERSION == __version__
@@ -298,7 +298,14 @@ class TestMisc:
         from pathlib import Path
         js = Path(server_mod.ROOT, "web", "app.js").read_text()
         page = re.search(r'const APP_VERSION = "([^"]+)"', js).group(1)
-        assert page == client.get("/api/version").json()["version"]
+        version = client.get("/api/version").json()["version"]
+        assert page == version
+        # the assets carry the same version as a cache buster: browsers keep
+        # serving the old css/js after an update otherwise (which is exactly
+        # what the stale-page banner then has to flag)
+        html = Path(server_mod.ROOT, "web", "index.html").read_text()
+        for asset in ("style.css", "dialog.js", "app.js"):
+            assert f"/{asset}?v={version}" in html, f"{asset} is not cache-busted"
 
 
 class TestSettings:

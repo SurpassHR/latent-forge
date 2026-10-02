@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.5.4 (2026-10-02)
+
+- **前端排版修复**（用户反馈「很多地方排版存在错行」）：逐页审查（采集/审核/裁剪/打标/放大/画廊
+  列表/数据集详情，外加裁剪与标注弹窗）后确认并修掉 5 处真实缺陷
+- **「前往审核」按钮内部折成两行**（末行只剩一个「核」字）：按钮基类加 `white-space: nowrap`，
+  按钮不再被挤断；`#review-cta` 允许换行、换行时按钮靠右，不再出现半个字的残行
+- **数据源 chip 第二行只剩一个孤儿**（4+1）：chip 标签去掉 `· key/Chrome` 后缀（改为五个纯名，
+  一行放得下）、`white-space: nowrap` 保证 chip 内部不断行；key / 本机 Chrome 免 key 的说明
+  移到「数据源」字段的提示行里（信息不丢，只是不再挤占 chip）
+- **弹窗与裁剪页的提示文字被源码缩进污染**：`pre-wrap` 的段落里源码换了行还带缩进，于是渲染出
+  「半句换行 + 前导空格」（crop / frame 两个弹窗）与「。 保存」这类多余空格（裁剪页）——
+  三处文本合并成单行
+- **「审核通过后自动等比放大」的复选框跑到文字上方**：两条原因叠加——裸的 `input, select`
+  规则把复选框也拉伸成 573px 宽（勾选框被画在巨框中央），且 `.form-grid label` 的
+  `flex-direction: column` 特异性压过 `.check-inline`。补 `input[type="checkbox"]` 基线
+  （宽 auto、去边框内边距、accent-color 跟随主题）并把选择器提权为 `label.check-inline`
+- **阶段页顶栏控件换行后靠左悬空**：`.review-bar-right` 加 `margin-left: auto`（换行时右对齐）、
+  计数/状态文本 `nowrap`（长文件名不再从中间断开）
+- **静态资源带版本查询串**（`/style.css?v=`、`/dialog.js?v=`、`/app.js?v=`）：此前浏览器会一直
+  拿缓存里的旧 CSS/JS，改完前端刷新页面看不到变化（本次排查时就撞上）——同步测试
+  `test_page_and_backend_versions_stay_in_sync` 现在同时校验这三个 URL 与 `APP_VERSION` 一致
+- 有意保留：画廊卡片 caption 的单行省略号（预览设计）；裁剪框手柄在图像边缘被裁掉 7px
+  （纯装饰，改它要动裁剪几何，收益不足）
+- 测试：全套 **182 passed**（含版本/资源 URL 同步断言）
+
 ## v0.5.1 (2026-10-02)
 
 - **`gelbooru` / `rule34xxx` 也有了免 key 路线：走 Chrome 中继**（与 google 的 chrome 后端同一机制，

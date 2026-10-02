@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LoRA Dataset Studio</title>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=0.5.4">
 </head>
 <body>
 <div id="stale-banner" class="hidden">
@@ -40,7 +40,7 @@
         <h2>采集配置</h2>
         <div class="form-grid">
           <div class="field-full">
-            <span class="field-label">数据源 <small>可多选，自动分配数量并跨源去重</small></span>
+            <span class="field-label">数据源 <small>可多选，自动分配数量并跨源去重；Google / Gelbooru / rule34 需 key，macOS 上无 key 时自动借本机 Chrome</small></span>
             <div id="source-chips" class="chips"></div>
           </div>
           <div class="field-full">
@@ -197,8 +197,7 @@
             <div class="editor-label">裁剪比例 <small>匹配训练桶，进桶时不再被切</small></div>
             <select id="crop-page-aspect"></select>
             <p id="crop-page-info" class="frame-hint"></p>
-            <p class="frame-hint">拖动框体移动位置，拖四角调整大小；键盘 ← → 切换图片。
-              保存后打标会描述裁剪后的画面，原图保留在 _original/，可随时「恢复原图」。</p>
+            <p class="frame-hint">拖动框体移动位置，拖四角调整大小；键盘 ← → 切换图片。保存后打标会描述裁剪后的画面，原图保留在 _original/，可随时「恢复原图」。</p>
             <div class="editor-actions">
               <button id="btn-crop-page-save" class="btn-primary small">保存裁剪</button>
               <button id="btn-crop-page-save-next" class="btn-primary small">保存并下一张</button>
@@ -398,8 +397,7 @@
       <h3 id="frame-name"></h3>
       <div class="editor-label">已截取的帧</div>
       <div id="frame-thumbs" class="frame-thumbs"></div>
-      <p class="frame-hint">拖动进度条到想要的画面，点「截取此帧」；可截多张。
-        完成后视频本体将被排除，截出的帧作为普通图片进入审核。</p>
+      <p class="frame-hint">拖动进度条到想要的画面，点「截取此帧」；可截多张。完成后视频本体将被排除，截出的帧作为普通图片进入审核。</p>
       <div class="editor-label">浏览器播放不了？</div>
       <div class="frame-fallback">
         <input id="frame-even-count" type="number" min="1" max="16" value="6">
@@ -442,8 +440,7 @@
         <option value="1.7778">16:9 横长</option>
       </select>
       <p id="crop-info" class="frame-hint"></p>
-      <p class="frame-hint">拖动框体移动位置，拖四角调整大小；
-        保存后打标会描述裁剪后的画面，原图保留在 _original/。</p>
+      <p class="frame-hint">拖动框体移动位置，拖四角调整大小；保存后打标会描述裁剪后的画面，原图保留在 _original/。</p>
       <div class="editor-actions">
         <button id="btn-crop-save" class="btn-primary small">保存裁剪</button>
         <button id="btn-crop-restore" class="btn-ghost">恢复原图</button>
@@ -458,7 +455,7 @@
   · <span id="ver"></span>
 </footer>
 
-<script src="/dialog.js"></script>
-<script src="/app.js"></script>
+<script src="/dialog.js?v=0.5.4"></script>
+<script src="/app.js?v=0.5.4"></script>
 </body>
 </html>

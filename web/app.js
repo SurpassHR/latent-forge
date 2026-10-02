@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.5.1";
+const APP_VERSION = "0.5.4";
 
 let ws = null;
 let currentJobId = null;
@@ -313,11 +313,11 @@ async function loadPresets() {
 /* ---------- sources & per-source tags ---------- */
 
 const SOURCES = [
-  { id: "danbooru", label: "Danbooru · 动漫" },
-  { id: "bing", label: "Bing · 写实" },
-  { id: "google", label: "Google · key/Chrome" },
-  { id: "gelbooru", label: "Gelbooru · key/Chrome" },
-  { id: "rule34xxx", label: "rule34.xxx · key/Chrome" },
+  { id: "danbooru", label: "Danbooru" },
+  { id: "bing", label: "Bing" },
+  { id: "google", label: "Google" },
+  { id: "gelbooru", label: "Gelbooru" },
+  { id: "rule34xxx", label: "rule34.xxx" },
 ];
 const SOURCE_DEFAULT_TAGS = {
   danbooru: "hatsune_miku rating:general",

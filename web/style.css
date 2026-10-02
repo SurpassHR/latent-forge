@@ -40,6 +40,7 @@ body {
 
 header {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  flex-wrap: wrap;
   max-width: 1180px; margin: 0 auto; padding: 28px 24px 8px;
 }
 .brand { display: flex; align-items: center; gap: 14px; }
@@ -50,12 +51,13 @@ header {
   box-shadow: 0 6px 16px rgba(91, 91, 214, .35);
 }
 h1 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
-.brand p { font-size: 12.5px; color: var(--ink-soft); margin-top: 2px; }
+.brand p { font-size: 12.5px; color: var(--ink-soft); margin-top: 2px; white-space: nowrap; }
 
 /* top-level page navigation */
 .main-nav { display: flex; gap: 6px; margin-left: auto; }
 .nav-tab {
   font: inherit; font-size: 13.5px; font-weight: 650; cursor: pointer;
+  white-space: nowrap;
   border: 1px solid transparent; background: transparent; color: var(--ink-soft);
   padding: 8px 16px; border-radius: 999px;
   display: inline-flex; align-items: center; gap: 7px; transition: all .15s;
@@ -70,6 +72,7 @@ h1 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
 
 .pill {
   display: inline-flex; align-items: center; gap: 7px;
+  white-space: nowrap;
   font-size: 12.5px; padding: 7px 14px; border-radius: 999px;
   border: 1px solid var(--line); background: var(--card); color: var(--ink-soft);
 }
@@ -107,11 +110,19 @@ input, select {
   border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
   background: #fbfbfd; outline: none; transition: border .15s, box-shadow .15s; width: 100%;
 }
+/* the rule above styles text fields; a checkbox must not inherit its full
+   width / padding / border or it turns into a wide box that pushes its label
+   onto the next line */
+input[type="checkbox"] {
+  width: auto; flex: none; display: inline-block; padding: 0; border: none;
+  background: none; border-radius: 0; accent-color: var(--accent); cursor: pointer;
+}
 input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(91,91,214,.12); background: #fff; }
 .btn-row { grid-column: 1 / -1; margin-top: 4px; }
 
 .btn-primary {
   font: inherit; font-size: 14px; font-weight: 650; color: #fff; cursor: pointer;
+  white-space: nowrap;
   width: 100%; padding: 12px; border: none; border-radius: 12px;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   box-shadow: 0 6px 16px rgba(91, 91, 214, .30); transition: transform .12s, box-shadow .12s, opacity .12s;
@@ -121,6 +132,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 
 .btn-ghost {
   font: inherit; font-size: 12.5px; cursor: pointer; color: var(--ink-soft);
+  white-space: nowrap;
   border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 7px 14px;
 }
 .btn-ghost:hover { color: var(--ink); border-color: #c9c9f2; }
@@ -176,6 +188,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip {
   font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  white-space: nowrap;
   padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line);
   background: #fbfbfd; color: var(--ink-soft); transition: all .15s;
 }
@@ -196,9 +209,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 }
 .review-bar h2 { margin-bottom: 0; }
 .review-sub { font-size: 12px; color: var(--ink-soft); margin-top: 3px; }
-.review-bar-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.review-count { font-size: 13px; font-weight: 700; }
-.review-status { font-size: 12px; color: var(--accent); }
+.review-bar-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto; }
+.review-count { font-size: 13px; font-weight: 700; white-space: nowrap; }
+.review-status { font-size: 12px; color: var(--accent); white-space: nowrap; }
 .review-actions { display: flex; gap: 8px; }
 .btn-primary.small { width: auto; padding: 8px 18px; font-size: 13px; }
 .btn-ghost.danger { color: var(--warn); border-color: #f3c6c6; }
@@ -364,8 +377,11 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 }
 .ups-row { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
 .ups-log { margin-top: 14px; height: 260px; }
-.check-inline {
-  display: flex; align-items: flex-start; gap: 8px;
+/* label.check-inline, not .check-inline: the .form-grid label rule above
+   declares flex-direction: column and outranks a bare class, which stacked the
+   checkbox on top of its text */
+label.check-inline {
+  display: flex; flex-direction: row; align-items: flex-start; gap: 8px;
   cursor: pointer; grid-column: 1 / -1;
 }
 .check-inline input { margin-top: 3px; }
@@ -398,11 +414,12 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 
 /* review-ready call-out inside the run panel */
 #review-cta {
-  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
   background: var(--accent-soft); border: 1px solid var(--accent);
   border-radius: 12px; padding: 12px 16px; margin-top: 14px;
   font-size: 13px; font-weight: 600; color: var(--accent);
 }
+#btn-go-review { flex: none; margin-left: auto; }
 
 /* gallery — its own full-width page */
 .dataset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }

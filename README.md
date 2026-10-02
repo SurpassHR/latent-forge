@@ -115,31 +115,31 @@ Web 界面默认带人工审核。
 | source | 认证 | 说明 |
 |---|---|---|
 | `danbooru` | 匿名 ≤2 tag | `rating:general` 写进标签即可 SFW；webm/mp4 视频帖会被抓取，审核时可截帧 |
-| `gelbooru` | **必须** API key（gelbooru.com 账号页） | 视频帖同样支持 |
-| `rule34xxx` | **必须** API key（rule34.xxx 账号页） | NSFW 为主，仅限合法合规用途 |
-| `rule34world` | — | API 当前 404 不可用（界面上没有这个源，仅 CLI 可指定） |
+| `gelbooru` | API key，或 macOS 本机 Chrome（免 key） | key 走 JSON API；无 key 借 Chrome 走网页（见下「Chrome 中继」） |
+| `rule34xxx` | API key，或 macOS 本机 Chrome（免 key） | NSFW 为主，仅限合法合规用途；中继路线同样可用 |
+| `rule34world` | — | 站点不可用（API 404，中继也取不到结果；界面上没有这个源） |
 | `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
 | `google` | key，或 macOS 本机 Chrome（免 key） | Google 图片搜索；单查询最多取 100 张（CSE 上限） |
 
-### 关于 `google` 源
+### Chrome 中继（`google` / `gelbooru` / `rule34xxx` 的免 key 路线）
 
-Google 已经不给浏览器以外的客户端提供图片搜索了，所以这个源没有传统的抓取模式：
-`google.com/search?tbm=isch` 对普通 HTTP 客户端只返回一个空壳页（零结果），
-用 DevTools 驱动的浏览器（无头**或有头**，即使用你自己 Chrome profile 的副本）
-一律被送进 `/sorry` 机器人验证页（`navigator.webdriver` 暴露了它）——以上均已实测。
-剩下三条路线，源按「有什么用什么」自动选择：
+Google 不再给浏览器以外的客户端提供图片搜索，gelbooru 家族的 JSON API 要账号，
+但**在真实浏览器里打开网页是匿名可用的**。这条路线借用你自己正在用的 Chrome
+（AppleScript 驱动，带真实 profile、无 CDP/webdriver 指纹，不会被当机器人）：
 
-| 后端 | 需要 | 环境变量 / CLI | 说明 |
-|---|---|---|---|
-| `customsearch` | API key **+ CX** | `GOOGLE_API_KEY` + `GOOGLE_CX`，或 `--api-key` + `--cx` | Google 官方 Custom Search JSON API。**已停止对新用户开放，2027-01-01 下线**，只有早先建好的 Programmable Search 引擎还能用；每个查询最多 100 个结果 |
-| `serper` | 仅 API key | `SERPER_API_KEY`，或 `--api-key` | [serper.dev](https://serper.dev) 的 Google 图片代理（第三方、按量计费），是现在还能申请到 key 的路线 |
-| `chrome` | macOS + 已装 Google Chrome | 无需任何配置 | **借用你自己正在用的 Chrome**：AppleScript 开一个新窗口打开搜索结果页、从页面结果数据里读出原图链接、不够就沿「更多结果」翻页、然后关掉窗口。带的是你的真实 profile，没有 CDP / webdriver 指纹，因此不会被当作机器人。一次查询通常拿到 80–170 个候选（达不到目标数量时会有缺口提示，可换关键词或补抓） |
+- `google`：开新窗口打开结果页、从页面内联结果数据里读出原图链接、不够就沿「更多结果」翻页、关窗。
+  一次查询通常拿到 80–170 个候选。
+- `gelbooru` / `rule34xxx`：读列表页拿到帖子链接，然后**逐帖导航**进帖子页读原图链接、分级和标签
+  （每帖约 3–4 秒，日志实时显示进度；rule34.xxx 的页面内 fetch 会被 Cloudflare 验证码拦，
+  真实导航不会——已实测）。视频帖给 mp4，图片帖给**原图**（不是 850px sample）。
 
-优先级：CX 在 → 官方 API；只有 key → Serper；什么 key 都没有 → 本机 Chrome（macOS 上），
-都没有则报错并说明要设哪个环境变量。Web 界面下环境变量在**启动 studio 前** export
-（如 `SERPER_API_KEY=... .venv/bin/python -m uvicorn server:app --port 8000`）。
+选择优先级：有 key 走 API/官方接口，没 key 且 macOS 有 Chrome 走中继，都没有则报错说明该设什么。
+Google 源的 key 路线细分为：CX 在 → 官方 Custom Search API（**已停止对新用户开放，2027-01-01 下线**）；
+只有 key → [serper.dev](https://serper.dev)（第三方 Google 图片代理，现在还能申请）。
+凭据取 `GOOGLE_API_KEY` + `GOOGLE_CX` / `SERPER_API_KEY` 环境变量（启动 studio 前 export），
+CLI 另有 `--api-key` / `--cx`。
 
-**`chrome` 后端的一次性设置**：Chrome 菜单 **视图 > 开发者 > 允许 Apple 事件中的 JavaScript**
+**中继的一次性设置**：Chrome 菜单 **视图 > 开发者 > 允许 Apple 事件中的 JavaScript**
 （View > Developer > Allow JavaScript from Apple Events）。没开时任务日志会直接提示这一句。
 另外两点要知道：抓取时会**短暂弹出一个 Chrome 窗口**（结束自动关闭，不会动你现有标签页），
 以及 macOS 首次使用会弹「允许控制 Google Chrome」的授权（已授权过一次就不用再点）。

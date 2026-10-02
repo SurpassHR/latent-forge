@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.1 (2026-10-02)
+
+- **`gelbooru` / `rule34xxx` 也有了免 key 路线：走 Chrome 中继**（与 google 的 chrome 后端同一机制，
+  界面 chip 改为「key/Chrome」）。两站的 JSON API 要账号，但在真实浏览器里打开网页是匿名可用的；
+  中继读列表页拿帖子链接，再**逐帖导航**进帖子页读原图链接、分级（Rating: → g/s/q/e，
+  分级过滤照常生效）和标签（每帖约 3–4 秒，日志实时显示进度，窗口结束后自动关闭）
+- **踩过的坑都在这**：列表页只有缩略图和帖子链接，原图在帖子页；rule34.xxx 的**页面内 fetch()
+  第二个请求起就被 Cloudflare 验证码拦**（真实导航放行，已实测）——所以逐帖导航而不是批量 fetch；
+  `#image` 元素在大图时给的是 850px **sample**，先取「Original image」的 `/images/` 锚点才拿到原图
+  （实测 gelbooru 2048x1536 / 3508x2480，rule34 1344x2016 原图 + mp4 视频）；gelbooru 的图片 CDN
+  **拒绝无 Referer 的热链**（直连下到的是 HTML 页）——下载时带站点 Referer，
+  `WEB_REFERERS` 因此扩展到 gelbooru 家族
+- 中继改为 **Python 逐步编排**（一次 osascript 开/导航/读一页，JSON 全在 Python 侧解析）：
+  逐页翻页（pid += 42）、重复页自动停、CAPTCHA 页跳过（全部被拦时报「先在 Chrome 里过一次
+  验证码」）、窗口按 tab URL 前缀复用（并发源不冲突）、finally 里必关窗
+- 共享中继抽成 `ldp/sources/chrome.py`（google.py 同步瘦身）；测试 conftest 加全局
+  `no_chrome_relay` 开关（默认全禁，防任何测试误开真实浏览器），中继测试显式重开
+- `rule34world` 站点不可用（API 404，中继也取不到结果），README 改为如实说明
+- 测试：新增 `tests/test_gelbooru_relay.py`（编排顺序/翻页推进/Post 形状/标签清洗/重复页停止/
+  CAPTCHA 跳过与报错/视频帖/失败关窗），全套 **181 passed**
+
 ## v0.5.0 (2026-10-02)
 
 - **新增 `google` 图片搜索源**（界面 chip「Google · key/Chrome」）：Google 已不向浏览器以外的

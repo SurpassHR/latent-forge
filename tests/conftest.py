@@ -19,6 +19,17 @@ def fresh_manager(monkeypatch):
     monkeypatch.setattr(server_mod.manager, "server_refcount", 0)
 
 
+@pytest.fixture(autouse=True)
+def no_chrome_relay(monkeypatch):
+    """The chrome relay opens real browser windows on macOS — no test may do
+    that by accident. Tests of the relay itself re-enable it explicitly."""
+    from ldp.sources import chrome, gelbooru, google
+
+    monkeypatch.setattr(chrome, "chrome_available", lambda: False)
+    monkeypatch.setattr(google, "chrome_available", lambda: False)
+    monkeypatch.setattr(gelbooru, "chrome_available", lambda: False)
+
+
 @pytest.fixture
 def dataset(tmp_path):
     """An existing dataset with 2 items (one captioned, one not)."""

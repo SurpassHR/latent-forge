@@ -30,12 +30,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
-import subprocess
-import sys
 import urllib.parse
 
 from .base import BaseSource, Http, HttpError, Post
+from .chrome import chrome_available, fill_script, run_applescript
 
 CSE_URL = "https://customsearch.googleapis.com/customsearch/v1"
 SERPER_URL = "https://google.serper.dev/images"
@@ -43,9 +41,6 @@ CSE_PAGE = 10  # Custom Search accepts at most 10 per request ...
 CSE_MAX_START = 91  # ... and never serves more than 100 results per query
 SERPER_PAGE = 100
 SERPER_MAX_PAGES = 10
-
-CHROME_APP = "/Applications/Google Chrome.app"
-CHROME_TIMEOUT = 180  # a slow first paint plus every scroll, generously
 
 _SAFE_OFF = {"off", "none", "0"}
 
@@ -56,12 +51,6 @@ NO_CREDENTIALS = (
     "Search engine, or SERPER_API_KEY for Serper — or pass --api-key/--cx. "
     "(On macOS with Google Chrome installed this source would borrow that "
     "browser instead, no key needed.)"
-)
-
-CHROME_SETUP_HINT = (
-    "the chrome backend needs one switch flipped in Chrome: View > Developer > "
-    "Allow JavaScript from Apple Events（Chrome 菜单：视图 > 开发者 > "
-    "允许 Apple 事件中的 JavaScript），然后重试"
 )
 
 # JavaScript runs inside the user's own tab. Current google images markup keeps
@@ -105,6 +94,16 @@ _JS_COUNT = ("(function(){var s=" + _JS_EXTRACT + ";"
              "return String(s?s.split('\\n').length:0);})()")
 
 _CHROME_SCRIPT = r'''
+on tabReady(theTab)
+	-- the tab object can go stale for a moment mid-navigation and reading
+	-- `loading` then throws; treat that as still-loading and keep waiting
+	try
+		return not (loading of theTab)
+	on error
+		return false
+	end try
+end tabReady
+
 on run argv
 	set theURL to item 1 of argv
 	set wanted to (item 2 of argv) as integer
@@ -116,7 +115,7 @@ on run argv
 		set URL of t to theURL
 		repeat 60 times
 			delay 0.5
-			if not (loading of t) then exit repeat
+			if my tabReady(t) then exit repeat
 		end repeat
 		try
 			set n to 0
@@ -138,7 +137,7 @@ on run argv
 				set URL of t to ("https://www.google.com" & hub)
 				repeat 60 times
 					delay 0.5
-					if not (loading of t) then exit repeat
+					if my tabReady(t) then exit repeat
 				end repeat
 				set n to 0
 				repeat 30 times
@@ -160,15 +159,9 @@ end run
 '''
 
 
-def chrome_available() -> bool:
-    """macOS + Google Chrome + osascript: the borrow-the-user's-browser route."""
-    return (sys.platform == "darwin" and bool(shutil.which("osascript"))
-            and os.path.isdir(CHROME_APP))
-
-
-def _applescript_literal(js: str) -> str:
-    """Quote a JS snippet for an AppleScript string literal."""
-    return '"' + js.replace("\\", "\\\\").replace('"', '\\"') + '"'
+def _chrome_script() -> str:
+    return fill_script(_CHROME_SCRIPT, {"COUNT": _JS_COUNT, "MORE": _JS_MORE,
+                                        "EXTRACT": _JS_EXTRACT})
 
 
 def _relay_line(line: str) -> tuple[str, int, int] | None:
@@ -185,35 +178,6 @@ def _relay_line(line: str) -> tuple[str, int, int] | None:
     return (link,
             int(width) if width.isdigit() else 0,
             int(height) if height.isdigit() else 0)
-
-
-def _chrome_script() -> str:
-    script = _CHROME_SCRIPT
-    for token, js in (("@@COUNT@@", _JS_COUNT), ("@@MORE@@", _JS_MORE),
-                      ("@@EXTRACT@@", _JS_EXTRACT)):
-        script = script.replace(token, _applescript_literal(js))
-    return script
-
-
-def _run_applescript(script: str, args: list[str]) -> str:
-    try:
-        proc = subprocess.run(["osascript", "-e", script, *args],
-                              capture_output=True, text=True, timeout=CHROME_TIMEOUT)
-    except subprocess.TimeoutExpired as exc:
-        raise HttpError(f"chrome backend timed out after {CHROME_TIMEOUT}s") from exc
-    if proc.returncode != 0:
-        raise HttpError(_applescript_error(proc.stderr))
-    return proc.stdout.strip()
-
-
-def _applescript_error(stderr: str) -> str:
-    text = " ".join(stderr.split())
-    if "turned off" in text:
-        return CHROME_SETUP_HINT
-    if "-1743" in text or "not authorized" in text.lower():
-        return ("macOS blocked controlling Chrome; allow the app that runs this "
-                "pipeline to control Google Chrome in 系统设置 > 隐私与安全性 > 自动化")
-    return f"chrome backend failed: {text[-300:]}"
 
 
 class GoogleSource(BaseSource):
@@ -273,7 +237,14 @@ class GoogleSource(BaseSource):
         max_pages = max(2, min(6, -(-wanted // 80)))
         url = ("https://www.google.com/search?q="
                + urllib.parse.quote_plus(query) + "&tbm=isch")
-        raw = _run_applescript(_chrome_script(), [url, str(wanted), str(max_pages)])
+        # one retry of the whole relay: the run is a single long AppleScript,
+        # and Chrome's automation occasionally trips on a transient tab hiccup
+        try:
+            raw = run_applescript(_chrome_script(), [url, str(wanted), str(max_pages)],
+                                  timeout=300)
+        except HttpError:
+            raw = run_applescript(_chrome_script(), [url, str(wanted), str(max_pages)],
+                                  timeout=300)
 
         posts: list[Post] = []
         seen: set[str] = set()

@@ -14,10 +14,12 @@ import pytest
 
 from ldp import fetch as fetch_mod
 from ldp.fetch import fetch
+from ldp.sources import chrome as chrome_mod
 from ldp.sources import google as google_mod
 from ldp.sources.base import HttpError
-from ldp.sources.google import (CHROME_SETUP_HINT, CSE_URL, SERPER_URL,
-                                GoogleSource, NO_CREDENTIALS, post_id)
+from ldp.sources.chrome import CHROME_SETUP_HINT
+from ldp.sources.google import (CSE_URL, SERPER_URL, GoogleSource,
+                                NO_CREDENTIALS, post_id)
 from tests.test_filters import make_png
 
 PNG = make_png()
@@ -269,11 +271,11 @@ class TestChromeRelay:
             """lines: relay output, i.e. "url<TAB>WxH" per result."""
             calls = []
 
-            def fake_run(script, args):
+            def fake_run(script, args, timeout=None):
                 calls.append({"script": script, "args": args})
                 return lines
 
-            monkeypatch.setattr(google_mod, "_run_applescript", fake_run)
+            monkeypatch.setattr(google_mod, "run_applescript", fake_run)
             return calls
 
         return install
@@ -329,12 +331,12 @@ class TestChromeRelay:
                "JavaScript through AppleScript is turned off. To turn it on, from "
                "the menu bar, go to View > Developer > Allow JavaScript from Apple "
                "Events. (12)")
-        msg = google_mod._applescript_error(raw)
+        msg = chrome_mod.applescript_error(raw)
         assert msg == CHROME_SETUP_HINT
         assert "视图 > 开发者" in msg and "Apple Events" in msg
 
     def test_blocked_automation_maps_to_the_privacy_setting(self):
-        msg = google_mod._applescript_error(
+        msg = chrome_mod.applescript_error(
             "execution error: Not authorized to send Apple events to Google Chrome. (-1743)")
         assert "自动化" in msg
 

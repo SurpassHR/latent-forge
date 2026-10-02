@@ -26,7 +26,16 @@ MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
 # sources searching the open web instead of a booru: their keywords are natural
 # language, and the origin hosts often only serve the image with a Referer
 WEB_KEYWORD_SOURCES = {"bing", "google"}
-WEB_REFERERS = {"bing": "https://www.bing.com/", "google": "https://www.google.com/"}
+# image hosts that refuse a hotlink without their own site as Referer. The
+# booru image CDNs do this for original files reached outside the API path
+# (the chrome relay hands out those same original URLs).
+WEB_REFERERS = {
+    "bing": "https://www.bing.com/",
+    "google": "https://www.google.com/",
+    "gelbooru": "https://gelbooru.com/",
+    "rule34xxx": "https://rule34.xxx/",
+    "rule34world": "https://rule34.world/",
+}
 
 # serializes meta.jsonl appends across parallel source threads
 _META_LOCK = threading.Lock()

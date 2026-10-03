@@ -16,8 +16,8 @@ from PIL import Image
 import server as server_mod
 from ldp.crop import read_journal
 from tests.test_filters import make_png
-from tests.test_stages import (client, stub_caption, stub_fetch,  # noqa: F401
-                               stub_llama, wait_status, write_raw)
+from tests.test_stages import (approve, client, stub_caption,  # noqa: F401
+                               stub_fetch, stub_llama, wait_status, write_raw)
 
 
 def park_at_review(client, tmp_path, name="crop_a", count=2):
@@ -166,8 +166,7 @@ class TestCropEndpoint:
     def test_crop_requires_the_review_gate(
             self, client, tmp_path, stub_fetch, stub_caption, stub_llama):
         job = park_at_review(client, tmp_path)
-        client.post(f"/api/jobs/{job.id}/review",
-                    json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         r = client.post(f"/api/jobs/{job.id}/review/danbooru_1.png/crop",
                         json={"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0})
@@ -180,8 +179,7 @@ class TestCropEndpoint:
         raw = tmp_path / "raw" / "crop_a"
         client.post(f"/api/jobs/{job.id}/review/danbooru_1.png/crop",
                     json={"x": 0.25, "y": 0.0, "w": 0.5, "h": 1.0})
-        client.post(f"/api/jobs/{job.id}/review",
-                    json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         # the pipeline captions the raw dir after the gate: the file there is
         # the cropped one, so the caption describes the trained pixels
@@ -205,8 +203,7 @@ class TestJobPreset:
         assert job.cfg.preset == "sd15"
 
         # and the pipeline honors it after approve: geometry pass + train pack
-        client.post(f"/api/jobs/{job.id}/review",
-                    json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         raw = tmp_path / "raw" / "crop_a"
         out = tmp_path / "dataset" / "crop_a"

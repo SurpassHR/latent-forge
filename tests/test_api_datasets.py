@@ -288,9 +288,10 @@ class TestExport:
 
 class TestMisc:
     def test_version_endpoint(self, client):
+        from ldp import __version__
         r = client.get("/api/version")
         assert r.status_code == 200
-        assert r.json()["version"] == "0.5.5"
+        assert r.json()["version"] == __version__
 
     def test_page_and_backend_versions_stay_in_sync(self, client):
         # the stale-page banner only works when web/app.js APP_VERSION == __version__

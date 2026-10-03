@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.5.5";
+const APP_VERSION = "0.6.0";
 
 let ws = null;
 let currentJobId = null;
@@ -731,11 +731,34 @@ async function openJobReview(name) {
   navigate("#/review");
 }
 
+/** 审核门禁：本批要先在「裁剪」页过一遍（可逐张裁或跳过），点
+ * 「✂ 裁剪完成，返回审核」之后「确认，开始打标」才解锁。服务端同样拦截
+ * approve（补抓产生的新一批图会重新上锁），这里只负责把状态画出来。 */
+function setCropGate(done) {
+  const badge = $("review-crop-state");
+  if (badge) {
+    badge.textContent = done ? "裁剪已完成 ✓" : "裁剪未完成";
+    badge.className = `status-badge ${done ? "done" : "review"}`;
+    badge.title = done
+      ? "本批已过裁剪步骤，可以「确认，开始打标」"
+      : "请先在「裁剪」页过一遍本批（可逐张裁或跳过），再回来确认";
+  }
+  const approve = $("btn-review-approve");
+  if (approve) {
+    approve.disabled = !done;
+    approve.title = done
+      ? "本地打标：几何整理 + JoyCaption 描述"
+      : "需先在「裁剪」页完成本轮裁剪（点「✂ 去裁剪」）";
+  }
+}
+
 function renderReviewEmpty(note) {
   reviewRenderKey = null;
   reviewGridSig = null;
   jobPresetValue = null;
   setUpscaleStep(false);
+  const badge = $("review-crop-state");
+  if (badge) { badge.textContent = ""; badge.className = "status-badge review"; }
   $("review-empty").classList.remove("hidden");
   $("review-grid").classList.add("hidden");
   $("review-grid").innerHTML = "";
@@ -756,6 +779,7 @@ function renderReview(data) {
   // and the geometry/训练包 stages — and is editable at the gate
   setJobPreset(data.preset || "");
   setUpscaleStep(!!data.upscale);
+  setCropGate(!!data.crop_done);   // 打标门禁：本批裁剪完成后才解锁确认按钮
   // Re-rendering rebuilds every card and re-requests every thumbnail; skip it
   // when the listing is unchanged (the review page is refreshed on each WS
   // event, so this happens a lot).
@@ -1435,12 +1459,16 @@ async function loadCropPage() {
   renderCropPage(data);
 }
 
-function renderCropEmpty(note) {
+function renderCropEmpty(note, allowFinish = false) {
   cropPageItems = [];
   setJobPreset("");
   $("crop-empty").classList.remove("hidden");
   $("crop-body").classList.add("hidden");
-  $("crop-actions").classList.add("hidden");
+  // no job at all: nothing to finish. A job whose batch has no cuitable image
+  // (all videos, say) still keeps the finish button: the gate must stay passable.
+  $("crop-actions").classList.toggle("hidden", !allowFinish);
+  $("btn-crop-prev").classList.toggle("hidden", allowFinish);
+  $("btn-crop-skip").classList.toggle("hidden", allowFinish);
   $("crop-sub").textContent = "";
   $("crop-count").textContent = "";
   $("crop-status").textContent = note || "";
@@ -1451,15 +1479,19 @@ function renderCropPage(data) {
   $("crop-actions").classList.remove("hidden");
   $("crop-empty").classList.add("hidden");
   $("crop-body").classList.remove("hidden");
-  $("crop-sub").textContent = `任务 ${data.job_id} · 第 ${data.round + 1} 轮`;
+  $("crop-sub").textContent = `任务 ${data.job_id} · 第 ${data.round + 1} 轮`
+    + (data.crop_done ? " · 本轮裁剪已完成 ✓" : " · 完成后点「✂ 裁剪完成，返回审核」解锁打标");
   const items = data.items.filter((i) => i.media === "image");
   // stay on the image the user was working on when the listing refreshes
   const keep = cropPageItems[cropPageIndex] && cropPageItems[cropPageIndex].file;
   cropPageItems = items;
   if (!items.length) {
-    renderCropEmpty("本批没有可裁剪的图片（视频请先到人工审核页「✂ 截帧」）");
+    renderCropEmpty("本批没有可裁剪的图片（视频请先到人工审核页「✂ 截帧」）；"
+      + "确认本批无需裁剪就点「✂ 裁剪完成，返回审核」", true);
     return;
   }
+  $("btn-crop-prev").classList.remove("hidden");
+  $("btn-crop-skip").classList.remove("hidden");
   let idx = keep ? items.findIndex((i) => i.file === keep) : cropPageIndex;
   if (idx < 0) idx = 0;
   renderCropStrip();
@@ -1631,6 +1663,24 @@ function pollStageJob(jobId, logEl, statusEl) {
   };
   tick();
   stageJobTimer = setInterval(tick, 1500);
+}
+
+// 「✂ 裁剪完成，返回审核」: mark this round's crop step done, then go confirm.
+// The mark is what unlocks 「确认，开始打标」 (the server enforces it too); a new
+// batch from 补抓替换 clears it, asking for another pass.
+async function finishCropping() {
+  if (currentJobId) {
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(currentJobId)}/crop-done`,
+        { method: "POST" });
+      const j = await res.json();
+      if (j.error) {
+        const s = $("crop-status");
+        if (s) s.textContent = j.error;
+      }
+    } catch { /* 服务端在 approve 时还会再拦一次 */ }
+  }
+  navigate("#/review");
 }
 
 /* ---------- #/caption: the local captioning processing step ---------- */
@@ -1982,7 +2032,8 @@ on("crop-modal", (e) => { if (e.target === $("crop-modal")) $("crop-modal").clas
 on("btn-crop-prev", () => loadCropItem(cropPageIndex - 1));
 on("btn-crop-next", () => loadCropItem(cropPageIndex + 1));
 on("btn-crop-skip", () => loadCropItem(cropPageIndex + 1));
-on("btn-crop-goto-review", () => navigate("#/review"));
+on("btn-crop-goto-review", finishCropping);
+on("btn-review-goto-crop", () => navigate("#/crop"));
 on("btn-crop-page-save", () => saveCrop(false));
 on("btn-crop-page-save-next", () => saveCrop(true));
 on("btn-crop-page-restore", restoreCrop);

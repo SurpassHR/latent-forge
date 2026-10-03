@@ -14,10 +14,9 @@ import time
 import pytest
 
 import server as server_mod
-from tests.test_stages import (  # noqa: F401  (fixture reuse)
-    client, raw_for_dataset, stub_caption, stub_fetch, stub_llama,
-    wait_status, write_raw,
-)
+from tests.test_stages import (approve, client,  # noqa: F401  (fixture reuse)
+                               raw_for_dataset, stub_caption, stub_fetch,
+                               stub_llama, wait_status, write_raw)
 
 
 def start_job(client, name, limit=3):
@@ -47,8 +46,7 @@ class TestParkGuards:
                                      stub_llama):
         job = start_job(client, "park_guard", limit=1)
         wait_status(job, "review")
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [],
-                                                       "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         r = client.post(f"/api/jobs/{job.id}/park")
         assert r.status_code == 400 and "审核阶段" in r.json()["error"]
@@ -86,8 +84,7 @@ class TestParkKeepsEverything:
         assert len(listing["items"]) == 3 and listing["can_refetch"] is True
         assert job.dormant is False and job.parked is False
         # and the pipeline still finishes from where it was left
-        client.post(f"/api/jobs/{job.id}/review",
-                    json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "park_a" / "items.json").read_text())
         assert len(items) == 3
@@ -112,8 +109,7 @@ class TestDormantDecision:
         client.post(f"/api/jobs/{job.id}/park")
         wait_parked(job)
 
-        r = client.post(f"/api/jobs/{job.id}/review",
-                        json={"rejected": [], "action": "approve"})
+        r = approve(client, job.id)
         assert r.json() == {"ok": True}
         assert job.dormant is False and job.parked is False
         wait_status(job, "done")

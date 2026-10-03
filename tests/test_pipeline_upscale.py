@@ -17,8 +17,9 @@ from ldp import normalize as norm_mod
 from ldp import presets as preset_mod
 from ldp import upscale as up_mod
 from tests.test_filters import make_png
-from tests.test_stages import (client, stub_caption, stub_fetch,  # noqa: F401
-                               stub_llama, wait_status)
+from tests.test_stages import (client, mark_crop_done,  # noqa: F401
+                               stub_caption, stub_fetch, stub_llama,
+                               wait_status)
 from tests.test_upscale import stub_comfy  # noqa: F401
 
 
@@ -37,6 +38,7 @@ def start_job(client, tmp_path, name="ups_a", count=2, **cfg_extra):
 
 
 def approve(client, job):
+    mark_crop_done(client, job)  # 审核门禁：打标前先在裁剪页标记完成
     r = client.post(f"/api/jobs/{job.id}/review",
                     json={"rejected": [], "action": "approve"})
     assert r.status_code == 200

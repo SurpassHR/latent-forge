@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LoRA Dataset Studio</title>
-<link rel="stylesheet" href="/style.css?v=0.5.5">
+<link rel="stylesheet" href="/style.css?v=0.6.0">
 </head>
 <body>
 <div id="stale-banner" class="hidden">
@@ -125,6 +125,7 @@
           <div id="review-sub" class="review-sub"></div>
         </div>
         <div class="review-bar-right">
+          <span id="review-crop-state" class="status-badge review"></span>
           <span id="review-count" class="review-count"></span>
           <span id="review-status" class="review-status"></span>
           <div class="review-actions" id="review-actions">
@@ -139,7 +140,10 @@
             <button id="btn-review-cancel" class="btn-ghost danger">放弃任务</button>
             <button id="btn-review-refetch" class="btn-ghost"
               title="重新抓取，补回已删除的数量">补抓替换</button>
-            <button id="btn-review-approve" class="btn-primary small">确认，开始打标</button>
+            <button id="btn-review-goto-crop" class="btn-ghost"
+              title="逐张裁到训练桶比例（单张可「跳过」）；完成后点「✂ 裁剪完成，返回审核」解锁打标">✂ 去裁剪</button>
+            <button id="btn-review-approve" class="btn-primary small"
+              title="需先在「裁剪」页完成本轮裁剪">确认，开始打标</button>
           </div>
         </div>
       </div>
@@ -151,11 +155,12 @@
           <p class="review-hint">点 🔍 放大查看细节，点 ✕ 删除该图（移入 _rejected/，可「补抓替换」补回）；
             图片点「✂ 裁剪」裁到训练桶的宽高比 —— 打标与训练看到同一画面，原图自动备份、随时「恢复原图」；
             视频卡片点「✂ 截帧」提取想要的画面（不截帧的视频确认时自动排除）；
-            多轮确认后再进入打标</p>
+            <b>本批必须先在「裁剪」页过一遍（可逐张裁或跳过），点「✂ 裁剪完成，返回审核」后「确认，开始打标」才会解锁</b>；
+            补抓替换产生的新一批图会重新要求裁剪</p>
     </div>
   </section>
 
-  <!-- ③ 裁剪：桶裁剪工作台（审核通过前，逐张裁到训练桶比例） -->
+  <!-- ③ 裁剪：桶裁剪工作台（打标之前必做的一步：逐张裁到训练桶比例） -->
   <section id="view-crop" class="view hidden">
     <div class="card crop-page">
       <div class="review-bar">
@@ -175,7 +180,8 @@
           <div class="review-actions" id="crop-actions">
             <button id="btn-crop-prev" class="btn-ghost">← 上一张</button>
             <button id="btn-crop-skip" class="btn-ghost" title="原样保留当前图，直接切换到下一张">跳过 / 下一张 →</button>
-            <button id="btn-crop-goto-review" class="btn-primary small">返回人工审核确认</button>
+            <button id="btn-crop-goto-review" class="btn-primary small"
+              title="标记本轮裁剪完成（审核页的「确认，开始打标」在此之前是锁着的），然后回审核页">✂ 裁剪完成，返回审核</button>
           </div>
         </div>
       </div>
@@ -457,7 +463,7 @@
   · <span id="ver"></span>
 </footer>
 
-<script src="/dialog.js?v=0.5.5"></script>
-<script src="/app.js?v=0.5.5"></script>
+<script src="/dialog.js?v=0.6.0"></script>
+<script src="/app.js?v=0.6.0"></script>
 </body>
 </html>

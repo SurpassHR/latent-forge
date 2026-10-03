@@ -200,6 +200,12 @@ class Job:
         # deleted/cropped state all stay; the review page resumes it in place
         # and the collect form is free for the next collection meanwhile.
         self.parked = False
+        # crop_done = the round went through the 「裁剪」页 and the user marked
+        # it finished. 确认开始打标 is gated on it (frontend *and* server: the
+        # approve endpoint refuses without it), so a batch cannot reach
+        # captioning with the crop step skipped. A fresh batch (refetch / topup)
+        # clears it again — new pixels need a new look.
+        self.crop_done = False
         self.target = int(self.params.get("count") or (cfg.limit if cfg else 0))
 
     @property
@@ -226,6 +232,7 @@ class Job:
                 "review_files": self.review_files,
                 "deleted": self.deleted,
                 "parked": self.parked,
+                "crop_done": self.crop_done,
             }, ensure_ascii=False, indent=1))
         except OSError:
             pass
@@ -244,6 +251,7 @@ class Job:
                 "progress": self.progress,
                 "kind": self.kind,
                 "error": self.error,
+                "crop_done": self.crop_done,
                 "cfg": self.cfg.model_dump() if self.cfg else None,
                 "events": self.events[since:],
                 "next": len(self.events),
@@ -312,6 +320,7 @@ class JobManager:
             job.stage = "fetch"
             job.dormant = True
             job.parked = bool(data.get("parked"))
+            job.crop_done = bool(data.get("crop_done"))
             self.jobs[job.id] = job
 
     # ---- llama-server lifecycle (shared across jobs and gallery recaption) ----
@@ -483,6 +492,9 @@ class JobManager:
                                   ratings=cfg.ratings, min_size=cfg.min_size,
                                   tags_map=tags_map, deduper=deduper,
                                   progress=self._progress_fn(job, raw_dir))
+                # a fresh batch means fresh pixels: the crop step must be done
+                # again for this round (a resume with skip_fetch keeps the flag)
+                job.crop_done = False
 
             new_files = sorted(_media_names(raw_dir) - job.baseline)
             job.review_files = new_files if job.kind == "topup" else None
@@ -936,7 +948,7 @@ def list_jobs():
          "name": _job_name(j),
          "sources": [f"{s.name}({s.tags})" for s in j.cfg.sources] if j.cfg else [],
          "created": j.created, "error": j.error,
-         "dormant": j.dormant, "parked": j.parked}
+         "dormant": j.dormant, "parked": j.parked, "crop_done": j.crop_done}
         for j in sorted(manager.jobs.values(), key=lambda x: -x.created)
     ]
 
@@ -999,13 +1011,47 @@ def review_images(job_id: str):
             })
     return {"job_id": job.id, "status": job.status, "round": job.round,
             "can_refetch": job.cfg is not None, "items": items,
+            "crop_done": job.crop_done,
             "preset": job.cfg.preset if job.cfg else job.params.get("preset", ""),
             "upscale": JobManager._wants_upscale(job)}
 
 
+@app.post("/api/jobs/{job_id}/crop-done")
+def mark_crop_done(job_id: str):
+    """The 「裁剪」页's 「✂ 裁剪完成，返回审核」: unlock 确认开始打标.
+
+    审核门禁（用户要求「得等裁剪完毕之后才可以打标」）：审核页的确认按钮在
+    这一步之前不可用，服务端同样拦截 approve；每来一批新图（补抓/重抓）标记
+    会被清掉，新像素要重新过一遍裁剪。裁剪本身不是必须逐张做的——裁剪页的
+    「跳过」就是明确选择不裁，标记本体只表示「这一轮我看过了」。
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    changed = not job.crop_done
+    job.crop_done = True
+    if changed:
+        job.emit({"type": "log",
+                  "message": "裁剪完成：可回审核页「确认，开始打标」"
+                             + (f"（第 {job.round + 1} 轮）" if job.round else "")})
+    job.save()
+    return {"ok": True, "crop_done": True, "round": job.round}
+
+
 @app.post("/api/jobs/{job_id}/review")
 def submit_review(job_id: str, body: ReviewBody):
-    """Approve/reject decision from the human review; unblocks the job."""
+    """Approve/reject decision from the human review; unblocks the job.
+
+    ``approve`` is gated on the crop step: the round must have been marked done
+    in the 「裁剪」页 (``POST /api/jobs/{id}/crop-done``) first, so a batch cannot
+    slip into captioning with the crop step skipped (the UI disables the button
+    for the same reason — the server is the one that makes the rule real).
+    ``refetch`` needs no such flag: it re-opens the fetch and the next round
+    clears the mark anyway.
+    """
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
@@ -1013,6 +1059,11 @@ def submit_review(job_id: str, body: ReviewBody):
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"}, status_code=400)
     if body.action not in {"approve", "refetch"}:
         return JSONResponse({"error": "action 必须是 approve 或 refetch"}, status_code=400)
+    if body.action == "approve" and not job.crop_done:
+        return JSONResponse(
+            {"error": "请先在「裁剪」页完成本轮裁剪（可逐张裁或跳过），"
+                      "点「✂ 裁剪完成，返回审核」后再确认开始打标"},
+            status_code=400)
     if job.dormant:
         # parked (or restart-recovered): no thread is waiting on the gate, so
         # setting the event alone would leave a stale decision that the next

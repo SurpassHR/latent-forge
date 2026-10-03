@@ -69,6 +69,22 @@ def write_raw(out_dir, names, tags=("1girl",)):
             }) + "\n")
 
 
+def mark_crop_done(client, job):
+    """通过审核门禁的裁剪步：打标前必须先在「裁剪」页标记本轮完成。"""
+    job_id = job if isinstance(job, str) else job.id
+    r = client.post(f"/api/jobs/{job_id}/crop-done")
+    assert r.status_code == 200, r.text
+    return r
+
+
+def approve(client, job, rejected=None):
+    """标记裁剪完成后提交 approve（审核页「确认，开始打标」的服务端等价物）。"""
+    job_id = job if isinstance(job, str) else job.id
+    mark_crop_done(client, job_id)
+    return client.post(f"/api/jobs/{job_id}/review",
+                       json={"rejected": rejected or [], "action": "approve"})
+
+
 @pytest.fixture
 def stub_fetch(monkeypatch):
     """fetch_multi that writes `limit` fresh pngs per call and records calls."""
@@ -159,7 +175,7 @@ class TestRefetchLoop:
         listing = client.get(f"/api/jobs/{job.id}/review").json()
         assert len(listing["items"]) == 4
         assert listing["round"] == 1
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
 
         items = json.loads((tmp_path / "dataset" / "refetch_a" / "items.json").read_text())
@@ -193,7 +209,7 @@ class TestRefetchLoop:
                     json={"rejected": [], "action": "refetch"})
         wait_review_round(job, 1)
         assert calls == [4, 2]  # second round targets exactly the shortfall
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
 
         items = json.loads((tmp_path / "dataset" / "short_a" / "items.json").read_text())
@@ -209,7 +225,7 @@ class TestRefetchLoop:
         client.post(f"/api/jobs/{job.id}/review",
                     json={"rejected": ["danbooru_1.png"], "action": "refetch"})
         wait_review_round(job, 1)
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         # the replacement round got a deduper pre-seeded with round 1's hashes,
         # so it cannot re-download near-duplicates of the surviving images
@@ -238,7 +254,7 @@ class TestRefetchLoop:
                     json={"rejected": [victim], "action": "refetch"})
         wait_review_round(job, 1)
         assert stub_fetch[1]["limit"] == 1  # exactly the excluded count
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "over_a" / "items.json").read_text())
         assert len(items) == 5  # 4 kept + 1 replacement
@@ -261,7 +277,7 @@ class TestRefetchLoop:
             time.sleep(0.05)
         assert len(stub_fetch) == 1
         assert job.status == "review"
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         assert not (server_mod.DATA_DIR / "dataset" / "noop_a" / "0002.txt").exists()
 
@@ -314,7 +330,7 @@ class TestDeleteReviewItem:
         assert stub_fetch[1]["limit"] == 2
         assert client.get(f"/api/jobs/{job.id}/review").json()["round"] == 1
 
-        client.post(f"/api/jobs/{job.id}/review", json={"action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "delete_a" / "items.json").read_text())
         assert len(items) == 4  # 2 kept + 2 replacements, none of the deleted ones
@@ -341,7 +357,7 @@ class TestDeleteReviewItem:
         assert not (raw / "_rejected").exists()
 
         # a job outside the review gate cannot drop media
-        client.post(f"/api/jobs/{job.id}/review", json={"action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         assert client.delete(f"/api/jobs/{job.id}/review/x.png").status_code == 400
 
@@ -389,7 +405,7 @@ class TestGeometryAndPackStages:
         assert r.status_code == 200
         job = server_mod.manager.jobs[r.json()["id"]]
         wait_status(job, "review")
-        client.post(f"/api/jobs/{job.id}/review", json={"action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
 
         raw = tmp_path / "raw" / "preset_run"
@@ -435,7 +451,7 @@ class TestGalleryAnyStage:
         assert all(i["captioned"] is False for i in detail["items"])
         assert detail["items"][0]["url"].startswith("/data/raw/live_a/")
 
-        client.post(f"/api/jobs/{job_id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job_id)
         wait_status(job, "done")
 
         cards = client.get("/api/datasets").json()
@@ -454,7 +470,7 @@ class TestGalleryAnyStage:
         assert {i["file"] for i in listing["items"]} == {
             "danbooru_1.png", "danbooru_2.png"}  # only the new batch
 
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
 
         items = json.loads((dataset / "items.json").read_text())
@@ -474,7 +490,7 @@ class TestGalleryAnyStage:
                     json={"rejected": ["danbooru_1.png"], "action": "refetch"})
         wait_review_round(job, 1)
         assert stub_fetch[1]["limit"] == 1  # replacement for the rejected newcomer
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
 
         items = json.loads((dataset / "items.json").read_text())
@@ -496,7 +512,7 @@ class TestGalleryAnyStage:
         job = server_mod.manager.jobs[r.json()["id"]]
         wait_status(job, "review")
         assert len(client.get(f"/api/jobs/{job.id}/review").json()["items"]) == 3
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "ghost" / "items.json").read_text())
         assert len(items) == 3  # 1 pre-existing + 2 fetched
@@ -525,8 +541,7 @@ class TestRestartRecovery:
         # opening the review page resumes the job; approving finishes it
         listing = client.get(f"/api/jobs/{restored.id}/review").json()
         assert listing["can_refetch"] is True and len(listing["items"]) == 3
-        client.post(f"/api/jobs/{restored.id}/review",
-                    json={"rejected": [], "action": "approve"})
+        approve(client, restored)
         wait_status(restored, "done")
         items = json.loads((tmp_path / "dataset" / "resume_a" / "items.json").read_text())
         assert len(items) == 3
@@ -552,7 +567,7 @@ class TestRestartRecovery:
         wait_status(job, "review")
         listing = client.get(f"/api/jobs/{job.id}/review").json()
         assert listing["can_refetch"] is False and len(listing["items"]) == 3
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "orphan_a" / "items.json").read_text())
         assert len(items) == 3 and all(i["captioned"] for i in items)
@@ -605,7 +620,7 @@ class TestVideoReview:
         assert all(i["media"] == "image" for i in listing["items"])
         assert len(listing["items"]) == 3  # 1 fetched image + 2 frames
 
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         items = json.loads((tmp_path / "dataset" / "vid_a" / "items.json").read_text())
         assert len(items) == 3
@@ -619,7 +634,7 @@ class TestVideoReview:
         wait_status(job, "review")
         raw = tmp_path / "raw" / "vid_b"
         self._add_video(raw, "danbooru_9.webm")
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         assert not (raw / "danbooru_9.webm").exists()
         assert (raw / "_rejected" / "danbooru_9.webm").exists()
@@ -642,7 +657,7 @@ class TestVideoReview:
                            json={"frames": [data_url]}).status_code == 404
 
         # leaving the review gate closes the frames window
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
         r = client.post(f"/api/jobs/{job.id}/review/danbooru_9.webm/frames",
                         json={"frames": [data_url]})
@@ -682,7 +697,7 @@ class TestVideoReview:
         listing = client.get(f"/api/jobs/{job.id}/review").json()
         assert all(i["media"] == "image" for i in listing["items"])
         assert len(listing["items"]) == 4  # 1 fetched image + 3 sampled frames
-        client.post(f"/api/jobs/{job.id}/review", json={"rejected": [], "action": "approve"})
+        approve(client, job.id)
         wait_status(job, "done")
 
 

@@ -981,6 +981,20 @@ class ReviewBody(BaseModel):
     action: str = "approve"  # approve | refetch (re-run the fetch stage for replacements)
 
 
+class BatchFilesBody(BaseModel):
+    files: list[str]
+
+
+def _unique_batch_files(files: list[str]) -> list[str]:
+    """Keep request order while making each batch entry act exactly once."""
+    return list(dict.fromkeys(files))
+
+
+def _is_bare_media_name(file: str) -> bool:
+    return (bool(file) and Path(file).name == file
+            and Path(file).suffix.lower() in fetch.MEDIA_EXTS)
+
+
 @app.get("/api/jobs/{job_id}/review")
 def review_images(job_id: str):
     """Images awaiting human review, with metadata for judging.
@@ -1026,6 +1040,7 @@ def review_images(job_id: str):
             })
     return {"job_id": job.id, "status": job.status, "round": job.round,
             "can_refetch": job.cfg is not None, "items": items,
+            "rejected": sorted(set(job.deleted)),
             "crop_done": job.crop_done,
             "preset": job.cfg.preset if job.cfg else job.params.get("preset", ""),
             "upscale": JobManager._wants_upscale(job)}
@@ -1126,6 +1141,132 @@ def delete_review_item(job_id: str, file: str):
               "message": f"已删除 {file}（移入 _rejected/，可「补抓替换」补回数量）"})
     job.save()
     return {"ok": True, "deleted": file, "deleted_count": len(job.deleted)}
+
+
+@app.post("/api/jobs/{job_id}/review/reject")
+def reject_review_items(job_id: str, body: BatchFilesBody):
+    """Exclude several review items at once, without partial moves.
+
+    The whole batch is checked before anything is touched: every entry must be
+    a bare media filename in this round (or a file this job already parked).
+    Repeating a name is harmless, and rejecting an already-parked file is an
+    idempotent no-op.
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    files = _unique_batch_files(body.files)
+    if not files:
+        return JSONResponse({"error": "files 不能为空"}, status_code=400)
+
+    raw_dir = DATA_DIR / "raw" / job.name
+    reject_dir = raw_dir / "_rejected"
+    for file in files:
+        if not _is_bare_media_name(file):
+            return JSONResponse({"error": f"invalid review file: {file}"},
+                                status_code=404)
+        if file in job.deleted:
+            if not (reject_dir / file).is_file():
+                return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+            continue
+        if job.review_files is not None and file not in job.review_files:
+            return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+        if not (raw_dir / file).is_file():
+            return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+
+    conflicts = [file for file in files
+                 if file not in job.deleted and (reject_dir / file).exists()]
+    if conflicts:
+        return JSONResponse(
+            {"error": "_rejected/ 中已有同名文件，未移动任何内容",
+             "conflicts": conflicts},
+            status_code=409)
+
+    changed = []
+    for file in files:
+        if file in job.deleted:
+            continue
+        _park_media(raw_dir, file)
+        if job.review_files is not None:
+            job.review_files.remove(file)
+        job.deleted.append(file)
+        changed.append(file)
+
+    if changed:
+        message = (f"批量排除 {len(changed)} 个媒体"
+                   f"（本任务已排除 {len(set(job.deleted))} 个，可撤销）")
+    else:
+        message = f"{len(files)} 个媒体已在排除列表中，无需重复移动"
+    job.emit({"type": "log", "message": message})
+    job.save()
+    rejected = sorted(set(job.deleted))
+    return {"ok": True, "rejected": rejected, "changed": changed,
+            "rejected_count": len(rejected)}
+
+
+@app.post("/api/jobs/{job_id}/review/restore")
+def restore_review_items(job_id: str, body: BatchFilesBody):
+    """Bring this job's excluded media back into the current review round.
+
+    Only names this job parked are moved. Already-restored active files are an
+    idempotent no-op; an active file with the same name is never overwritten.
+    Validation and destination-conflict checks cover the whole batch first, so
+    a bad entry cannot leave a half-restored selection.
+    """
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    files = _unique_batch_files(body.files)
+    if not files:
+        return JSONResponse({"error": "files 不能为空"}, status_code=400)
+
+    raw_dir = DATA_DIR / "raw" / job.name
+    reject_dir = raw_dir / "_rejected"
+    for file in files:
+        if not _is_bare_media_name(file):
+            return JSONResponse({"error": f"invalid review file: {file}"},
+                                status_code=404)
+        if file in job.deleted:
+            if not (reject_dir / file).is_file():
+                return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+            if (raw_dir / file).exists():
+                return JSONResponse(
+                    {"error": f"raw/ 中已有同名文件，拒绝覆盖: {file}"},
+                    status_code=409)
+            continue
+
+        # Already restored: it is active in this round and has no parked twin.
+        if (reject_dir / file).exists() or not (raw_dir / file).is_file():
+            return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+        if job.review_files is not None and file not in job.review_files:
+            return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+
+    changed = []
+    for file in files:
+        if file not in job.deleted:
+            continue
+        _restore_media(raw_dir, file)
+        job.deleted = [name for name in job.deleted if name != file]
+        if job.review_files is not None and file not in job.review_files:
+            job.review_files.append(file)
+        changed.append(file)
+
+    if changed:
+        message = (f"已恢复 {len(changed)} 个媒体到本轮审核"
+                   f"（本任务仍排除 {len(set(job.deleted))} 个）")
+    else:
+        message = f"{len(files)} 个媒体已在审核中，无需重复恢复"
+    job.emit({"type": "log", "message": message})
+    job.save()
+    rejected = sorted(set(job.deleted))
+    return {"ok": True, "rejected": rejected, "restored": changed,
+            "rejected_count": len(rejected)}
 
 
 class CropBody(BaseModel):
@@ -1328,6 +1469,17 @@ def _park_media(raw_dir: Path, file: str):
     src = raw_dir / file
     if src.exists():
         src.rename(reject_dir / file)
+
+
+def _restore_media(raw_dir: Path, file: str):
+    """Move one parked file back without ever replacing an active file."""
+    src = raw_dir / "_rejected" / file
+    dst = raw_dir / file
+    if dst.exists():
+        raise FileExistsError(dst)
+    # hardlink + unlink is atomic and fails rather than overwriting dst on POSIX
+    dst.hardlink_to(src)
+    src.unlink()
 
 
 def _store_extracted_frames(job: Job, raw_dir: Path, file: str,

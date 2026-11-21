@@ -14,6 +14,21 @@ import requests
 DEFAULT_PORT = 8765
 
 
+def models_dir(root: Path) -> Path:
+    """Where the GGUFs live: ``<root>/models``, else a sibling pipeline checkout.
+
+    The single copy of this rule (``server.py`` used to keep its own); the web
+    backend, the MCP server and anything else that starts a local caption
+    service must agree on it.
+    """
+    root = Path(root)
+    local = root / "models"
+    if local.is_dir():
+        return local
+    sibling = root.parent / "lora-dataset-pipeline" / "models"
+    return sibling if sibling.is_dir() else local
+
+
 def find_models(models_dir: Path, model: str = "") -> tuple[Path, Path]:
     """Locate (model_gguf, mmproj_gguf) in models_dir."""
     ggufs = sorted(models_dir.glob("*.gguf"))

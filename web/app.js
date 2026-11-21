@@ -118,7 +118,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 // must match ldp.__version__; a mismatch means this open tab is running the
 // old UI across a server update and needs a reload
-const APP_VERSION = "0.6.0";
+const APP_VERSION = "0.9.4";
 
 let ws = null;
 let currentJobId = null;
@@ -214,6 +214,7 @@ function currentSettings() {
     // collect-time choices that do persist
     upscale: !!($("f-upscale") || {}).checked,
     comfyuiUrl: (($("ups-comfy-url") || {}).value || "").trim(),
+    upscaleWorkflow: (($("ups-workflow") || {}).value || "").trim(),
   };
 }
 
@@ -249,6 +250,9 @@ async function loadSettings() {
     if (typeof s.topupCount === "number" && s.topupCount >= 1) lastTopupCount = s.topupCount;
     if (typeof s.upscale === "boolean" && $("f-upscale")) $("f-upscale").checked = s.upscale;
     if (typeof s.comfyuiUrl === "string" && $("ups-comfy-url")) $("ups-comfy-url").value = s.comfyuiUrl;
+    if (typeof s.upscaleWorkflow === "string" && $("ups-workflow")) {
+      $("ups-workflow").value = s.upscaleWorkflow;
+    }
   } catch { /* server unreachable: defaults are fine */ }
 }
 
@@ -1253,6 +1257,7 @@ function loadCropTarget(item) {
 function openCropModal(item) {
   if (item.media === "video") return;
   cropHost = "modal";
+  cropSource = { kind: "job" };   // the ✂ on a review card is always the job's
   loadCropTarget(item);
   $("crop-modal").classList.remove("hidden");
 }
@@ -1332,9 +1337,7 @@ async function saveCrop(advance = false) {
     : [$("btn-crop-save")];
   btns.forEach((b) => { if (b) b.disabled = true; });
   try {
-    const res = await fetch(
-      `/api/jobs/${encodeURIComponent(currentJobId)}/review/`
-      + `${encodeURIComponent(cropItem.file)}/crop`, {
+    const res = await fetch(cropUrl(cropItem.file), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ x: cropBox.x, y: cropBox.y, w: cropBox.w, h: cropBox.h }),
@@ -1351,7 +1354,8 @@ async function saveCrop(advance = false) {
     cropItem.cropV = Date.now();
     const note =
       `已裁剪 ${cropItem.file}：${j.from_size[0]}×${j.from_size[1]} → ${j.size[0]}×${j.size[1]}`
-      + (j.bucket ? `（进桶约 ${j.bucket.w}×${j.bucket.h}）` : "（原图备份在 _original/）");
+      + (j.bucket ? `（进桶约 ${j.bucket.w}×${j.bucket.h}）` : "（原图备份在 _original/）")
+      + (cropSource.kind === "raw" ? " · 回画廊点「重建」后进入数据集" : "");
     if (host === "modal") {
       refreshReviewCard(cropItem);
       $("crop-modal").classList.add("hidden");
@@ -1373,9 +1377,7 @@ async function restoreCrop() {
   const btn = C().restore;
   btn.disabled = true;
   try {
-    const res = await fetch(
-      `/api/jobs/${encodeURIComponent(currentJobId)}/review/`
-      + `${encodeURIComponent(cropItem.file)}/crop`, { method: "DELETE" });
+    const res = await fetch(cropUrl(cropItem.file), { method: "DELETE" });
     const j = await res.json();
     if (!res.ok || j.error) {
       C().info.textContent = j.error || "恢复失败：请确认服务已启动";
@@ -1440,8 +1442,21 @@ function setJobPreset(value) {
 
 let cropPageItems = [];    // image-only review items for the #/crop workbench
 let cropPageIndex = 0;
+// where the workbench's save/restore calls go: the live review job's batch,
+// or the raw dir of a dataset that has no job any more (imported pair
+// folders, long-finished datasets — #/crop/<name>).
+let cropSource = { kind: "job" };
+
+function cropUrl(file) {
+  return cropSource.kind === "job"
+    ? `/api/jobs/${encodeURIComponent(currentJobId)}/review/${encodeURIComponent(file)}/crop`
+    : `/api/raw/${encodeURIComponent(cropSource.name)}/${encodeURIComponent(file)}/crop`;
+}
 
 async function loadCropPage() {
+  // an explicit dataset in the hash (#/crop/<name>) wins over a parked job
+  const wanted = parseHash().param;
+  if (wanted) return loadCropDataset(wanted);
   let data = null;
   if (currentJobId) {
     const res = await fetch(`/api/jobs/${currentJobId}/review`);
@@ -1452,16 +1467,64 @@ async function loadCropPage() {
     const adopted = await adoptReviewJob();
     if (adopted && adopted.status === "review") data = adopted;
   }
-  if (!data) {
-    renderCropEmpty("当前没有等待人工审核的任务 —— 抓取完成停在审核后，这里就是裁剪这一步");
+  if (!data) return loadCropDataset("");
+  cropSource = { kind: "job" };
+  $("crop-dataset-wrap").classList.add("hidden");
+  $("crop-preset").disabled = false;
+  $("btn-crop-goto-review").classList.remove("hidden");
+  renderCropPage(data);
+}
+
+async function loadCropDataset(name) {
+  cropSource = { kind: "raw", name: "" };
+  $("crop-dataset-wrap").classList.remove("hidden");
+  $("btn-crop-goto-review").classList.add("hidden");
+  const sel = $("crop-dataset");
+  let list = [];
+  try {
+    list = await fetch("/api/datasets").then((r) => r.json());
+  } catch { list = []; }
+  // anything that still has a raw dir: imported/assembled datasets and
+  // unregistered collections. A live fetch is skipped — its files are moving.
+  const candidates = (Array.isArray(list) ? list : [])
+    .filter((d) => !d.live && (d.orphan || d.has_raw !== false));
+  sel.innerHTML = '<option value="">（选择数据集）</option>'
+    + candidates.map((d) => `<option value="${d.name}">${d.name}（${d.images} 张`
+        + `${d.built ? " · 已组装" : ""}）</option>`).join("");
+  // a name typed into the hash may point at a raw dir the listing filters out
+  if (name && ![...sel.options].some((o) => o.value === name)) {
+    sel.appendChild(new Option(name, name));
+  }
+  if (name) sel.value = name;
+  else if (!sel.value && candidates.length) sel.value = candidates[0].name;
+  await onCropDatasetChange();
+}
+
+async function onCropDatasetChange() {
+  const name = $("crop-dataset").value;
+  if (!name) {
+    cropSource = { kind: "raw", name: "" };
+    renderCropEmpty("没有等待人工审核的任务 —— 选一个数据集（含导入的）就能在这里裁到训练桶比例；"
+      + "裁完回画廊点「重建」新像素才会进数据集");
     return;
   }
-  renderCropPage(data);
+  cropSource = { kind: "raw", name };
+  let data = null;
+  try {
+    const body = await fetch(`/api/raw/${encodeURIComponent(name)}`).then((r) => r.json());
+    if (!body.error) data = body;
+  } catch { data = null; }
+  if (!data) {
+    renderCropEmpty(`读不到「${name}」的原图目录`);
+    return;
+  }
+  renderCropPage({ ...data, job_id: null, round: 0, crop_done: false });
 }
 
 function renderCropEmpty(note, allowFinish = false) {
   cropPageItems = [];
   setJobPreset("");
+  $("crop-preset").disabled = cropSource.kind === "raw";
   $("crop-empty").classList.remove("hidden");
   $("crop-body").classList.add("hidden");
   // no job at all: nothing to finish. A job whose batch has no cuitable image
@@ -1475,12 +1538,18 @@ function renderCropEmpty(note, allowFinish = false) {
 }
 
 function renderCropPage(data) {
+  const rawMode = cropSource.kind === "raw";
   setJobPreset(data.preset || "");
+  // a dataset keeps its recorded preset until the pack step — the workbench
+  // only reads it for the bucket estimate, so the select is read-only here
+  $("crop-preset").disabled = rawMode;
   $("crop-actions").classList.remove("hidden");
   $("crop-empty").classList.add("hidden");
   $("crop-body").classList.remove("hidden");
-  $("crop-sub").textContent = `任务 ${data.job_id} · 第 ${data.round + 1} 轮`
-    + (data.crop_done ? " · 本轮裁剪已完成 ✓" : " · 完成后点「✂ 裁剪完成，返回审核」解锁打标");
+  $("crop-sub").textContent = rawMode
+    ? `数据集 ${cropSource.name} · 裁完回画廊点「重建」新像素才会进数据集（原图备份在 _original/）`
+    : `任务 ${data.job_id} · 第 ${data.round + 1} 轮`
+      + (data.crop_done ? " · 本轮裁剪已完成 ✓" : " · 完成后点「✂ 裁剪完成，返回审核」解锁打标");
   const items = data.items.filter((i) => i.media === "image");
   // stay on the image the user was working on when the listing refreshes
   const keep = cropPageItems[cropPageIndex] && cropPageItems[cropPageIndex].file;
@@ -1572,6 +1641,8 @@ async function onUpsDatasetChange() {
     ? (presets.find((p) => p.id === recorded) || {}).label || recorded
     : "未记录（请在上面选择）";
   note.textContent = `数据集「${name}」记录的训练底座：${label}；放大产物落 _hr/，完成后需「重建」才会进入数据集。`;
+  const attached = await attachStageJob(name, "upscale", $("ups-log"), $("ups-status"));
+  if (!attached) await describeUpscaleOutput(name, $("ups-log"));
 }
 
 async function startUpscale() {
@@ -1586,6 +1657,7 @@ async function startUpscale() {
       body: JSON.stringify({
         preset: $("ups-preset").value || "",
         base_url: (($("ups-comfy-url") || {}).value || "").trim(),
+        workflow: (($("ups-workflow") || {}).value || "").trim(),
       }),
     });
     const j = await res.json();
@@ -1596,7 +1668,8 @@ async function startUpscale() {
       return;
     }
     stageLog(`开始：${name} → 目标短边 ${j.target_short_edge ?? "?"}px，`
-      + `需处理 ${j.needed ?? "?"}/${j.total ?? "?"} 张`, $("ups-log"));
+      + `需处理 ${j.needed ?? "?"}/${j.total ?? "?"} 张`
+      + (j.workflow && j.workflow !== "builtin" ? `，工作流 ${j.workflow}` : ""), $("ups-log"));
     pollStageJob(j.job_id, $("ups-log"), $("ups-status"));
   } catch {
     uiAlert("启动失败：请确认服务已启动");
@@ -1665,6 +1738,53 @@ function pollStageJob(jobId, logEl, statusEl) {
   stageJobTimer = setInterval(tick, 1500);
 }
 
+// A stage page must be able to pick up a job it did not start itself: another
+// tab, the HTTP API, or an agent can queue one, and a reload must not leave
+// the log stuck at 「等待开始…」. Attaches to the live job when there is one,
+// otherwise shows the newest finished run so the last result is still readable.
+async function attachStageJob(name, kind, logEl, statusEl) {
+  let jobs = [];
+  try {
+    jobs = await fetch("/api/jobs").then((r) => r.json());
+  } catch { return false; }
+  const mine = jobs.filter((j) => j.kind === kind && j.name === name);
+  const live = mine.find((j) => ["queued", "running"].includes(j.status));
+  const job = live || mine[0];
+  if (!job) return false;
+  const when = new Date(job.created * 1000)
+    .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  stageLog(live
+    ? `接上进行中的任务 ${job.id}（${when} 开始）`
+    : `最近一次任务 ${job.id} · ${job.status}（${when} 开始），下面是它的日志；`
+      + "再按「开始」会另起一个新任务", logEl);
+  pollStageJob(job.id, logEl, statusEl);
+  return true;
+}
+
+// The job registry only lives in memory; _hr/ survives restarts. When there is
+// no job to attach to, summarise what the last run left on disk so the page
+// never sits on a bare 「等待开始…」 after a reload.
+async function describeUpscaleOutput(name, logEl) {
+  let s;
+  try {
+    s = await fetch(`/api/datasets/${encodeURIComponent(name)}/stages/upscale`)
+      .then((r) => r.json());
+  } catch { return; }
+  if (s.error || !s.hr_files) return;
+  const finished = s.finished
+    ? new Date(s.finished * 1000).toLocaleString([], { month: "numeric", day: "numeric",
+        hour: "2-digit", minute: "2-digit" })
+    : "（清单里没有完成时间）";
+  const sum = s.summary || {};
+  stageLog(`最近一次放大：${s.preset_label} · 完成 ${finished}`, logEl);
+  stageLog(`新生成 ${sum.upscaled ?? "?"} · 复用 ${sum.skipped ?? 0} · 失败 ${sum.failed ?? 0}`
+    + (s.workflow ? ` · 工作流 ${s.workflow}` : " · 内置 SeedVR2 图"), logEl);
+  stageLog(`_hr/ 现有 ${s.hr_files} 张（该档需要放大 ${s.needed}/${s.total} 张`
+    + (s.pending ? `，还差 ${s.pending} 张` : "，已齐") + "）；"
+    + "产物在 data/raw/" + name + "/_hr/，按「重建」后才会进入数据集", logEl);
+  (s.failures || []).slice(0, 10).forEach((f) => stageLog(`  ✕ ${f.file} ${f.error}`, logEl));
+}
+
 // 「✂ 裁剪完成，返回审核」: mark this round's crop step done, then go confirm.
 // The mark is what unlocks 「确认，开始打标」 (the server enforces it too); a new
 // batch from 补抓替换 clears it, asking for another pass.
@@ -1718,6 +1838,7 @@ async function onCapDatasetChange() {
   if (modeSel) modeSel.value = mode;
   note.textContent = `数据集「${name}」已打标 ${done}/${items.length}（记录模式：${mode}）；`
     + "描述由本地 JoyCaption 生成，未打标的图会补打，已打标的不重跑（除非勾「全部重跑」）。";
+  await attachStageJob(name, "caption", $("cap-log"), $("cap-status"));
 }
 
 async function startCaption() {
@@ -1746,6 +1867,7 @@ async function startCaption() {
 /* ---------- dataset gallery (its own page) ---------- */
 
 let currentDataset = null;
+let currentTrigger = "";   // the dataset's stored trigger, pre-fills the export dialog
 let currentItems = [];
 let currentRawView = false;
 let currentHasRaw = false;  // does this dataset still have its raw fetch dir?
@@ -1878,6 +2000,7 @@ async function renderGalleryDetail(name) {
   if (data.error) { uiAlert(data.error); navigate("#/gallery"); return; }
   currentDataset = name;
   currentItems = data.items;
+  currentTrigger = data.trigger || "";
   currentRawView = data.built === false;
   currentHasRaw = data.has_raw !== false && !currentRawView;
   $("gallery-title").textContent = name;
@@ -1904,6 +2027,7 @@ async function renderGalleryDetail(name) {
   $("btn-pack").classList.toggle("hidden", currentRawView);
   $("btn-export").classList.toggle("hidden", currentRawView);
   $("pack-preset").classList.toggle("hidden", currentRawView);
+  $("btn-goto-crop").classList.toggle("hidden", !currentHasRaw);
   $("btn-goto-upscale").classList.toggle("hidden", currentRawView);
   $("pack-report").classList.add("hidden");
   // remember the dataset's own preset if it recorded one
@@ -2037,6 +2161,7 @@ on("btn-review-goto-crop", () => navigate("#/crop"));
 on("btn-crop-page-save", () => saveCrop(false));
 on("btn-crop-page-save-next", () => saveCrop(true));
 on("btn-crop-page-restore", restoreCrop);
+setHandler("crop-dataset", "change", onCropDatasetChange);
 
 // #/caption page buttons & selects
 on("btn-cap-start", startCaption);
@@ -2051,6 +2176,7 @@ setHandler("ups-comfy-url", "change", () => {
   scheduleSaveSettings();
   loadComfyStatus();
 });
+setHandler("ups-workflow", "change", scheduleSaveSettings);
 
 // selects and crop rectangles use their own events
 if ($("review-preset")) $("review-preset").addEventListener("change", () => saveJobPreset("review-preset"));
@@ -2231,11 +2357,19 @@ $("btn-pack").onclick = async () => {
   }
 };
 
-// download the assembled jpg + txt pairs as one zip (kohya-ready)
-on("btn-export", () => {
+// download the assembled jpg + txt pairs as one zip (kohya-ready); the dialog
+// can put a trigger word at the head of every caption — a caption that already
+// leads with it is moved over, never doubled (server-side, see export_dataset)
+on("btn-export", async () => {
   if (!currentDataset) return;
+  const trigger = await uiPrompt(
+    "要在每行 caption 前加触发词吗？会写成「触发词, 描述」；留空＝按现状导出，行首已有该词不会重复。",
+    {title: `导出「${currentDataset}」`, ok: "下载 .zip",
+     value: currentTrigger, placeholder: "如 miku，可留空"});
+  if (trigger === null) return;
+  const q = trigger.trim() ? `?trigger=${encodeURIComponent(trigger.trim())}` : "";
   const a = document.createElement("a");
-  a.href = `/api/datasets/${encodeURIComponent(currentDataset)}/export`;
+  a.href = `/api/datasets/${encodeURIComponent(currentDataset)}/export${q}`;
   a.download = "";
   document.body.appendChild(a);
   a.click();
@@ -2248,6 +2382,119 @@ on("btn-goto-upscale", () => {
   if (sel && currentDataset) sel.value = currentDataset;
   navigate("#/upscale");
 });
+
+// crop stage button in gallery toolbar: the #/crop workbench on a dataset
+// that finished review long ago (or was imported as a pair folder)
+on("btn-goto-crop", () => {
+  if (currentDataset) navigate(`#/crop/${encodeURIComponent(currentDataset)}`);
+});
+
+/* ---------- import a kohya pair folder (01.jpg + 01.txt) ---------- */
+
+let importPick = null;   // {kind: "folder"|"zip", files: File[], label} of the last pick
+
+// dataset names on disk are [\w-] + CJK; a picked folder may hold anything,
+// so the *suggested* name is repaired (the user can still type another one)
+function sanitizeDatasetName(raw) {
+  return (raw || "").replace(/[^\w\u4e00-\u9fff-]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function openImportDialog() {
+  importPick = null;
+  $("import-name").value = "";
+  $("import-trigger").value = "";
+  $("import-picked").textContent = "尚未选择 —— 文件夹或 .zip 都可以，图片与同名 txt 会自动配对";
+  $("import-status").textContent = "";
+  $("import-folder-input").value = "";
+  $("import-zip-input").value = "";
+  $("import-modal").classList.remove("hidden");
+}
+
+function closeImportDialog() {
+  $("import-modal").classList.add("hidden");
+}
+
+function onImportPickFolder(e) {
+  const all = [...e.target.files];
+  const files = all.filter((f) => /\.(jpe?g|png|webp|txt)$/i.test(f.name));
+  if (!files.length) {
+    importPick = null;
+    $("import-picked").textContent = "这个文件夹里没有 jpg / jpeg / png / webp 或 .txt";
+    return;
+  }
+  const first = (all[0] && (all[0].webkitRelativePath || all[0].name)) || "";
+  const root = first.split("/")[0] || "";
+  const images = files.filter((f) => !/\.txt$/i.test(f.name)).length;
+  importPick = { kind: "folder", files, label: root || files.length + " 个文件" };
+  $("import-picked").textContent =
+    `已选择文件夹 ${root || "（无名字）"}：${images} 张图片 + ${files.length - images} 个 txt`;
+  if (!$("import-name").value.trim()) $("import-name").value = sanitizeDatasetName(root);
+}
+
+function onImportPickZip(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  importPick = { kind: "zip", files: [f], label: f.name };
+  $("import-picked").textContent =
+    `已选择压缩包 ${f.name}（${(f.size / 1048576).toFixed(1)} MB）`;
+  if (!$("import-name").value.trim()) {
+    $("import-name").value = sanitizeDatasetName(f.name.replace(/\.zip$/i, ""));
+  }
+}
+
+async function submitImportDataset() {
+  if (!importPick) {
+    $("import-status").textContent = "请先选择文件夹或 .zip 压缩包";
+    return;
+  }
+  const form = new FormData();
+  for (const f of importPick.files) {
+    // the relative path is what tells the server the picked folder's name
+    form.append("files", f, importPick.kind === "folder"
+      ? (f.webkitRelativePath || f.name) : f.name);
+  }
+  form.append("name", $("import-name").value.trim());
+  form.append("trigger", $("import-trigger").value.trim());
+  const btn = $("btn-import-ok");
+  btn.disabled = true;
+  btn.textContent = "导入中…";
+  $("import-status").textContent = `正在上传并组装…（${importPick.files.length} 个文件）`;
+  try {
+    const r = await fetch("/api/datasets/import/upload", { method: "POST", body: form });
+    const j = await r.json();
+    if (!r.ok || j.error) {
+      $("import-status").textContent = j.error || "导入失败：请确认服务已启动";
+      return;
+    }
+    closeImportDialog();
+    navigate("#/gallery");   // back to the list, which reloads on route()
+    const lines = [`已导入「${j.name}」：${j.imported} 张（已打标 ${j.captioned}）。`];
+    const skipped = Object.entries(j.skipped || {})
+      .map(([reason, n]) => `${reason} ${n}`).join("、");
+    if (skipped) lines.push(`跳过：${skipped}。`);
+    if ((j.near_duplicates || []).length) {
+      lines.push(`近重复 ${j.near_duplicates.length} 张已保留（只提示、不丢图）：`
+        + j.near_duplicates.map((n) => n.file).join("、") + "。");
+    }
+    await uiAlert(lines.join("\n"), { title: "导入完成" });
+  } catch {
+    $("import-status").textContent = "导入失败：请确认服务已启动";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "导入";
+  }
+}
+
+on("btn-import-dataset", openImportDialog);
+on("btn-import-cancel", closeImportDialog);
+on("btn-import-ok", submitImportDataset);
+on("btn-pick-folder", () => $("import-folder-input").click());
+on("btn-pick-zip", () => $("import-zip-input").click());
+on("import-modal", (e) => { if (e.target === $("import-modal")) closeImportDialog(); });
+setHandler("import-folder-input", "change", onImportPickFolder);
+setHandler("import-zip-input", "change", onImportPickZip);
+["import-name", "import-trigger"].forEach((id) =>
+  setHandler(id, "keydown", (e) => { if (e.key === "Enter") submitImportDataset(); }));
 
 $("upload-input").onchange = (e) => {
   if (e.target.files.length) handleUpload([...e.target.files]);
@@ -2308,6 +2555,10 @@ if ($("ups-comfy-url")) {
     scheduleSaveSettings();
   });
 }
+if ($("ups-workflow")) {
+  $("ups-workflow").addEventListener("input", scheduleSaveSettings);
+  $("ups-workflow").addEventListener("change", scheduleSaveSettings);
+}
 window.addEventListener("beforeunload", () => {
   navigator.sendBeacon("/api/settings",
     new Blob([JSON.stringify(currentSettings())], { type: "application/json" }));
@@ -2324,8 +2575,11 @@ fetch("/api/jobs").then((r) => r.json()).then((jobs) => {
   currentJobName = active.name;
   connectJob(active.id);
   // a job waiting for review pulls the user to its page (unless they were
-  // browsing the gallery and chose to stay there)
-  if (active.status === "review" && parseHash().view !== "gallery") {
+  // browsing the gallery, or opened a specific dataset's crop page — both are
+  // deliberate places to be, not ways to miss the review gate)
+  const here = parseHash();
+  if (active.status === "review" && here.view !== "gallery"
+      && !(here.view === "crop" && here.param)) {
     navigate("#/review");
   }
 });

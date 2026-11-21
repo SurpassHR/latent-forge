@@ -65,9 +65,20 @@ class _StubComfy(http.server.BaseHTTPRequestHandler):
             body = json.loads(raw.decode())
             workflow = body["prompt"]
             _StubComfy.state.setdefault("workflows", []).append(workflow)
-            reso = workflow["4"]["inputs"]["resolution"]
+            # the built-in graph is a single SeedVR2 node; a custom export has
+            # no fixed shape, so fall back to whatever it declares (or 256)
+            reso = (workflow.get("4") or {}).get("inputs", {}).get("resolution")
+            if reso is None:
+                reso = next((n["inputs"].get("resolution") for n in workflow.values()
+                             if isinstance(n, dict)
+                             and isinstance(n.get("inputs"), dict)
+                             and n["inputs"].get("resolution")), 256)
             _StubComfy.state["resolution"] = reso
-            _StubComfy.state["prefix"] = workflow["5"]["inputs"]["filename_prefix"]
+            prefix = (workflow.get("5") or {}).get("inputs", {}).get("filename_prefix")
+            if prefix is None:
+                prefix = next((n["inputs"].get("filename_prefix") for n in workflow.values()
+                               if isinstance(n, dict) and n.get("class_type") == "SaveImage"), "")
+            _StubComfy.state["prefix"] = prefix
             _StubComfy.state["prompt_id"] = "p1"
             return self._json({"prompt_id": "p1"})
         return self._json({"error": "not found"}, 404)
@@ -105,6 +116,21 @@ def client(tmp_path, monkeypatch):
 def _img(path: Path, size, fmt: str = "JPEG"):
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", size, (200, 30, 40)).save(path, format=fmt)
+
+
+def _tiled_workflow() -> dict:
+    """A miniature stand-in for a real export: LoadImage → upscaler → preview."""
+    return {
+        "18": {"class_type": "LoadImage",
+               "inputs": {"image": "pasted/image (174).png"},
+               "_meta": {"title": "Load Image"}},
+        "15": {"class_type": "SeedVR2VideoUpscaler",
+               "inputs": {"resolution": 1080, "image": ["18", 0]},
+               "_meta": {"title": "SeedVR2 Video Upscaler (v2.5.17)"}},
+        "10": {"class_type": "PreviewImage",
+               "inputs": {"images": ["15", 0]},
+               "_meta": {"title": "Preview Image"}},
+    }
 
 
 class TestPlan:
@@ -152,6 +178,23 @@ class TestWorker:
         assert manifest["files"]["small.jpg"]["status"] == "ok"
         assert manifest["files"]["small.jpg"]["prompt_id"] == "p1"
 
+    def test_uploads_land_in_a_per_dataset_subfolder(self, tmp_path, stub_comfy, monkeypatch):
+        # two datasets both start at 01.png; they must not overwrite each other
+        url, _state = stub_comfy
+        raw = tmp_path / "raw" / "end"
+        _img(raw / "01.png", (400, 300), fmt="PNG")
+
+        seen: dict = {}
+        original = up_mod.ComfyUIClient.upload_image
+
+        def spy(self, path, *, subfolder="lds"):
+            seen["subfolder"] = subfolder
+            return original(self, path, subfolder=subfolder)
+
+        monkeypatch.setattr(up_mod.ComfyUIClient, "upload_image", spy)
+        up_mod.upscale_dir(raw, preset_mod.resolve("sdxl"),
+                           client=up_mod.ComfyUIClient(url))
+        assert seen["subfolder"] == "lds_end"
     def test_png_source_keeps_png(self, tmp_path, stub_comfy):
         url, _state = stub_comfy
         raw = tmp_path / "raw"
@@ -217,6 +260,86 @@ class TestWorker:
         failed = [f for f in manifest["files"].values() if f["status"] == "failed"]
         assert failed and "OOM" in failed[0]["error"]
 
+    def test_custom_workflow_is_patched_not_replaced(self, tmp_path, stub_comfy):
+        url, state = stub_comfy
+        raw = tmp_path / "raw"
+        _img(raw / "small.jpg", (400, 300))
+        wf_path = tmp_path / "SeedVR2-API.json"
+        wf_path.write_text(json.dumps(_tiled_workflow()))
+
+        summary = up_mod.upscale_dir(raw, preset_mod.resolve("sdxl"),
+                                     client=up_mod.ComfyUIClient(url),
+                                     workflow=wf_path)
+        assert summary["upscaled"] == 1 and summary["failed"] == 0
+        queued = state["workflows"][-1]
+        # only the image input is ours; the author's graph survives untouched
+        assert queued["18"]["inputs"]["image"] == "lds/small.jpg"
+        assert set(queued) == set(_tiled_workflow())
+        assert queued["15"]["class_type"] == "SeedVR2VideoUpscaler"
+        assert queued["15"]["inputs"]["resolution"] == 1080
+        assert queued["10"]["inputs"]["images"] == ["15", 0]
+        manifest = json.loads((raw / "_hr" / "manifest.json").read_text())
+        assert manifest["workflow"] == str(wf_path)
+        assert manifest["files"]["small.jpg"]["workflow"] == str(wf_path)
+        assert "dit_model" not in manifest  # the built-in model choice does not apply
+
+
+class TestWorkflowTemplate:
+    def test_build_patches_the_load_image_node_and_keeps_the_source_clean(self):
+        source = _tiled_workflow()
+        template = up_mod.WorkflowTemplate.load(source)
+        graph = template.build("lds/other.png", filename_prefix="lds_other")
+        assert graph["18"]["inputs"]["image"] == "lds/other.png"
+        assert template.data["18"]["inputs"]["image"] == "pasted/image (174).png"
+        assert source["18"]["inputs"]["image"] == "pasted/image (174).png"
+
+    def test_save_image_prefix_is_readable(self):
+        source = _tiled_workflow()
+        source["10"] = {"class_type": "SaveImage",
+                        "inputs": {"images": ["15", 0], "filename_prefix": "ComfyUI"}}
+        graph = up_mod.WorkflowTemplate.load(source).build("lds/x.png",
+                                                           filename_prefix="lds_x")
+        assert graph["10"]["inputs"]["filename_prefix"] == "lds_x"
+
+    def test_missing_file_is_a_readable_error(self, tmp_path):
+        with pytest.raises(ValueError) as exc:
+            up_mod.WorkflowTemplate.load(tmp_path / "nope.json")
+        assert "找不到工作流文件" in str(exc.value)
+
+    def test_workflow_without_an_image_input_is_rejected(self, tmp_path):
+        path = tmp_path / "wf.json"
+        path.write_text(json.dumps({"10": {"class_type": "PreviewImage",
+                                           "inputs": {"images": ["15", 0]}}}))
+        with pytest.raises(ValueError) as exc:
+            up_mod.WorkflowTemplate.load(path)
+        assert "LoadImage" in str(exc.value)
+
+    def test_two_image_inputs_are_rejected_by_name(self):
+        source = _tiled_workflow()
+        source["19"] = {"class_type": "LoadImage", "inputs": {"image": "b.png"},
+                        "_meta": {"title": "第二张参考图"}}
+        with pytest.raises(ValueError) as exc:
+            up_mod.WorkflowTemplate.load(source)
+        assert "多个 LoadImage" in str(exc.value) and "第二张参考图" in str(exc.value)
+
+    def test_workflow_without_an_output_node_is_rejected(self):
+        source = _tiled_workflow()
+        del source["10"]
+        with pytest.raises(ValueError) as exc:
+            up_mod.WorkflowTemplate.load(source)
+        assert "SaveImage / PreviewImage" in str(exc.value)
+
+    def test_upscale_dir_rejects_a_broken_workflow_before_any_upload(self, tmp_path, stub_comfy):
+        url, state = stub_comfy
+        raw = tmp_path / "raw"
+        _img(raw / "small.jpg", (400, 300))
+        with pytest.raises(ValueError):
+            up_mod.upscale_dir(raw, preset_mod.resolve("sdxl"),
+                               client=up_mod.ComfyUIClient(url),
+                               workflow={"10": {"class_type": "PreviewImage",
+                                                "inputs": {"images": ["15", 0]}}})
+        assert not state.get("workflows") and not (raw / "_hr" / "small.jpg").exists()
+
 
 class TestUpscaleApi:
     def test_status_endpoint_reports_reachability(self, client, stub_comfy):
@@ -271,3 +394,103 @@ class TestUpscaleApi:
             time.sleep(0.05)
         assert job.status == "error"
         assert "ComfyUI 不可达" in job.error
+
+    def test_upscale_stage_runs_a_custom_workflow(self, client, tmp_path, stub_comfy):
+        url, state = stub_comfy
+        raw = tmp_path / "raw" / "demo4"
+        _img(raw / "small.jpg", (400, 300))
+        (tmp_path / "dataset" / "demo4").mkdir(parents=True)
+        wf = tmp_path / "SeedVR2-API.json"
+        wf.write_text(json.dumps(_tiled_workflow()))
+
+        r = client.post("/api/datasets/demo4/stages/upscale",
+                        json={"preset": "sdxl", "base_url": url, "workflow": str(wf)})
+        assert r.status_code == 200
+        assert r.json()["workflow"] == str(wf)
+        job = server_mod.manager.jobs[r.json()["job_id"]]
+        for _ in range(100):
+            if job.status in {"done", "error"}:
+                break
+            time.sleep(0.05)
+        assert job.status == "done", job.events
+        assert state["workflows"][-1]["18"]["inputs"]["image"] == "lds/small.jpg"
+        manifest = json.loads((raw / "_hr" / "manifest.json").read_text())
+        assert manifest["workflow"] == str(wf)
+
+    def test_stored_workflow_setting_is_used_when_the_body_is_silent(self, client, tmp_path,
+                                                                     stub_comfy):
+        url, state = stub_comfy
+        raw = tmp_path / "raw" / "demo5"
+        _img(raw / "small.jpg", (400, 300))
+        (tmp_path / "dataset" / "demo5").mkdir(parents=True)
+        wf = tmp_path / "from-settings.json"
+        wf.write_text(json.dumps(_tiled_workflow()))
+        client.put("/api/settings", json={"upscaleWorkflow": str(wf)})
+
+        r = client.post("/api/datasets/demo5/stages/upscale",
+                        json={"preset": "sdxl", "base_url": url})
+        job = server_mod.manager.jobs[r.json()["job_id"]]
+        for _ in range(100):
+            if job.status in {"done", "error"}:
+                break
+            time.sleep(0.05)
+        assert job.status == "done", job.events
+        assert state["workflows"][-1]["18"]["class_type"] == "LoadImage"
+
+    def test_broken_workflow_is_refused_before_a_job_is_queued(self, client, tmp_path):
+        raw = tmp_path / "raw" / "demo6"
+        _img(raw / "small.jpg", (400, 300))
+        (tmp_path / "dataset" / "demo6").mkdir(parents=True)
+        bad = tmp_path / "bad.json"
+        bad.write_text(json.dumps({"10": {"class_type": "PreviewImage",
+                                          "inputs": {"images": ["15", 0]}}}))
+        r = client.post("/api/datasets/demo6/stages/upscale",
+                        json={"preset": "sdxl", "workflow": str(bad)})
+        assert r.status_code == 400 and "LoadImage" in r.json()["error"]
+        missing = client.post("/api/datasets/demo6/stages/upscale",
+                              json={"preset": "sdxl", "workflow": str(tmp_path / "nope.json")})
+        assert missing.status_code == 400 and "找不到工作流文件" in missing.json()["error"]
+
+    def test_upscale_status_reads_the_manifest_after_a_restart(self, client, tmp_path):
+        """The job log is in memory; _hr/manifest.json is what survives."""
+        raw = tmp_path / "raw" / "demo7"
+        _img(raw / "small.jpg", (400, 300))
+        _img(raw / "_hr" / "small.jpg", (800, 600))
+        (raw / "_hr" / "manifest.json").write_text(json.dumps({
+            "preset": "moss-image-1536", "workflow": "/tmp/wf.json", "finished": 1234.0,
+            "summary": {"total": 1, "upscaled": 1, "skipped": 0, "failed": 1},
+            "files": {"small.jpg": {"status": "ok"},
+                      "gone.jpg": {"status": "failed", "error": "模拟 OOM"}},
+        }))
+        (tmp_path / "dataset" / "demo7").mkdir(parents=True)
+
+        body = client.get("/api/datasets/demo7/stages/upscale").json()
+        assert body["preset"] == "moss-image-1536"  # from the manifest, not the dataset
+        assert body["hr_files"] == 1 and body["workflow"] == "/tmp/wf.json"
+        assert body["finished"] == 1234.0 and body["summary"]["upscaled"] == 1
+        assert body["needed"] == 1 and body["pending"] == 0
+        assert body["failures"] == [{"file": "gone.jpg", "error": "模拟 OOM"}]
+        assert client.get("/api/datasets/nope/stages/upscale").status_code == 404
+
+
+class TestPresets:
+    def test_moss_image_is_a_training_base(self, client):
+        body = client.get("/api/presets").json()
+        ids = [p["id"] for p in body["presets"]]
+        assert "moss-image" in ids
+        moss = next(p for p in body["presets"] if p["id"] == "moss-image")
+        assert moss["resolution"] == 1024 and moss["upscale_short_edge"] == 1536
+
+    def test_short_spelling_resolves(self):
+        assert preset_mod.resolve("moss").id == "moss-image"
+        assert preset_mod.is_known("Moss-Image") is True
+
+    def test_moss_1536_tier_widens_the_gate(self, client):
+        body = client.get("/api/presets").json()
+        tier = next(p for p in body["presets"] if p["id"] == "moss-image-1536")
+        assert tier["resolution"] == 1536 and tier["bucket_max"] == 3072
+        assert tier["upscale_short_edge"] == 2048
+        # 1024×1024 is below the 1536 training resolution: this tier queues it
+        assert up_mod.upscale_decision(preset_mod.resolve("moss-image"), 1024, 1024)[0] is False
+        assert up_mod.upscale_decision(preset_mod.resolve("moss-image-1536"), 1024, 1024)[0] is True
+        assert preset_mod.resolve("moss-1536").id == "moss-image-1536"

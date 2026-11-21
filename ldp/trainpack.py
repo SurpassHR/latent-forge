@@ -168,10 +168,13 @@ def preflight(dataset_dir: Path, preset: preset_mod.BasePreset, *,
         except OSError:
             pass
         item = by_file.get(path.name) or {}
-        cap = (item.get("caption") or "").strip()
+        # The trainer reads the .txt (trigger + caption), so that is what gets
+        # measured: items.json keeps the bare caption, and preferring it made
+        # every assembled dataset report 0% trigger-first.
+        txt = path.with_suffix(".txt")
+        cap = txt.read_text().strip() if txt.exists() else ""
         if not cap:
-            txt = path.with_suffix(".txt")
-            cap = txt.read_text().strip() if txt.exists() else ""
+            cap = (item.get("caption") or "").strip()
         if cap:
             captions.append(cap)
         else:

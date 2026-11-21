@@ -1,5 +1,8 @@
 import json
 import sys
+import threading
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -8,6 +11,47 @@ import pytest
 
 import server as server_mod
 from tests.test_filters import make_png
+
+
+class CaptionStub:
+    """A minimal OpenAI-compatible caption server (answers GET /v1/models)."""
+
+    def __init__(self, model: str = "joycaption-stub"):
+        self.model = model
+        self.requests: list[str] = []
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                stub.requests.append(self.path)
+                body = {"data": [{"id": stub.model}]} if self.path.endswith("/models") else {}
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def caption_stub():
+    stub = CaptionStub()
+    try:
+        yield stub
+    finally:
+        stub.close()
 
 
 @pytest.fixture(autouse=True)

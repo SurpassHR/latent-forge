@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "lora-dataset-studio": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "ldp.mcp_server"],
+      "env": {
+        "LDP_STUDIO_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}

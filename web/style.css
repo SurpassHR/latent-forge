@@ -467,6 +467,27 @@ label.check-inline {
 #dlg .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
 #dlg .btn-primary.danger-solid { background: var(--warn); border-color: var(--warn); }
 
+/* import dialog: a kohya pair folder (01.jpg + 01.txt) becomes a dataset */
+#import-modal { align-items: center; justify-content: center; }
+#import-modal .import-box {
+  background: #fff; border-radius: 14px; box-shadow: var(--shadow);
+  padding: 20px 22px; max-width: 520px; width: calc(100% - 40px);
+}
+#import-modal h3 { margin: 0 0 8px; font-size: 15px; }
+#import-modal .import-hint { margin: 0 0 14px; font-size: 12.5px; line-height: 1.6; color: var(--ink-soft); }
+#import-modal .import-label {
+  display: block; font-size: 12.5px; font-weight: 600; color: var(--ink-soft);
+  margin-bottom: 5px;
+}
+#import-modal .import-label small { font-weight: 400; color: #a3a8b8; margin-left: 4px; }
+#import-modal .import-input {
+  width: 100%; margin-bottom: 12px; padding: 7px 9px; font-size: 13px;
+}
+#import-modal .import-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#import-modal .import-picked { margin: 8px 0 14px; font-size: 12px; color: var(--ink-soft); }
+#import-modal .import-status { margin: 0 0 12px; min-height: 16px; font-size: 12px; color: var(--warn); }
+#import-modal .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* training pack: geometry pass (bucketing prep) + kohya config + preflight */
 .trainpack {
   border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;

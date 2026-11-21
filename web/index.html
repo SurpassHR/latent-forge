@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>LoRA Dataset Studio</title>
-<link rel="stylesheet" href="/style.css?v=0.6.0">
+<link rel="stylesheet" href="/style.css?v=0.9.4">
 </head>
 <body>
 <div id="stale-banner" class="hidden">
@@ -169,6 +169,12 @@
           <div id="crop-sub" class="review-sub"></div>
         </div>
         <div class="review-bar-right">
+          <label id="crop-dataset-wrap" class="review-preset hidden">数据集
+            <select id="crop-dataset"
+              title="没有审核任务时直接选一个已有数据集来裁剪（导入的、或早已组装完的）；裁完回画廊点「重建」才会进数据集">
+              <option value="">（选择数据集）</option>
+            </select>
+          </label>
           <label class="review-preset">训练底座
             <select id="crop-preset"
               title="决定裁剪进桶的预估、打标前的几何整理和 kohya 桶参数；随时可改">
@@ -285,6 +291,10 @@
         <label>ComfyUI 地址
           <input id="ups-comfy-url" type="text" placeholder="如 http://127.0.0.1:8188">
         </label>
+        <label>放大工作流 <small>可选：API 格式 .json，留空用内置 SeedVR2</small>
+          <input id="ups-workflow" type="text"
+            placeholder="如 /Users/you/Downloads/SeedVR2-API.json">
+        </label>
         <div class="ups-row">
           <span id="ups-comfy-status" class="comfy-status"></span>
           <button id="btn-ups-check" class="btn-ghost">检测连接</button>
@@ -302,6 +312,8 @@
       <div id="gallery-list">
         <div class="page-head">
           <h2>数据集画廊</h2>
+          <button id="btn-import-dataset" class="btn-ghost"
+            title="导入别处做好的 kohya 成对数据集（01.jpg + 01.txt）：复制进来后即可裁剪 / 放大 / 重打标 / 生成训练包">＋ 导入数据集</button>
         </div>
         <div id="datasets" class="dataset-grid"></div>
       </div>
@@ -332,8 +344,10 @@
             <button id="btn-normalize" class="btn-ghost">几何整理</button>
             <button id="btn-pack" class="btn-ghost">生成训练包</button>
             <button id="btn-export" class="btn-ghost"
-              title="把已组装的 jpg + txt 成对打包下载（kohya 可直接当 image_dir 用）">导出 .zip</button>
+              title="把已组装的 jpg + txt 成对打包下载（kohya 可直接当 image_dir 用）；弹窗里可选在每行 caption 前加触发词">导出 .zip</button>
             <span class="trainpack-sep"></span>
+            <button id="btn-goto-crop" class="btn-ghost"
+              title="逐张裁到训练桶比例（原图备份 _original/）；裁完点「重建」进入数据集">✂ 裁剪 →</button>
             <button id="btn-goto-upscale" class="btn-ghost"
               title="放大处理步在顶部导航「放大」页">等比放大 →</button>
           </div>
@@ -458,12 +472,37 @@
   </div>
 </div>
 
+<div id="import-modal" class="modal hidden">
+  <div class="dlg-box import-box">
+    <h3>导入数据集</h3>
+    <p class="import-hint">选一个 kohya 成对目录（<code>01.jpg</code> + <code>01.txt</code>，
+      txt 就是 caption）或它的 <code>.zip</code> 压缩包。原文件只读；导入后立刻出现在画廊里，
+      可以继续裁剪、放大、重打标、生成训练包。</p>
+    <div class="import-pick">
+      <button id="btn-pick-folder" class="btn-ghost" type="button">选择文件夹…</button>
+      <button id="btn-pick-zip" class="btn-ghost" type="button">选择 .zip…</button>
+      <input type="file" id="import-folder-input" webkitdirectory multiple class="hidden">
+      <input type="file" id="import-zip-input" accept=".zip,application/zip" class="hidden">
+    </div>
+    <p id="import-picked" class="import-picked">尚未选择 —— 文件夹或 .zip 都可以，图片与同名 txt 会自动配对</p>
+    <label class="import-label" for="import-name">数据集名 <small>留空 = 用选择的文件夹 / 压缩包名；同名已存在会拒绝</small></label>
+    <input id="import-name" class="import-input" type="text" spellcheck="false" placeholder="可留空">
+    <label class="import-label" for="import-trigger">触发词 <small>可选；caption 行首已有它会自动挪出来，组装时再加回</small></label>
+    <input id="import-trigger" class="import-input" type="text" spellcheck="false" placeholder="可留空">
+    <p id="import-status" class="import-status"></p>
+    <div class="dlg-actions">
+      <button id="btn-import-cancel" class="btn-ghost">取消</button>
+      <button id="btn-import-ok" class="btn-primary small">导入</button>
+    </div>
+  </div>
+</div>
+
 <footer>全部打标由本地 JoyCaption 模型完成，不使用任何云端 API ·
   <a href="https://github.com/fpgaminer/joycaption" target="_blank">JoyCaption</a>
   · <span id="ver"></span>
 </footer>
 
-<script src="/dialog.js?v=0.6.0"></script>
-<script src="/app.js?v=0.6.0"></script>
+<script src="/dialog.js?v=0.9.4"></script>
+<script src="/app.js?v=0.9.4"></script>
 </body>
 </html>

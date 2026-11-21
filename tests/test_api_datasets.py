@@ -18,6 +18,16 @@ def client(tmp_path, monkeypatch):
     return TestClient(server_mod.app)
 
 
+def write_pairs(folder, count=2, size=(800, 1000)):
+    """A handed-over kohya folder: 01.jpg + 01.txt, 02.jpg + 02.txt, …"""
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        img = Image.effect_noise(size, 64).convert("RGB")
+        img.save(folder / f"{i + 1:02d}.jpg", quality=95)
+        (folder / f"{i + 1:02d}.txt").write_text(f"caption {i + 1}\n")
+    return folder
+
+
 class TestRead:
     def test_list_datasets(self, client, dataset):
         r = client.get("/api/datasets")
@@ -285,6 +295,69 @@ class TestExport:
         assert r.status_code == 400
         assert "没有图片" in r.json()["error"]
 
+    def test_export_can_prepend_a_trigger_word(self, client, dataset):
+        r = client.get("/api/datasets/demo/export", params={"trigger": "remiku"})
+        assert r.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            assert z.read("0000.txt").decode() == \
+                "remiku, miku, 1girl, hatsune miku, A teal haired girl.\n"
+            assert z.read("0001.txt").decode() == "remiku, miku, sunset\n"
+        # the re-heading happens in the zip stream: the dataset on disk keeps
+        # its own captions byte for byte
+        assert (dataset / "0000.txt").read_text() == \
+            "miku, 1girl, hatsune miku, A teal haired girl.\n"
+
+    def test_export_trigger_that_already_leads_is_not_doubled(self, client, dataset):
+        r = client.get("/api/datasets/demo/export", params={"trigger": "MIKU"})
+        assert r.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            # case-insensitive lead match: moved over, not added twice, and
+            # the tag inside the description is left alone
+            assert z.read("0000.txt").decode() == \
+                "MIKU, 1girl, hatsune miku, A teal haired girl.\n"
+            assert z.read("0001.txt").decode() == "MIKU, sunset\n"
+
+    def test_export_blank_trigger_changes_nothing(self, client, dataset):
+        base = client.get("/api/datasets/demo/export")
+        blank = client.get("/api/datasets/demo/export", params={"trigger": "   "})
+        assert blank.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(base.content)) as a, \
+                zipfile.ZipFile(io.BytesIO(blank.content)) as b:
+            assert a.namelist() == b.namelist()
+            for entry in a.namelist():
+                assert a.read(entry) == b.read(entry)
+
+    def test_export_trigger_always_reads_comma_space(self, client, dataset):
+        # the shipped line is "<trigger>, <caption>" no matter how the source
+        # txt was punctuated: half-width comma, full-width comma, no space
+        for written in ("miku,sunset\n", "miku，sunset\n", "miku;  sunset\n"):
+            (dataset / "0001.txt").write_text(written)
+            r = client.get("/api/datasets/demo/export", params={"trigger": "miku"})
+            assert r.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                assert z.read("0001.txt").decode() == "miku, sunset\n"
+        # no description to follow: the bare trigger, not a dangling "miku, "
+        (dataset / "0001.txt").write_text("\n")
+        r = client.get("/api/datasets/demo/export", params={"trigger": "miku"})
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            assert z.read("0001.txt").decode() == "miku\n"
+        # a trigger typed with its own comma must not become "miku,, sunset"
+        (dataset / "0001.txt").write_text("miku, sunset\n")
+        r = client.get("/api/datasets/demo/export", params={"trigger": "miku,"})
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            assert z.read("0000.txt").decode() == \
+                "miku, 1girl, hatsune miku, A teal haired girl.\n"
+            assert z.read("0001.txt").decode() == "miku, sunset\n"
+
+    def test_export_trigger_does_not_invent_a_missing_txt(self, client, dataset):
+        (dataset / "0001.txt").unlink()
+        r = client.get("/api/datasets/demo/export", params={"trigger": "remiku"})
+        assert r.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            # no caption → no trigger-only file, the pair set stays as it is
+            assert z.namelist() == ["0000.jpg", "0000.txt", "0001.png"]
+            assert z.read("0000.txt").decode().startswith("remiku, ")
+
 
 class TestMisc:
     def test_version_endpoint(self, client):
@@ -349,3 +422,176 @@ class TestSettings:
         client.put("/api/settings", json={"sources": ["danbooru"]})
         client.put("/api/settings", json={"sources": []})
         assert client.get("/api/settings").json()["sources"] == ["danbooru"]
+
+
+class TestImport:
+    """POST /api/datasets/import: a kohya pair folder becomes a dataset."""
+
+    def test_import_builds_a_dataset_that_shows_up_in_the_gallery(self, client, tmp_path):
+        src = write_pairs(tmp_path / "anime2real_v2_start")
+        r = client.post("/api/datasets/import", json={"source_dir": str(src)})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["name"] == "anime2real_v2_start"
+        assert body["imported"] == 2 and body["captioned"] == 2
+        assert body["near_duplicates"] == [] and body["skipped"] == {}
+
+        card = client.get("/api/datasets").json()[0]
+        assert card["name"] == "anime2real_v2_start"
+        assert card["images"] == 2 and card["built"] is True and card["has_raw"] is True
+        pair = server_mod.DATA_DIR / "dataset" / "anime2real_v2_start" / "0000.txt"
+        assert pair.read_text().strip() == "caption 1"
+
+    def test_import_can_rename_and_set_a_trigger(self, client, tmp_path):
+        src = write_pairs(tmp_path / "start", count=1)
+        r = client.post("/api/datasets/import", json={
+            "source_dir": str(src), "name": "a2r_v2", "trigger": "a2r_v2"})
+        assert r.status_code == 200 and r.json()["name"] == "a2r_v2"
+        assert (server_mod.DATA_DIR / "dataset" / "a2r_v2" / "0000.txt") \
+            .read_text().strip() == "a2r_v2, caption 1"
+
+    def test_missing_folder_is_reported(self, client, tmp_path):
+        r = client.post("/api/datasets/import",
+                        json={"source_dir": str(tmp_path / "nope")})
+        assert r.status_code == 400 and "没有目录" in r.json()["error"]
+
+    def test_existing_name_is_refused(self, client, tmp_path):
+        src = write_pairs(tmp_path / "demo", count=1)
+        assert client.post("/api/datasets/import",
+                           json={"source_dir": str(src)}).status_code == 200
+        r = client.post("/api/datasets/import", json={"source_dir": str(src)})
+        assert r.status_code == 409 and "已存在" in r.json()["error"]
+
+    def test_bad_name_is_rejected(self, client, tmp_path):
+        src = write_pairs(tmp_path / "demo", count=1)
+        r = client.post("/api/datasets/import",
+                        json={"source_dir": str(src), "name": "../evil"})
+        assert r.status_code == 400
+
+
+class TestRawCrop:
+    """Raw-stage crop endpoints: the #/crop workbench without a review job."""
+
+    def imported(self, client, tmp_path, name="anime2real_v2_start"):
+        src = write_pairs(tmp_path / name)
+        assert client.post("/api/datasets/import", json={
+            "source_dir": str(src), "name": name}).status_code == 200
+        return name
+
+    def test_raw_listing_feeds_the_workbench(self, client, tmp_path):
+        name = self.imported(client, tmp_path)
+        r = client.get(f"/api/raw/{name}")
+        assert r.status_code == 200
+        body = r.json()
+        assert [i["file"] for i in body["items"]] == ["01.jpg", "02.jpg"]
+        assert body["items"][0]["url"].endswith(f"/data/raw/{name}/01.jpg")
+        assert body["items"][0]["cropped"] is False
+        assert body["items"][0]["width"] == 800
+
+    def test_raw_crop_and_rebuild_ships_the_new_pixels(self, client, tmp_path):
+        name = self.imported(client, tmp_path)
+        raw = server_mod.DATA_DIR / "raw" / name
+        dataset = server_mod.DATA_DIR / "dataset" / name
+
+        r = client.post(f"/api/raw/{name}/01.jpg/crop",
+                        json={"x": 0, "y": 0, "w": 1, "h": 0.5})
+        assert r.status_code == 200
+        assert r.json()["size"] == [800, 500]
+        assert Image.open(raw / "01.jpg").size == (800, 500)
+        assert Image.open(raw / "_original" / "01.jpg").size == (800, 1000)
+        assert client.get(f"/api/raw/{name}").json()["items"][0]["cropped"] is True
+
+        # the assembled copy keeps the old pixels until 重建 says otherwise
+        assert Image.open(dataset / "0000.jpg").size == (800, 1000)
+        assert client.post(f"/api/datasets/{name}/rebuild", json={}).status_code == 200
+        assert Image.open(dataset / "0000.jpg").size == (800, 500)
+
+    def test_raw_crop_can_be_restored(self, client, tmp_path):
+        name = self.imported(client, tmp_path)
+        raw = server_mod.DATA_DIR / "raw" / name
+        client.post(f"/api/raw/{name}/01.jpg/crop",
+                    json={"x": 0, "y": 0, "w": 0.5, "h": 1})
+        r = client.delete(f"/api/raw/{name}/01.jpg/crop")
+        assert r.status_code == 200 and r.json()["restored"] is True
+        assert Image.open(raw / "01.jpg").size == (800, 1000)
+
+    def test_unknown_dataset_or_file_404(self, client, tmp_path):
+        assert client.get("/api/raw/nope").status_code == 404
+        name = self.imported(client, tmp_path)
+        assert client.get("/api/raw/nope").status_code == 404
+        assert client.post(f"/api/raw/{name}/nope.jpg/crop",
+                           json={"x": 0, "y": 0, "w": 1, "h": 1}).status_code == 404
+
+
+def zip_bytes(entries):
+    """An in-memory .zip like the browser uploads (paths inside included)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for path, blob in entries.items():
+            z.writestr(path, blob)
+    return buf.getvalue()
+
+
+class TestImportUpload:
+    """The browser's way in: folder picker / .zip picker, no server paths."""
+
+    def test_a_picked_folder_uploads_pairs_and_builds(self, client, tmp_path):
+        r = client.post("/api/datasets/import/upload", data={"name": "", "trigger": ""},
+                        files=[
+                            ("files", ("anime2real_v2_start/01.jpg", make_png(),
+                                       "image/jpeg")),
+                            ("files", ("anime2real_v2_start/01.txt", b"a girl\n",
+                                       "text/plain")),
+                            ("files", ("anime2real_v2_start/02.jpg", make_png(),
+                                       "image/jpeg")),
+                        ])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["name"] == "anime2real_v2_start"
+        assert body["imported"] == 2 and body["captioned"] == 1
+        ds = server_mod.DATA_DIR / "dataset" / "anime2real_v2_start"
+        assert (ds / "0000.txt").read_text().strip() == "a girl"
+        rows = [json.loads(line) for line in
+                (server_mod.DATA_DIR / "raw" / "anime2real_v2_start" / "meta.jsonl")
+                .read_text().splitlines()]
+        assert all(row["origin"].startswith("upload:anime2real_v2_start/") for row in rows)
+
+    def test_a_picked_zip_imports_even_with_a_folder_inside(self, client, tmp_path):
+        blob = zip_bytes({
+            "anime2real_v2_start/01.jpg": make_png(),
+            "anime2real_v2_start/01.txt": b"zip caption\n",
+            "__MACOSX/._01.jpg": b"junk",
+            "anime2real_v2_start/02.jpg": make_png(),
+            "anime2real_v2_start/02.txt": b"second\n",
+            # zips made on Windows write backslashes; the pair must still land
+            "anime2real_v2_start\\03.jpg": make_png(),
+            "anime2real_v2_start\\03.txt": b"third\n",
+        })
+        r = client.post("/api/datasets/import/upload", data={"name": "", "trigger": "a2r"},
+                        files=[("files", ("a2r_start.zip", blob, "application/zip"))])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["name"] == "a2r_start"
+        assert body["imported"] == 3 and body["captioned"] == 3
+        assert (server_mod.DATA_DIR / "raw" / "a2r_start" / "03.jpg").is_file()
+        assert (server_mod.DATA_DIR / "dataset" / "a2r_start" / "0000.txt") \
+            .read_text().strip() == "a2r, zip caption"
+
+    def test_an_upload_without_images_is_rejected(self, client):
+        r = client.post("/api/datasets/import/upload", data={"name": "nope"},
+                        files=[("files", ("readme.txt", b"hello", "text/plain"))])
+        assert r.status_code == 400 and "图片" in r.json()["error"]
+
+    def test_a_corrupt_zip_is_rejected(self, client):
+        r = client.post("/api/datasets/import/upload", data={"name": "nope"},
+                        files=[("files", ("bundle.zip", b"not a zip", "application/zip"))])
+        assert r.status_code == 400
+
+    def test_an_upload_refuses_an_existing_name(self, client):
+        blob = zip_bytes({"01.jpg": make_png(), "01.txt": b"x"})
+        first = client.post("/api/datasets/import/upload", data={"name": "demo"},
+                            files=[("files", ("demo.zip", blob, "application/zip"))])
+        assert first.status_code == 200
+        again = client.post("/api/datasets/import/upload", data={"name": "demo"},
+                            files=[("files", ("demo.zip", blob, "application/zip"))])
+        assert again.status_code == 409 and "已存在" in again.json()["error"]

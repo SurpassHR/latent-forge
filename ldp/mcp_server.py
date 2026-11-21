@@ -1,0 +1,600 @@
+"""MCP server: drive the LoRA dataset pipeline from an agent (stdio transport).
+
+    .venv/bin/python -m ldp.mcp_server
+
+Two layers of tools:
+
+* ``ldp_*``  — the offline engine the CLI uses (采集 fetch / 打标 caption /
+  几何整理 normalize / 组装 build / 训练包 pack / 放大 upscale) plus read-only
+  views of ``data/``. Needs nothing but this project's venv, and has no review
+  step: it is the right layer for unattended, full-auto runs.
+* ``studio_*`` — the running web backend's job API: the same review-gated
+  pipeline the browser drives (create a job, watch live progress, approve or
+  refetch at the gate, re-run one stage). Registered at startup only when the
+  API answers, so an agent is never handed tools that cannot work.
+
+The transport is stdio, so stdout carries protocol frames only; progress and
+diagnostics go to stderr.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import functools
+import json
+import os
+import sys
+
+from pathlib import Path
+
+from PIL import Image
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from . import __version__, labels as labels_mod, workspace
+from .build import build_dataset
+from .caption import caption_dir
+from .caption_service import CaptionService, service_up
+from .crop import crop_fractions, restore_image
+from .curate import curate
+from .fetch import count_images, fetch_multi
+from .frames import extract as extract_frames, probe_dir
+from .ingest import import_dataset, import_dir
+from .normalize import normalize_dir
+from .presets import DEFAULT_PRESET, is_known, preset_list, resolve as resolve_preset
+from .sheet import build as build_sheet
+from .sources import SOURCES
+from .studio import DEFAULT_STUDIO_URL, StudioClient, StudioError
+from .trainpack import write_pack
+from .upscale import (DEFAULT_COMFYUI_URL, ComfyUIClient, UpscaleOptions,
+                      WorkflowTemplate, plan_upscale, upscale_dir)
+
+ROOT = Path(__file__).resolve().parent.parent
+START_STUDIO_HINT = (".venv/bin/python -m uvicorn server:app --host 127.0.0.1 "
+                     "--port 8000")
+
+INSTRUCTIONS = (
+    "本地 LoRA 训练集工具链。两种用法：\n"
+    "1) 全自动（无需 web 服务）：ldp_fetch 采集 → ldp_caption 本地打标 → "
+    "ldp_normalize 几何整理 → ldp_upscale 放大 → ldp_build 组装 → ldp_pack 生成 kohya 配置。"
+    "每个工具都返回受影响数据集的当前状态（stage/images/captioned）。\n"
+    "1b) 本地视频路线（动画截图）：ldp_frames 抽帧 → ldp_label 逐张审核标注 → "
+    "ldp_curate 按配额挑选 → ldp_normalize → ldp_caption → ldp_build → ldp_pack；"
+    "ldp_contact_sheet 出 12 张/屏的联系表（JPG + HTML）供审图，ldp_import 导入本地截图，"
+    "ldp_import_dataset 导入别处做好的 jpg+txt 成对数据集（导入即可继续裁剪/放大/打标/打包）。\n"
+    "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：studio_create_job 建任务，"
+    "任务会停在审核门；studio_review 看本轮图片，人工在浏览器里过目后 "
+    "studio_mark_crop_done → studio_submit_review(approve) 才会继续打标与组装。\n"
+    "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
+)
+
+
+# --------------------------------------------------------------- settings
+
+def data_dir() -> Path:
+    """``$LDP_DATA_DIR`` or this project's ``data/``."""
+    return Path(os.environ.get("LDP_DATA_DIR") or ROOT / "data")
+
+
+def studio_url() -> str:
+    return os.environ.get("LDP_STUDIO_URL") or DEFAULT_STUDIO_URL
+
+
+def _tags(text: str) -> list[str]:
+    return [t for t in (text or "").replace(",", " ").split() if t]
+
+
+def _log(event: dict) -> None:
+    """Progress to stderr — stdout is the protocol channel."""
+    kind = event.get("type", "?")
+    detail = {k: v for k, v in event.items() if k != "type"}
+    print(f"[mcp] {kind} {json.dumps(detail, ensure_ascii=False)}",
+          file=sys.stderr, flush=True)
+
+
+def _guard(fn):
+    """Tool wrapper: readable failures, and stdout off the protocol wire.
+
+    * Anticipated failures become ``ToolError``. The SDK masks anything else as a
+      bare "Error executing tool <name>", which would throw away exactly the
+      guidance the agent needs (bad name, unknown source, unreachable ComfyUI, a
+      studio refusing to leave the review gate).
+    * The engine's stages print their progress with plain ``print()`` (that is
+      what makes the CLI readable). On a stdio server stdout *is* the protocol
+      channel — a real client reads those lines as broken frames — so they are
+      sent to stderr for the duration of every call. The SDK serves the wire
+      through its own captured buffer, so swapping ``sys.stdout`` is safe.
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with contextlib.redirect_stdout(sys.stderr):
+            try:
+                return fn(*args, **kwargs)
+            except ToolError:
+                raise
+            except (ValueError, StudioError, RuntimeError) as exc:
+                raise ToolError(str(exc)) from exc
+
+    return wrapper
+
+
+def _check_sources(sources: list[str]) -> list[str]:
+    names = [s.strip() for s in (sources or []) if s and s.strip()]
+    if not names:
+        raise ValueError("必须至少指定一个数据源")
+    unknown = [n for n in names if n not in SOURCES]
+    if unknown:
+        raise ValueError(f"未知数据源 {unknown}；可用：{', '.join(sorted(SOURCES))}")
+    return names
+
+
+# ------------------------------------------------------- the stdio server
+
+def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPServer:
+    """Build the MCP server; ``studio`` is probed to decide which tools to expose.
+
+    ``data`` / ``studio`` are injectable so tests (and future hosts) can point
+    the tools somewhere else without touching the environment.
+    """
+    data_root = Path(data) if data is not None else data_dir()
+    # studio="" means "don't even ask": no probe, no connection error at startup
+    probe = studio_url() if studio is None else studio
+    client = StudioClient(probe or DEFAULT_STUDIO_URL)
+    studio_up = False
+    studio_detail = "未探测（--no-studio）"
+    if probe:
+        studio_up, studio_detail = client.reachable()
+    if not studio_up:
+        print(f"[mcp] 只注册 ldp_* 工具：{studio_detail}", file=sys.stderr, flush=True)
+
+    server = MCPServer(
+        name="lora-dataset-studio",
+        title="LoRA Dataset Studio",
+        version=__version__,
+        instructions=INSTRUCTIONS,
+    )
+
+    def tool(description: str):
+        """Register a tool; its expected failures come back to the agent."""
+        def register(fn):
+            server.tool(description=description)(_guard(fn))
+            return fn
+
+        return register
+
+    def raw_of(name: str, *, create: bool = False) -> Path:
+        path = workspace.raw_dir(data_root, name)
+        if create:
+            path.mkdir(parents=True, exist_ok=True)
+        elif not path.is_dir():
+            raise ValueError(f"没有采集目录 {path}（先用 ldp_fetch 采集）")
+        return path
+
+    def ds_of(name: str) -> Path:
+        path = workspace.dataset_dir(data_root, name)
+        if not path.is_dir():
+            raise ValueError(f"没有数据集目录 {path}（先用 ldp_build 组装）")
+        return path
+
+    captions = CaptionService()
+
+    def preset_of(name: str, preset: str):
+        """Preset argument, else whatever the dataset recorded, else the default."""
+        if preset:
+            if not is_known(preset):
+                raise ValueError(
+                    f"未知训练底座 {preset!r}；可用：{', '.join(sorted(p['id'] for p in preset_list()))}")
+            return resolve_preset(preset)
+        return resolve_preset(workspace.overview(data_root, name)["preset"])
+
+    def card(name: str) -> dict:
+        return workspace.overview(data_root, name)
+
+    # -- workspace views -------------------------------------------------
+    @tool("列出 data/ 下的采集与数据集：名称、阶段（已采集/待审核/已打标/已组装）、"
+                             "张数、已打标数、_norm/_hr 衍生图数、记录的训练底座与触发词。只读，不需要 Studio。")
+    def ldp_list_datasets() -> dict:
+        return {"data_dir": str(data_root), "datasets": workspace.overview_all(data_root)}
+
+    @tool("单个数据集/采集的明细：逐张文件的打标与衍生图状态、裁剪丢弃数、"
+                             "job.json 里的任务状态（含是否停在审核门、裁剪是否完成）、已有的 dataset_info.json。")
+    def ldp_dataset_detail(name: str) -> dict:
+        return workspace.detail(data_root, name)
+
+    @tool("训练底座预设列表（resolution / 桶范围 / 桶步长 / 放大目标短边）与默认值。"
+                             "preset 参数在其它工具里都接受这里列出的 id。")
+    def ldp_presets() -> dict:
+        return {"default": DEFAULT_PRESET, "presets": preset_list()}
+
+    @tool("打标服务现在能不能用：服务地址与是否可达、模型名、本地 JoyCaption 模型在哪个目录、"
+                             "llama-server 有没有装、当前这个服务是不是本会话拉起的。只报告，不起服务。"
+                             "base_url 为空时看 $LDP_CAPTION_URL，再退回内置的 http://127.0.0.1:8765/v1。")
+    def ldp_caption_status(base_url: str = "") -> dict:
+        url = (base_url or os.environ.get("LDP_CAPTION_URL") or "").strip() \
+            or captions.default_url
+        ok, detail = service_up(url)
+        return {
+            **captions.status(),          # 本地模型目录 / llama-server / 是否本会话拉起
+            "reachable": ok, "url": url,  # 被探测的那个地址
+            "model": detail if ok else None, "error": None if ok else detail,
+            "hint": "" if ok else "直接调 ldp_caption 即可：没有外部服务时它会用内置的本地 JoyCaption "
+                                 "自己拉起（首次约 20s、约 6GB 内存，之后同一会话复用）",
+        }
+
+    @tool("打标服务的开关：action=\"start\" 预热（没有可用服务时用本地 JoyCaption 拉起，"
+                             "首次约 20s），\"stop\" 释放本会话拉起的服务（省内存），\"status\" 看当前状态。")
+    def ldp_caption_service(action: str = "status") -> dict:
+        if action == "status":
+            return captions.status()
+        if action == "start":
+            url = captions.ensure()
+            return {"started": True, "url": url, "model": service_up(url)[1],
+                    **captions.status()}
+        if action == "stop":
+            stopped = captions.stop()
+            return {"stopped": stopped, **captions.status(),
+                    "note": "只停由本会话拉起的服务；别人起的（如 ./start.sh caption）不动"}
+        raise ValueError('action 只能是 "status" / "start" / "stop"')
+
+    @tool("放大用的 ComfyUI 是否可达（url 为空时用 $COMFYUI_BASE_URL 或 "
+                             "http://127.0.0.1:8188），以及会用到的 SeedVR2 模型名。")
+    def ldp_comfyui_status(url: str = "") -> dict:
+        comfy = ComfyUIClient(url or DEFAULT_COMFYUI_URL, timeout=4.0)
+        ok, detail = comfy.reachable()
+        return {"reachable": ok, "url": comfy.base_url, "detail": detail,
+                "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model}
+
+    # -- offline pipeline stages -----------------------------------------
+    @tool("采集：把数据源的图片下载到 data/raw/<name>。多源并行、数量均分不足互补、"
+                             "跨源去重（dhash），断点续抓（已抓过的帖子跳过）。"
+                             "sources 取 danbooru/gelbooru/rule34xxx/bing/google，tags 为搜索标签或关键词"
+                             "（booru 元标签如 rating:general 写在 tags 里即可做 SFW 过滤；搜索词不会进 caption）。"
+                             "tags_by_source 可给某个源单独的关键词。返回本轮新增张数与目录现状。")
+    def ldp_fetch(sources: list[str], tags: str, name: str, limit: int = 30,
+                  ratings: str = "g,s", min_size: int = 512,
+                  full_res: bool = False,
+                  tags_by_source: dict[str, str] | None = None) -> dict:
+        names = _check_sources(sources)
+        if limit < 1:
+            raise ValueError("limit 至少为 1")
+        raw = raw_of(name, create=True)
+        before = count_images(raw)
+        print(f"[mcp] fetch {names} limit={limit} -> {raw}", file=sys.stderr, flush=True)
+        fetch_multi(names, _tags(tags), limit, raw,
+                    tags_map={k: _tags(v) for k, v in (tags_by_source or {}).items()},
+                    ratings=ratings, min_size=min_size, full_res=full_res,
+                    progress=_log)
+        return {"ok": True, "name": name, "raw_dir": str(raw),
+                "kept": count_images(raw) - before, "total": count_images(raw),
+                "dataset": card(name)}
+
+    @tool("本地打标：用 JoyCaption 给 data/raw/<name> 里的图片生成描述，写入 "
+                             "captions.json（断点续打，已打标的跳过；overwrite=True 全部重跑）。"
+                             "打标服务是内置的：没有可用服务时会用本地 JoyCaption 自己拉起"
+                             "（首次约 20s、约 6GB 内存，同一会话内保持），每张约 10s，图多时留足超时。"
+                             "base_url 指向外部服务（如 LM Studio http://127.0.0.1:1234/v1）时只用它。"
+                             "mode 取 long（长描述，默认）/ casual / booru（标签风格）/ sd。")
+    def ldp_caption(name: str, mode: str = "long", base_url: str = "",
+                    overwrite: bool = False, max_tokens: int = 512) -> dict:
+        raw = raw_of(name)
+        url = captions.ensure(base_url)
+        if not workspace.image_names(raw):
+            raise ValueError(f"{raw} 里没有图片，没什么可打标的（先 ldp_fetch 采集）")
+        print(f"[mcp] 打标服务 {url}", file=sys.stderr, flush=True)
+        caption_dir(raw, url, mode=mode, max_tokens=max_tokens, overwrite=overwrite,
+                    progress=_log)
+        return {"ok": True, "name": name, "raw_dir": str(raw), "captions_file": str(raw / "captions.json"),
+                "dataset": card(name)}
+
+    @tool("几何整理：去均匀边框、限制长边（永不放大），产物落 raw/<name>/_norm/，"
+                             "组装与放大都会优先用它。preset 决定长边上限（不传则用数据集记录的底座）。"
+                             "幂等：已整理过的复用缓存，force=True 重做。")
+    def ldp_normalize(name: str, preset: str = "", no_trim: bool = False,
+                      force: bool = False) -> dict:
+        raw = raw_of(name)
+        base = preset_of(name, preset)
+        summary = normalize_dir(raw, base, trim=not no_trim, overwrite=force,
+                                progress=_log)
+        return {"ok": True, "name": name, "preset": base.id,
+                "long_edge_cap": base.bucket_max, **summary, "dataset": card(name)}
+
+    @tool("组装 kohya 数据集：把 data/raw/<name> 的图片按 _hr > _norm > 原图 取用，"
+                             "复制成 data/dataset/<name>/0000.jpg + 0000.txt 成对文件（.txt = 触发词 + 描述，"
+                             "搜索标签不会写入）。trigger 为空则不加触发词；已存在同名数据集会被覆盖重排编号。")
+    def ldp_build(name: str, trigger: str = "", keep_underscores: bool = False) -> dict:
+        raw = raw_of(name)
+        if not workspace.image_names(raw):
+            raise ValueError(f"{raw} 里没有图片（先 ldp_fetch 采集）")
+        ds = workspace.dataset_dir(data_root, name)
+        build_dataset(raw, ds, trigger=trigger, keep_underscores=keep_underscores,
+                      progress=_log)
+        info = json.loads((ds / "dataset_info.json").read_text())
+        return {"ok": True, "name": name, "dataset_dir": str(ds),
+                "images": info["images"], "captioned": info["captioned"],
+                "uncaptioned": info["uncaptioned"], "trigger": info["trigger"],
+                "dataset": card(name)}
+
+    @tool("生成 kohya 训练配置：train_network.toml（含 enable_bucket 全部桶参数）"
+                             "与训练前自检 preflight.md/json（尺寸分布、桶内裁剪、caption 覆盖率、重复文件）。"
+                             "不含图片；要打包带走用 Studio 的「导出 .zip」。preset 决定分辨率与桶参数。")
+    def ldp_pack(name: str, preset: str = "", repeats: int = 10, batch_size: int = 1,
+                 tag_dropout: float = 0.0, no_shuffle: bool = False) -> dict:
+        ds = ds_of(name)
+        base = preset_of(name, preset)
+        raw = workspace.raw_dir(data_root, name)
+        report = write_pack(
+            ds, base, raw_dir=raw if raw.is_dir() else None,
+            trigger=card(name)["trigger"],
+            train_kwargs={"num_repeats": repeats, "batch_size": batch_size,
+                          "tag_dropout": tag_dropout, "shuffle_caption": not no_shuffle})
+        return {"ok": True, "name": name, "preset": base.id,
+                "train_config": report["train_config"], "status": report["status"],
+                "warnings": report["warnings"], "dataset": card(name)}
+
+    @tool("等比放大：把短边低于训练分辨率的图提交给 ComfyUI（SeedVR2）放大，产物落 "
+                             "raw/<name>/_hr/，组装时自动优先选用。需要一台可达的 ComfyUI（comfy_url 为空时用 "
+                             "$COMFYUI_BASE_URL 或 http://127.0.0.1:8188）；workflow 可以是一条 API 格式的 "
+                             "ComfyUI 工作流 .json（导出的自定义图谱，只有 LoadImage 会被替换成待处理的图，"
+                             "其余原样提交，用于内置图跑不动/要换放大器的场景）；plan_only=True 只报告哪些图"
+                             "需要放大、不连 ComfyUI 也不写盘。已放大的图会复用，force=True 重做。")
+    def ldp_upscale(name: str, preset: str = "", comfy_url: str = "",
+                    workflow: str = "", force: bool = False,
+                    plan_only: bool = False) -> dict:
+        raw = raw_of(name)
+        base = preset_of(name, preset)
+        plan = plan_upscale(raw, base)
+        if plan_only or not plan["needed"]:
+            return {"ok": True, "name": name, "preset": base.id,
+                    "target_short_edge": base.upscale_short_edge,
+                    "planned": plan["needed"], "plan": plan}
+        template = WorkflowTemplate.load(workflow) if workflow else None
+        comfy = ComfyUIClient(comfy_url or DEFAULT_COMFYUI_URL)
+        ok, detail = comfy.reachable()
+        if not ok:
+            raise ValueError(
+                f"ComfyUI 不可达（{comfy.base_url}）：{detail}。启动 ComfyUI，或用 comfy_url / "
+                "$COMFYUI_BASE_URL 指向运行中的实例（需要在 ComfyUI 里装好 SeedVR2 节点与模型）")
+        summary = upscale_dir(raw, base, client=comfy, force=force,
+                              options=UpscaleOptions(), workflow=template, progress=_log)
+        failures = [e for e in summary.get("entries", []) if e.get("status") == "failed"]
+        return {"ok": True, "name": name, "preset": base.id,
+                "target_short_edge": base.upscale_short_edge,
+                "workflow": template.describe() if template else "builtin",
+                "total": summary["total"], "upscaled": summary["upscaled"],
+                "skipped": summary["skipped"], "failed": summary["failed"],
+                "manifest": summary.get("manifest"), "failures": failures[:20],
+                "plan": plan, "dataset": card(name)}
+
+    # -- local video route (anime frames: no booru tags) -----------------
+    @tool("本地视频抽帧（动画截图路线）：从本地正片文件/目录抽出候选帧写入 data/raw/<name>。"
+                             "场景切分 + 长镜头补采 + 黑屏/纯色剔除 + dhash 近重复合并；"
+                             "每个视频最多 per_episode 帧；已抽过的视频自动跳过（force=True 重抽）。"
+                             "probe_only=True 只出探测条（每集 12 帧，写入 _probe/），"
+                             "用来先确认烧录字幕/台标与 OP/ED 区间，再决定 skip_start/skip_end。")
+    def ldp_frames(name: str, videos: list[str] | None = None, probe_only: bool = False,
+                   skip_start: float = 90.0, skip_end: float = 90.0,
+                   scene: float = 0.28, interval: float = 8.0,
+                   per_episode: int = 40, min_short: int = 0,
+                   force: bool = False) -> dict:
+        raw = raw_of(name, create=True)
+        paths = [str(p) for p in (videos or [])]
+        if not paths:
+            env = os.environ.get("LDP_VIDEO_DIR", "")
+            if env:
+                paths = [env]
+            else:
+                raise ValueError("videos 为空：传入本地视频文件/目录，或设 $LDP_VIDEO_DIR")
+        if probe_only:
+            probe = probe_dir(raw, paths, count=12)
+            return {"ok": True, "name": name, "probe": probe,
+                    "hint": '用 ldp_contact_sheet(source="probe", video="<文件名前缀>") 看图'}
+        summary = extract_frames(raw, paths, skip_start=skip_start, skip_end=skip_end,
+                                 scene=scene, interval=interval, max_frames=per_episode,
+                                 min_short=min_short, force=force)
+        return {"ok": True, "name": name, **summary, "dataset": card(name)}
+
+    @tool("导入本地图片目录（官方动画版权绘 / 手工截图）：md5 + dhash 去重后复制进 "
+                             "data/raw/<name> 并写 meta.jsonl（尺寸、哈希、来源路径）。")
+    def ldp_import(name: str, source_dir: str, recursive: bool = True,
+                   min_short: int = 0) -> dict:
+        raw = raw_of(name, create=True)
+        summary = import_dir(Path(source_dir), raw, recursive=recursive,
+                             min_short=min_short)
+        return {"ok": True, "name": name, **summary, "dataset": card(name)}
+
+    @tool("导入现成的 kohya 成对数据集目录（01.jpg + 01.txt 成对，txt 就是 caption）："
+                             "复制进 data/raw/<name>/（meta.jsonl + captions.json）并立刻组装出 "
+                             "data/dataset/<name>/，导入后与本站采集的数据集完全一样——可以裁剪、"
+                             "等比放大、重打标、生成训练包、导出，不必再跑 ldp_build。"
+                             "trigger 已在 caption 行首时挪进触发词字段（组装时加回，不会写两遍）；"
+                             "md5 完全相同的文件跳过、dhash 近重复只报告不丢；同名采集或数据集已存在则拒绝。")
+    def ldp_import_dataset(name: str, source_dir: str, trigger: str = "",
+                           min_short: int = 0) -> dict:
+        raw = raw_of(name, create=True)
+        summary = import_dataset(Path(source_dir), raw,
+                                 workspace.dataset_dir(data_root, name),
+                                 trigger=trigger, min_short=min_short)
+        return {"ok": True, "name": name, **summary, "dataset": card(name)}
+
+    @tool("写入逐张审核标注（动画帧没有 booru 标签，构图只能靠这一步）："
+                             "labels 是 {文件名: {framing, angle, background, outfit, expression, verdict, note}}；"
+                             "framing 取 full_body/upper_body/close_up/back，angle 取 front/three_quarter/profile/back，"
+                             "background 取 scene/sky/simple，verdict 取 keep/reject/unsure。"
+                             "不带 labels 时只回当前覆盖率与未标列表。")
+    def ldp_label(name: str, labels: dict[str, dict] | None = None) -> dict:
+        raw = raw_of(name)
+        if not labels:
+            return {"ok": True, "name": name, **labels_mod.coverage(raw)}
+        merged = labels_mod.merge(raw, labels)
+        return {"ok": True, "name": name, **merged}
+
+    @tool("裁掉烧录字幕：把 files 里列出的每张图按 bottom 比例切掉底部一条"
+                             "（0.11 = 去掉底部 11%，实测能盖住中文字幕+日文字幕两行），"
+                             "或传 box=[x, y, w, h] 用 0..1 比例指一个裁剪框。"
+                             "原图先备份进 _original/、每次裁剪记账到 crops.json、失效的 _norm/_hr 缓存自动删掉；"
+                             "restore=True 用备份把原图还原。dry_run=True 只报裁剪前后的尺寸。"
+                             "只动 files 里点名的文件——空列表会报错，免得手一抖裁了整批。")
+    def ldp_crop(name: str, files: list[str], bottom: float = 0.0,
+                 box: list[float] | None = None, restore: bool = False,
+                 dry_run: bool = False) -> dict:
+        raw = raw_of(name)
+        if not files:
+            raise ValueError("files 不能为空：只裁显式列出的文件，避免误伤整批图")
+        if restore:
+            return {"ok": True, "name": name,
+                    "restored": [restore_image(raw, f) for f in files],
+                    "dataset": card(name)}
+        if box is not None:
+            if len(box) != 4:
+                raise ValueError("box 必须是 [x, y, w, h] 四个 0..1 的比例")
+            x, y, w, h = (float(v) for v in box)
+        else:
+            if not 0 < bottom < 0.5:
+                raise ValueError("bottom 要在 0 与 0.5 之间，例如 0.11")
+            x, y, w, h = 0.0, 0.0, 1.0, 1.0 - bottom
+        if dry_run:
+            previews = []
+            for f in files:
+                with Image.open(raw / f) as im:
+                    width, height = im.size
+                previews.append({"file": f, "from_size": [width, height],
+                                 "size": [int(round(width * w)), int(round(height * h))]})
+            return {"ok": True, "name": name, "dry_run": True, "crops": previews}
+        return {"ok": True, "name": name,
+                "crops": [crop_fractions(raw, f, x, y, w, h) for f in files],
+                "dataset": card(name)}
+
+    @tool("联系表：把 raw / _probe / _rejected / _reserve 里的图拼成 12 张一屏的带序号网格，"
+                             "写 data/review/<name>/sheet-*.jpg + .html，返回图与同序文件名。"
+                             "审图时用它一次看一屏，比逐张打开快一个数量级。")
+    def ldp_contact_sheet(name: str, source: str = "raw", video: str = "",
+                          page: int = 1, per_page: int = 12) -> dict:
+        raw = raw_of(name)
+        sheet = build_sheet(raw, data_root, name, source=source, video=video,
+                            page=page, per_page=per_page)
+        return {"ok": True, "name": name, **sheet}
+
+    @tool("按配额挑选：读 meta.jsonl 的标签与 labels.json 的审核结论，"
+                             "按构图/角度/背景配额挑到 target 张；尺寸过小、比例极端、标签命中 "
+                             "reject_tags、审核结论为 reject 的移入 _rejected/，落选的合法图移入 _reserve/。"
+                             "dry_run=True 只看报告不动盘；报告写 curate_report.md/json。")
+    def ldp_curate(name: str, target: int = 40,
+                   reject_tags: list[str] | None = None,
+                   require_tags: list[str] | None = None,
+                   rejected: list[str] | None = None,
+                   min_short_edge: int = 768, max_aspect: float = 2.2,
+                   max_per_episode: int = 0, dry_run: bool = False) -> dict:
+        raw = raw_of(name)
+        report = curate(raw, target=target, reject_tags=reject_tags or [],
+                        require_tags=require_tags or [], rejected=rejected or [],
+                        min_short_edge=min_short_edge, max_aspect=max_aspect,
+                        max_per_episode=max_per_episode, dry_run=dry_run)
+        return {"ok": True, "name": name, **report, "dataset": card(name)}
+
+    # -- studio (only when the web backend answers) ----------------------
+    @tool("Studio（web 后端）是否可用，以及 studio_* 工具当前有没有注册。"
+                             "Studio 没跑时只有 ldp_* 工具可用。")
+    def studio_status() -> dict:
+        ok, detail = client.reachable() if probe else (False, studio_detail)
+        return {
+            "reachable": ok, "url": client.base_url, "detail": detail,
+            "tools_registered": studio_up,
+            "hint": (f"Studio 未运行：在项目根目录执行 {START_STUDIO_HINT}，"
+                     "然后重启 MCP 客户端以加载 studio_* 工具")
+            if not studio_up else
+            "Studio 可用：任务会停在审核门，人工在浏览器审核后调用 "
+            "studio_mark_crop_done + studio_submit_review(approve) 才会继续",
+        }
+
+    if studio_up:
+        @tool("画廊视图：数据集与进行中的任务（含阶段、进度、是否停在审核/已暂存）。")
+        def studio_list_datasets() -> list[dict]:
+            return client.list_datasets()
+
+        @tool("创建采集+流水线任务（带人工审核）。sources 是数据源名列表，tags 是共享关键词，"
+                                 "tags_by_source 可给单个源单独关键词。preset 选训练底座（决定几何整理与桶参数），"
+                                 "upscale=True 则在打标后自动跑放大步。任务会停在审核门，返回 job_id 供轮询。")
+        def studio_create_job(name: str, sources: list[str], tags: str, limit: int = 10,
+                              ratings: str = "g,s", mode: str = "long", trigger: str = "",
+                              preset: str = "", upscale: bool = False, min_size: int = 512,
+                              tags_by_source: dict[str, str] | None = None) -> dict:
+            specs = [{"name": n, "tags": (tags_by_source or {}).get(n) or tags}
+                     for n in _check_sources(sources)]
+            result = client.create_job({
+                "name": name, "sources": specs, "limit": limit, "ratings": ratings,
+                "mode": mode, "trigger": trigger, "preset": preset,
+                "upscale": upscale, "min_size": min_size,
+            })
+            return {**result, "name": name,
+                    "next": "轮询 studio_job_status；状态到 review 后调用 studio_review"}
+
+        @tool("进行中的任务列表（id / 名称 / 阶段 / 状态）。")
+        def studio_list_jobs() -> list[dict]:
+            return client.list_jobs()
+
+        @tool("单个任务状态：status（queued/running/review/done/error/canceled）、stage、"
+                                 "progress、crop_done、以及 since 之后的事件日志（进度、错误原因）。")
+        def studio_job_status(job_id: str, since: int = 0) -> dict:
+            return client.job(job_id, since=since)
+
+        @tool("审核门当前这一轮的图片清单：文件名、尺寸、是否已裁剪、分级与标签，"
+                                 "以及裁剪门状态（crop_done）。人工在浏览器里看大图并删/裁，agent 也可以用 "
+                                 "studio_submit_review 的 rejected 列表提交删除（文件会移入 _rejected/）。")
+        def studio_review(job_id: str) -> dict:
+            return {"job_id": job_id, **client.review(job_id)}
+
+        @tool("标记本轮裁剪完成（服务端门禁：approve 之前必须有这一步）。"
+                                 "含义是「这一轮图我看过了」，不要求逐张都裁。补抓的新一批会重新上锁。")
+        def studio_mark_crop_done(job_id: str) -> dict:
+            return {"job_id": job_id, **client.mark_crop_done(job_id)}
+
+        @tool("提交审核决定：action=\"approve\" 确认本轮图片、进入打标（裁剪未标记时服务端返回 "
+                                 "400）；action=\"refetch\" 按 rejected 数量补抓替换并再走一轮审核。rejected 是"
+                                 "要删除/排除的文件名列表（补抓模式下同时补齐数量）。")
+        def studio_submit_review(job_id: str, action: str = "approve",
+                                 rejected: list[str] | None = None) -> dict:
+            if action not in {"approve", "refetch"}:
+                raise ValueError("action 只能是 approve 或 refetch")
+            return {"job_id": job_id,
+                    **client.submit_review(job_id, action=action, rejected=rejected)}
+
+        @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
+                                 "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "
+                                 "upscale（等比放大）。需要 Studio 里没有该数据集的进行中任务。")
+        def studio_rerun_stage(name: str, stage: str, count: int | None = None,
+                               mode: str = "", force: bool = False, preset: str = "",
+                               no_trim: bool = False, repeats: int = 10,
+                               batch_size: int = 1, tag_dropout: float = 0.0,
+                               no_shuffle: bool = False, base_url: str = "") -> dict:
+            body = {"count": count, "mode": mode or None, "force": force,
+                    "preset": preset, "no_trim": no_trim, "repeats": repeats,
+                    "batch_size": batch_size, "tag_dropout": tag_dropout,
+                    "no_shuffle": no_shuffle, "base_url": base_url}
+            return {"name": name, "stage": stage, **client.stage(name, stage, body)}
+
+    return server
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ldp.mcp_server",
+        description="LoRA Dataset Studio MCP server (stdio transport)")
+    parser.add_argument("--studio-url", default="",
+                        help=f"Studio base url (default: $LDP_STUDIO_URL or {DEFAULT_STUDIO_URL})")
+    parser.add_argument("--data-dir", default="",
+                        help="data directory (default: $LDP_DATA_DIR or ./data)")
+    parser.add_argument("--no-studio", action="store_true",
+                        help="register only the offline ldp_* tools")
+    args = parser.parse_args(argv)
+
+    server = build_server(
+        data=Path(args.data_dir) if args.data_dir else None,
+        studio="" if args.no_studio else (args.studio_url or None))
+    server.run(transport="stdio")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,5 +1,168 @@
 # Changelog
 
+## v0.9.4 (2026-10-22)
+
+- **新增训练底座预设 `krea2-1536`**：Krea 2 的 **1536 桶档**
+  （resolution 1536 / 桶 768–3072/64 / 放大目标短边 2048），别名 `krea-1536`。
+  原来的 `krea2` 预设是 1024 桶，要按 1536 桶训练只能另开一档 —— 照
+  `moss-image-1536` 的先例加的，测试 `tests/test_curate.py::test_krea2_1536_preset_uses_the_wider_bucket_grid`
+- **修 `ldp/cli.py` 的模型目录查找**：`_models_dir()` 只看 `./models` 和项目根，
+  漏掉同级 checkout `../lora-dataset-pipeline/models`，于是 `./start.sh caption`
+  直接 `FileNotFoundError: no .gguf model`。现在统一走 `ldp.serve.models_dir()`
+  —— 那才是 web 后端 / MCP / 打标服务共用的那一份规则
+- 附带产出：**京阿尼（KyoAni）风格 × Krea 2 · 1536 桶**训练集
+  （`data/dataset/kyoani_style_v1/`，61 组配对文件），过程与遗留见
+  [docs/kyoani-style-krea2-1536.md](docs/kyoani-style-krea2-1536.md)
+
+## v0.9.3 (2026-10-18)
+
+- **导出 .zip 可选「每行 caption 前置触发词」**：点「导出 .zip」先弹输入框（预填该数据集
+  当前的触发词，留空＝按现状导出），确认后走
+  `GET /api/datasets/{name}/export?trigger=…`。包里每行统一是**「触发词, 描述」**
+  ——英文逗号 + 一个空格，和组装阶段 `ldp.build.compose_txt` 写出的行完全同款：
+  行首已有该词（大小写不敏感，`,`/`，`/`;`/`：`/空格分隔符都认）只挪不重复，
+  `miku,sunset`、`miku，sunset`、`miku;  sunset` 一律归一到 `miku, sunset`（分隔符规则
+  提取成 `ldp.ingest.TRIGGER_SEPARATORS`，导入去重与导出前置共用一套）；触发词自带逗号
+  （输入 `miku,`）不会变成 `miku,, sunset`；描述里出现的同名 tag（如结尾的
+  `hatsune miku`）原样保留；没有描述可跟时只写触发词本身，不留悬空的 `miku, `
+- **只改 zip 里的副本**：`data/dataset/<名>/` 的 txt 一个字节不动，导出前后本地数据集
+  完全一致；没配 `.txt` 的图片也不会被凭空补出 caption（导出仍是图片 + 同名 txt 成对集合）
+- 新增测试 5 例（前置、行首不重复 + 磁盘不变、空白触发词等价于不传、逗号/空格归一与
+  无描述只剩触发词、缺 txt 不发明 caption），全套 317 通过
+
+## v0.9.2 (2026-10-18)
+
+- **处理步能接上「不是这个页面开的任务」**：`#/upscale` 与 `#/caption` 以前只在点「开始」时才挂
+  日志流，于是刷新页面、换个标签页，或用 API / MCP / 命令行起的任务在页面上永远停在「等待开始…」。
+  现在选数据集时会顺带找该数据集最近的任务：**进行中的直接接上**（逐张日志、状态、完成摘要都在
+  同一页），已结束的把它的日志回放出来并注明再按「开始」会另起一个新任务
+- **放大页有持久状态**：新增 `GET /api/datasets/{name}/stages/upscale`，直接读
+  `_hr/manifest.json`——任务记录随进程消失，`_hr/` 不会。没有可接的任务时页面按它打印
+  「最近一次放大：<预设> · 完成 <时间> / 新生成 / 复用 / 失败 / 工作流 / `_hr/` 现有张数
+  （该档还差几张）/ 产物路径」，失败的图逐条列出
+
+## v0.9.1 (2026-10-18)
+
+- **放大可以换成你自己的 ComfyUI 工作流**：新增 `ldp/upscale.py:WorkflowTemplate`——
+  传一条 API 格式导出的 `.json`（路径或 dict）就替换内置 SeedVR2 图，只把其中**唯一**的
+  `LoadImage` 输入换成上传后的图名、`SaveImage` 换成 `lds_<文件>` 前缀，其余节点原样提交
+  （分块放大、自定模型/采样器/显卡布局都能用）。导出不合格时在提交前就报清楚：没有
+  LoadImage、有多个 LoadImage（会点出是哪几个节点）、没有 SaveImage/PreviewImage 输出节点、
+  JSON 坏了、文件不存在。**门控（哪些图值得放大）仍按训练底座**，输出尺寸由工作流自己决定；
+  manifest 顶层与逐图记录 `workflow`，内置图仍记 `dit_model` / `color_correction`
+- **上传目录按数据集隔离**：`upload_image(subfolder="lds_<数据集>")`——两个数据集都从 `01.png`
+  开始是常态，同一子目录里并发跑会互相覆盖输入（queue 后到执行前文件名可能已被换掉）
+- 三个入口都接上了：CLI `ldp upscale --workflow PATH`（默认空 = 内置图）、MCP
+  `ldp_upscale(workflow=…)`、Studio `POST /api/datasets/{n}/stages/upscale` 的 `{workflow}`；
+  「放大」页新增「放大工作流」输入框（`ui_settings.json:upscaleWorkflow` 持久化，与 ComfyUI 地址
+  同一套设置），流水线自动放大步（`_upscale_before_build`）也读它——工作流坏了只记日志跳过、照常组装
+- **`moss-image` 训练底座预设**：1024 / 桶 512–2048 / 步长 64 / 放大目标 1536，
+  标签写明「Flux2 潜空间 + Qwen3.5 文本编码」；`resolve`/`is_known` 认 `moss` 别名。
+  UI 预设仍从 `/api/presets` 动态取
+- **`moss-image-1536` 高清档预设**：1536 / 桶 768–3072 / 步长 64 / 放大目标 2048——
+  门控跟着训练分辨率走，短边 1024–1528 的图在 1024 档被跳过、在这一档才送放大，
+  想做高清 LoRA 时不用改代码（别名 `moss-1536`）
+- 新增测试 16 例（模板校验与深层拷贝、自定义图走完 `/upload → /prompt → /history → /view`、
+  阶段接口与设置回退、坏工作流 400、上传子目录隔离、moss-image 与 1536 档预设及门控差异、
+  放大状态的持久读取），全套 312 通过
+
+## v0.9.0 (2026-10-18)
+
+- **导入数据集（别人做好的 kohya 成对目录）**：新增 `ldp/ingest.py:import_dataset`、
+  MCP `ldp_import_dataset` 与 `POST /api/datasets/import[/upload]`——把 `01.jpg` + `01.txt`
+  整份收进来：原目录只读，图片与 txt 复制进 `data/raw/<名>/`（`meta.jsonl` 增记 origin 溯源、
+  txt 进 `captions.json`）并**立刻组装**出 `data/dataset/<名>/`，导入后与本站数据集完全一样：
+  裁剪 / 等比放大 / 重打标 / 几何整理 / 训练包 / 导出 zip / 补抓 / 重建全部可用。
+  网页端「数据集画廊 → ＋导入数据集」用**选文件夹 / 选 .zip**（也吃本站导出的 zip），
+  不要用户填服务端路径；同名 409、md5 完全重复跳过、dhash 近重复只提示不丢；
+  触发词已在 caption 行首时自动挪进触发词字段，组装时加回（不会写两遍）
+- **裁剪工作台不再只认审核任务**：`GET /api/raw/<名>` 列出任意采集的原图（尺寸 / 是否已裁剪 /
+  记录的底座），`POST|DELETE /api/raw/<名>/<文件>/crop` 在没有审核任务时就地裁剪
+  （`_original/` 备份、`crops.json` 记账、失效 `_norm`/`_hr`）；`#/crop` 空闲时变成「选数据集」模式
+  （`#/crop/<名>` 直接进入），画廊详情新增「✂ 裁剪 →」；裁完回画廊「重建」新像素才进数据集
+- 修一个交互：停在审核门的任务不再把「某个数据集的裁剪页」(`#/crop/<名>`) 拽回审核页
+- 新增测试 21 例（导入引擎 / 上传接口 / 数据集级裁剪 / MCP 工具）
+
+## v0.8.0 (2026-10-17)
+
+- **本地视频路线（动画截图）**：新增 `ldp/frames.py` + `ldp_frames`——从本地正片抽帧，
+  场景切分（`scene>0.28`）+ 长镜头每 8s 补采、黑屏/纯色帧剔除、dhash 近重复合并、
+  每集帧数上限、`_frames/provenance.jsonl` 溯源、`skip_start/skip_end` 跳过 OP/ED/预告，
+  并且**幂等可续跑**（边下边抽）；`probe_only` 出每集 12 帧探测条，先确认烧录字幕、
+  台标与 OP/ED 区间再正式抽。抽出的帧写真实 `width/height/dhash`（旧的 job 内截帧写 0）
+- **逐张审核 + 配额挑选**：新增 `ldp/labels.py`（`labels.json`，字段校验）与
+  `ldp/curate.py` + `ldp_curate`——构图/角度/背景三套配额，**稀缺桶优先**（全身/背面不会被
+  一堆特写挤掉），尺寸/比例/标签黑白名单/审核结论四道硬门，废图进 `_rejected/`、
+  落选的合法图进 `_reserve/`（可捞回，且不进数据集），报告写 `curate_report.md/json`
+- **审图通道**：`ldp/sheet.py` + `ldp_contact_sheet`——12 张一屏的带序号联系表，
+  同时写 JPG 与 HTML（`/data/review/<名>/`），客户端不渲染图也能在浏览器里看；
+  `ldp_import` 导入本地截图/官方版权绘（md5 + dhash 去重、写溯源）
+- **`krea2` 训练底座预设**：1024 / 桶 512–2048 / 步长 64 / 放大目标 1536，标签写清
+  「RAW 训练 / Turbo 推理」；UI 从 `/api/presets` 动态取，前端无需改动
+- **抽帧改为跨全片均匀取样**：`ldp_frames` 原先按时间顺序取满 `per_episode` 就停，
+  实测一整集 20 帧全部落在开头 90 秒的同一个场景里——等于每套数据集只采片头。
+  现在先按 `max_frames × 8` 裁一个候选池，再把最终入选均匀撒到整集（`_spread`）
+- **`ldp_crop`**：按比例裁掉烧录字幕（`bottom=0.11` 实测正好去掉中英两行字幕条）或指定
+  裁剪框；复用 `ldp/crop.py`——原图备份进 `_original/`、记账到 `crops.json`、失效的
+  `_norm`/`_hr` 缓存自动清掉，`restore=True` 还原；只动显式列出的文件
+- **修 `preflight` 的触发词误报**：`items.json` 存的是不带触发词的裸描述，预检却优先读它，
+  于是用 `ldp_build` 组装的数据集一律报「0% 的 caption 以触发词开头」。改读训练器真正
+  吃到的 `.txt` 后消失
+- 新增测试 22 例（抽帧/幂等/探测条/导入去重/标注校验/配额/联系表/MCP 工具往返）
+
+## v0.7.0 (2026-10-16)
+
+- **新增 MCP server（`ldp/mcp_server.py`，stdio）**：agent 现在能直接调用项目的采集 / 打标 /
+  几何整理 / 放大 / 组装 / 训练包，以及 web 后端的审核队列——不用再手敲 CLI 或点界面。
+  入口 `.venv/bin/python -m ldp.mcp_server`，项目内 `.mcp.json` 已配好（Claude Code 项目级），
+  Codex / Cursor / Claude Desktop 的片段与环境变量表见 [docs/mcp.md](docs/mcp.md)
+- **两层工具，按「有没有 web 服务」自动选**：`ldp_*` 直调库、只看 `data/`，不依赖常驻进程
+  （全自动路线，无审核环节）；`studio_*` 驱动正在运行的 web 后端，保留「审核 → 裁剪 → 打标」
+  门禁与画廊实时进度。启动时探测一次 Studio：**不可达就只注册 `ldp_*`**（另留一个
+  `studio_status` 说明原因和启动命令），绝不把用不了的工具交给 agent
+- **`ldp_*`（12 个）**：`ldp_list_datasets` / `ldp_dataset_detail` / `ldp_presets` /
+  `ldp_caption_status` / `ldp_caption_service`（预热 / 释放）/ `ldp_comfyui_status` /
+  `ldp_fetch`（多源并行、单源关键词、断点续抓）/ `ldp_caption`（断点续打、`overwrite` 重跑）/ 
+  `ldp_normalize` / `ldp_build` / `ldp_pack` / `ldp_upscale`（`plan_only` 只出计划、不连 ComfyUI）
+- **打标服务按「项目内置」复用**（用户指出：本地已有 JoyCaption 模型、项目本就内置了打标服务）：
+  新增 `ldp/caption_service.py`，把 web 后端 `JobManager.ensure_server` 的行为做成可复用对象
+  （显式 `base_url` / `$LDP_CAPTION_URL` 优先且不可达就报错、不偷偷加载模型；否则复用 8765 上
+  已有的服务；再否则自己拉起 llama-server 并在**同一 MCP 会话内保留**，首次 ≈20s / ≈6GB，
+  与任务跑完释放的行为一致）；模型目录规则收进 `ldp/serve.py:models_dir()`，`server.py` 改为复用
+  同一份（此前两处各写一遍）；`start.sh` 帮助与 `docs/mcp.md` 里「要自己准备打标服务」的说法改正
+- **`studio_*`（9 个）**：`studio_status` / `studio_list_datasets` / `studio_create_job` /
+  `studio_list_jobs` / `studio_job_status` / `studio_review` / `studio_mark_crop_done` /
+  `studio_submit_review`（approve / refetch）/ `studio_rerun_stage`（fetch/caption/normalize/pack/upscale）
+- **预期内的失败带原因回到 agent**：`ToolError` 包装（否则 SDK 只回一句
+  「Error executing tool …」）——非法数据集名、未知数据源、打标服务不可达、ComfyUI 不可达、
+  Studio 的裁剪门 400（「approve 前必须标记裁剪完成」）都会原样读到
+- **修掉一个只在真客户端下暴露的协议缺陷**（端到端跑真模型时被抓到）：引擎各阶段用普通
+  `print()` 打进度（CLI 靠它可读），而 stdio 下 stdout 就是协议通道——真客户端会把这些行
+  当成坏帧（`Failed to parse JSONRPC message from server`，随后可能错位）。现在每个工具调用
+  期间把 `sys.stdout` 重定向到 stderr（SDK 自己持有捕获的写入流，不受影响），进度照样在
+  MCP 日志面板可见；测试侧同时把「stdout 上出现非 JSON-RPC 行」变成硬失败（此前它只会在
+  下一次读取时才爆，因而漏过了）
+- 三个新模块各司其职：`ldp/workspace.py`（离线只读清单：阶段/张数/打标数/衍生图/触发词/底座，
+  数据集名先过校验，路径不出 `data/raw` 与 `data/dataset`）、`ldp/studio.py`（Studio HTTP 客户端，
+  非 2xx 一律转成可读错误）、`ldp/mcp_server.py`（工具与 stdio 入口）
+- **新增 `./start.sh`：一个命令记住所有事**（用户反馈「命令不好记」）——`./start.sh` 起 Web 界面、
+  `caption` 预热本地打标服务（内置会自己拉起）、`mcp` 跑一次真 MCP 握手自检、
+  `cli` 透传给 ldp 命令行、`test` 跑测试、
+  `status` 看现在什么在跑（Web / 打标服务 / ComfyUI / 模型目录 / 数据集）、`setup` 建 venv 装依赖；
+  端口被占时提示「已在运行」而不是报错，`PORT=8001` / `HOST=0.0.0.0` 可覆盖；
+  **环境里那种 `PORT=0` 占位值按未设置处理**（否则 uvicorn 会跑去随机端口），非数字则明确报错
+- 依赖新增 `mcp>=2.3,<3`（SDK 2.x：`MCPServer`，不再是 `FastMCP`）；版本升到 0.7.0，
+  页面缓存串同步
+- 测试：新增 `tests/test_mcp.py`（28 例）、`tests/test_caption_service.py`（11 例：探测/复用/
+  自己拉起/失败提示/停止/幂等/子进程死后重启，全部用替身工厂不加载真模型）与
+  `tests/test_start_script.py`（9 例：真跑脚本——帮助、未知命令、忙端口提示、`PORT=0` 回退 8000、
+  坏端口报错、真起一次 Web 并请求页面、MCP 自检握手），全套 **246 passed**；`tests/test_mcp.py`
+  覆盖 workspace 清单与路径校验、studio 客户端的错误映射、打标服务状态与自动拉起/显式端点的区别、
+  **真 stdio 子进程**上的 initialize + tools/list + tools/call（离线工具集、只读数据集、
+  `ldp_build` 真组装出 `0000.jpg` + `0000.txt`、坏名字/坏数据源的报错文本、`plan_only` 不写盘）、
+  Studio 可达/不可达两种情况下的工具注册与请求体，以及 `.mcp.json` 与 `docs/mcp.md` 的接线
+  （配置指向真模块、文档只提已注册的工具）
+
 ## v0.6.0 (2026-10-03)
 
 - **审核 → 裁剪 → 打标 变成硬门禁**（用户反馈「人工审核里为什么直接就确认开始打标了，

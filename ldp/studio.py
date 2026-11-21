@@ -1,0 +1,123 @@
+"""HTTP client for a running LoRA Dataset Studio backend.
+
+The MCP server uses this to drive the same review-gated pipeline the web UI
+does: create a job, watch it, approve/refetch at the gate, re-run one stage.
+Every method maps onto an existing endpoint in ``server.py``; no policy is
+added here (the crop gate, the refetch loop and the stage guards all stay
+server-side, so an agent cannot get further than the UI could).
+"""
+
+from __future__ import annotations
+
+import requests
+
+DEFAULT_STUDIO_URL = "http://127.0.0.1:8000"
+START_HINT = (".venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000")
+
+
+class StudioError(RuntimeError):
+    """A studio call that did not come back 2xx (the message is readable)."""
+
+
+def _error_message(resp: requests.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and body.get("error"):
+        return f"HTTP {resp.status_code}: {body['error']}"
+    if isinstance(body, dict) and body.get("detail"):
+        return f"HTTP {resp.status_code}: {body['detail']}"
+    text = (resp.text or "").strip().replace("\n", " ")
+    return f"HTTP {resp.status_code}: {text[:400]}"
+
+
+class StudioClient:
+    def __init__(self, base_url: str = DEFAULT_STUDIO_URL, *, timeout: float = 30.0):
+        self.base_url = (base_url or DEFAULT_STUDIO_URL).rstrip("/")
+        self.timeout = timeout
+        self.session = requests.Session()
+
+    # -- transport -------------------------------------------------------
+    def request(self, method: str, path: str, *, json_body=None, params=None,
+                timeout: float | None = None) -> dict:
+        try:
+            resp = self.session.request(method, f"{self.base_url}{path}",
+                                        json=json_body, params=params,
+                                        timeout=timeout or self.timeout)
+        except requests.RequestException as exc:
+            raise StudioError(
+                f"连不上 Studio（{self.base_url}）：{exc}。启动后重试：{START_HINT}"
+            ) from exc
+        if resp.status_code >= 400:
+            raise StudioError(_error_message(resp))
+        if not resp.content:
+            return {}
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise StudioError(
+                f"Studio 返回的不是 JSON（HTTP {resp.status_code}）") from exc
+
+    def reachable(self, *, timeout: float = 1.5) -> tuple[bool, str]:
+        """Is the web backend up? Returns (ok, human-readable detail)."""
+        try:
+            info = self.request("GET", "/api/version", timeout=timeout)
+        except StudioError as exc:
+            return False, str(exc)
+        return True, f"studio v{info.get('version', '?')} @ {self.base_url}"
+
+    # -- reads -----------------------------------------------------------
+    def version(self) -> dict:
+        return self.request("GET", "/api/version")
+
+    def server_status(self) -> dict:
+        return self.request("GET", "/api/server")
+
+    def list_datasets(self) -> list[dict]:
+        return self.request("GET", "/api/datasets")
+
+    def dataset(self, name: str) -> dict:
+        return self.request("GET", f"/api/datasets/{name}")
+
+    def list_jobs(self) -> list[dict]:
+        return self.request("GET", "/api/jobs")
+
+    def job(self, job_id: str, since: int = 0) -> dict:
+        return self.request("GET", f"/api/jobs/{job_id}", params={"since": since})
+
+    def presets(self) -> dict:
+        return self.request("GET", "/api/presets")
+
+    def comfyui_status(self, url: str = "") -> dict:
+        return self.request("GET", "/api/comfyui/status",
+                            params={"url": url} if url else None)
+
+    # -- writes ----------------------------------------------------------
+    def create_job(self, cfg: dict) -> dict:
+        return self.request("POST", "/api/jobs", json_body=cfg)
+
+    def review(self, job_id: str) -> dict:
+        return self.request("GET", f"/api/jobs/{job_id}/review")
+
+    def submit_review(self, job_id: str, *, action: str = "approve",
+                      rejected: list[str] | None = None) -> dict:
+        return self.request("POST", f"/api/jobs/{job_id}/review",
+                            json_body={"rejected": rejected or [], "action": action})
+
+    def mark_crop_done(self, job_id: str) -> dict:
+        return self.request("POST", f"/api/jobs/{job_id}/crop-done")
+
+    def park(self, job_id: str) -> dict:
+        return self.request("POST", f"/api/jobs/{job_id}/park")
+
+    def cancel(self, job_id: str) -> dict:
+        return self.request("POST", f"/api/jobs/{job_id}/cancel")
+
+    def stage(self, name: str, stage: str, body: dict | None = None) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/stages/{stage}",
+                            json_body=body or {})
+
+    def rebuild(self, name: str, body: dict | None = None) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/rebuild",
+                            json_body=body or {})

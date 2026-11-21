@@ -1,0 +1,197 @@
+# MCP：让 agent 直接调用采集 / 打标 / 放大 / 组装
+
+本项目的 MCP server（`ldp/mcp_server.py`，stdio 传输）把整条流水线暴露成工具，
+agent（Claude Code / Codex / Cursor 等）可以自己完成「采集 → 打标 → 几何整理 → 放大 →
+组装 → 生成训练配置」，也能驱动 web 后端的审核队列。
+
+两层工具，按需要选：
+
+| 层 | 工具前缀 | 需要什么 | 适合 |
+|---|---|---|---|
+| 库直调（离线） | `ldp_fetch` 等 | 只需要本项目 venv；打标要本地 JoyCaption，放大要 ComfyUI | 全自动跑批，无人工审核环节 |
+| Studio API | `studio_create_job` 等 | 额外需要 `uvicorn` 常驻的 web 后端 | 想保留「人工审核 → 裁剪 → 打标」门禁，以及画廊里的实时进度 |
+
+启动时探测一次 Studio：不可达就**只注册 `ldp_*` 工具**（并保留一个说明原因的 `studio_status`），
+不会把用不了的工具塞给 agent。
+
+## 一次性准备
+
+```bash
+# 1) MCP SDK（mcp>=2.3）与项目依赖
+./start.sh setup
+
+# 2) 需要人工审核路线再启动 web 后端（可选）
+./start.sh web         # → http://127.0.0.1:8000
+```
+
+**打标服务不用你准备**：它是项目内置的。需要打标时先复用 8765 上已经在跑的服务
+（比如你在另一个终端跑过 `./start.sh caption`，或 Studio 的任务把它拉起来过），
+没有就自己用本地 JoyCaption GGUF 拉起 llama-server，并在 `ldp_*` 这条会话里保持复用——
+首次约 20s、约 6GB 内存，之后每张约 10s。想预热或提前释放用 `start` / `stop`，
+详见 `ldp_caption_service`。模型目录解析顺序 `./models` → `../lora-dataset-pipeline/models`
+（`./start.sh status` 会告诉你实际用的是哪个）。
+
+自检（不用接客户端）：
+
+```bash
+./start.sh mcp           # 真跑一次 stdio 握手并把工具名列出来
+./start.sh status        # Web / 打标服务 / ComfyUI / 模型目录 / 数据集
+.venv/bin/python -m ldp.mcp_server --help
+```
+
+## 客户端配置
+
+### Claude Code（项目内 `.mcp.json`，已随仓库提供）
+
+```json
+{
+  "mcpServers": {
+    "lora-dataset-studio": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "ldp.mcp_server"],
+      "env": { "LDP_STUDIO_URL": "http://127.0.0.1:8000" }
+    }
+  }
+}
+```
+
+首次启动会询问是否信任这个项目级 server；改完配置后用 `/mcp` 查看状态。
+若客户端不把工作目录设为项目根目录，把 `command` 换成绝对路径的
+`.venv/bin/python`（例如 `${PWD}/.venv/bin/python`）。
+
+> 服务端**不用手动启动**（客户端会拉起它）；`./start.sh mcp` 只是自检。
+
+### Codex（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.lora-dataset-studio]
+command = "/绝对路径/lora-dataset-studio/.venv/bin/python"
+args = ["-m", "ldp.mcp_server"]
+env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
+```
+
+### Cursor（`.cursor/mcp.json`，与 Claude Code 同格式）
+
+```json
+{
+  "mcpServers": {
+    "lora-dataset-studio": {
+      "command": "/绝对路径/lora-dataset-studio/.venv/bin/python",
+      "args": ["-m", "ldp.mcp_server"]
+    }
+  }
+}
+```
+
+### Claude Desktop（`~/Library/Application Support/Claude/claude_desktop_config.json`）
+
+同样用 `mcpServers` 键，`command` 填绝对路径的 `.venv/bin/python`。
+
+### 环境变量
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `LDP_DATA_DIR` | 项目内 `data/` | 采集与数据集的根目录（`data/raw/<名>`、`data/dataset/<名>`） |
+| `LDP_STUDIO_URL` | `http://127.0.0.1:8000` | web 后端地址；决定 `studio_*` 工具是否注册 |
+| `LDP_CAPTION_URL` | `http://127.0.0.1:8765/v1` | 指定打标服务（LM Studio 用 `http://127.0.0.1:1234/v1`）。**设了就用它，不可达就报错，不会再去起本地模型**；不设则由项目自己拉起内置服务 |
+| `COMFYUI_BASE_URL` | `http://127.0.0.1:8188` | 放大用的 ComfyUI |
+| `GOOGLE_API_KEY` / `GOOGLE_CX` / `SERPER_API_KEY` | — | `google` 数据源的凭据（有 key 走 API，没有则 macOS 借本机 Chrome） |
+
+## 工具参考
+
+### 离线流水线（不需要 Studio）
+
+| 工具 | 作用 |
+|---|---|
+| `ldp_list_datasets` | 列出 `data/` 下的采集与数据集：阶段（已采集/待审核/已打标/已组装）、张数、打标数、`_norm`/`_hr` 数量、记录的底座与触发词 |
+| `ldp_dataset_detail` | 单个数据集的逐张明细（是否打标 / 有 `_norm` / 有 `_hr`）、被丢弃张数、`job.json` 状态、`dataset_info.json` |
+| `ldp_presets` | 训练底座预设（分辨率、桶范围、放大目标短边）与默认值 |
+| `ldp_caption_status` | 打标服务能不能用：地址、模型名、本地模型目录与 `llama-server` 有没有装（只报告，不起服务） |
+| `ldp_caption_service` | 打标服务的开关：`start` 预热 / `stop` 释放本会话拉起的服务 / `status` 看状态 |
+| `ldp_comfyui_status` | 放大用的 ComfyUI 是否可达、会用的 SeedVR2 模型 |
+| `ldp_fetch` | 采集：按 `sources` 多源并行下载到 `data/raw/<name>`，跨源去重、断点续抓；`tags_by_source` 可给单源单独关键词 |
+| `ldp_caption` | 本地打标：给采集目录生成描述写进 `captions.json`（断点续打，`overwrite` 重跑；服务不可用时自动拉起内置的本地 JoyCaption） |
+| `ldp_normalize` | 几何整理：去边框、限长边（不放大）→ `_norm/`，幂等 |
+| `ldp_build` | 组装 kohya 数据集：`0000.jpg` + `0000.txt` 成对文件（取 `_hr` > `_norm` > 原图） |
+| `ldp_pack` | 生成 `train_network.toml`（含桶参数）与 `preflight.md/json` 自检报告 |
+| `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr/`；`plan_only` 只看计划不连 ComfyUI |
+| `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |
+| `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径） |
+| `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
+| `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
+| `ldp_crop` | 裁掉烧录字幕：`files` 里每张按 `bottom` 比例切掉底部一条（`0.11` = 底部 11%），或 `box=[x,y,w,h]` 指定裁剪框；原图备份进 `_original/`、记账到 `crops.json`、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
+| `ldp_contact_sheet` | 联系表：`source` 取 `raw`/`probe`/`rejected`/`reserve`，12 张一屏带序号，写 `data/review/<名>/sheet-*.jpg` + `.html`，审图一次看一屏 |
+| `ldp_curate` | 按配额挑选：读 `meta.jsonl` 标签与 `labels.json`，按构图/角度/背景配额挑到 `target` 张；废图移 `_rejected/`、落选的合法图移 `_reserve/`；`dry_run` 只看报告，报告写 `curate_report.md/json` |
+
+### Studio（web 后端在运行时才注册）
+
+| 工具 | 作用 |
+|---|---|
+| `studio_status` | Studio 是否可用、`studio_*` 工具是否已注册；没注册时给出启动命令 |
+| `studio_list_datasets` | 画廊视图：数据集与进行中任务（阶段、进度、是否停在审核/已暂存） |
+| `studio_create_job` | 创建「采集 + 流水线」任务（带人工审核门禁），返回 `job_id` |
+| `studio_list_jobs` | 进行中的任务列表 |
+| `studio_job_status` | 任务状态 + 增量事件日志（进度、错误原因） |
+| `studio_review` | 审核门当前这一轮的图片清单、裁剪门状态 |
+| `studio_mark_crop_done` | 标记本轮裁剪完成（服务端门禁：approve 之前必须这一步） |
+| `studio_submit_review` | 提交审核决定：`approve` 进入打标 / `refetch` 按删除数量补抓替换 |
+| `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
+
+## 两条典型工作流
+
+**1) 全自动（无人值守）**
+
+> 用 danbooru 抓 40 张 hatsune_miku rating:general 到数据集 miku，
+> 本地打标后按 sdxl 底座几何整理、组装并生成训练配置。
+
+agent 会依次调用 `ldp_fetch` →（`ldp_caption_status`）`ldp_caption` → `ldp_normalize`
+→ `ldp_build` → `ldp_pack`；每步都回传数据集当前状态，出错时消息里带原因（例如
+「打标服务不可达」）。
+
+**2) 本地视频（动画截图）路线**
+
+> 把 `/path/to/无职转生` 里的三集抽成候选帧，挑出 25 张做希露菲幼年套。
+
+agent 先 `ldp_frames(probe_only=True)` 出探测条（每集 12 帧，我看有没有字幕/台标、OP/ED 在哪），
+再按实测区间跑 `ldp_frames(skip_start=…, skip_end=…)`；然后 `ldp_contact_sheet` 一屏 12 张地看图，
+`ldp_label` 把每张的构图/角度/背景/取舍写回 `labels.json`，`ldp_curate(target=25)` 按配额挑选，
+最后 `ldp_normalize` → `ldp_caption` → `ldp_build` → `ldp_pack`。
+
+**3) 带人工审核**
+
+> 采集 30 张 miku 的图，停在审核让我挑。
+
+agent 调 `studio_create_job`，轮询 `studio_job_status` 到 `review`，再 `studio_review`
+把这一轮图片列给你；你在浏览器（http://127.0.0.1:8000/#/review）里放大查看、删除、裁剪，
+点「✂ 裁剪完成，返回审核」，然后让 agent 调 `studio_mark_crop_done` +
+`studio_submit_review(approve)` 继续打标与组装。
+
+**4) 别人做好的数据集（kohya 成对目录）**
+
+> 把 `~/Downloads/anime2real_v2_start`（42 组 `01.jpg` + `01.txt`）收进来，
+> 裁掉几张的边、放大到 1536，再生成训练包。
+
+agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigger="anime2real_v2")`
+——txt 里的 caption 原样收下、触发词自动挪出、立刻组装成数据集；之后就是普通数据集：
+`ldp_crop` 裁字幕/裁边（原图备份、`restore=True` 还原）、`ldp_upscale` 放大、`ldp_caption`
+重打标、`ldp_build` 重建（新像素才进数据集）、`ldp_pack` 出 kohya 配置。
+网页端对应「数据集画廊 → ＋导入数据集」（**选文件夹或选 .zip**，不填路径）与画廊详情里的
+「✂ 裁剪 → / 等比放大 →」；HTTP 侧另有 `POST /api/datasets/import/upload`（multipart）
+收浏览器上传，`POST /api/datasets/import`（JSON `source_dir`）收服务端路径。
+
+## 注意事项
+
+- **长任务超时**：采集 100 张、打标几十张（≈10s/张）都可能超过 MCP 客户端的默认工具超时
+  （Claude Code 默认 60s）。要长期跑就用 Studio 路线（创建任务立刻返回 `job_id`），
+  或在客户端调大工具超时。进度写在 server 的 stderr（MCP 日志面板可见）。
+- **打标服务随会话存活**：由本 MCP 会话拉起的 llama-server 会一直用到会话结束（模型只加载一次）；
+  MCP 进程退出时它会跟着退出。想中途腾内存就调 `ldp_caption_service(stop)`。
+- **stdout 是协议通道**：日志与进度全在 stderr，别往 stdout 打东西。
+- **审核门不会绕过**：`studio_submit_review(approve)` 在 `studio_mark_crop_done` 之前会被服务端 400
+  拒绝（与界面上按钮禁用同一条规则）。
+- **放大不是必成**：需要一台可达的 ComfyUI 且装好 SeedVR2 节点/模型；不可达时工具会直接报错，
+  而不是悄悄跳过。库路线没有「跳过继续」的语义，Studio 流水线里才有。
+- **数据源合规**：`rule34xxx` 以 NSFW 为主，请只用于合法合规用途；分级过滤用标签里的
+  `rating:general`（danbooru）/ `--ratings g,s`（`ratings` 参数）控制。
+- **数据落盘位置**：`data/raw/<名>/`（原图、`meta.jsonl`、`captions.json`、`_norm/`、`_hr/`、
+  `_rejected/`）与 `data/dataset/<名>/`（组装好的成对文件与配置）。数据集中文名可用。

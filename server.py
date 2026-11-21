@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -34,23 +35,24 @@ from ldp.caption import caption_dir
 from ldp.crop import crop_fractions, read_journal as read_crops
 from ldp.crop import restore_image
 from ldp.filters import Deduper
+from ldp.ingest import import_dataset as import_dataset_dir
+from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
 from ldp.normalize import normalize_dir, variant_counts
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
-from ldp.serve import LlamaServer, find_models
+from ldp.serve import LlamaServer, find_models, models_dir
 from ldp.trainpack import bucket_fit, write_pack
-from ldp.upscale import ComfyUIClient, ComfyUIError, UpscaleOptions
-from ldp.upscale import DEFAULT_COMFYUI_URL, plan_upscale, upscale_dir
+from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
+                         WorkflowTemplate)
+from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
+                         upscale_dir)
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-MODELS_DIR = Path(__file__).resolve().parent / "models"
-if not MODELS_DIR.is_dir():
-    # fall back to a sibling pipeline checkout that already has models
-    sibling = ROOT.parent / "lora-dataset-pipeline" / "models"
-    if sibling.is_dir():
-        MODELS_DIR = sibling
+# ./models, or a sibling pipeline checkout that already downloaded them;
+# the rule lives in ldp/serve.py so every caption-service starter agrees
+MODELS_DIR = models_dir(ROOT)
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8765/v1"
 
@@ -373,12 +375,15 @@ class JobManager:
         The address is a control setting (data/ui_settings.json), shared with
         the 「放大」页; env COMFYUI_BASE_URL / the built-in default fallback.
         """
-        try:
-            saved = json.loads(_settings_path().read_text())
-            url = (saved.get("comfyuiUrl") or "").strip()
-        except (OSError, ValueError):
-            url = ""
-        return url or DEFAULT_COMFYUI_URL
+        return _saved_setting("comfyuiUrl") or DEFAULT_COMFYUI_URL
+
+    def _comfy_workflow(self) -> str:
+        """Optional custom API-format workflow for the automatic upscale step.
+
+        Same control setting the 「放大」页 writes (data/ui_settings.json,
+        ``upscaleWorkflow``); empty means the built-in SeedVR2 graph.
+        """
+        return _saved_setting("upscaleWorkflow")
 
     def _progress_fn(self, job: Job, raw_dir: Path):
         """Map per-stage events into the job's overall 0..1 progress."""
@@ -635,12 +640,19 @@ class JobManager:
                       f"等比放大跳过：{plan['needed']}/{plan['total']} 张低于训练分辨率，"
                       f"但 ComfyUI 不可达（{why}）；可在「放大」页重跑后「重建」数据集"})
             return
+        workflow_path = self._comfy_workflow()
+        try:
+            template = WorkflowTemplate.load(workflow_path) if workflow_path else None
+        except ValueError as exc:
+            job.emit({"type": "log", "message": f"等比放大跳过：自定义工作流不可用——{exc}"})
+            return
         job.emit({"type": "log", "message":
                   f"等比放大：{plan['needed']}/{plan['total']} 张低于训练分辨率，"
-                  f"目标短边 {preset.upscale_short_edge}px（ComfyUI {base_url}）"})
+                  f"目标短边 {preset.upscale_short_edge}px（ComfyUI {base_url}）"
+                  + (f"，自定义工作流 {template.describe()}" if template else "")})
         try:
             summary = upscale_dir(raw_dir, preset, client=client, files=files,
-                                  options=UpscaleOptions(),
+                                  options=UpscaleOptions(), workflow=template,
                                   progress=self._progress_fn(job, raw_dir))
         except ComfyUIError as exc:
             job.emit({"type": "log", "message":
@@ -855,6 +867,8 @@ class JobManager:
         preset = resolve_preset(job.params.get("preset") or _recorded_preset(info))
         force = bool(job.params.get("force"))
         base_url = job.params.get("base_url") or DEFAULT_COMFYUI_URL
+        workflow_path = (job.params.get("workflow") or "").strip()
+        template = WorkflowTemplate.load(workflow_path) if workflow_path else None
         options = UpscaleOptions(
             dit_model=job.params.get("dit_model") or UpscaleOptions.dit_model,
             vae_model=job.params.get("vae_model") or UpscaleOptions.vae_model,
@@ -864,10 +878,11 @@ class JobManager:
         plan = plan_upscale(raw_dir, preset)
         job.emit({"type": "log", "message":
                   f"等比放大: 预设 {preset.label}，目标短边 {preset.upscale_short_edge}px，"
-                  f"需处理 {plan['needed']}/{plan['total']} 张（ComfyUI {base_url}）"})
+                  f"需处理 {plan['needed']}/{plan['total']} 张（ComfyUI {base_url}）"
+                  + (f"，工作流 {template.describe()}" if template else "")})
         job.save()
         summary = upscale_dir(raw_dir, preset, client=ComfyUIClient(base_url),
-                              force=force, options=options,
+                              force=force, options=options, workflow=template,
                               progress=lambda ev: job.emit(ev))
         if summary.get("total") == 0:
             job.emit({"type": "done", "dataset": name, "message": summary.get("message", "")})
@@ -1138,10 +1153,7 @@ def _review_image(job: Job, file: str):
 def _job_bucket(job: Job, width: int, height: int) -> dict | None:
     """The kohya bucket a WxH image lands in for the job's preset, if any."""
     preset_id = job.cfg.preset if job.cfg else job.params.get("preset", "")
-    if not preset_id:
-        return None
-    bw, bh, crop, upscaled = bucket_fit(width, height, resolve_preset(preset_id))
-    return {"w": bw, "h": bh, "crop": round(crop, 4), "upscaled": bool(upscaled)}
+    return _bucket_for(preset_id, width, height)
 
 
 @app.post("/api/jobs/{job_id}/review/{file}/crop")
@@ -1542,7 +1554,7 @@ async def job_ws(ws: WebSocket, job_id: str):
 
 # ---------------- dataset gallery CRUD ----------------
 
-from fastapi import UploadFile, File
+from fastapi import UploadFile, File, Form
 
 from ldp.caption import CaptionClient
 from ldp import __version__
@@ -1636,10 +1648,21 @@ class UiSettings(BaseModel):
     upscale: bool | None = None
     # ComfyUI used by the upscale stage ("" = env COMFYUI_BASE_URL / default)
     comfyuiUrl: str | None = Field(default=None, max_length=200)
+    # optional API-format workflow for the upscale stage ("" = built-in SeedVR2 graph)
+    upscaleWorkflow: str | None = Field(default=None, max_length=400)
 
 
 def _settings_path() -> Path:
     return DATA_DIR / "ui_settings.json"
+
+
+def _saved_setting(key: str) -> str:
+    """One string control from data/ui_settings.json ("" when unset/unreadable)."""
+    try:
+        saved = json.loads(_settings_path().read_text())
+        return str(saved.get(key) or "").strip()
+    except (OSError, ValueError):
+        return ""
 
 
 @app.get("/api/settings")
@@ -1941,13 +1964,145 @@ async def upload_items(name: str, files: list[UploadFile] = File(...),
     return {"created": created, "failed": failed}
 
 
+class ImportBody(BaseModel):
+    source_dir: str
+    name: str = ""
+    trigger: str = Field(default="", max_length=64)
+
+
+@app.post("/api/datasets/import")
+def import_dataset(body: ImportBody):
+    """Import a kohya pair folder (``01.jpg`` + ``01.txt``) as a dataset.
+
+    The pairs are copied into ``data/raw/<name>/`` — captions become
+    ``captions.json`` entries, every image gets a ``meta.jsonl`` row — and the
+    dataset is assembled right away, so an externally built pair set can be
+    cropped / upscaled / re-captioned / packed like anything the studio built
+    itself. The source folder is only read; an existing name is refused.
+    """
+    source = Path(body.source_dir).expanduser()
+    name = (body.name or "").strip() or source.name
+    if not _NAME_RE.match(name):
+        return JSONResponse(
+            {"error": f"非法数据集名 {name!r}：只允许字母、数字、下划线、连字符与中文"},
+            status_code=400)
+    raw_dir = DATA_DIR / "raw" / name
+    out_dir = DATA_DIR / "dataset" / name
+    if any(d.is_dir() and any(d.iterdir()) for d in (raw_dir, out_dir)):
+        return JSONResponse({"error": f"数据集「{name}」已存在，不覆盖"}, status_code=409)
+    try:
+        summary = import_dataset_dir(source, raw_dir, out_dir, trigger=body.trigger)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"error": f"导入失败：{exc}"}, status_code=400)
+    return {"ok": True, "name": name, **summary}
+
+
+def _sanitize_dataset_name(raw: str) -> str:
+    """A picked folder/zip name that survives the ``_NAME_RE`` gate."""
+    return re.sub(r"[^\w\u4e00-\u9fff\-]+", "_", raw or "").strip("_")
+
+
+def _upload_dataset_name(files: list[UploadFile]) -> str:
+    """Default name: the zip stem, else the picked folder's own name."""
+    first = (files[0].filename or "").replace("\\", "/")
+    if len(files) == 1 and first.lower().endswith(".zip"):
+        return _sanitize_dataset_name(Path(first).stem)
+    parts = Path(first).parts
+    return _sanitize_dataset_name(parts[0] if len(parts) > 1 else Path(first).stem)
+
+
+@app.post("/api/datasets/import/upload")
+async def import_dataset_upload(files: list[UploadFile] = File(...),
+                                name: str = Form(""), trigger: str = Form("")):
+    """Browser import: a picked folder (webkitdirectory) or a picked .zip.
+
+    The payload is staged into a temp dir — pairing is by same-name ``.txt``,
+    the kohya contract — and then the ordinary import runs: raw collection +
+    assemble. Nothing server-side is addressed by path, so the browser's own
+    folder/archive pickers are enough.
+    """
+    picked = [f for f in files
+              if f.filename and not Path(f.filename).name.startswith(".")]
+    if not picked:
+        return JSONResponse({"error": "没有收到文件"}, status_code=400)
+    staged = Path(tempfile.mkdtemp(prefix="lds-import-"))
+    pre_skipped: dict[str, int] = {}
+    origin = ""
+    try:
+        if len(picked) == 1 and picked[0].filename.lower().endswith(".zip"):
+            upload = picked[0]
+            origin = f"zip:{Path(upload.filename).name}"
+            try:
+                with zipfile.ZipFile(io.BytesIO(await upload.read())) as z:
+                    for info in z.infolist():
+                        # windows-made archives write backslashes in the paths
+                        inner = info.filename.replace("\\", "/")
+                        base = Path(inner).name
+                        if (info.is_dir() or not base or base.startswith(".")
+                                or "__MACOSX" in Path(inner).parts):
+                            continue
+                        target = staged / base
+                        if target.exists():
+                            pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                            continue
+                        target.write_bytes(z.read(info))
+            except zipfile.BadZipFile:
+                return JSONResponse(
+                    {"error": "这个 .zip 打不开（文件损坏或不是压缩包）"}, status_code=400)
+        else:
+            root = Path((picked[0].filename or "").replace("\\", "/")).parts
+            origin = f"upload:{root[0]}" if len(root) > 1 else "upload"
+            for upload in picked:
+                base = Path((upload.filename or "").replace("\\", "/")).name
+                if not base or base.startswith("."):
+                    continue
+                target = staged / base
+                if target.exists():
+                    pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                    continue
+                target.write_bytes(await upload.read())
+        if not any(p.suffix.lower() in _DATASET_EXTS for p in staged.iterdir()):
+            return JSONResponse(
+                {"error": "选中的内容里没有图片（支持 jpg / jpeg / png / webp，"
+                          "并与同名 .txt 成对）"}, status_code=400)
+
+        name = (name or "").strip() or _upload_dataset_name(picked)
+        if not _NAME_RE.match(name):
+            return JSONResponse(
+                {"error": f"非法数据集名 {name!r}：只允许字母、数字、下划线、连字符与中文"},
+                status_code=400)
+        raw_dir = DATA_DIR / "raw" / name
+        out_dir = DATA_DIR / "dataset" / name
+        if any(d.is_dir() and any(d.iterdir()) for d in (raw_dir, out_dir)):
+            return JSONResponse({"error": f"数据集「{name}」已存在，不覆盖"}, status_code=409)
+        summary = import_dataset_dir(staged, raw_dir, out_dir,
+                                     trigger=trigger, origin=origin)
+        for reason, count in pre_skipped.items():
+            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+        return {"ok": True, "name": name, **summary}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": f"导入失败：{exc}"}, status_code=400)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
 @app.get("/api/datasets/{name}/export")
-def export_dataset(name: str):
+def export_dataset(name: str, trigger: str = ""):
     """Download the assembled dataset as a zip: every image + its .txt.
 
     This is the shippable pair set (kohya wants exactly image_dir with
     <stem>.jpg + <stem>.txt); the manifest files (items.json, dataset_info.json,
     train_network.toml) stay behind — their paths are local absolute paths.
+
+    ``?trigger=`` puts that word at the head of every caption *in the archive
+    only* — the dataset on disk is never touched. A caption that already leads
+    with the word (any case, ``,``/``，``/``;``/``:``/space separator) is moved
+    over instead of doubled, and images without a ``.txt`` stay uncaptioned
+    rather than gaining an invented one. The shipped line is always the plain
+    ``<trigger>, <caption>`` form — one ASCII comma and one space, the same
+    line :func:`ldp.build.compose_txt` writes at assembly time.
     """
     d = _dataset_dir(name)
     if not d:
@@ -1960,13 +2115,23 @@ def export_dataset(name: str):
                     if p.is_file() and p.suffix.lower() in _DATASET_EXTS)
     if not images:
         return JSONResponse({"error": "数据集里没有图片，无法导出"}, status_code=400)
+    # a typed "miku," must not become "miku,, caption"
+    head = trigger.strip().strip(TRIGGER_SEPARATORS)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for img in images:
             z.write(img, img.name)
             txt = img.with_suffix(".txt")
-            if txt.is_file():
+            if not txt.is_file():
+                continue
+            if not head:
                 z.write(txt, txt.name)
+                continue
+            caption, _ = strip_trigger(txt.read_text(errors="replace"), head)
+            # strip_trigger only eats separators after *its* trigger: a caption
+            # that opens with ", sunset" would otherwise gain a second comma
+            caption = caption.lstrip(TRIGGER_SEPARATORS)
+            z.writestr(txt.name, compose_txt(head, caption) + "\n")
     # non-ASCII dataset names need RFC 5987 encoding in the header
     return Response(
         buf.getvalue(), media_type="application/zip",
@@ -2043,6 +2208,7 @@ class StageBody(BaseModel):
     tag_dropout: float = Field(default=0.0, ge=0.0, le=1.0)  # pack
     no_shuffle: bool = False  # pack: shuffle_caption = false
     base_url: str = ""  # upscale: ComfyUI base url ("" = COMFYUI_BASE_URL/default)
+    workflow: str = ""  # upscale: API-format workflow file ("" = saved setting/built-in)
 
 
 @app.post("/api/datasets/{name}/stages/{stage}")
@@ -2119,6 +2285,12 @@ def rerun_stage(name: str, stage: str, body: StageBody):
             return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
         preset = resolve_preset(body.preset or _recorded_preset(info))
         plan = plan_upscale(raw_dir, preset)
+        workflow_path = (body.workflow or _saved_setting("upscaleWorkflow")).strip()
+        if workflow_path:
+            try:  # fail before queueing a job that would only find out later
+                WorkflowTemplate.load(workflow_path)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
         done = [e for e in plan["entries"]
                 if e["needed"] and (raw_dir / "_hr" / e["file"]).is_file()]
         pending = plan["needed"] - len(done)
@@ -2132,10 +2304,11 @@ def rerun_stage(name: str, stage: str, body: StageBody):
                                f"（要重做：ldp upscale --force，或换更强的预设）"}
         job = manager.create(None, kind="upscale", params={
             "name": name, "preset": preset.id, "force": body.force,
-            "base_url": body.base_url or "",
+            "base_url": body.base_url or "", "workflow": workflow_path,
         })
         return {"job_id": job.id, "stage": "upscale", "preset": preset.id,
                 "needed": plan["needed"], "pending": pending, "total": plan["total"],
+                "workflow": workflow_path or "builtin",
                 "target_short_edge": preset.upscale_short_edge}
     return JSONResponse(
         {"error": "未知阶段: {0}（可选 fetch / caption / normalize / pack / upscale；"
@@ -2150,6 +2323,44 @@ def comfyui_status(url: str = ""):
     ok, detail = client.reachable()
     return {"reachable": ok, "url": client.base_url, "detail": detail,
             "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model}
+
+
+@app.get("/api/datasets/{name}/stages/upscale")
+def upscale_status(name: str):
+    """What the upscale stage has produced for this dataset — durable.
+
+    The in-memory job log dies with the server, but ``_hr/`` does not: this
+    reads the manifest so the 「放大」页 can still say what the last run did
+    (how many, with which workflow, what failed) after a reload or a restart.
+    """
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
+    hr = raw / "_hr"
+    done = [p.name for p in sorted(hr.iterdir())
+            if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES] if hr.is_dir() else []
+    manifest: dict = {}
+    mp = hr / "manifest.json"
+    if mp.is_file():
+        try:
+            manifest = json.loads(mp.read_text())
+        except ValueError:
+            manifest = {}
+    info_path = DATA_DIR / "dataset" / name / "dataset_info.json"
+    info = json.loads(info_path.read_text()) if info_path.exists() else {}
+    preset = resolve_preset(_recorded_preset(info) or manifest.get("preset") or "")
+    plan = plan_upscale(raw, preset)
+    failures = [{"file": name_, "error": rec.get("error", "")}
+                for name_, rec in (manifest.get("files") or {}).items()
+                if rec.get("status") == "failed"]
+    return {"name": name, "preset": preset.id, "preset_label": preset.label,
+            "target_short_edge": preset.upscale_short_edge,
+            "workflow": manifest.get("workflow", ""),
+            "finished": manifest.get("finished"),
+            "summary": manifest.get("summary"),
+            "hr_files": len(done), "total": plan["total"], "needed": plan["needed"],
+            "pending": max(0, plan["needed"] - len(done)),
+            "files": done, "failures": failures}
 
 
 @app.get("/api/presets")
@@ -2185,6 +2396,115 @@ def recover_raw_dataset(name: str, body: RecoverBody):
                          params={"name": name, "trigger": body.trigger,
                                  "mode": body.mode})
     return {"job_id": job.id}
+
+
+def _raw_file(name: str, file: str) -> Path | None:
+    """A validated image file inside ``data/raw/<name>/``, or None."""
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return None
+    path = DATA_DIR / "raw" / name / file
+    return path if path.is_file() else None
+
+
+def _raw_preset(name: str) -> str:
+    """The training base a collection recorded (dataset_info, then job.json)."""
+    info_path = DATA_DIR / "dataset" / name / "dataset_info.json"
+    try:
+        info = json.loads(info_path.read_text())
+    except (OSError, ValueError):
+        info = {}
+    preset = _recorded_preset(info)
+    if preset:
+        return preset
+    try:
+        job = json.loads((DATA_DIR / "raw" / name / "job.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    cfg = job.get("cfg") or {}
+    return str(cfg.get("preset") or job.get("preset") or "")
+
+
+def _bucket_for(preset_id: str, width: int, height: int) -> dict | None:
+    """The kohya bucket a WxH image lands in for a preset, if one is set."""
+    if not preset_id:
+        return None
+    bw, bh, crop, upscaled = bucket_fit(width, height, resolve_preset(preset_id))
+    return {"w": bw, "h": bh, "crop": round(crop, 4), "upscaled": bool(upscaled)}
+
+
+@app.get("/api/raw/{name}")
+def raw_listing(name: str):
+    """Raw files of a collection, for the #/crop workbench without a job.
+
+    An imported (or long-finished) dataset has no review job to hang the crop
+    page off, but ``data/raw/<name>/`` is still the source of truth every
+    derivative is built from — this lists it in the same shape the review
+    listing uses, plus the collection's recorded preset for bucket estimates.
+    """
+    if not _NAME_RE.match(name or "") or not (DATA_DIR / "raw" / name).is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw_dir = DATA_DIR / "raw" / name
+    meta = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
+    crops = read_crops(raw_dir)
+    items = []
+    for img in sorted(p for p in raw_dir.iterdir()
+                      if p.is_file() and p.suffix.lower() in fetch.MEDIA_EXTS):
+        row = meta.get(img.name, {})
+        crop = crops.get(img.name) or {}
+        width, height = row.get("width", 0), row.get("height", 0)
+        if crop.get("size"):
+            width, height = crop["size"]
+        items.append({
+            "file": img.name,
+            "url": f"/data/raw/{name}/{img.name}",
+            "media": ("video" if img.suffix.lower() in fetch.VIDEO_EXTS
+                      else "image"),
+            "source": row.get("source", ""),
+            "width": width,
+            "height": height,
+            "cropped": bool(crop),
+            "src_size": crop.get("orig_size") or None,
+            # busts the browser cache after a crop, like the review flow does
+            "cropV": int(img.stat().st_mtime) if crop else 0,
+        })
+    return {"name": name, "preset": _raw_preset(name), "items": items}
+
+
+@app.post("/api/raw/{name}/{file}/crop")
+def crop_raw_item(name: str, file: str, body: CropBody):
+    """Crop one raw file outside the review gate (imported/finished datasets).
+
+    Same contract as the review crop: in place, the pristine original backup
+    in ``_original/``, journaled in ``crops.json``, ``_norm``/``_hr`` copies
+    of the old pixels dropped. The assembled dataset keeps the old pixels
+    until 「重建」.
+    """
+    path = _raw_file(name, file)
+    if path is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        entry = crop_fractions(path.parent, file, body.x, body.y, body.w, body.h)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"error": f"无法读取图片：{exc}"}, status_code=400)
+    return {"ok": True, "file": file, "size": entry["size"],
+            "from_size": entry["from_size"], "orig_size": entry["orig_size"],
+            "bucket": _bucket_for(_raw_preset(name),
+                                  entry["size"][0], entry["size"][1])}
+
+
+@app.delete("/api/raw/{name}/{file}/crop")
+def restore_raw_item(name: str, file: str):
+    """Undo the crop on one raw file: copy the pristine original back."""
+    path = _raw_file(name, file)
+    if path is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        entry = restore_image(path.parent, file)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "file": file, "size": entry["size"], "restored": True}
 
 
 @app.delete("/api/raw/{name}")

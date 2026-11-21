@@ -9,6 +9,13 @@ local or on the GPU box — with the same REST calls the ComfyUI frontend uses:
     GET  /history/{id}   → poll until the prompt has outputs
     GET  /view           → download the produced image
 
+Two kinds of graph can be queued: the built-in one-megapixel SeedVR2 graph
+(:func:`compose_workflow`), or any API-format export the caller hands us as a
+``WorkflowTemplate`` — the user's tiled 2x graph with its own model/device
+choices, for instance. A template is only *patched*: the single ``LoadImage``
+node gets the uploaded name (``SaveImage`` gets a readable prefix) and the rest
+of the author's graph is submitted untouched.
+
 Gating follows the training preset (:mod:`ldp.presets`): only media whose short
 edge is below the training resolution is queued, and the target short edge is
 ``upscale_short_edge``. Results land in ``<raw>/_hr/<same name>`` (re-encoded to
@@ -19,6 +26,7 @@ derivatives are reused unless ``force`` is set.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import os
@@ -39,6 +47,10 @@ DEFAULT_VAE_MODEL = os.environ.get("SEEDVR2_VAE_MODEL", "ema_vae_fp16.safetensor
 DEFAULT_DEVICE = os.environ.get("SEEDVR2_DEVICE", "cuda:0")
 DEFAULT_OFFLOAD = os.environ.get("SEEDVR2_OFFLOAD_DEVICE", "cpu")
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+# terminal nodes that make ComfyUI publish an image in /history (and therefore
+# something we can download); SaveImage writes to the output dir, PreviewImage
+# to the temp dir — both land in the same history payload
+OUTPUT_CLASSES = ("SaveImage", "PreviewImage")
 
 
 class ComfyUIError(RuntimeError):
@@ -56,6 +68,92 @@ class UpscaleOptions:
     timeout: float = 900.0  # per image, generous: a 3B model on a small GPU is slow
     poll_interval: float = 2.0
     tiled: bool = True  # VAE tiling keeps large inputs from OOMing
+
+
+class WorkflowTemplate:
+    """A caller-supplied API-format workflow, patched per image.
+
+    The built-in graph is a plain SeedVR2 upscale; this is the escape hatch for
+    real exports (tile grids, custom samplers, someone else's device layout).
+    We only rewrite the ``LoadImage`` input — every other node is submitted
+    exactly as authored, so any working ComfyUI graph can stand in.
+    """
+
+    data: dict
+    path: Path | None
+    image_node: str
+
+    def __init__(self, data: dict, *, path: Path | None = None, image_node: str = ""):
+        self.data = data
+        self.path = path
+        self.image_node = image_node
+
+    @classmethod
+    def load(cls, source) -> "WorkflowTemplate":
+        """Accept a path, an already-parsed dict, or another template."""
+        if isinstance(source, WorkflowTemplate):
+            return source
+        path: Path | None = None
+        if isinstance(source, (str, Path)):
+            path = Path(source).expanduser()
+            try:
+                data = json.loads(path.read_text())
+            except FileNotFoundError:
+                raise ValueError(f"找不到工作流文件 {path}") from None
+            except ValueError as exc:
+                raise ValueError(f"工作流 JSON 解析失败（{path}）: {exc}") from exc
+        elif isinstance(source, dict):
+            data = source
+        else:
+            raise ValueError("workflow 需要是 API 格式 .json 的路径或已解析的 dict")
+        return cls(data, path=path, image_node=check_workflow(data, path=path))
+
+    def build(self, image_name: str, *, filename_prefix: str = "") -> dict:
+        """Deep-copy the graph and point it at one image in ComfyUI's input dir."""
+        workflow = copy.deepcopy(self.data)
+        workflow[self.image_node]["inputs"]["image"] = image_name
+        if filename_prefix:
+            for node in workflow.values():
+                if isinstance(node, dict) and node.get("class_type") == "SaveImage":
+                    node.setdefault("inputs", {})["filename_prefix"] = filename_prefix
+        return workflow
+
+    def describe(self) -> str:
+        return str(self.path) if self.path else "内联工作流"
+
+
+def check_workflow(workflow: dict, *, path: Path | None = None) -> str:
+    """Validate an API-format export; return the node that loads the image.
+
+    Real exports are the target: exactly one image input and at least one node
+    that publishes a picture. Anything else is a friendly ValueError (the CLI
+    and the MCP tool both surface it as-is).
+    """
+    where = f"（{path}）" if path else ""
+    if not isinstance(workflow, dict) or not workflow:
+        raise ValueError(f"工作流不是 API 格式的节点表{where}：应为 {{\"1\": {{\"class_type\": …}}}}")
+    nodes = {nid: node for nid, node in workflow.items() if isinstance(node, dict)}
+    if not nodes:
+        raise ValueError(f"工作流里没有一个节点{where}（导出时选「API 格式」再导出）")
+    inputs = [nid for nid, node in nodes.items()
+              if str(node.get("class_type", "")).endswith("LoadImage")]
+    if not inputs:
+        raise ValueError(f"工作流里没有 LoadImage 节点{where}："
+                         f"导出 API 格式时要保留「加载图片」这一步，放大时才好替换成待处理的图")
+    if len(inputs) > 1:
+        named = "、".join(f"{nid}（{_title(nodes[nid])}）" for nid in inputs)
+        raise ValueError(f"工作流里有多个 LoadImage 节点{where}：{named}；"
+                         f"只保留一个作为待放大图片的输入")
+    if not any(str(node.get("class_type", "")).startswith(OUTPUT_CLASSES)
+               for node in nodes.values()):
+        raise ValueError(f"工作流没有 SaveImage / PreviewImage 输出节点{where}："
+                         f"ComfyUI 不会把结果交给我们下载")
+    return inputs[0]
+
+
+def _title(node: dict) -> str:
+    meta = node.get("_meta") or {}
+    return str(meta.get("title") or node.get("class_type") or "未命名")
 
 
 def compose_workflow(image_name: str, target_short_edge: int, *,
@@ -272,24 +370,40 @@ def _reencode(raw: bytes, suffix: str) -> bytes:
     return raw  # png: ComfyUI already saved one
 
 
+def _slug(name: str) -> str:
+    """A filesystem-safe folder name for ComfyUI's input dir."""
+    safe = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in name)
+    return (safe.strip("._") or "ds")[:40]
+
+
 def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                 client: ComfyUIClient | None = None, files: list[str] | None = None,
                 force: bool = False, options: UpscaleOptions | None = None,
+                workflow: "WorkflowTemplate | dict | str | Path | None" = None,
                 progress=None) -> dict:
     """Upscale the gated images into ``<raw>/_hr/`` and journal the run.
 
     Idempotent: an existing ``_hr/<file>`` is reused unless ``force`` is set, so
     a run interrupted half-way (or a whole server restart) resumes cleanly.
+
+    ``workflow`` swaps the built-in SeedVR2 graph for a caller-supplied
+    API-format export (path or parsed dict); the preset still decides *which*
+    images are worth queueing.
     """
     opt = options or UpscaleOptions()
     comfy = client or ComfyUIClient()
+    template = None if workflow in (None, "") else WorkflowTemplate.load(workflow)
     plan = plan_upscale(raw_dir, preset, files=files)
     targets = [e for e in plan["entries"] if e["needed"]]
     out_dir = raw_dir / "_hr"
     manifest_path = out_dir / "manifest.json"
-    manifest: dict = {"preset": preset.id, "dit_model": opt.dit_model,
-                      "vae_model": opt.vae_model, "color_correction": opt.color_correction,
-                      "files": {}}
+    manifest: dict = {"preset": preset.id, "files": {}}
+    if template is None:
+        manifest.update({"workflow": "builtin", "dit_model": opt.dit_model,
+                         "vae_model": opt.vae_model,
+                         "color_correction": opt.color_correction})
+    else:
+        manifest["workflow"] = template.describe()
     if manifest_path.exists():
         try:
             old = json.loads(manifest_path.read_text())
@@ -324,15 +438,24 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
             continue
         started = time.time()
         record = {"src_size": entry.get("size"), "src_variant": src_variant,
-                  "target_short_edge": entry.get("target_short_edge"),
-                  "dit_model": opt.dit_model, "color_correction": opt.color_correction}
+                  "target_short_edge": entry.get("target_short_edge")}
+        if template is None:
+            record.update({"dit_model": opt.dit_model,
+                           "color_correction": opt.color_correction})
+        else:
+            record["workflow"] = template.describe()
         try:
-            uploaded = comfy.upload_image(source)
-            workflow = compose_workflow(
-                uploaded, entry["target_short_edge"],
-                filename_prefix=f"lds_{source.stem}",
-                options=opt, max_resolution=0)
-            prompt_id = comfy.queue(workflow)
+            # one ComfyUI input subfolder per dataset: two datasets can share
+            # file names (01.png everywhere) and must not overwrite each other
+            uploaded = comfy.upload_image(source, subfolder=f"lds_{_slug(raw_dir.name)}")
+            if template is None:
+                graph = compose_workflow(
+                    uploaded, entry["target_short_edge"],
+                    filename_prefix=f"lds_{source.stem}",
+                    options=opt, max_resolution=0)
+            else:
+                graph = template.build(uploaded, filename_prefix=f"lds_{source.stem}")
+            prompt_id = comfy.queue(graph)
             images = comfy.wait(prompt_id, timeout=opt.timeout,
                                 poll_interval=opt.poll_interval)
             raw = comfy.view(images[0])

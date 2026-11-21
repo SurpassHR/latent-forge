@@ -14,11 +14,16 @@ from .upscale import DEFAULT_COMFYUI_URL
 
 
 def _models_dir() -> Path:
-    """models/ relative to cwd, falling back to the project root."""
-    local = Path("models")
-    if local.is_dir():
-        return local
-    return Path(__file__).resolve().parent.parent / "models"
+    """Where the GGUFs live: ``./models``, else the project root, else the
+    sibling ``lora-dataset-pipeline/models`` checkout.
+
+    The rule lives in :func:`ldp.serve.models_dir` — the web backend, the MCP
+    server and the caption service all use it, so the CLI must not keep a
+    second, shorter copy of it (that one stopped at the project root and
+    missed the sibling checkout where the models actually were).
+    """
+    from .serve import models_dir
+    return models_dir(Path(__file__).resolve().parent.parent)
 
 
 def _tags_arg(value: str) -> list[str]:
@@ -95,6 +100,9 @@ def main(argv=None):
     p.add_argument("--dit-model", default="", help="SeedVR2 DiT safetensors/gguf filename")
     p.add_argument("--vae-model", default="", help="SeedVR2 VAE filename")
     p.add_argument("--device", default="", help="torch device on the ComfyUI host, e.g. cuda:0")
+    p.add_argument("--workflow", default="", metavar="PATH",
+                   help="use your own API-format ComfyUI workflow (LoadImage is patched per image) "
+                        "instead of the built-in SeedVR2 graph")
     p.add_argument("--force", action="store_true", help="redo images that already have an _hr file")
     p.add_argument("--plan-only", action="store_true", help="only print what would be upscaled")
 
@@ -168,12 +176,19 @@ def main(argv=None):
 
     if args.cmd == "upscale":
         from .upscale import (ComfyUIClient, UpscaleOptions, plan_upscale,
-                              upscale_dir)
+                              upscale_dir, WorkflowTemplate)
         preset = resolve_preset(args.preset)
         raw_dir = Path(args.in_dir)
+        try:
+            workflow = WorkflowTemplate.load(args.workflow) if args.workflow else None
+        except ValueError as exc:
+            print(f"[upscale] {exc}")
+            return 2
         plan = plan_upscale(raw_dir, preset)
         print(f"[upscale] 预设 {preset.label} · 目标短边 {preset.upscale_short_edge}px · "
               f"需处理 {plan['needed']}/{plan['total']} 张")
+        print(f"[upscale] 工作流 {workflow.describe() if workflow else '内置 SeedVR2 图'}"
+              + ("（输出尺寸由它自己决定，上面的目标短边只用于门控）" if workflow else ""))
         for entry in plan["entries"]:
             flag = "→" if entry["needed"] else " "
             print(f"  {flag} {entry['file']:32s} {entry.get('size') or '-'}  {entry['reason']}")
@@ -191,7 +206,7 @@ def main(argv=None):
                       + (f" · {ev.get('error')}" if ev.get("error") else ""))
 
         summary = upscale_dir(raw_dir, preset, client=comfy, force=args.force,
-                              options=options, progress=on_event)
+                              options=options, workflow=workflow, progress=on_event)
         print(f"[upscale] 新生成 {summary['upscaled']} · 复用 {summary['skipped']} · "
               f"失败 {summary['failed']} -> {raw_dir / '_hr'}")
         return 1 if summary["failed"] else 0

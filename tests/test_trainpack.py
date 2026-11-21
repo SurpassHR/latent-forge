@@ -42,6 +42,8 @@ class TestPresets:
         assert preset_mod.resolve("SD15").id == "sd15"
         assert not preset_mod.is_known("")
         assert preset_mod.is_known("flux")
+        assert preset_mod.is_known("krea2")
+        assert preset_mod.resolve("krea2").upscale_short_edge == 1536
 
     def test_bucket_values_are_multiples_of_the_step(self):
         for preset in preset_mod.PRESETS.values():
@@ -233,6 +235,22 @@ class TestTrainPack:
         assert (ds / "preflight.md").is_file()
         assert report["train_config"] == "train_network.toml"
         assert json.loads((ds / "preflight.json").read_text())["images"] == 1
+
+    def test_trigger_check_reads_the_txt_the_trainer_actually_gets(self, tmp_path):
+        """items.json keeps the bare caption; the .txt carries the trigger."""
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        _write(raw / "a.png", Image.new("RGB", (600, 600), (10, 10, 10)))
+        (raw / "captions.json").write_text(json.dumps(
+            {"a.png": {"caption": "a girl in a red coat", "mode": "long"}}))
+        ds = tmp_path / "ds_trigger"
+        build_dataset(raw, ds, trigger="mt_test")
+        assert (ds / "0000.txt").read_text().startswith("mt_test,")
+
+        report = trainpack.write_pack(ds, preset_mod.resolve("sd15"),
+                                      raw_dir=raw, trigger="mt_test")
+        assert report["captions"]["trigger_first"] == 1.0
+        assert not [w for w in report["warnings"] if "触发词" in w]
 
 
 class TestPresetApi:

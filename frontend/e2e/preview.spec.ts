@@ -1,0 +1,74 @@
+import { expect, test } from '@playwright/test';
+
+test('walks the full interactive design preview', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.goto('/#/preview/library');
+  await expect(page.getByRole('heading', { name: '数据集库' })).toBeVisible();
+  await expect(page.getByText('设计预览')).toBeVisible();
+
+  await page.getByRole('button', { name: '立即审核' }).click();
+  await expect(page.getByRole('heading', { name: '审核与裁剪' })).toBeVisible();
+  await expect(page.getByText('12 张待审核')).toBeVisible();
+
+  await page.getByRole('button', { name: '完成裁剪遍' }).click();
+  await expect(page.getByRole('button', { name: '确认并开始打标' })).toBeEnabled();
+  await page.getByRole('button', { name: '确认并开始打标' }).click();
+  await expect(page.getByRole('heading', { name: '打标' })).toBeVisible();
+  await expect(page.getByText('18 / 18 已打标')).toBeVisible();
+
+  await page.getByRole('button', { name: '放大', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '等比放大' })).toBeVisible();
+  await page.getByRole('button', { name: '组装与导出', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '组装与导出' })).toBeVisible();
+  await expect(page.getByText('训练包可用')).toBeVisible();
+
+  expect(errors).toEqual([]);
+});
+
+test('does not navigate away while a collection is running', async ({ page }) => {
+  await page.goto('/#/preview/collect');
+  await page.getByRole('button', { name: '开始采集' }).click();
+  await expect(page.getByText('LIVE RUN')).toBeVisible();
+  await expect(page).toHaveURL(/#\/preview\/collect$/);
+  await expect(page.getByRole('button', { name: /审核 12 张/ })).toBeVisible({ timeout: 5_000 });
+  await expect(page).toHaveURL(/#\/preview\/collect$/);
+});
+
+test('crops a finished dataset and jumps with the command palette', async ({ page }) => {
+  await page.goto('/#/preview/project/moonlit_anime/curate');
+  await expect(page.getByText('数据集原图', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '裁剪当前' }).click();
+  await expect(page.getByRole('heading', { name: '裁剪设置' })).toBeVisible();
+  await page.getByRole('button', { name: '保存裁剪' }).click();
+  await expect(page.getByText(/已裁剪/)).toBeVisible();
+
+  await page.getByRole('button', { name: /搜索与操作/ }).click();
+  await page.getByPlaceholder('搜索数据集或跳转阶段…').fill('ayaka');
+  await page.getByRole('option', { name: /ayaka_portrait/ }).click();
+  await expect(page.getByRole('heading', { name: '打标' })).toBeVisible();
+});
+
+for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+  test(`keeps the workspace usable at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto('/#/preview/library');
+    await expect(page.getByRole('heading', { name: '数据集库' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '采集', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '数据集生产台' })).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(overflow).toBe(false);
+    await page.screenshot({ path: `test-results/library-${viewport.width}.png`, fullPage: false });
+
+    await page.goto('/#/preview/project/moonlit_anime/package');
+    for (const label of ['审核与裁剪', '打标', '放大', '组装与导出']) {
+      await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
+    }
+    await page.getByRole('button', { name: '显示设置' }).click();
+    await expect(page.getByRole('heading', { name: '训练包控制台' })).toBeVisible();
+    await page.getByRole('button', { name: '收起检查器' }).click();
+    await expect(page.getByRole('heading', { name: '训练包控制台' })).toHaveCount(0);
+  });
+}

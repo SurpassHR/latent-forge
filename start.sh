@@ -14,6 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 PY="$ROOT/.venv/bin/python"
+FRONTEND="$ROOT/frontend"
 HOST="${HOST:-127.0.0.1}"
 
 die() { printf '✗ %s\n' "$*" >&2; exit 1; }
@@ -33,18 +34,34 @@ with socket.socket() as s:
 EOF
 }
 
+need_frontend() {
+  command -v npm >/dev/null 2>&1 || die "需要 Node.js / npm：请先安装 Node 20+，然后跑 ./start.sh setup"
+  [ -d "$FRONTEND/node_modules" ] || die "前端依赖还没装。先跑：./start.sh setup"
+}
+
+build_frontend() {
+  need_frontend
+  local stamp="$FRONTEND/dist/index.html"
+  if [ ! -f "$stamp" ] || find "$FRONTEND/src" "$FRONTEND/index.html" "$FRONTEND/package.json" \
+      -type f -newer "$stamp" -print -quit 2>/dev/null | grep -q .; then
+    say "构建前端…"
+    (cd "$FRONTEND" && npm run build)
+  fi
+}
+
 usage() {
   cat <<'EOF'
 用法: ./start.sh [命令] [参数...]
 
   web        启动 Web 界面（默认命令）→ http://127.0.0.1:8000
+  dev        前端热更新 + 后端：Vite 5173，API 8000
   caption    预热本地打标服务（内置：web 任务与 MCP 工具会自己拉起，手动起只为预热）
   mcp        MCP 自检：真跑一次 stdio 握手并列出工具（客户端会按 .mcp.json 自己拉起，不用手动启动）
   cli        透传给 ldp 命令行，例如：
                ./start.sh cli run --source danbooru --tags "hatsune_miku rating:general" \
                                     --name miku --limit 50 --trigger miku --mode long
                ./start.sh cli fetch --source bing --tags "1girl" --limit 20 --out data/raw/demo
-  test       跑测试（pytest -q）
+  test       跑后端 + 前端测试
   status     当前状态：Web / 打标服务 / ComfyUI / 模型目录 / 已有数据集
   setup      建 .venv 并安装依赖（首次）
   help       这份帮助
@@ -53,7 +70,7 @@ usage() {
   PORT=8001     换 Web 端口
   HOST=0.0.0.0  换监听地址（默认只监听本机）
 
-改过 server.py 要重启 web；web/ 下的静态文件刷新页面即可。
+改过 server.py 要重启 web；前端开发用 ./start.sh dev。
 EOF
 }
 
@@ -63,9 +80,24 @@ cmd_web() {
     say "已在运行：http://$HOST:$PORT  （换端口：PORT=8001 ./start.sh web）"
     return 0
   fi
+  build_frontend
   say "启动 Web 界面：http://$HOST:$PORT"
   say "（Ctrl-C 停止。打标服务是内置的：任务需要时自动拉起 JoyCaption，不用另开终端）"
   exec "$PY" -m uvicorn server:app --host "$HOST" --port "$PORT"
+}
+
+cmd_dev() {
+  need_venv
+  need_frontend
+  if port_busy "$HOST" "$PORT"; then
+    say "API 端口已在运行：http://$HOST:$PORT（Vite 将复用这个后端）"
+    exec npm --prefix "$FRONTEND" run dev -- --host "$HOST"
+  fi
+  say "开发模式：API http://$HOST:$PORT · Vite http://$HOST:5173"
+  "$PY" -m uvicorn server:app --host "$HOST" --port "$PORT" &
+  local api_pid=$!
+  trap 'kill "$api_pid" 2>/dev/null || true' EXIT INT TERM
+  (cd "$FRONTEND" && npm run dev)
 }
 
 cmd_caption() {
@@ -181,6 +213,13 @@ cmd_setup() {
   command -v uv >/dev/null 2>&1 || die "需要 uv：brew install uv"
   [ -x "$PY" ] || uv venv .venv
   uv pip install -p "$PY" -r "$ROOT/requirements.txt"
+  command -v npm >/dev/null 2>&1 || die "还需要 Node.js / npm 来构建前端：安装 Node 20+ 后重跑 ./start.sh setup"
+  if [ -f "$FRONTEND/package-lock.json" ]; then
+    (cd "$FRONTEND" && npm ci)
+  else
+    (cd "$FRONTEND" && npm install)
+  fi
+  build_frontend
   say "✓ 依赖就绪。下一步：./start.sh"
 }
 
@@ -198,10 +237,17 @@ main() {
   [ $# -gt 0 ] && shift
   case "$cmd" in
     web)     cmd_web "$@" ;;
+    dev)     cmd_dev "$@" ;;
     caption) cmd_caption "$@" ;;
     mcp)     cmd_mcp "$@" ;;
     cli)     need_venv; exec "$PY" -m ldp.cli "$@" ;;
-    test)    need_venv; exec "$PY" -m pytest tests/ -q "$@" ;;
+    test)
+      need_venv
+      need_frontend
+      build_frontend
+      "$PY" -m pytest tests/ -q "$@"
+      (cd "$FRONTEND" && npm test)
+      ;;
     status)  cmd_status "$@" ;;
     setup)   cmd_setup "$@" ;;
     help|-h|--help) usage ;;

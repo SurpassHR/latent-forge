@@ -16,8 +16,8 @@ from ldp.sources import SOURCES
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _app_js() -> str:
-    return (ROOT / "web" / "app.js").read_text()
+def _source_defs() -> str:
+    return (ROOT / "frontend" / "src" / "api" / "sources.ts").read_text()
 
 
 def test_studio_accepts_every_registered_source():
@@ -28,10 +28,12 @@ def test_every_ui_chip_has_a_backend_source_and_default_tags():
     """The dangerous direction only: a chip the backend would reject, or one
     without default keywords. (Not every registry source needs a chip —
     rule34world is deliberately absent, its API answers 404.)"""
-    js = _app_js()
-    chips = re.findall(r'\{ id: "([^"]+)"', js)
-    assert chips  # the form would be empty
-    defaults = re.search(r"const SOURCE_DEFAULT_TAGS = \{(.*?)\};", js, re.S).group(1)
-    for name in chips:
+    js = _source_defs()
+    rows = re.findall(
+        r"\{ id: '([^']+)', label: '[^']+', defaultTags: '([^']+)' \}",
+        js,
+    )
+    assert rows  # the form would be empty
+    for name, default in rows:
         assert name in SOURCES, f"chip {name} has no source in ldp/sources"
-        assert f"{name}:" in defaults, f"chip {name} has no SOURCE_DEFAULT_TAGS entry"
+        assert default.strip(), f"chip {name} has no default keywords"

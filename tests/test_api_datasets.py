@@ -47,6 +47,8 @@ class TestRead:
         assert [i["captioned"] for i in items] == [True, False]
         assert items[1]["url"].endswith("0001.png")
         assert r.json()["trigger"] == "miku"
+        assert r.json()["built"] is True
+        assert r.json()["mtime"] > 0
 
     def test_detail_reports_preset_from_dataset_info(self, client, dataset):
         info_path = dataset / "dataset_info.json"
@@ -366,20 +368,14 @@ class TestMisc:
         assert r.status_code == 200
         assert r.json()["version"] == __version__
 
-    def test_page_and_backend_versions_stay_in_sync(self, client):
-        # the stale-page banner only works when web/app.js APP_VERSION == __version__
-        import re
+    def test_frontend_build_is_served_at_root(self, client):
         from pathlib import Path
-        js = Path(server_mod.ROOT, "web", "app.js").read_text()
-        page = re.search(r'const APP_VERSION = "([^"]+)"', js).group(1)
-        version = client.get("/api/version").json()["version"]
-        assert page == version
-        # the assets carry the same version as a cache buster: browsers keep
-        # serving the old css/js after an update otherwise (which is exactly
-        # what the stale-page banner then has to flag)
-        html = Path(server_mod.ROOT, "web", "index.html").read_text()
-        for asset in ("style.css", "dialog.js", "app.js"):
-            assert f"/{asset}?v={version}" in html, f"{asset} is not cache-busted"
+        dist = Path(server_mod.ROOT, "frontend", "dist", "index.html")
+        assert dist.is_file(), "run npm --prefix frontend run build before pytest"
+        page = client.get("/")
+        assert page.status_code == 200
+        assert '<div id="root"></div>' in page.text
+        assert "LoRA Dataset Studio" in page.text
 
 
 class TestSettings:

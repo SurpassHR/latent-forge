@@ -1,0 +1,289 @@
+import { useEffect, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import type { DatasetItem, JobEvent } from '../../api/types';
+import { useDataset, useJobs, useJobStream } from '../../api/hooks';
+import { useStudioSource } from '../../app/DataSourceContext';
+import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { queryKeys } from '../../app/query';
+import { ProjectWorkspace } from '../../app/ProjectWorkspace';
+import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
+import { Icon } from '../../components/Icon';
+import { CommandBar } from '../../components/CommandBar';
+import { useStudioStore } from '../../store/studio';
+import styles from './CaptionPage.module.css';
+
+type CaptionMode = 'long' | 'casual' | 'booru' | 'sd';
+
+export function CaptionPage() {
+  const { name = '' } = useParams();
+  const navigate = useWorkspaceNavigate();
+  const source = useStudioSource();
+  const client = useQueryClient();
+  const datasetQuery = useDataset(name);
+  const jobsQuery = useJobs();
+  const pushToast = useStudioStore((state) => state.pushToast);
+  const [activeFile, setActiveFile] = useState<string | null>(null);
+  const [caption, setCaption] = useState('');
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [mode, setMode] = useState<CaptionMode>('long');
+  const [force, setForce] = useState(false);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [showLogs, setShowLogs] = useState(false);
+  const [recaptioning, setRecaptioning] = useState(false);
+  const saveTimer = useRef<number | undefined>(undefined);
+  const lastSavedRef = useRef('');
+  const dataset = datasetQuery.data;
+  const items = dataset?.items ?? [];
+  const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
+  const missing = items.filter((item) => !item.captioned).length;
+  const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
+  const currentRunId = runId || activeJob?.id || null;
+
+  useEffect(() => {
+    const configured = dataset?.cfg?.mode as CaptionMode | undefined;
+    if (configured) setMode(configured);
+  }, [dataset?.cfg?.mode]);
+
+  useEffect(() => {
+    if (!activeItem) return;
+    setActiveFile(activeItem.file);
+    setCaption(activeItem.caption || '');
+    lastSavedRef.current = activeItem.caption || '';
+    setSaveState('idle');
+  }, [activeItem?.file]);
+
+  useEffect(() => {
+    if (!dataset || !activeItem) return;
+    if (caption === lastSavedRef.current) return;
+    setSaveState('idle');
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(async () => {
+      setSaveState('saving');
+      try {
+        await source.updateCaption(name, activeItem.file, caption);
+        lastSavedRef.current = caption;
+        setSaveState('saved');
+        client.setQueryData(queryKeys.dataset(name), (current: typeof dataset | undefined) => current ? {
+          ...current,
+          items: current.items.map((item) => item.file === activeItem.file ? { ...item, caption, captioned: caption.trim().length > 0 } : item),
+        } : current);
+        window.setTimeout(() => setSaveState((state) => state === 'saved' ? 'idle' : state), 1600);
+      } catch (error) {
+        setSaveState('error');
+        pushToast({ message: error instanceof Error ? error.message : '标注保存失败', tone: 'danger' });
+      }
+    }, 650);
+    return () => {
+      if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    };
+  }, [activeItem, caption, client, dataset, name, pushToast, source]);
+
+  useJobStream(currentRunId, (event: JobEvent) => {
+    if (event.type === 'log' && event.message) setLogs((current) => [...current.slice(-80), event.message as string]);
+    if (event.type === 'progress') setProgress(Number(event.progress ?? event.value ?? 0));
+    if (event.type === 'done' || event.type === 'review_done') {
+      setProgress(1);
+      setRunId(null);
+      setLogs((current) => [...current, String(event.message || '打标完成')]);
+      void client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
+      void client.invalidateQueries({ queryKey: queryKeys.jobs });
+    }
+    if (event.type === 'error' && event.message) {
+      setRunId(null);
+      setLogs((current) => [...current, `错误：${event.message}`]);
+      pushToast({ message: event.message as string, tone: 'danger' });
+    }
+  });
+
+  useEffect(() => {
+    if (!activeJob) return;
+    setRunId(activeJob.id);
+    setProgress(activeJob.progress);
+  }, [activeJob?.id, activeJob?.progress]);
+
+  const startCaption = async () => {
+    try {
+      const result = await source.startCaption(name, mode, force);
+      setRunId(result.job_id);
+      setProgress(0);
+      setLogs(['已启动本地 JoyCaption 打标…']);
+      setShowLogs(true);
+      await client.invalidateQueries({ queryKey: queryKeys.jobs });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '无法启动打标', tone: 'danger' });
+    }
+  };
+
+  const recaptionOne = async () => {
+    if (!activeItem) return;
+    setRecaptioning(true);
+    try {
+      const result = await source.recaptionItem(name, activeItem.file);
+      setCaption(result.caption);
+      lastSavedRef.current = result.caption;
+      setSaveState('saved');
+      await client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '重新打标失败', tone: 'danger' });
+    } finally {
+      setRecaptioning(false);
+    }
+  };
+
+  const captionCoverage = items.length ? items.filter((item) => item.captioned).length / items.length : 0;
+
+  return (
+    <ProjectWorkspace
+      name={name}
+      stage="caption"
+      inspectorTitle="标注检查器"
+      inspectorEyebrow="CAPTION"
+      inspector={
+        <div className={styles.inspector}>
+          {activeItem ? (
+            <>
+              <div className={styles.previewImage}>
+                <img src={activeItem.url} alt={activeItem.file} />
+              </div>
+              <section className={styles.inspectorSection}>
+                <div className={styles.itemHead}>
+                  <div><strong>{activeItem.file}</strong><span>{activeItem.tags.length} 个来源标签</span></div>
+                  <Badge tone={activeItem.captioned ? 'accent' : 'warn'}>{activeItem.captioned ? '已打标' : '未打标'}</Badge>
+                </div>
+                {activeItem.tags.length > 0 && <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
+              </section>
+              <section className={styles.inspectorSection}>
+                <div className={styles.captionHead}>
+                  <span>自然语言标注</span>
+                  <span className={`${styles.saveState} ${styles[saveState]}`}>
+                    {saveState === 'saving' ? '保存中…' : saveState === 'saved' ? '已保存' : saveState === 'error' ? '保存失败' : '自动保存'}
+                  </span>
+                </div>
+                <textarea
+                  className={styles.captionEditor}
+                  value={caption}
+                  onChange={(event) => setCaption(event.target.value)}
+                  placeholder="描述这张图…"
+                  rows={8}
+                />
+                <div className={styles.characterCount}>{caption.length} 字符</div>
+                <div className={styles.inspectorActions}>
+                  <Button size="sm" icon="refresh" onClick={recaptionOne} disabled={recaptioning}>{recaptioning ? '重新打标中…' : '重新打标这一张'}</Button>
+                  <Button size="sm" variant="primary" onClick={async () => {
+                    if (caption === lastSavedRef.current) return;
+                    setSaveState('saving');
+                    await source.updateCaption(name, activeItem.file, caption);
+                    lastSavedRef.current = caption;
+                    setSaveState('saved');
+                    await client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
+                  }}>立即保存</Button>
+                </div>
+              </section>
+            </>
+          ) : (
+            <EmptyState icon="caption" title="选择一张图片">在联系表里点选卡片，编辑它的描述。</EmptyState>
+          )}
+          <section className={styles.inspectorSection}>
+            <span className={styles.inspectorLabel}>批量运行</span>
+            <Field label="打标模式">
+              <Select value={mode} onChange={(event) => setMode(event.target.value as CaptionMode)}>
+                <option value="long">长描述 · 自然语言</option>
+                <option value="casual">口语描述</option>
+                <option value="booru">Booru 标签</option>
+                <option value="sd">短 SD Prompt</option>
+              </Select>
+            </Field>
+            <label className={styles.checkRow}>
+              <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
+              <span>全部重跑，覆盖已有描述</span>
+            </label>
+            <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={Boolean(currentRunId) || (!force && missing === 0)}>
+              {currentRunId ? '打标运行中' : force ? '重跑全部打标' : `补打 ${missing} 张`}
+            </Button>
+          </section>
+        </div>
+      }
+      commandBar={
+        <CommandBar
+          left={<span className={styles.barMeta}>{items.length} 张 · {items.length - missing} 已打标</span>}
+          center={<span>{currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
+          progress={currentRunId ? progress : captionCoverage}
+          actions={
+            <>
+              <Button icon="list" onClick={() => setShowLogs((value) => !value)}>日志</Button>
+              {missing > 0 && !currentRunId ? (
+                <Button variant="primary" icon="sparkles" onClick={startCaption}>开始打标</Button>
+              ) : currentRunId ? (
+                <Button variant="primary" disabled>本地模型运行中</Button>
+              ) : (
+                <Button variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>进入放大</Button>
+              )}
+            </>
+          }
+        />
+      }
+    >
+      <div className={styles.page}>
+        <div className={styles.pageHeader}>
+          <div>
+            <span className={styles.kicker}>LOCAL CAPTIONING</span>
+            <h1>打标</h1>
+            <p>每张图约 10 秒。点选图片后可直接修改描述；批量运行只补未打标，勾选后才会全部重跑。</p>
+          </div>
+          <div className={styles.coverage}>
+            <span className={styles.coverageValue}>{Math.round(captionCoverage * 100)}<small>%</small></span>
+            <span>{items.length - missing} / {items.length} 已打标</span>
+          </div>
+        </div>
+
+        <div className={styles.batchBar}>
+          <div className={styles.batchCopy}>
+            <Icon name="sparkles" size={15} />
+            <div><strong>JoyCaption 本地推理</strong><span>不会上传图片或描述到云端</span></div>
+          </div>
+          <div className={styles.batchActions}>
+            <Badge tone={missing ? 'warn' : 'accent'} dot>{missing ? `${missing} 张待打标` : '全部已打标'}</Badge>
+            {currentRunId && <Badge tone="accent">{Math.round(progress * 100)}%</Badge>}
+          </div>
+        </div>
+
+        {datasetQuery.isLoading ? (
+          <div className={styles.loading}>正在读取数据集…</div>
+        ) : items.length === 0 ? (
+          <EmptyState icon="caption" title="这个数据集还没有图片" action={<Button onClick={() => navigate(`/project/${encodeURIComponent(name)}/curate`)}>返回审核</Button>} />
+        ) : (
+          <div className={styles.gallery}>
+            {items.map((item, index) => (
+              <CaptionTile key={item.file} item={item} index={index} active={item.file === activeItem?.file} onClick={() => setActiveFile(item.file)} />
+            ))}
+          </div>
+        )}
+
+        {showLogs && (
+          <div className={styles.logPanel}>
+            <div className={styles.logHead}><span>打标运行日志</span><Progress value={progress} /></div>
+            <div className={styles.logLines}>
+              {logs.length ? logs.map((line, index) => <div key={`${index}-${line}`}>{line}</div>) : <span>等待开始…</span>}
+            </div>
+          </div>
+        )}
+      </div>
+    </ProjectWorkspace>
+  );
+}
+
+function CaptionTile({ item, index, active, onClick }: { item: DatasetItem; index: number; active: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className={`${styles.tile} ${active ? styles.tileActive : ''}`} onClick={onClick}>
+      <div className={styles.thumb}>
+        <img src={item.url} alt={item.file} loading="lazy" />
+        <span className={styles.tileIndex}>{String(index + 1).padStart(3, '0')}</span>
+        {!item.captioned && <span className={styles.missingBadge}>未打标</span>}
+      </div>
+      <div className={styles.tileCaption}>{item.caption || '（空描述）'}</div>
+    </button>
+  );
+}

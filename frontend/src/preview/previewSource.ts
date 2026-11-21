@@ -1,0 +1,455 @@
+import type {
+  ComfyStatus,
+  CaptionMode,
+  CropSaveResult,
+  DatasetDetail,
+  DatasetItem,
+  DatasetSummary,
+  ImportResult,
+  JobEvent,
+  JobSnapshot,
+  JobSummary,
+  NormalizeResponse,
+  PackResponse,
+  PresetResponse,
+  RawListing,
+  ReviewItem,
+  ReviewSession,
+  StageStartResponse,
+  UiSettings,
+  UpscaleStatus,
+} from '../api/types';
+import type { CreateJobInput, JobStream, JobStreamHandlers, StudioDataSource } from '../api/source';
+
+const PALETTES = [
+  ['#0b1220', '#1d3762', '#5ab6a6', '#f2c9a3'],
+  ['#1a0f16', '#5b2844', '#d2788c', '#f5d3b3'],
+  ['#0d1712', '#244d37', '#66b283', '#e8d3a4'],
+  ['#17130c', '#4e3b1c', '#c99b58', '#f1e2bd'],
+  ['#10131a', '#293652', '#718bb8', '#dce8e7'],
+  ['#16120f', '#4a3024', '#b26d52', '#f3d2b4'],
+];
+
+function makeImage(index: number): string {
+  const [bg, mid, accent, light] = PALETTES[index % PALETTES.length];
+  const x = 180 + ((index * 97) % 420);
+  const y = 140 + ((index * 61) % 260);
+  const hair = 110 + ((index * 37) % 120);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1500" viewBox="0 0 1200 1500">
+    <defs>
+      <radialGradient id="g" cx="50%" cy="30%" r="80%"><stop stop-color="${mid}"/><stop offset="1" stop-color="${bg}"/></radialGradient>
+      <linearGradient id="h" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${light}" stop-opacity=".9"/><stop offset="1" stop-color="${accent}" stop-opacity=".35"/></linearGradient>
+      <filter id="b"><feGaussianBlur stdDeviation="38"/></filter>
+    </defs>
+    <rect width="1200" height="1500" fill="url(#g)"/>
+    <circle cx="${x}" cy="${y}" r="260" fill="${accent}" opacity=".15" filter="url(#b)"/>
+    <path d="M ${x - 145} 620 Q ${x - 185} 320 ${x - 20} 230 Q ${x + 150} 260 ${x + 138} 470 Q ${x + 220} 520 ${x + 170} 690 L ${x + 78} 610 Q ${x + 30} 700 ${x - 30} 700 Q ${x - 110} 690 ${x - 145} 620Z" fill="url(#h)" opacity=".8"/>
+    <path d="M ${x - 130} 760 Q ${x - 245} 1020 ${x - 330} 1500 L ${x + 390} 1500 Q ${x + 260} 980 ${x + 120} 750 Q ${x} 690 ${x - 130} 760Z" fill="${mid}" stroke="${light}" stroke-opacity=".28" stroke-width="4"/>
+    <path d="M ${x + hair} 360 Q ${x + 310} 590 ${x + 160} 850" fill="none" stroke="${light}" stroke-width="35" opacity=".32"/>
+    <rect x="70" y="70" width="1060" height="1360" fill="none" stroke="white" stroke-opacity=".08"/>
+    <text x="82" y="118" fill="white" fill-opacity=".34" font-family="monospace" font-size="18">PREVIEW FRAME ${String(index + 1).padStart(3, '0')}</text>
+    <text x="82" y="1408" fill="white" fill-opacity=".22" font-family="monospace" font-size="14">LOCAL FIXTURE · NO IMAGE UPLOAD</text>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const CAPTIONS = [
+  'A quiet portrait of a teal-haired character in a linen jacket, standing beside a rain-streaked window.',
+  'A close study of pale expression and soft rim light, looking slightly away from the camera.',
+  'Full body character reference against a neutral studio backdrop, relaxed posture and clean silhouette.',
+  'A low-angle portrait with warm practical lights and a shallow depth of field.',
+  'Character seated on concrete steps after school, late afternoon sun behind the shoulders.',
+  'Profile portrait in cool ambient light with a cyan jacket and small silver accessories.',
+  'A soft-focus half-body portrait against a muted green wall, direct and calm gaze.',
+  'Character walking through a night street, reflections in the pavement and mint signage.',
+];
+
+function makeItems(count: number, start = 0, captioned = true): DatasetItem[] {
+  return Array.from({ length: count }, (_, offset) => {
+    const index = start + offset;
+    const file = `${String(index).padStart(4, '0')}.jpg`;
+    return {
+      file,
+      url: makeImage(index),
+      caption: captioned || offset % 4 !== 0 ? CAPTIONS[index % CAPTIONS.length] : '',
+      captioned: captioned || offset % 4 !== 0,
+      tags: ['1girl', 'solo', 'character', index % 2 ? 'portrait' : 'full_body'],
+      src: `fixture_${index}.jpg`,
+      size: [1200, 1500],
+    };
+  });
+}
+
+function makeReviewItems(count: number): ReviewItem[] {
+  return Array.from({ length: count }, (_, index) => ({
+    file: `preview_${String(index + 1).padStart(3, '0')}.jpg`,
+    url: makeImage(index + 2),
+    media: 'image',
+    source: ['danbooru', 'bing', 'google'][index % 3],
+    width: 1200,
+    height: 1500,
+    cropped: false,
+    src_size: null,
+    rating: index % 7 === 0 ? 's' : 'g',
+    tags: ['1girl', 'solo', index % 2 ? 'looking_at_viewer' : 'profile', index % 3 ? 'outdoors' : 'indoors'],
+  }));
+}
+
+function nowSeconds() {
+  return Date.now() / 1000;
+}
+
+class PreviewDataSource implements StudioDataSource {
+  readonly mode = 'preview' as const;
+  private settings: UiSettings = {
+    sources: ['danbooru', 'bing'],
+    sourceTags: { danbooru: 'hatsune_miku rating:general', bing: 'anime portrait cinematic' },
+    limit: 18,
+    ratings: 'g',
+    mode: 'long',
+    trigger: 'miku_stage',
+    name: 'miku_stage_02',
+    topupCount: 6,
+    upscale: true,
+    comfyuiUrl: 'http://127.0.0.1:8188',
+  };
+  private itemsByProject: Record<string, DatasetItem[]> = {
+    miku_stage_02: makeItems(18, 0, false).map((item) => ({ ...item, caption: '', captioned: false })),
+    ayaka_portrait: makeItems(12, 18, false),
+    moonlit_anime: makeItems(24, 30, true),
+    chibi_sprite_sheet: makeItems(16, 54, true),
+    kaede_v3: makeItems(9, 70, false),
+  };
+  private reviewItems = makeReviewItems(12);
+  private rejectedItems = new Map<string, ReviewItem>();
+  private review: ReviewSession = {
+    job_id: 'preview-review',
+    status: 'review',
+    round: 0,
+    can_refetch: true,
+    items: this.reviewItems,
+    crop_done: false,
+    preset: 'sdxl',
+    upscale: true,
+    rejected: [],
+  };
+  private jobs: JobSummary[] = [
+    {
+      id: 'preview-review',
+      name: 'miku_stage_02',
+      status: 'review',
+      stage: 'fetch',
+      progress: 0.3,
+      kind: 'pipeline',
+      crop_done: false,
+      cfg: {
+        name: 'miku_stage_02', sources: [{ name: 'danbooru', tags: 'hatsune_miku' }],
+        limit: 18, ratings: 'g', min_size: 512, mode: 'long', trigger: 'miku_stage', safe: 'strict', preset: '', upscale: true,
+      },
+    },
+  ];
+  private recentEvents = new Map<string, JobEvent[]>();
+  private builtProjects = new Set(['ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet']);
+  private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
+
+  private summary(name: string): DatasetSummary {
+    const items = this.itemsByProject[name] ?? [];
+    if (name === 'miku_stage_02') {
+      return {
+        name, images: 18, captioned: 0, trigger: 'miku_stage', cover: items[0]?.url || '',
+        built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180, live: true, kind: 'pipeline',
+        stage: 'fetch', stage_status: 'review', progress: 0.3, parked: false,
+      };
+    }
+    if (name === 'kaede_v3') {
+      return {
+        name, images: 9, captioned: 0, trigger: 'kaede', cover: items[0]?.url || '',
+        built: false, has_raw: true, mtime: nowSeconds() - 86400 * 3, orphan: true, note: '已放弃',
+      };
+    }
+    const captioned = items.filter((item) => item.captioned).length;
+    return {
+      name, images: items.length, captioned, trigger: name === 'ayaka_portrait' ? 'ayaka' : name === 'moonlit_anime' ? 'moonlit' : 'chibi',
+      cover: items[0]?.url || '', built: this.builtProjects.has(name), has_raw: true,
+      mtime: nowSeconds() - ({ ayaka_portrait: 3600, moonlit_anime: 86400 * 2, chibi_sprite_sheet: 86400 * 8 }[name] ?? 0),
+    };
+  }
+
+  async listDatasets() {
+    return ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3']
+      .map((name) => this.summary(name));
+  }
+
+  async getDataset(name: string): Promise<DatasetDetail> {
+    const summary = this.summary(name);
+    const items = this.itemsByProject[name] ?? [];
+    return {
+      name,
+      items,
+      trigger: summary.trigger,
+      built: summary.built,
+      has_raw: summary.has_raw,
+      recoverable: name === 'kaede_v3',
+      preset: name === 'moonlit_anime' ? 'krea2' : name === 'ayaka_portrait' ? 'sdxl' : '',
+      cfg: { mode: 'long', preset: name === 'moonlit_anime' ? 'krea2' : 'sdxl' },
+      live: summary.live,
+      stage: summary.stage,
+      progress: summary.progress,
+    };
+  }
+
+  async listJobs() { return [...this.jobs]; }
+
+  async getJob(jobId: string): Promise<JobSnapshot> {
+    const job = this.jobs.find((entry) => entry.id === jobId);
+    if (!job) throw new Error('预览任务不存在');
+    return {
+      id: job.id, status: job.status, stage: job.stage, progress: job.progress,
+      kind: job.kind, error: job.error || '', crop_done: Boolean(job.crop_done),
+      cfg: job.cfg || null, events: this.recentEvents.get(jobId) || [], next: 0,
+    };
+  }
+
+  async getReview(jobId: string) {
+    if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
+    return { ...this.review, items: [...this.review.items], rejected: [...this.review.rejected] };
+  }
+
+  async findReviewJob(name: string) {
+    return this.jobs.find((job) => job.name === name && job.status === 'review') ?? null;
+  }
+
+  async getSettings() { return { ...this.settings }; }
+  async saveSettings(settings: UiSettings) { this.settings = { ...this.settings, ...settings }; }
+
+  async getPresets(): Promise<PresetResponse> {
+    return {
+      default: 'sdxl',
+      presets: [
+        { id: 'sdxl', label: 'SDXL · Illustrious · 1024', resolution: 1024, bucket_min: 512, bucket_max: 1536, bucket_steps: 64, upscale_short_edge: 1280, note: '主流插画底座' },
+        { id: 'krea2', label: 'Krea 2 · RAW 1024', resolution: 1024, bucket_min: 512, bucket_max: 2048, bucket_steps: 64, upscale_short_edge: 1536, note: 'RAW 训练 / Turbo 推理' },
+        { id: 'moss-image-1536', label: 'Moss-Image · 1536', resolution: 1536, bucket_min: 768, bucket_max: 3072, bucket_steps: 64, upscale_short_edge: 2048, note: '高清档' },
+      ],
+    };
+  }
+
+  async getServerStatus() { return { running: true }; }
+  async getVersion() { return { version: '0.10.0-preview' }; }
+
+  async createJob(input: CreateJobInput) {
+    const id = 'preview-collect';
+    this.jobs.push({ id, name: input.name, status: 'queued', stage: 'fetch', progress: 0, kind: 'pipeline', cfg: { ...input, mode: input.mode as CaptionMode, min_size: 512, safe: 'strict', preset: '' } });
+    return { id };
+  }
+
+  async rejectFiles(jobId: string, files: string[]) {
+    if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
+    const removed = this.review.items.filter((item) => files.includes(item.file));
+    removed.forEach((item) => this.rejectedItems.set(item.file, item));
+    this.review.items = this.review.items.filter((item) => !files.includes(item.file));
+    this.review.rejected = [...new Set([...this.review.rejected, ...files])].sort();
+    return { rejected: this.review.rejected };
+  }
+
+  async restoreFiles(jobId: string, files: string[]) {
+    if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
+    const restored = files.filter((file) => this.rejectedItems.has(file));
+    const restoredItems = restored.map((file) => this.rejectedItems.get(file)).filter(Boolean) as ReviewItem[];
+    this.review.items = [...this.review.items, ...restoredItems].sort((a, b) => a.file.localeCompare(b.file));
+    this.review.rejected = this.review.rejected.filter((file) => !restored.includes(file));
+    restored.forEach((file) => this.rejectedItems.delete(file));
+    return { restored };
+  }
+
+  async cropReviewItem(jobId: string, file: string, box: { x: number; y: number; w: number; h: number }) {
+    if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
+    const item = this.review.items.find((entry) => entry.file === file);
+    if (!item) throw new Error('图片不存在');
+    const orig = item.src_size || [item.width, item.height];
+    item.src_size = orig;
+    item.width = Math.max(1, Math.round(item.width * box.w));
+    item.height = Math.max(1, Math.round(item.height * box.h));
+    item.cropped = true;
+    return { ok: true, file, size: [item.width, item.height], from_size: orig, orig_size: orig, bucket: { width: 1024, height: 1024 } } as CropSaveResult;
+  }
+
+  async restoreReviewCrop(jobId: string, file: string) {
+    if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
+    const item = this.review.items.find((entry) => entry.file === file);
+    if (!item || !item.src_size) return;
+    [item.width, item.height] = item.src_size;
+    item.src_size = null;
+    item.cropped = false;
+  }
+
+  async setReviewPreset(_jobId: string, preset: string) { this.review.preset = preset; }
+  async markCropDone(_jobId: string) { this.review.crop_done = true; }
+
+  async submitReview(jobId: string, action: 'approve' | 'refetch') {
+    const job = this.jobs.find((entry) => entry.id === jobId);
+    if (!job) return;
+    if (action === 'approve') {
+      job.status = 'done'; job.progress = 1; job.stage = 'build';
+      this.builtProjects.add('miku_stage_02');
+      const items = this.itemsByProject.miku_stage_02;
+      items.forEach((item, index) => { item.caption = CAPTIONS[index % CAPTIONS.length]; item.captioned = true; });
+    } else {
+      this.review.round += 1;
+      this.review.crop_done = false;
+      this.review.rejected = [];
+      this.review.items = makeReviewItems(8).map((item, index) => ({ ...item, file: `preview_round2_${index + 1}.jpg`, url: makeImage(index + 22) }));
+    }
+  }
+
+  async parkJob(jobId: string) { const job = this.jobs.find((entry) => entry.id === jobId); if (job) job.parked = true; }
+  async cancelJob() { this.jobs = this.jobs.filter((job) => job.id !== 'preview-review'); }
+  async extractEvenFrames(_jobId: string, _file: string, count: number) { return Array.from({ length: count }, (_, index) => `frame_${index + 1}.jpg`); }
+
+  async getRawListing(name: string): Promise<RawListing> {
+    const items = this.itemsByProject[name] ?? [];
+    return {
+      name,
+      preset: 'sdxl',
+      items: items.map((item) => {
+        const crop = this.rawCrops.get(`${name}/${item.file}`);
+        return {
+          file: item.file,
+          url: item.url,
+          media: 'image',
+          source: 'fixture',
+          width: crop?.width || item.size?.[0] || 1200,
+          height: crop?.height || item.size?.[1] || 1500,
+          cropped: Boolean(crop),
+          src_size: crop?.src_size || null,
+          cropV: crop?.cropV || 0,
+        };
+      }),
+    };
+  }
+
+  async cropRawItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
+    const item = this.itemsByProject[name]?.find((entry) => entry.file === file);
+    const key = `${name}/${file}`;
+    const previous = this.rawCrops.get(key);
+    const sourceSize: [number, number] = previous?.src_size || (item?.size as [number, number]) || [1200, 1500];
+    const currentWidth = previous?.width || sourceSize[0];
+    const currentHeight = previous?.height || sourceSize[1];
+    const size: [number, number] = [Math.max(1, Math.round(currentWidth * box.w)), Math.max(1, Math.round(currentHeight * box.h))];
+    this.rawCrops.set(key, { width: size[0], height: size[1], src_size: sourceSize, cropV: Date.now() });
+    return { ok: true, file, size, from_size: [currentWidth, currentHeight], orig_size: sourceSize, bucket: { width: 1024, height: 1024 } } as CropSaveResult;
+  }
+
+  async restoreRawCrop(name: string, file: string) {
+    this.rawCrops.delete(`${name}/${file}`);
+  }
+
+  async updateCaption(name: string, file: string, caption: string) {
+    const item = this.itemsByProject[name]?.find((entry) => entry.file === file);
+    if (!item) throw new Error('图片不存在');
+    item.caption = caption;
+    item.captioned = Boolean(caption.trim());
+  }
+
+  async recaptionItem(name: string, file: string) {
+    const caption = `A refined character study with soft directional light, ${CAPTIONS[file.length % CAPTIONS.length].toLowerCase()}`;
+    await this.updateCaption(name, file, caption);
+    return { caption };
+  }
+
+  async deleteItem(name: string, file: string) {
+    this.itemsByProject[name] = (this.itemsByProject[name] ?? []).filter((item) => item.file !== file);
+  }
+
+  async uploadItems(name: string, files: File[]) {
+    const current = this.itemsByProject[name] ?? [];
+    const additions = files.map((_, index) => ({ ...makeItems(1, current.length + index, false)[0] }));
+    this.itemsByProject[name] = [...current, ...additions];
+  }
+
+  async startCaption(name: string, _mode: string, _force: boolean): Promise<StageStartResponse> {
+    const id = `preview-caption-${Date.now()}`;
+    this.jobs.push({ id, name, status: 'running', stage: 'caption', progress: 0, kind: 'caption' });
+    return { job_id: id };
+  }
+
+  async startFetch(name: string, count: number): Promise<StageStartResponse> {
+    const id = `preview-fetch-${Date.now()}`;
+    this.jobs.push({ id, name, status: 'queued', stage: 'fetch', progress: 0, kind: 'topup' });
+    window.setTimeout(() => {
+      const job = this.jobs.find((entry) => entry.id === id);
+      if (job) { job.status = 'review'; job.progress = 0.6; }
+      this.review.job_id = id;
+      this.review.items = makeReviewItems(count).map((item, index) => ({ ...item, file: `topup_${index + 1}.jpg`, url: makeImage(90 + index) }));
+      this.review.rejected = [];
+      this.review.crop_done = false;
+    }, 900);
+    return { job_id: id };
+  }
+
+  async getUpscaleStatus(name: string): Promise<UpscaleStatus> {
+    const items = this.itemsByProject[name] ?? [];
+    return { name, preset: 'sdxl', summary: {}, hr_files: Math.floor(items.length * 0.45), total: items.length, needed: Math.ceil(items.length * 0.55), pending: Math.ceil(items.length * 0.35), files: [], failures: [] };
+  }
+
+  async startUpscale(name: string, _input: { preset?: string; base_url?: string; workflow?: string; force?: boolean }): Promise<StageStartResponse> {
+    const id = `preview-upscale-${Date.now()}`;
+    this.jobs.push({ id, name, status: 'running', stage: 'upscale', progress: 0, kind: 'upscale' });
+    return { job_id: id };
+  }
+
+  async getComfyStatus(_url: string): Promise<ComfyStatus> { return { reachable: true, detail: 'ComfyUI 0.3.68 · CUDA/MPS ready' }; }
+
+  async normalizeDataset(_name: string, preset: string): Promise<NormalizeResponse> {
+    return { preset, long_edge_cap: 2048, normalized: 12, unchanged: 4, cached: 2, failed: 0, total: 18, note: '预览数据：没有修改本地文件。' };
+  }
+
+  async createPack(_name: string, _preset: string): Promise<PackResponse> {
+    return { train_config: 'data/dataset/moonlit_anime/train_network.toml', status: 'ready with warnings', report: { images: 24, bucket: { crop_median: 0.061 }, captions: { coverage: 1 } }, warnings: ['2 张图片短边低于训练分辨率，建议先放大。'] };
+  }
+
+  async rebuildDataset() {}
+  async recoverDataset(_name: string, _trigger: string): Promise<StageStartResponse> { return { job_id: 'preview-recover' }; }
+  async deleteDataset() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
+  async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
+  exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }
+
+  async importDataset(_files: File[], name: string, _trigger: string): Promise<ImportResult> {
+    return { name: name || 'imported_preview', imported: 8, captioned: 8, skipped: {}, near_duplicates: [] };
+  }
+
+  openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream {
+    const timers: number[] = [];
+    const events: JobEvent[] = [];
+    const emit = (event: JobEvent) => {
+      events.push(event);
+      this.recentEvents.set(jobId, events.slice(-100));
+      handlers.onEvent(event);
+    };
+    handlers.onState?.('open');
+    if (jobId === 'preview-review') return { close: () => handlers.onState?.('closed') };
+    const job = this.jobs.find((entry) => entry.id === jobId);
+    if (!job) return { close: () => handlers.onState?.('closed') };
+    if (job.kind === 'pipeline' || job.kind === 'topup') {
+      timers.push(window.setTimeout(() => emit({ type: 'log', message: '从 2 个数据源并行抓取…' }), 180));
+      timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'fetch', progress: 0.14 }), 520));
+      timers.push(window.setTimeout(() => {
+        job.status = 'review'; job.progress = 0.3; job.stage = 'fetch';
+        this.review.job_id = jobId;
+        emit({ type: 'review_needed', count: this.review.items.length, round: this.review.round, upscale: true, message: `抓取完成，${this.review.items.length} 张待审核` });
+      }, 1200));
+    } else if (job.kind === 'caption') {
+      timers.push(window.setTimeout(() => emit({ type: 'log', message: 'JoyCaption 已就绪，开始逐张描述…' }), 160));
+      [0.22, 0.48, 0.74].forEach((progress, index) => timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'caption', progress }), 500 + index * 550)));
+      timers.push(window.setTimeout(() => { job.status = 'done'; job.progress = 1; emit({ type: 'done', message: '打标完成（预览）' }); }, 2300));
+    } else if (job.kind === 'upscale') {
+      timers.push(window.setTimeout(() => emit({ type: 'log', message: 'ComfyUI 已接受 12 张图片…' }), 180));
+      [0.3, 0.62, 0.9].forEach((progress, index) => timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'upscale', progress }), 500 + index * 500)));
+      timers.push(window.setTimeout(() => { job.status = 'done'; job.progress = 1; emit({ type: 'done', message: '放大完成（预览）' }); }, 2100));
+    }
+    return { close() { timers.forEach((timer) => window.clearTimeout(timer)); handlers.onState?.('closed'); } };
+  }
+}
+
+export function createPreviewDataSource() {
+  return new PreviewDataSource();
+}

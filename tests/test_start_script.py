@@ -56,7 +56,7 @@ def test_script_is_there_and_executable():
 def test_help_lists_every_command():
     result = run(["help"])
     assert result.returncode == 0, result.stderr
-    for command in ("web", "caption", "mcp", "cli", "test", "status", "setup"):
+    for command in ("web", "dev", "caption", "mcp", "cli", "test", "status", "setup"):
         assert command in result.stdout, f"帮助里没有 {command}"
 
 

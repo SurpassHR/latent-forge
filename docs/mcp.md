@@ -9,7 +9,7 @@ agent（Claude Code / Codex / Cursor 等）可以自己完成「采集 → 打�
 | 层 | 工具前缀 | 需要什么 | 适合 |
 |---|---|---|---|
 | 库直调（离线） | `ldp_fetch` 等 | 只需要本项目 venv；打标要本地 JoyCaption，放大要 ComfyUI | 全自动跑批，无人工审核环节 |
-| Studio API | `studio_create_job` 等 | 额外需要 `uvicorn` 常驻的 web 后端 | 想保留「人工审核 → 裁剪 → 打标」门禁，以及画廊里的实时进度 |
+| Studio API | `studio_create_job` 等 | 额外需要 `uvicorn` 常驻的 web 后端 | 想保留「人工审核 → 裁剪 → 打标」门禁，以及数据集库里的实时进度 |
 
 启动时探测一次 Studio：不可达就**只注册 `ldp_*` 工具**（并保留一个说明原因的 `studio_status`），
 不会把用不了的工具塞给 agent。
@@ -128,7 +128,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | 工具 | 作用 |
 |---|---|
 | `studio_status` | Studio 是否可用、`studio_*` 工具是否已注册；没注册时给出启动命令 |
-| `studio_list_datasets` | 画廊视图：数据集与进行中任务（阶段、进度、是否停在审核/已暂存） |
+| `studio_list_datasets` | 数据集库视图：数据集与进行中任务（阶段、进度、是否停在审核/已暂存） |
 | `studio_create_job` | 创建「采集 + 流水线」任务（带人工审核门禁），返回 `job_id` |
 | `studio_list_jobs` | 进行中的任务列表 |
 | `studio_job_status` | 任务状态 + 增量事件日志（进度、错误原因） |
@@ -162,7 +162,7 @@ agent 先 `ldp_frames(probe_only=True)` 出探测条（每集 12 帧，我看有
 > 采集 30 张 miku 的图，停在审核让我挑。
 
 agent 调 `studio_create_job`，轮询 `studio_job_status` 到 `review`，再 `studio_review`
-把这一轮图片列给你；你在浏览器（http://127.0.0.1:8000/#/review）里放大查看、删除、裁剪，
+把这一轮图片列给你；你在浏览器（http://127.0.0.1:8000/#/review，自动跳到项目的审核与裁剪阶段）里放大查看、删除、裁剪，
 点「✂ 裁剪完成，返回审核」，然后让 agent 调 `studio_mark_crop_done` +
 `studio_submit_review(approve)` 继续打标与组装。
 
@@ -175,7 +175,7 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 ——txt 里的 caption 原样收下、触发词自动挪出、立刻组装成数据集；之后就是普通数据集：
 `ldp_crop` 裁字幕/裁边（原图备份、`restore=True` 还原）、`ldp_upscale` 放大、`ldp_caption`
 重打标、`ldp_build` 重建（新像素才进数据集）、`ldp_pack` 出 kohya 配置。
-网页端对应「数据集画廊 → ＋导入数据集」（**选文件夹或选 .zip**，不填路径）与画廊详情里的
+网页端对应「数据集库 → 导入数据集」（**选文件夹或选 .zip**，不填路径）与项目“组装与导出”里的
 「✂ 裁剪 → / 等比放大 →」；HTTP 侧另有 `POST /api/datasets/import/upload`（multipart）
 收浏览器上传，`POST /api/datasets/import`（JSON `source_dir`）收服务端路径。
 

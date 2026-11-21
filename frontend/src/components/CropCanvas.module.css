@@ -1,0 +1,99 @@
+.stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 28px;
+  background:
+    linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px),
+    #0e0f11;
+  background-size: 22px 22px;
+  overflow: hidden;
+}
+
+.frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: min(720px, calc(100vh - 220px));
+  user-select: none;
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.46);
+}
+
+.frame img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: min(720px, calc(100vh - 220px));
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.box {
+  position: absolute;
+  border: 1px solid var(--crop);
+  background: rgba(245, 183, 75, 0.04);
+  box-shadow: 0 0 0 9999px rgba(4, 5, 6, 0.66);
+  cursor: move;
+  touch-action: none;
+}
+
+.dragging .box { cursor: grabbing; }
+
+.gridLineVertical,
+.gridLineHorizontal {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(245, 183, 75, 0.22);
+}
+
+.gridLineVertical { left: 33.333%; top: 0; bottom: 0; width: 1px; }
+.gridLineVertical::after { content: ''; position: absolute; left: calc(50vw); }
+.gridLineHorizontal { top: 33.333%; left: 0; right: 0; height: 1px; }
+
+.box::before,
+.box::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  background: rgba(245, 183, 75, 0.22);
+}
+
+.box::before { left: 66.666%; top: 0; bottom: 0; width: 1px; }
+.box::after { top: 66.666%; left: 0; right: 0; height: 1px; }
+
+.handle {
+  position: absolute;
+  z-index: 2;
+  width: 11px;
+  height: 11px;
+  border: 1px solid #1a150b;
+  background: var(--crop);
+  touch-action: none;
+}
+
+.nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+.size {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: rgba(8, 9, 11, 0.82);
+  color: var(--crop);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .stage { padding: 12px; }
+  .frame,
+  .frame img { max-height: calc(100vh - 280px); }
+}

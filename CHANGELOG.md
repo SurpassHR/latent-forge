@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.10.0 (unreleased)
+
+- 新前端：React 19 + TypeScript + Vite，暗色数字暗房工作台、左流水线轨道、右侧检查器与上下文命令栏。
+- 审核与裁剪合并为 Curate 工作区；批量排除/恢复、乐观更新、`J/K/X/C/Space` 快捷键、直接解锁打标。
+- 采集、打标、放大、组装/导出改为连续项目流程；素材到位不再强制跳页。
+- 新增 `#/preview/library` 可点击设计预览（fixture，不写真实数据）。
+- API：审核批次新增 `rejected`，新增 `review/reject` 与 `review/restore`；数据集明细补 `built` / `mtime`。
+- `start.sh` 新增 `dev`，`setup`/`web`/`test` 接入前端构建与测试；移除原 `web/` 原生前端。
+
 ## v0.9.4 (2026-10-22)
 
 - **新增训练底座预设 `krea2-1536`**：Krea 2 的 **1536 桶档**

@@ -962,7 +962,7 @@ def list_jobs():
         {"id": j.id, "status": j.status, "kind": j.kind, "stage": j.stage,
          "name": _job_name(j),
          "sources": [f"{s.name}({s.tags})" for s in j.cfg.sources] if j.cfg else [],
-         "created": j.created, "error": j.error,
+         "created": j.created, "error": j.error, "progress": j.progress,
          "dormant": j.dormant, "parked": j.parked, "crop_done": j.crop_done}
         for j in sorted(manager.jobs.values(), key=lambda x: -x.created)
     ]
@@ -1982,7 +1982,9 @@ def dataset_detail(name: str):
             "trigger": info.get("trigger", ""),
             "preset": _recorded_preset(info),
             "cfg": info.get("cfg"),
+            "built": True,
             "has_raw": (DATA_DIR / "raw" / name).is_dir(),
+            "mtime": d.stat().st_mtime,
             "items": items,
             **live,
         }
@@ -2004,6 +2006,7 @@ def dataset_detail(name: str):
         })
     return {"name": name, "trigger": "", "built": False,
             "stage": live.get("stage", "fetch"),
+            "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
             "recoverable": job is None,
             "items": items, **live}
 
@@ -2681,4 +2684,14 @@ def _load_interrupted_jobs():
 
 
 app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")
-app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
+FRONTEND_DIST = ROOT / "frontend" / "dist"
+if (FRONTEND_DIST / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="web")
+else:
+    @app.get("/", include_in_schema=False)
+    def frontend_build_missing():
+        return JSONResponse(
+            {"error": "前端尚未构建。先在项目根目录运行 ./start.sh setup，"
+                      "再用 ./start.sh 启动。"},
+            status_code=503,
+        )

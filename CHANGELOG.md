@@ -9,6 +9,12 @@
   必须先看图，不得只凭 booru 标签下结论。
 - 新增单步 `ldp_reject` / `ldp_restore` 与 `studio_reject_review` / `studio_restore_review`；
   误删撤回不再需要 agent 读源码或手拼 shell 命令。
+- Agent 采集默认走 Studio 人工审核门：MCP 不再向 agent 暴露 approve / crop-done；
+  只有用户明确要求全自动时才允许 `ldp_fetch` 绕过审核。
+- 打标页对「已采集但未组装、也未经人工审核」的项目提供「返回人工审核」；
+  数据集库打开这类项目时直接进入审核工作区，不再只藏在「恢复组装」里。
+- 审核联系表支持直接点卡片左上角圆点累加多选（不再必须按 Shift / ⌘），
+  保留 Shift 连选与 ⌘/Ctrl 点选，并在底部加入「清空选择」。
 - Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，
   后续消息 resume 同一 thread。
 

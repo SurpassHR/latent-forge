@@ -9,9 +9,11 @@ Two layers of tools:
   views of ``data/``. Needs nothing but this project's venv, and has no review
   step: it is the right layer for unattended, full-auto runs.
 * ``studio_*`` — the running web backend's job API: the same review-gated
-  pipeline the browser drives (create a job, watch live progress, approve or
-  refetch at the gate, re-run one stage). Registered at startup only when the
-  API answers, so an agent is never handed tools that cannot work.
+  pipeline the browser drives (create a job, watch live progress, inspect the
+  review batch, refetch replacements, re-run one stage). The final approve and
+  the crop-done mark stay human-only in the browser; they are deliberately not
+  exposed as agent tools. Registered at startup only when the API answers, so
+  an agent is never handed tools that cannot work.
 
 The transport is stdio, so stdout carries protocol frames only; progress and
 diagnostics go to stderr.
@@ -68,12 +70,14 @@ INSTRUCTIONS = (
     "ldp_import_dataset 导入别处做好的 jpg+txt 成对数据集（导入即可继续裁剪/放大/打标/打包）。\n"
     "1c) 视觉筛选：booru tag 命中不等于画面对题。需要判断表情/构图/是否分镜时，"
     "必须调用 ldp_contact_sheet(inline=True) 查看实际图像，再用 ldp_label 标记 keep/reject，"
-    "最后 ldp_curate 落盘；不要只凭 meta.jsonl 的标签下结论。\n"
+    "最后 ldp_curate 落盘；不要只凭 meta.jsonl 的标签下结论。这条只用于离线全自动路线；"
+    "Studio 采集的最终保留/排除由用户在审核页完成，agent 不要代替人工审核。\n"
     "1d) 误删撤回：离线数据集直接 ldp_restore；Web 审核批次用 studio_restore_review。"
     "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
-    "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：studio_create_job 建任务，"
-    "任务会停在审核门；studio_review 看本轮图片，人工在浏览器里过目后 "
-    "studio_mark_crop_done → studio_submit_review(approve) 才会继续打标与组装。\n"
+    "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：用户说采集/抓取/收集/补图时，"
+    "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
+    "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
+    "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
     "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
 )
 
@@ -532,8 +536,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             "hint": (f"Studio 未运行：在项目根目录执行 {START_STUDIO_HINT}，"
                      "然后重启 MCP 客户端以加载 studio_* 工具")
             if not studio_up else
-            "Studio 可用：任务会停在审核门，人工在浏览器审核后调用 "
-            "studio_mark_crop_done + studio_submit_review(approve) 才会继续",
+            "Studio 可用：任务会停在审核门，裁剪与最终确认只能由人工在浏览器完成；"
+            "agent 不提供 approve / crop-done 工具",
         }
 
     if studio_up:
@@ -556,7 +560,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "upscale": upscale, "min_size": min_size,
             })
             return {**result, "name": name,
-                    "next": "轮询 studio_job_status；状态到 review 后调用 studio_review"}
+                    "next": "轮询 studio_job_status；状态到 review 后调用 studio_review "
+                            "把清单交给用户，并在浏览器里完成裁剪与最终确认；"
+                            "agent 不要 approve 或标记 crop-done"}
 
         @tool("进行中的任务列表（id / 名称 / 阶段 / 状态）。")
         def studio_list_jobs() -> list[dict]:
@@ -568,8 +574,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             return client.job(job_id, since=since)
 
         @tool("审核门当前这一轮的图片清单：文件名、尺寸、是否已裁剪、分级与标签，"
-                                 "以及裁剪门状态（crop_done）。人工在浏览器里看大图并删/裁，agent 也可以用 "
-                                 "studio_submit_review 的 rejected 列表提交删除（文件会移入 _rejected/）。")
+                                 "以及裁剪门状态（crop_done）和 rejected。人工在浏览器里看图、裁剪并"
+                                 "最终确认；agent 可以辅助 studio_reject_review / studio_restore_review，"
+                                 "但不能 approve 或跳过裁剪门。")
         def studio_review(job_id: str) -> dict:
             return {"job_id": job_id, **client.review(job_id)}
 
@@ -588,20 +595,11 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             result = client.restore_review(job_id, target)
             return {"job_id": job_id, "requested": target, **result}
 
-        @tool("标记本轮裁剪完成（服务端门禁：approve 之前必须有这一步）。"
-                                 "含义是「这一轮图我看过了」，不要求逐张都裁。补抓的新一批会重新上锁。")
-        def studio_mark_crop_done(job_id: str) -> dict:
-            return {"job_id": job_id, **client.mark_crop_done(job_id)}
-
-        @tool("提交审核决定：action=\"approve\" 确认本轮图片、进入打标（裁剪未标记时服务端返回 "
-                                 "400）；action=\"refetch\" 按 rejected 数量补抓替换并再走一轮审核。rejected 是"
-                                 "要删除/排除的文件名列表（补抓模式下同时补齐数量）。")
-        def studio_submit_review(job_id: str, action: str = "approve",
-                                 rejected: list[str] | None = None) -> dict:
-            if action not in {"approve", "refetch"}:
-                raise ValueError("action 只能是 approve 或 refetch")
+        @tool("补齐当前审核批次：保留已审核文件，按已排除数量重新抓取替换并再次停在审核门。"
+                                 "不提供 approve / crop-done；最终确认必须由人工在 Web 界面完成。")
+        def studio_refetch_review(job_id: str) -> dict:
             return {"job_id": job_id,
-                    **client.submit_review(job_id, action=action, rejected=rejected)}
+                    **client.submit_review(job_id, action="refetch")}
 
         @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
                                  "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "

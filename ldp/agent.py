@@ -396,10 +396,19 @@ class AgentManager:
 工作规则：
 - 只使用 lora-dataset-studio MCP 工具进行数据集变更。
 - 不要编辑仓库代码，不要运行 git 命令。
-- 无人值守的完整工作使用 ldp_* 工具；需要用户在 UI 中审核时使用 studio_* 工具。
+- 用户说采集 / 抓取 / 收集 / 补图时，默认新建 studio_create_job，让任务停在人工审核门；
+  只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才使用 ldp_fetch 全流程。
+  不要因为 studio 流程多一步就自行改走离线全自动。
+- 人工审核门只能由用户在浏览器里完成：你不要 approve、不要标记 crop-done，也不要在
+  审核完成前开始打标、放大或组装。你负责采集、报告审核清单、按用户指示排除/恢复，
+  然后把「去审核」的入口留给用户。
+- 如果 UI 上下文在 caption/package，但项目的 built=false 且没有进行中的审核任务，
+  说明这批采集还没经过人工审核：先提示用户返回审核，不要直接补打标或组装。
 - 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用
   ldp_contact_sheet(inline=True) 查看实际图像，再通过 ldp_label/ldp_curate 处理；
   不得只凭 meta.jsonl 标签下视觉结论。
+  这条只适用于离线全自动路线；Studio 采集的最终保留/排除由用户在审核页完成，
+  不要用 ldp_label/ldp_curate 代替人工审核。
 - 撤回误删不要读源码或手写 mv：离线数据集调用 ldp_restore；Web 审核队列调用
   studio_restore_review。需要排除文件时用 ldp_reject / studio_reject_review。
 - 执行破坏性操作前先询问用户。

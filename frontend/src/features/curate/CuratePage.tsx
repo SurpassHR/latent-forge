@@ -21,7 +21,7 @@ import {
   refitBoxAroundCenter,
   type CropBox,
 } from '../../lib/crop';
-import { stageLabel } from '../../lib/project';
+import { canReopenReview, stageLabel } from '../../lib/project';
 import styles from './CuratePage.module.css';
 
 const ASPECTS = [
@@ -62,9 +62,11 @@ export function CuratePage() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [refetchOpen, setRefetchOpen] = useState(false);
   const [parkOpen, setParkOpen] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
   const liveJob = jobsQuery.data?.find((entry) => entry.name === name && ['queued', 'running', 'review'].includes(entry.status));
   const rawMode = !job && Boolean(datasetQuery.data?.has_raw) && !liveJob;
+  const canReview = canReopenReview(datasetQuery.data, jobsQuery.data ?? []);
   const rawQuery = useQuery({
     queryKey: queryKeys.raw(name),
     queryFn: () => source.getRawListing(name),
@@ -237,6 +239,25 @@ export function CuratePage() {
     }
   };
 
+  const reopenReview = async () => {
+    if (!canReview || reopening) return;
+    setReopening(true);
+    try {
+      await source.recoverDataset(name, datasetQuery.data?.trigger || '');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.jobs }),
+        client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      ]);
+      clearSelection();
+      pushToast({ message: '已提交人工审核，正在装载这一批原图', tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '无法提交人工审核', tone: 'danger' });
+    } finally {
+      setReopening(false);
+    }
+  };
+
   const park = async () => {
     if (!job) return;
     setParkOpen(false);
@@ -336,6 +357,11 @@ export function CuratePage() {
     toggleSelection(item.file, index, items.map((entry) => entry.file), event.metaKey || event.ctrlKey, event.shiftKey);
   };
 
+  const toggleItem = (item: ReviewItem, index: number) => {
+    setActiveFile(item.file);
+    toggleSelection(item.file, index, items.map((entry) => entry.file), true, false);
+  };
+
   const extractFrames = async () => {
     if (!job || !previewItem) return;
     setExtracting(true);
@@ -426,12 +452,15 @@ export function CuratePage() {
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
                   <Button icon="crop" onClick={() => activeItem && openCrop(activeItem)} disabled={!activeItem}>裁剪当前</Button>
-                  <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>返回组装</Button>
+                  {canReview
+                    ? <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>{reopening ? '正在提交…' : '提交人工审核'}</Button>
+                    : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>返回组装</Button>}
                 </>
               ) : review ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
                   <Button icon="curate" onClick={() => activeItem && openCrop(activeItem)} disabled={!activeItem}>裁剪当前</Button>
+                  {selection.length > 0 && <Button variant="quiet" onClick={clearSelection}>清空选择</Button>}
                   {selection.length > 0 && <Button variant="danger" icon="reject" onClick={() => void exclude(selection)}>排除 {selection.length}</Button>}
                   {!review.crop_done ? (
                     <Button variant="primary" icon="crop" onClick={finishCrop} disabled={finishing}>完成裁剪遍</Button>
@@ -451,7 +480,11 @@ export function CuratePage() {
             <div>
               <span className={styles.kicker}>CURATE / CROP</span>
               <h1>审核与裁剪</h1>
-              <p>{rawMode ? '直接在数据集原图上裁剪；保存后回「组装与导出」重建，新像素才会进入训练集。' : '先在联系表里排除不要的图，再把主体裁到训练桶比例。完成裁剪遍后，确认按钮才会解锁。'}</p>
+              <p>{rawMode
+                ? canReview
+                  ? '这批采集还没有经过人工审核。先在联系表里排除不要的图、按桶比例裁剪，再提交人工审核。'
+                  : '直接在数据集原图上裁剪；保存后回「组装与导出」重建，新像素才会进入训练集。'
+                : '先在联系表里排除不要的图，再把主体裁到训练桶比例。完成裁剪遍后，确认按钮才会解锁。'}</p>
             </div>
             <div className={styles.headerStatus}>
               {review && (
@@ -527,6 +560,7 @@ export function CuratePage() {
                     selected={selection.includes(item.file)}
                     active={item.file === activeItem?.file}
                     onSelect={(event) => chooseItem(item, index, event)}
+                    onToggle={() => toggleItem(item, index)}
                     onPreview={() => setPreviewItem(item)}
                     onCrop={() => openCrop(item)}
                     onReject={() => void exclude([item.file])}
@@ -597,6 +631,7 @@ function ReviewTile({
   selected,
   active,
   onSelect,
+  onToggle,
   onPreview,
   onCrop,
   onReject,
@@ -607,6 +642,7 @@ function ReviewTile({
   selected: boolean;
   active: boolean;
   onSelect: (event: React.MouseEvent) => void;
+  onToggle: () => void;
   onPreview: () => void;
   onCrop: () => void;
   onReject: () => void;
@@ -617,7 +653,7 @@ function ReviewTile({
     : item.url;
   return (
     <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`} onDoubleClick={onCrop}>
-      <button type="button" className={styles.tileImage} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onCrop(); }}>
+      <button type="button" className={styles.tileImage} aria-label={item.file} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onCrop(); }}>
         {item.media === 'video' ? (
           <>
             <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
@@ -626,17 +662,25 @@ function ReviewTile({
         ) : (
           <img src={item.url} alt={item.file} loading="lazy" />
         )}
-        <span className={styles.tileTop}>
-          <span className={styles.selectDot}>{selected ? <Icon name="check" size={10} /> : null}</span>
-          {item.cropped && <Badge tone="accent">已裁</Badge>}
-          {item.media === 'video' && <Badge>视频</Badge>}
-        </span>
-        <span className={styles.tileActions}>
-          <IconButton icon="zoom" label="预览" onClick={(event) => { event.stopPropagation(); onPreview(); }} />
-          {item.media === 'image' && <IconButton icon="crop" label="裁剪" onClick={(event) => { event.stopPropagation(); onCrop(); }} />}
-          {canReject && <IconButton icon="reject" label="排除" onClick={(event) => { event.stopPropagation(); onReject(); }} />}
-        </span>
       </button>
+      <span className={styles.tileTop}>
+        <button
+          type="button"
+          className={styles.selectDot}
+          aria-label={selected ? `取消选择 ${item.file}` : `选择 ${item.file}`}
+          aria-pressed={selected}
+          onClick={onToggle}
+        >
+          {selected ? <Icon name="check" size={10} /> : null}
+        </button>
+        {item.cropped && <Badge tone="accent">已裁</Badge>}
+        {item.media === 'video' && <Badge>视频</Badge>}
+      </span>
+      <span className={styles.tileActions}>
+        <IconButton icon="zoom" label="预览" onClick={onPreview} />
+        {item.media === 'image' && <IconButton icon="crop" label="裁剪" onClick={onCrop} />}
+        {canReject && <IconButton icon="reject" label="排除" onClick={onReject} />}
+      </span>
       <div className={styles.tileMeta}>
         <span>{item.width}×{item.height}</span>
         <span>{item.source}</span>
@@ -752,6 +796,8 @@ function CurateInspector({
         <span><kbd>X</kbd> 排除</span>
         <span><kbd>C</kbd> 裁剪</span>
         <span><kbd>Space</kbd> 预览</span>
+        <span><kbd>Shift</kbd><kbd>⌘</kbd> 连选</span>
+        <span><kbd>圆点</kbd> 多选</span>
       </div>
     </div>
   );

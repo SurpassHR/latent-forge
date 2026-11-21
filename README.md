@@ -143,10 +143,13 @@ Web 界面默认带人工审核。
   本地截图或官方版权绘、`ldp_import_dataset` 导入现成的 jpg + txt 成对数据集
   （导入即组装，可继续裁剪/放大/重打标/打包）——动漫角色的训练集不必再依赖 booru 标签
 - **`studio_*`**：驱动正在运行的 web 后端（`studio_create_job`、`studio_job_status`、
-  `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_mark_crop_done`、
-  `studio_submit_review`、`studio_rerun_stage`），
-  保留「人工审核 → 裁剪 → 打标」门禁；后端没跑时这些工具不会被注册，agent 只会拿到
-  可用的 `ldp_*`
+  `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_refetch_review`、
+  `studio_rerun_stage`），保留「人工审核 → 裁剪 → 打标」门禁；最终 approve 与
+  crop-done 只在浏览器里完成，不暴露给 agent。后端没跑时这些工具不会被注册，
+  agent 只会拿到可用的 `ldp_*`
+- **采集默认走人工审核**：用户说「采集 / 抓取 / 收集 / 补图」时，agent 使用
+  `studio_create_job` 并停在审核门；只有明确要求「全自动 / 跳过人工审核 / 无人值守」
+  时才走 `ldp_fetch` 离线全流程。
 
 配置（Claude Code / Codex / Cursor / Claude Desktop）、环境变量、全部工具与两条典型工作流见
 [docs/mcp.md](docs/mcp.md)。

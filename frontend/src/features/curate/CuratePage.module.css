@@ -23,11 +23,13 @@
 .tileImage img { width: 100%; height: 100%; object-fit: cover; transition: transform .4s var(--ease); }
 .tile:hover .tileImage img { transform: scale(1.02); }
 .videoFallback { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.74); pointer-events: none; text-shadow: 0 1px 8px rgba(0,0,0,.55); }
-.tileTop { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; align-items: center; gap: 4px; }
-.selectDot { display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid rgba(255,255,255,.48); border-radius: 50%; background: rgba(10,11,13,.42); color: #0c0d0f; backdrop-filter: blur(6px); }
+.tileTop { position: absolute; z-index: 2; top: 6px; left: 6px; right: 6px; display: flex; align-items: center; gap: 4px; }
+.selectDot { display: grid; place-items: center; flex: none; width: 17px; height: 17px; padding: 0; border: 1px solid rgba(255,255,255,.48); border-radius: 50%; background: rgba(10,11,13,.42); color: #0c0d0f; cursor: pointer; backdrop-filter: blur(6px); }
+.selectDot:hover { border-color: var(--accent); background: rgba(66,232,180,.18); }
+.selectDot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tileSelected .selectDot { border-color: var(--accent); background: var(--accent); }
 .tileTop > span:last-child { margin-left: auto; }
-.tileActions { position: absolute; right: 5px; bottom: 5px; display: flex; gap: 2px; padding: 2px; border-radius: 5px; background: rgba(10,11,13,.74); opacity: 0; transform: translateY(3px); transition: opacity .14s, transform .14s; backdrop-filter: blur(8px); }
+.tileActions { position: absolute; z-index: 2; right: 5px; bottom: 29px; display: flex; gap: 2px; padding: 2px; border-radius: 5px; background: rgba(10,11,13,.74); opacity: 0; transform: translateY(3px); transition: opacity .14s, transform .14s; backdrop-filter: blur(8px); }
 .tile:hover .tileActions, .tile:focus-within .tileActions { opacity: 1; transform: none; }
 .tileMeta { display: flex; align-items: center; justify-content: space-between; gap: 5px; height: 24px; padding: 0 7px; color: var(--muted); font-family: var(--font-mono); font-size: 7.5px; }
 .tileMeta span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

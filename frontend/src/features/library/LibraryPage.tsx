@@ -334,6 +334,9 @@ function DatasetCard({
             {dataset.live && dataset.stage_status === 'review' && (
               <Button size="sm" variant="accent" onClick={onContinueReview}>{dataset.parked ? '继续审核' : '立即审核'}</Button>
             )}
+            {!dataset.live && !dataset.built && dataset.has_raw && (
+              <Button size="sm" variant="accent" onClick={onOpen}>去审核</Button>
+            )}
             {!dataset.live && dataset.built && (
               <Button size="sm" onClick={onOpen}>打开</Button>
             )}

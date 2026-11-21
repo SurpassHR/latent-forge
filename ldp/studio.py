@@ -5,6 +5,11 @@ does: create a job, watch it, approve/refetch at the gate, re-run one stage.
 Every method maps onto an existing endpoint in ``server.py``; no policy is
 added here (the crop gate, the refetch loop and the stage guards all stay
 server-side, so an agent cannot get further than the UI could).
+
+The MCP layer deliberately exposes only review reads, batch reject/restore and
+refetch.  ``submit_review(approve)`` and ``mark_crop_done`` remain HTTP client
+methods for compatibility, but they are not registered as agent tools: the
+final confirmation belongs to the human in the browser.
 """
 
 from __future__ import annotations

@@ -560,6 +560,8 @@ class TestRestartRecovery:
 
         detail = client.get("/api/datasets/orphan_a").json()
         assert detail["recoverable"] is True and detail["built"] is False
+        # the caption page uses this to offer 「返回人工审核」 before assembly
+        assert detail["has_raw"] is True
 
         r = client.post("/api/datasets/orphan_a/recover", json={"trigger": "miku"})
         assert r.status_code == 200

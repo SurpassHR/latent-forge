@@ -10,6 +10,7 @@ import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 import { CommandBar } from '../../components/CommandBar';
+import { canReopenReview } from '../../lib/project';
 import { useStudioStore } from '../../store/studio';
 import styles from './CaptionPage.module.css';
 
@@ -33,6 +34,7 @@ export function CaptionPage() {
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [recaptioning, setRecaptioning] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const saveTimer = useRef<number | undefined>(undefined);
   const lastSavedRef = useRef('');
   const dataset = datasetQuery.data;
@@ -40,6 +42,7 @@ export function CaptionPage() {
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
   const missing = items.filter((item) => !item.captioned).length;
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
+  const needsReview = canReopenReview(dataset, jobsQuery.data ?? []);
   const currentRunId = runId || activeJob?.id || null;
 
   useEffect(() => {
@@ -105,6 +108,10 @@ export function CaptionPage() {
   }, [activeJob?.id, activeJob?.progress]);
 
   const startCaption = async () => {
+    if (needsReview) {
+      pushToast({ message: '这批素材还没经过人工审核，先回审核与裁剪确认保留项' });
+      return;
+    }
     try {
       const result = await source.startCaption(name, mode, force);
       setRunId(result.job_id);
@@ -114,6 +121,25 @@ export function CaptionPage() {
       await client.invalidateQueries({ queryKey: queryKeys.jobs });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '无法启动打标', tone: 'danger' });
+    }
+  };
+
+  const reopenReview = async () => {
+    if (!dataset || reopening) return;
+    setReopening(true);
+    try {
+      await source.recoverDataset(name, dataset.trigger || '');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.jobs }),
+        client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      ]);
+      pushToast({ message: '已提交人工审核，请确认这一批保留项', tone: 'success' });
+      navigate(`/project/${encodeURIComponent(name)}/curate`);
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '无法回到人工审核', tone: 'danger' });
+    } finally {
+      setReopening(false);
     }
   };
 
@@ -200,7 +226,7 @@ export function CaptionPage() {
               <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
               <span>全部重跑，覆盖已有描述</span>
             </label>
-            <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={Boolean(currentRunId) || (!force && missing === 0)}>
+            <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={needsReview || Boolean(currentRunId) || (!force && missing === 0)}>
               {currentRunId ? '打标运行中' : force ? '重跑全部打标' : `补打 ${missing} 张`}
             </Button>
           </section>
@@ -209,12 +235,16 @@ export function CaptionPage() {
       commandBar={
         <CommandBar
           left={<span className={styles.barMeta}>{items.length} 张 · {items.length - missing} 已打标</span>}
-          center={<span>{currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
-          progress={currentRunId ? progress : captionCoverage}
+          center={<span>{needsReview ? '等待人工审核' : currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
+          progress={needsReview ? 0 : currentRunId ? progress : captionCoverage}
           actions={
             <>
               <Button icon="list" onClick={() => setShowLogs((value) => !value)}>日志</Button>
-              {missing > 0 && !currentRunId ? (
+              {needsReview ? (
+                <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>
+                  {reopening ? '正在提交…' : '返回人工审核'}
+                </Button>
+              ) : missing > 0 && !currentRunId ? (
                 <Button variant="primary" icon="sparkles" onClick={startCaption}>开始打标</Button>
               ) : currentRunId ? (
                 <Button variant="primary" disabled>本地模型运行中</Button>
@@ -238,6 +268,19 @@ export function CaptionPage() {
             <span>{items.length - missing} / {items.length} 已打标</span>
           </div>
         </div>
+
+        {needsReview && (
+          <div className={styles.reviewNotice}>
+            <Icon name="warning" size={16} />
+            <div>
+              <strong>这批素材还没有经过人工审核</strong>
+              <span>采集结果现在只在原图目录里。先回审核与裁剪确认保留项，再开始打标。</span>
+            </div>
+            <Button size="sm" variant="accent" icon="restore" onClick={reopenReview} disabled={reopening}>
+              {reopening ? '正在提交…' : '去审核'}
+            </Button>
+          </div>
+        )}
 
         <div className={styles.batchBar}>
           <div className={styles.batchCopy}>

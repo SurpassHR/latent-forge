@@ -141,8 +141,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_review` | 审核门当前这一轮的图片清单、裁剪门状态 |
 | `studio_reject_review` | 批量排除当前审核文件，服务端整批校验后移入 `_rejected/` |
 | `studio_restore_review` | 单步撤回当前审核轮次误删；省略 files 恢复该轮全部 rejected，不覆盖活动文件 |
-| `studio_mark_crop_done` | 标记本轮裁剪完成（服务端门禁：approve 之前必须这一步） |
-| `studio_submit_review` | 提交审核决定：`approve` 进入打标 / `refetch` 按删除数量补抓替换 |
+| `studio_refetch_review` | 补齐当前审核批次：按已排除数量补抓替换，并再次停在审核门 |
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
 
 ## 两条典型工作流
@@ -171,8 +170,9 @@ agent 先 `ldp_frames(probe_only=True)` 出探测条（每集 12 帧，我看有
 
 agent 调 `studio_create_job`，轮询 `studio_job_status` 到 `review`，再 `studio_review`
 把这一轮图片列给你；你在浏览器（http://127.0.0.1:8000/#/review，自动跳到项目的审核与裁剪阶段）里放大查看、删除、裁剪，
-点「✂ 裁剪完成，返回审核」，然后让 agent 调 `studio_mark_crop_done` +
-`studio_submit_review(approve)` 继续打标与组装。
+点「✂ 裁剪完成，返回审核」，最后在浏览器里点「确认并开始打标」。
+最终确认是人工动作，agent 没有 approve / crop-done 工具；它只能在审核门外等待，
+或在你要求时用 `studio_refetch_review` 补齐批次。
 
 **4) 别人做好的数据集（kohya 成对目录）**
 
@@ -195,8 +195,12 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 - **打标服务随会话存活**：由本 MCP 会话拉起的 llama-server 会一直用到会话结束（模型只加载一次）；
   MCP 进程退出时它会跟着退出。想中途腾内存就调 `ldp_caption_service(stop)`。
 - **stdout 是协议通道**：日志与进度全在 stderr，别往 stdout 打东西。
-- **审核门不会绕过**：`studio_submit_review(approve)` 在 `studio_mark_crop_done` 之前会被服务端 400
-  拒绝（与界面上按钮禁用同一条规则）。
+- **审核门不会绕过**：MCP 不再向 agent 暴露 approve 或 crop-done 工具；
+  最终确认只能在 Web 界面完成。服务端的裁剪门仍然保留——
+  没有本轮的 `crop_done` 标记时 approve 返回 400。
+- **采集默认走人工审核**：用户说「采集 / 抓取 / 收集」时，agent 应使用
+  `studio_create_job`；只有用户明确要求「全自动 / 跳过人工审核 / 无人值守」时，
+  才使用 `ldp_fetch` 的离线全流程。
 - **放大不是必成**：需要一台可达的 ComfyUI 且装好 SeedVR2 节点/模型；不可达时工具会直接报错，
   而不是悄悄跳过。库路线没有「跳过继续」的语义，Studio 流水线里才有。
 - **数据源合规**：`rule34xxx` 以 NSFW 为主，请只用于合法合规用途；分级过滤用标签里的

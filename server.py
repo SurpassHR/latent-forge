@@ -2140,6 +2140,7 @@ def dataset_detail(name: str):
             "url": f"/data/raw/{name}/{fname}",
         })
     return {"name": name, "trigger": "", "built": False,
+            "has_raw": raw_dir.is_dir(),
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
             "recoverable": job is None,

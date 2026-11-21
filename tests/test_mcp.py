@@ -548,8 +548,13 @@ def test_ldp_upscale_plan_only_needs_no_comfyui(tmp_path):
 
 def test_studio_tools_appear_when_the_api_answers(studio_server):
     studio_server.connect()
-    assert "studio_create_job" in studio_server.names()
-    assert "studio_submit_review" in studio_server.names()
+    names = set(studio_server.names())
+    assert {"studio_create_job", "studio_review", "studio_reject_review",
+            "studio_restore_review", "studio_refetch_review"} <= names
+    # The human gate is not an agent-callable tool: the agent can inspect and
+    # refetch, but only the browser may mark the crop done and approve.
+    assert "studio_mark_crop_done" not in names
+    assert "studio_submit_review" not in names
 
 
 def test_studio_create_job_sends_the_recorded_fetch_config(studio_server, studio):
@@ -577,13 +582,10 @@ def test_studio_review_flow_hits_the_gate_endpoints(studio_server, studio):
     assert todo["status"] == "review"
     assert "/api/jobs/job123/review" in studio.paths()
 
-    studio_server.call_ok("studio_mark_crop_done", {"job_id": "job123"})
-    assert "/api/jobs/job123/crop-done" in studio.paths()
-
-    studio_server.call_ok("studio_submit_review", {"job_id": "job123", "action": "approve"})
+    studio_server.call_ok("studio_refetch_review", {"job_id": "job123"})
     body = [c for c in studio.calls if c["path"] == "/api/jobs/job123/review"
             and c["method"] == "POST"][0]["body"]
-    assert body == {"rejected": [], "action": "approve"}
+    assert body == {"rejected": [], "action": "refetch"}
 
 
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):

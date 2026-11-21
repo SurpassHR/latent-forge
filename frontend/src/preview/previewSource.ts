@@ -164,11 +164,16 @@ class PreviewDataSource implements StudioDataSource {
 
   private summary(name: string): DatasetSummary {
     const items = this.itemsByProject[name] ?? [];
-    if (name === 'miku_stage_02') {
+    const liveJob = this.jobs.find((job) => job.name === name
+      && ['queued', 'running', 'review'].includes(job.status));
+    if (liveJob) {
       return {
-        name, images: 18, captioned: 0, trigger: 'miku_stage', cover: items[0]?.url || '',
-        built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180, live: true, kind: 'pipeline',
-        stage: 'fetch', stage_status: 'review', progress: 0.3, parked: false,
+        name, images: items.length, captioned: items.filter((item) => item.captioned).length,
+        trigger: name === 'miku_stage_02' ? 'miku_stage' : '', cover: items[0]?.url || '',
+        built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180,
+        live: true, kind: liveJob.kind, stage: liveJob.stage,
+        stage_status: liveJob.status === 'review' ? 'review' : 'running',
+        progress: liveJob.progress, parked: Boolean(liveJob.parked),
       };
     }
     if (name === 'kaede_v3') {
@@ -300,8 +305,8 @@ class PreviewDataSource implements StudioDataSource {
     if (!job) return;
     if (action === 'approve') {
       job.status = 'done'; job.progress = 1; job.stage = 'build';
-      this.builtProjects.add('miku_stage_02');
-      const items = this.itemsByProject.miku_stage_02;
+      this.builtProjects.add(job.name);
+      const items = this.itemsByProject[job.name] ?? [];
       items.forEach((item, index) => { item.caption = CAPTIONS[index % CAPTIONS.length]; item.captioned = true; });
     } else {
       this.review.round += 1;
@@ -312,7 +317,7 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async parkJob(jobId: string) { const job = this.jobs.find((entry) => entry.id === jobId); if (job) job.parked = true; }
-  async cancelJob() { this.jobs = this.jobs.filter((job) => job.id !== 'preview-review'); }
+  async cancelJob(jobId: string) { this.jobs = this.jobs.filter((job) => job.id !== jobId); }
   async extractEvenFrames(_jobId: string, _file: string, count: number) { return Array.from({ length: count }, (_, index) => `frame_${index + 1}.jpg`); }
 
   async getRawListing(name: string): Promise<RawListing> {
@@ -418,7 +423,27 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async rebuildDataset() {}
-  async recoverDataset(_name: string, _trigger: string): Promise<StageStartResponse> { return { job_id: 'preview-recover' }; }
+  async recoverDataset(name: string, _trigger: string): Promise<StageStartResponse> {
+    const id = `preview-recover-${Date.now()}`;
+    const items = makeReviewItems(9).map((item, index) => ({
+      ...item,
+      file: `recover_${String(index + 1).padStart(3, '0')}.jpg`,
+      url: makeImage(index + 40),
+    }));
+    this.jobs.push({ id, name, status: 'review', stage: 'fetch', progress: 0.3, kind: 'recover', crop_done: false });
+    this.review = {
+      job_id: id,
+      status: 'review',
+      round: 0,
+      can_refetch: false,
+      items,
+      crop_done: false,
+      preset: 'sdxl',
+      upscale: false,
+      rejected: [],
+    };
+    return { job_id: id };
+  }
   async deleteDataset() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }

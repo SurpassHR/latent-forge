@@ -28,6 +28,17 @@ test('walks the full interactive design preview', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test('multi-selects review items from the tile checkbox', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '立即审核' }).click();
+  await page.getByRole('button', { name: '选择 preview_001.jpg', exact: true }).click();
+  await page.getByRole('button', { name: '选择 preview_003.jpg', exact: true }).click();
+  await expect(page.getByText('已选 2 张')).toBeVisible();
+  await expect(page.getByRole('button', { name: '排除 2' })).toBeVisible();
+  await page.getByRole('button', { name: '清空选择' }).click();
+  await expect(page.getByText('当前 3 / 12')).toBeVisible();
+});
+
 test('does not navigate away while a collection is running', async ({ page }) => {
   await page.goto('/#/preview/collect');
   await page.getByRole('button', { name: '开始采集' }).click();
@@ -49,6 +60,17 @@ test('crops a finished dataset and jumps with the command palette', async ({ pag
   await page.getByPlaceholder('搜索数据集或跳转阶段…').fill('ayaka');
   await page.getByRole('option', { name: /ayaka_portrait/ }).click();
   await expect(page.getByRole('heading', { name: '打标' })).toBeVisible();
+});
+
+test('returns an unbuilt collection from captioning to the review gate', async ({ page }) => {
+  await page.goto('/#/preview/project/kaede_v3/caption');
+  await expect(page.getByText('这批素材还没有经过人工审核')).toBeVisible();
+  await expect(page.getByRole('button', { name: '开始打标' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: '返回人工审核' }).click();
+  await expect(page.getByRole('heading', { name: '审核与裁剪' })).toBeVisible();
+  await expect(page.getByText('9 张待审核')).toBeVisible();
+  await expect(page.getByRole('button', { name: '完成裁剪遍' })).toBeVisible();
 });
 
 test('runs a tool-backed agent conversation from the header entry', async ({ page }) => {

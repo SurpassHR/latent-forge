@@ -247,3 +247,92 @@ export interface SourceDefinition {
   label: string;
   defaultTags: string;
 }
+
+export interface AgentContext {
+  route: string;
+  project?: string;
+  stage?: string;
+  preview?: boolean;
+}
+
+export interface AgentStatus {
+  available: boolean;
+  codex_path: string | null;
+  error: string | null;
+  running: number;
+}
+
+export interface AgentMessageBase {
+  id: string;
+  ts: number;
+}
+
+export interface AgentUserMessage extends AgentMessageBase {
+  role: 'user';
+  text: string;
+}
+
+export interface AgentAssistantMessage extends AgentMessageBase {
+  role: 'assistant';
+  text: string;
+}
+
+export interface AgentErrorMessage extends AgentMessageBase {
+  role: 'error';
+  text: string;
+}
+
+export interface AgentToolMessage extends AgentMessageBase {
+  role: 'tool';
+  item_id: string;
+  message_key?: string;
+  server: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  result_preview?: string;
+  error?: string;
+}
+
+export interface AgentCommandMessage extends AgentMessageBase {
+  role: 'command';
+  item_id: string;
+  message_key?: string;
+  command: string;
+  status: string;
+  exit_code?: number;
+}
+
+export type AgentMessage =
+  | AgentUserMessage
+  | AgentAssistantMessage
+  | AgentErrorMessage
+  | AgentToolMessage
+  | AgentCommandMessage;
+
+export interface AgentSession {
+  id: string;
+  title: string;
+  created: number;
+  updated: number;
+  status: 'idle' | 'running' | 'error';
+  thread_id: string | null;
+  context: AgentContext | null;
+  messages: AgentMessage[];
+}
+
+export interface AgentSessionSummary {
+  id: string;
+  title: string;
+  created: number;
+  updated: number;
+  status: 'idle' | 'running' | 'error';
+  message_count: number;
+  preview: string;
+}
+
+export interface AgentStreamEvent {
+  type: 'session' | 'error';
+  session?: AgentSession;
+  message?: string;
+}

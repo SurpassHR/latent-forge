@@ -643,18 +643,22 @@ class AgentManager:
             return False
         item_type = str(item.get("type") or "")
         item_id = str(item.get("id") or "") or f"item_{uuid.uuid4().hex[:12]}"
+        # Codex restarts item numbering for every exec/resume invocation.
+        # Scope it to the turn token so a follow-up cannot overwrite the
+        # previous turn's tool/command cards.
+        item_key = f"t{token}_{item_id}"
         started = kind == "item.started"
 
         if item_type == "mcp_tool_call":
-            self._tool_message(session_id, token, item, item_id, started)
+            self._tool_message(session_id, token, item, item_key, item_id, started)
             return False
         if item_type == "command_execution":
-            self._command_message(session_id, token, item, item_id, started)
+            self._command_message(session_id, token, item, item_key, item_id, started)
             return False
         if item_type == "agent_message" and not started:
             text = _text_of(item.get("text") or item.get("content") or item.get("message"))
             if text:
-                message_id = f"msg_{item_id}"
+                message_id = f"msg_{item_key}"
                 def add_assistant(session: dict) -> bool:
                     for index, message in enumerate(session["messages"]):
                         if message.get("id") == message_id:
@@ -676,7 +680,7 @@ class AgentManager:
             detail = item.get("message") or item.get("error") or item.get("text")
             text = _text_of(detail)
             if text and not _is_noisy_error(text):
-                message_id = f"err_{item_id}"
+                message_id = f"err_{item_key}"
                 def add_error(session: dict) -> bool:
                     for index, message in enumerate(session["messages"]):
                         if message.get("id") == message_id:
@@ -698,7 +702,7 @@ class AgentManager:
         return False
 
     def _tool_message(self, session_id: str, token: int, item: dict,
-                      item_id: str, started: bool) -> None:
+                      item_key: str, item_id: str, started: bool) -> None:
         status = "in_progress" if started else str(item.get("status") or "completed")
         server_value = item.get("server") or item.get("server_name")
         tool_value = item.get("tool") or item.get("tool_name")
@@ -713,7 +717,8 @@ class AgentManager:
 
         def update(session: dict) -> bool:
             for index, message in enumerate(session["messages"]):
-                if message.get("role") == "tool" and message.get("item_id") == item_id:
+                if (message.get("role") == "tool"
+                        and message.get("message_key") == item_key):
                     message["status"] = status
                     message["ts"] = _now()
                     if server_value is not None:
@@ -731,9 +736,10 @@ class AgentManager:
                     session["messages"][index] = message
                     return True
             message = {
-                "id": f"tool_{item_id}",
+                "id": f"tool_{item_key}",
                 "role": "tool",
                 "item_id": item_id,
+                "message_key": item_key,
                 "server": str(server_value or MCP_SERVER),
                 "tool": str(tool_value or "unknown"),
                 "arguments": _arguments(argument_value),
@@ -750,7 +756,7 @@ class AgentManager:
         self._mutate(session_id, token, update)
 
     def _command_message(self, session_id: str, token: int, item: dict,
-                         item_id: str, started: bool) -> None:
+                         item_key: str, item_id: str, started: bool) -> None:
         status = "in_progress" if started else str(item.get("status") or "completed")
         command_value = item.get("command")
         if command_value is None:
@@ -760,7 +766,8 @@ class AgentManager:
 
         def update(session: dict) -> bool:
             for index, message in enumerate(session["messages"]):
-                if message.get("role") == "command" and message.get("item_id") == item_id:
+                if (message.get("role") == "command"
+                        and message.get("message_key") == item_key):
                     message["status"] = status
                     message["ts"] = _now()
                     if command is not None:
@@ -770,7 +777,8 @@ class AgentManager:
                     session["messages"][index] = message
                     return True
             message = {
-                "id": f"cmd_{item_id}", "role": "command", "item_id": item_id,
+                "id": f"cmd_{item_key}", "role": "command", "item_id": item_id,
+                "message_key": item_key,
                 "command": command or "", "status": status, "ts": _now(),
             }
             if exit_code is not None:

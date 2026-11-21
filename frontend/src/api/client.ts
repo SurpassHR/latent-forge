@@ -1,4 +1,9 @@
 import type {
+  AgentContext,
+  AgentSession,
+  AgentSessionSummary,
+  AgentStatus,
+  AgentStreamEvent,
   ComfyStatus,
   CropSaveResult,
   DatasetDetail,
@@ -17,6 +22,7 @@ import type {
   UpscaleStatus,
 } from './types';
 import type {
+  AgentStreamHandlers,
   CreateJobInput,
   JobStream,
   JobStreamHandlers,
@@ -222,6 +228,62 @@ class ApiStudioDataSource implements StudioDataSource {
       method: 'POST',
       body: form,
     });
+  }
+  getAgentStatus() {
+    return request<AgentStatus>('/api/agent/status');
+  }
+  listAgentSessions(limit = 20) {
+    return request<AgentSessionSummary[]>(`/api/agent/sessions?limit=${limit}`);
+  }
+  createAgentSession(context: AgentContext, title = '') {
+    return json<AgentSession>('/api/agent/sessions', 'POST', { context, title });
+  }
+  getAgentSession(sessionId: string) {
+    return request<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}`);
+  }
+  sendAgentMessage(sessionId: string, text: string, context: AgentContext) {
+    return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/messages`, 'POST', { text, context });
+  }
+  cancelAgentTurn(sessionId: string) {
+    return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/cancel`, 'POST', {});
+  }
+  openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream {
+    let socket: WebSocket | null = null;
+    let closed = false;
+    let tries = 0;
+    let timer: number | undefined;
+    const connect = () => {
+      if (closed) return;
+      const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+      socket = new WebSocket(`${protocol}://${location.host}/ws/agent/${pathPart(sessionId)}`);
+      socket.onopen = () => {
+        tries = 0;
+        handlers.onState?.('open');
+      };
+      socket.onmessage = (message) => {
+        try {
+          handlers.onEvent(JSON.parse(message.data) as AgentStreamEvent);
+        } catch {
+          handlers.onEvent({ type: 'error', message: '无法读取 Agent 事件' });
+        }
+      };
+      socket.onclose = () => {
+        if (closed) return;
+        tries += 1;
+        handlers.onState?.('reconnecting');
+        if (tries <= 20) timer = window.setTimeout(connect, Math.min(5000, 350 * tries));
+        else handlers.onState?.('closed');
+      };
+    };
+    connect();
+    return {
+      close() {
+        closed = true;
+        if (timer) window.clearTimeout(timer);
+        socket?.close();
+        handlers.onState?.('closed');
+      },
+    };
   }
   openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream {
     let socket: WebSocket | null = null;

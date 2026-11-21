@@ -216,6 +216,11 @@ def test_follow_up_resumes_and_appends_assistant_message(tmp_path, monkeypatch):
         assert "--json" in second and "--skip-git-repo-check" in second
         assert "第二轮" in second[-1]
         assert sum(1 for m in done["messages"] if m["role"] == "assistant") == 2
+        # Codex item ids restart at item_N on every exec invocation. They must
+        # not overwrite the prior turn's command/tool cards.
+        commands = [m for m in done["messages"] if m["role"] == "command"]
+        assert len(commands) == 2
+        assert len({m["id"] for m in commands}) == 2
     finally:
         manager.close_all()
 

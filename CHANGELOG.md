@@ -1,6 +1,13 @@
 # Changelog
 
-## v0.10.0 (unreleased)
+## v0.11.0 (2026-11-21)
+
+- 前端新增 Agent 任务面板（`Agent` / `⌘J`）：通过 Codex CLI + 项目 MCP 工具执行数据集任务，
+  流式显示工具调用，支持停止、历史会话与本地持久化。
+- Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，
+  后续消息 resume 同一 thread。
+
+## v0.10.0 (2026-11-21)
 
 - 新前端：React 19 + TypeScript + Vite，暗色数字暗房工作台、左流水线轨道、右侧检查器与上下文命令栏。
 - 审核与裁剪合并为 Curate 工作区；批量排除/恢复、乐观更新、`J/K/X/C/Space` 快捷键、直接解锁打标。

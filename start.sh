@@ -207,6 +207,11 @@ print(f"{mark(bool(cards))} 数据集      {len(cards)} 个" +
       (f"：{', '.join(c['name'] for c in cards[:5])}" +
        ("…" if len(cards) > 5 else "") if cards else "（还没采集过）"))
 EOF
+  if command -v codex >/dev/null 2>&1; then
+    say "✓ Agent       Codex CLI $(command -v codex)"
+  else
+    say "· Agent       未找到 Codex CLI（Web Agent 面板会显示不可用）"
+  fi
 }
 
 cmd_setup() {

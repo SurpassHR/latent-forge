@@ -30,6 +30,8 @@
   补抓、删除和 `.zip` 导出。导出可临时前置触发词，只修改 zip 副本。
 - **交互状态**：toast、行内错误、乐观更新、撤销排除、`⌘K` 命令面板、检查器固定/收起、
   紧凑/舒适密度；采集配置仍保存到服务端 `data/ui_settings.json`，纯视图偏好保存在浏览器本地。
+- **Agent 任务助手**：顶栏 `Agent`（`⌘J`）打开对话面板。任务交给本机 Codex CLI，执行过程以
+  MCP 工具卡、命令和消息流实时显示；可停止当前 turn、查看历史会话、新建任务。
 - 图像侧数据仍遵循 `_hr` > `_norm` > 原图；视频保留预览和服务器匀速取帧；所有生成、裁剪、
   打标、放大逻辑继续由原 FastAPI 流水线承担。
 
@@ -58,6 +60,21 @@
 ```
 
 `setup` 会安装 Python 与 npm 依赖并构建 `frontend/dist`；之后 `web` 只在源码比产物新时重建。
+
+## Agent 任务助手
+
+界面右上角的 `Agent` 入口不是营销占位：它会在本机启动 `codex exec`，并为本次会话显式注入
+项目自带的 `lora-dataset-studio` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
+放大、组装和打包，对话与工具结果持久化在 `data/agent/`。
+
+- 需要本机安装并登录 Codex CLI。默认自动查找 `codex`，macOS 也会尝试 ChatGPT App 内置路径；
+  可用 `LDS_CODEX_CLI=/path/to/codex` 指定。
+- Agent 的工作目录是 `data/agent/workspaces/<session>/`，提示词禁止修改仓库代码或执行 git；
+  数据集变更必须通过 MCP 工具。Codex 使用自动审批 + workspace-write 沙箱。
+- API 只接受本机回环地址请求。若确实要从局域网访问，需显式设置
+  `LDS_AGENT_ALLOW_REMOTE=1`，并自行承担本地工具执行权限风险。
+- 运行中可点「停止」，后端会结束整个进程组；一次会话只允许一个 turn，后续消息会 resume 同一 Codex thread。
+- 采集/打标等长任务不会阻塞 HTTP：消息接口立即返回，结果通过 `WS /ws/agent/{id}` 推送。
 
 `start.sh` 只是把下面这些原命令包了一层：
 
@@ -171,17 +188,22 @@ lora-dataset-studio/
 ├── server.py            # FastAPI 后端（任务/进度/数据集 API）
 ├── frontend/            # React 19 + TS + Vite 前端（CSS Modules，构建到 dist/）
 ├── ldp/                 # 流水线引擎（fetch/caption/build/serve）
+│   ├── agent.py         # Web Agent 的 Codex CLI 会话桥
 │   ├── cli.py           # 命令行入口
 │   └── mcp_server.py    # MCP 工具（stdio，见 docs/mcp.md）
 ├── data/
 │   ├── raw/<任务名>/     # 原图 + meta.jsonl + captions.json（可换参数重新 build）
-│   └── dataset/<任务名>/ # kohya 格式：0000.jpg + 0000.txt
+│   ├── dataset/<任务名>/ # kohya 格式：0000.jpg + 0000.txt
+│   └── agent/           # Agent 会话、scratch workspace 与工具事件（本地持久化）
 └── models/              # JoyCaption GGUF
 ```
 
 ## API
 
 - `GET /api/server` 打标服务状态 · `GET /api/version` 版本
+- **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
+  `GET /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
+  `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
 - `GET/PUT /api/settings` 界面控件状态持久化（`PUT` 保存，`POST` 等价供 sendBeacon 使用）
 - `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取；
   `upscale: true` 开启流水线自动放大步，`preset` 可选；同名数据集进行中时拒绝）

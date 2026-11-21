@@ -26,4 +26,7 @@ export const queryKeys = {
   upscale: (name: string) => ['upscale', name] as const,
   comfy: (url: string) => ['comfy', url] as const,
   raw: (name: string) => ['raw', name] as const,
+  agentStatus: ['agent-status'] as const,
+  agentSessions: ['agent-sessions'] as const,
+  agentSession: (id: string) => ['agent-session', id] as const,
 };

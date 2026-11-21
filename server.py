@@ -11,6 +11,8 @@ import base64
 import hashlib
 import io
 import json
+import os
+import queue
 import re
 import shutil
 import subprocess
@@ -24,12 +26,13 @@ import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from ldp import fetch
+from ldp.agent import AgentManager
 from ldp.build import append_to_dataset, build_dataset, compose_txt
 from ldp.caption import caption_dir
 from ldp.crop import crop_fractions, read_journal as read_crops
@@ -50,6 +53,7 @@ from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+agent_manager = AgentManager(ROOT, lambda: DATA_DIR)
 # ./models, or a sibling pipeline checkout that already downloaded them;
 # the rule lives in ldp/serve.py so every caption-service starter agrees
 MODELS_DIR = models_dir(ROOT)
@@ -1704,6 +1708,37 @@ async def job_ws(ws: WebSocket, job_id: str):
         pass
 
 
+@app.websocket("/ws/agent/{session_id}")
+async def agent_ws(ws: WebSocket, session_id: str):
+    """Stream one agent transcript. Reconnects always receive a full snapshot."""
+    if not _agent_request_allowed(ws.client.host if ws.client else None):
+        await ws.close(code=4403)
+        return
+    session = _agent_session(session_id)
+    if session is None:
+        await ws.close(code=4404)
+        return
+    try:
+        listener = agent_manager.subscribe(session_id)
+    except (KeyError, ValueError):
+        await ws.close(code=4404)
+        return
+    await ws.accept()
+    try:
+        await ws.send_json({"type": "session", "session": session})
+        while True:
+            try:
+                event = await asyncio.to_thread(listener.get, True, 15.0)
+            except queue.Empty:
+                await ws.send_json({"type": "ping"})
+                continue
+            await ws.send_json(event)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        agent_manager.unsubscribe(session_id, listener)
+
+
 # ---------------- dataset gallery CRUD ----------------
 
 from fastapi import UploadFile, File, Form
@@ -1802,6 +1837,106 @@ class UiSettings(BaseModel):
     comfyuiUrl: str | None = Field(default=None, max_length=200)
     # optional API-format workflow for the upscale stage ("" = built-in SeedVR2 graph)
     upscaleWorkflow: str | None = Field(default=None, max_length=400)
+
+
+class AgentCreateBody(BaseModel):
+    title: str = Field(default="", max_length=120)
+    context: dict = Field(default_factory=dict)
+
+
+class AgentMessageBody(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    context: dict = Field(default_factory=dict)
+
+
+_AGENT_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+def _agent_session(session_id: str):
+    if not _AGENT_SESSION_RE.match(session_id or ""):
+        return None
+    try:
+        return agent_manager.get_session(session_id)
+    except (KeyError, ValueError):
+        return None
+
+
+def _agent_request_allowed(host: str | None) -> bool:
+    """The agent can execute tools, so keep it loopback-only by default."""
+    if os.environ.get("LDS_AGENT_ALLOW_REMOTE", "").lower() in {"1", "true", "yes"}:
+        return True
+    return not host or host in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _agent_forbidden(request: Request):
+    if _agent_request_allowed(request.client.host if request.client else None):
+        return None
+    return JSONResponse({"error": "agent API 仅允许本机访问"}, status_code=403)
+
+
+@app.get("/api/agent/status")
+def agent_status():
+    """Local Codex CLI availability for the in-app task assistant."""
+    return agent_manager.status()
+
+
+@app.get("/api/agent/sessions")
+def agent_sessions(request: Request, limit: int = 20):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_manager.list_sessions(max(1, min(limit, 100)))
+
+
+@app.post("/api/agent/sessions")
+def create_agent_session(body: AgentCreateBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_manager.create_session(context=body.context, title=body.title.strip())
+
+
+@app.get("/api/agent/sessions/{session_id}")
+def get_agent_session(session_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    session = _agent_session(session_id)
+    if session is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    return session
+
+
+@app.post("/api/agent/sessions/{session_id}/messages")
+def send_agent_message(session_id: str, body: AgentMessageBody, request: Request):
+    """Start one agent turn. The transcript streams over ``WS /ws/agent/{id}``."""
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.send_message(
+            session_id,
+            body.text.strip(),
+            context=body.context,
+            studio_url=str(request.base_url).rstrip("/"),
+        )
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/agent/sessions/{session_id}/cancel")
+def cancel_agent_turn(session_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.cancel(session_id)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 def _settings_path() -> Path:
@@ -2681,6 +2816,11 @@ def delete_raw_collection(name: str):
 @app.on_event("startup")
 def _load_interrupted_jobs():
     manager.load_orphans()  # revive jobs interrupted by a restart (parked at review)
+
+
+@app.on_event("shutdown")
+def _stop_agent_turns():
+    agent_manager.close_all()
 
 
 app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")

@@ -1,4 +1,10 @@
 import type {
+  AgentContext,
+  AgentMessage,
+  AgentSession,
+  AgentSessionSummary,
+  AgentStatus,
+  AgentStreamEvent,
   ComfyStatus,
   CaptionMode,
   CropSaveResult,
@@ -20,6 +26,7 @@ import type {
   UpscaleStatus,
 } from '../api/types';
 import type { CreateJobInput, JobStream, JobStreamHandlers, StudioDataSource } from '../api/source';
+import type { AgentStreamHandlers } from '../api/source';
 
 const PALETTES = [
   ['#0b1220', '#1d3762', '#5ab6a6', '#f2c9a3'],
@@ -151,6 +158,9 @@ class PreviewDataSource implements StudioDataSource {
   private recentEvents = new Map<string, JobEvent[]>();
   private builtProjects = new Set(['ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet']);
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
+  private agentSessions = new Map<string, AgentSession>();
+  private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
+  private agentTimers = new Map<string, number[]>();
 
   private summary(name: string): DatasetSummary {
     const items = this.itemsByProject[name] ?? [];
@@ -415,6 +425,142 @@ class PreviewDataSource implements StudioDataSource {
 
   async importDataset(_files: File[], name: string, _trigger: string): Promise<ImportResult> {
     return { name: name || 'imported_preview', imported: 8, captioned: 8, skipped: {}, near_duplicates: [] };
+  }
+
+  async getAgentStatus(): Promise<AgentStatus> {
+    return { available: true, codex_path: 'preview-agent', error: null, running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length };
+  }
+
+  async listAgentSessions(limit = 20): Promise<AgentSessionSummary[]> {
+    return [...this.agentSessions.values()]
+      .sort((a, b) => b.updated - a.updated)
+      .slice(0, limit)
+      .map((session) => ({
+        id: session.id,
+        title: session.title,
+        created: session.created,
+        updated: session.updated,
+        status: session.status,
+        message_count: session.messages.length,
+        preview: [...session.messages].reverse().find((message) => message.role === 'assistant')?.text.slice(0, 120) || '尚无消息',
+      }));
+  }
+
+  async createAgentSession(context: AgentContext, title = ''): Promise<AgentSession> {
+    const now = nowSeconds();
+    const session: AgentSession = {
+      id: `preview-agent-${Date.now().toString(36)}`,
+      title: title || (context.project ? `${context.project} · 任务助手` : '新任务'),
+      created: now,
+      updated: now,
+      status: 'idle',
+      thread_id: null,
+      context,
+      messages: [],
+    };
+    this.agentSessions.set(session.id, session);
+    return structuredClone(session);
+  }
+
+  async getAgentSession(sessionId: string): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    return structuredClone(session);
+  }
+
+  private emitAgent(session: AgentSession) {
+    session.updated = nowSeconds();
+    const snapshot = structuredClone(session);
+    this.agentSubscribers.get(session.id)?.forEach((handler) => handler({ type: 'session', session: snapshot }));
+  }
+
+  private appendAgentMessage(session: AgentSession, message: AgentMessage) {
+    const existing = session.messages.findIndex((item) => item.id === message.id);
+    if (existing >= 0) session.messages[existing] = message;
+    else session.messages.push(message);
+    this.emitAgent(session);
+  }
+
+  async sendAgentMessage(sessionId: string, text: string, context: AgentContext): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    if (session.status === 'running') throw new Error('Agent 正在执行上一条任务');
+    session.context = context;
+    session.status = 'running';
+    const userMessage: AgentMessage = { id: `user-${Date.now()}`, role: 'user', text, ts: nowSeconds() };
+    session.messages.push(userMessage);
+    this.emitAgent(session);
+    const timers: number[] = [];
+    const toolId = `tool-${Date.now()}`;
+    const fetchRequested = /采集|抓取|fetch/i.test(text);
+    const toolName = fetchRequested ? 'ldp_fetch' : 'ldp_list_datasets';
+    const toolArgs = fetchRequested
+      ? { sources: ['danbooru'], tags: 'hatsune_miku', name: 'preview_collection', limit: 30 }
+      : {};
+    timers.push(window.setTimeout(() => {
+      this.appendAgentMessage(session, {
+        id: toolId,
+        role: 'tool',
+        item_id: toolId,
+        server: 'lora-dataset-studio',
+        tool: toolName,
+        arguments: toolArgs,
+        status: 'in_progress',
+        ts: nowSeconds(),
+      });
+    }, 350));
+    timers.push(window.setTimeout(() => {
+      this.appendAgentMessage(session, {
+        id: toolId,
+        role: 'tool',
+        item_id: toolId,
+        server: 'lora-dataset-studio',
+        tool: toolName,
+        arguments: toolArgs,
+        status: 'completed',
+        result_preview: fetchRequested
+          ? '{"added":30,"total":30,"name":"preview_collection","note":"设计预览不会下载真实图片"}'
+          : '{"datasets":5,"needs_review":1,"partial_caption":1,"ready":2}',
+        ts: nowSeconds(),
+      });
+    }, 1100));
+    timers.push(window.setTimeout(() => {
+      const reply = fetchRequested
+        ? '设计预览里已模拟完成采集：候选任务 `preview_collection`，30 张，下一步会停在审核阶段。\n\n真实页面里我会通过 `ldp_fetch` 或 `studio_create_job` 执行。'
+        : `我检查了当前工作区：${context.project ? `项目 \`${context.project}\` 可用，` : ''}有 1 个待审核项目、1 个待补打标项目。建议先处理待审核批次，再补齐 caption。`;
+      this.appendAgentMessage(session, { id: `assistant-${Date.now()}`, role: 'assistant', text: reply, ts: nowSeconds() });
+      session.status = 'idle';
+      this.emitAgent(session);
+    }, 1700));
+    this.agentTimers.set(sessionId, timers);
+    return structuredClone(session);
+  }
+
+  async cancelAgentTurn(sessionId: string): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    (this.agentTimers.get(sessionId) || []).forEach((timer) => window.clearTimeout(timer));
+    this.agentTimers.delete(sessionId);
+    session.status = 'idle';
+    session.messages.push({ id: `cancel-${Date.now()}`, role: 'error', text: '任务已停止（预览）。', ts: nowSeconds() });
+    this.emitAgent(session);
+    return structuredClone(session);
+  }
+
+  openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream {
+    const listener = (event: AgentStreamEvent) => handlers.onEvent(event);
+    const set = this.agentSubscribers.get(sessionId) || new Set();
+    set.add(listener);
+    this.agentSubscribers.set(sessionId, set);
+    handlers.onState?.('open');
+    const session = this.agentSessions.get(sessionId);
+    if (session) handlers.onEvent({ type: 'session', session: structuredClone(session) });
+    return {
+      close() {
+        set.delete(listener);
+        handlers.onState?.('closed');
+      },
+    };
   }
 
   openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream {

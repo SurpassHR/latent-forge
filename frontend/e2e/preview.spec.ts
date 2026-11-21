@@ -51,6 +51,17 @@ test('crops a finished dataset and jumps with the command palette', async ({ pag
   await expect(page.getByRole('heading', { name: '打标' })).toBeVisible();
 });
 
+test('runs a tool-backed agent conversation from the header entry', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: /Agent/ }).click();
+  await expect(page.getByRole('heading', { name: '任务助手' })).toBeVisible();
+  await expect(page.getByText('把数据集任务交给 agent')).toBeVisible();
+  await page.getByRole('button', { name: '列出本地数据集并说明缺什么' }).click();
+  await expect(page.getByText('ldp_list_datasets')).toBeVisible();
+  await expect(page.getByText(/我检查了当前工作区/)).toBeVisible({ timeout: 4_000 });
+  await expect(page.getByPlaceholder('描述你想让 agent 完成的数据集任务…')).toBeEnabled();
+});
+
 for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 }]) {
   test(`keeps the workspace usable at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
@@ -70,5 +81,7 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toBeVisible();
     await page.getByRole('button', { name: '收起检查器' }).click();
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toHaveCount(0);
+    await page.getByRole('button', { name: /Agent/ }).click();
+    await expect(page.getByRole('heading', { name: '任务助手' })).toBeVisible();
   });
 }

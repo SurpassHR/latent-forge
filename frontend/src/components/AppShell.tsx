@@ -5,7 +5,9 @@ import { Icon, type IconName } from './Icon';
 import { Badge, Button, IconButton } from './ui';
 import { CommandPalette } from './CommandPalette';
 import { ToastHost } from './ToastHost';
+import { AgentPanel } from './AgentPanel';
 import { usePreviewMode } from '../app/PreviewContext';
+import { useAgentStore } from '../store/agent';
 import styles from './AppShell.module.css';
 
 export interface StageNavState {
@@ -70,6 +72,8 @@ export function AppShell({
   const density = useStudioStore((state) => state.density);
   const setDensity = useStudioStore((state) => state.setDensity);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const agentOpen = useAgentStore((state) => state.open);
+  const toggleAgent = useAgentStore((state) => state.toggle);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -78,6 +82,9 @@ export function AppShell({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen(true);
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        toggleAgent();
       } else if (!typing && event.key === '\\') {
         event.preventDefault();
         toggleInspector();
@@ -85,7 +92,7 @@ export function AppShell({
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [toggleInspector]);
+  }, [toggleAgent, toggleInspector]);
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
@@ -139,6 +146,16 @@ export function AppShell({
         </div>
 
         <div className={styles.headerActions}>
+          <button
+            type="button"
+            className={`${styles.agentTrigger} ${agentOpen ? styles.agentTriggerActive : ''}`}
+            onClick={toggleAgent}
+            title="Agent 任务助手（⌘J）"
+          >
+            <Icon name="sparkles" size={14} />
+            <span>Agent</span>
+            <kbd>⌘J</kbd>
+          </button>
           {showPreview && (
             <button
               type="button"
@@ -195,7 +212,7 @@ export function AppShell({
           </div>
           <div className={styles.railFooter}>
             <span className={styles.railMeta}>LOCAL</span>
-            <span className={styles.railMeta}>v0.10</span>
+            <span className={styles.railMeta}>v0.11</span>
           </div>
         </aside>
 
@@ -241,6 +258,7 @@ export function AppShell({
         )}
       </div>
       <ToastHost />
+      {agentOpen && <AgentPanel projectName={projectName} stage={activeStage} />}
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}

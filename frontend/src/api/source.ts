@@ -1,4 +1,9 @@
 import type {
+  AgentContext,
+  AgentSession,
+  AgentSessionSummary,
+  AgentStatus,
+  AgentStreamEvent,
   ComfyStatus,
   CropSaveResult,
   DatasetDetail,
@@ -23,6 +28,11 @@ export interface JobStream {
 
 export interface JobStreamHandlers {
   onEvent(event: JobEvent): void;
+  onState?(state: 'open' | 'closed' | 'reconnecting'): void;
+}
+
+export interface AgentStreamHandlers {
+  onEvent(event: AgentStreamEvent): void;
   onState?(state: 'open' | 'closed' | 'reconnecting'): void;
 }
 
@@ -94,6 +104,14 @@ export interface StudioDataSource {
   discardRaw(name: string): Promise<void>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
+
+  getAgentStatus(): Promise<AgentStatus>;
+  listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;
+  createAgentSession(context: AgentContext, title?: string): Promise<AgentSession>;
+  getAgentSession(sessionId: string): Promise<AgentSession>;
+  sendAgentMessage(sessionId: string, text: string, context: AgentContext): Promise<AgentSession>;
+  cancelAgentTurn(sessionId: string): Promise<AgentSession>;
+  openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream;
 
   openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream;
 }

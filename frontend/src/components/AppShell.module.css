@@ -99,6 +99,24 @@
   margin-left: auto;
 }
 
+.agentTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid rgba(66, 232, 180, 0.22);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 570;
+  cursor: pointer;
+}
+
+.agentTrigger:hover, .agentTriggerActive { border-color: rgba(66, 232, 180, 0.55); background: rgba(66, 232, 180, 0.18); }
+.agentTrigger kbd { color: rgba(66, 232, 180, 0.58); font-family: var(--font-mono); font-size: 7px; }
+
 .commandTrigger {
   display: flex;
   align-items: center;
@@ -427,6 +445,7 @@
   .projectCrumb,
   .commandTrigger,
   .serverPill { display: none; }
+  .agentTrigger span, .agentTrigger kbd { display: none; }
   .workspace,
   .workspace.withInspector {
     display: flex;

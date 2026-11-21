@@ -58,7 +58,8 @@ test('runs a tool-backed agent conversation from the header entry', async ({ pag
   await expect(page.getByText('把数据集任务交给 agent')).toBeVisible();
   await page.getByRole('button', { name: '列出本地数据集并说明缺什么' }).click();
   await expect(page.getByText('ldp_list_datasets')).toBeVisible();
-  await expect(page.getByText(/我检查了当前工作区/)).toBeVisible({ timeout: 4_000 });
+  await expect(page.getByRole('heading', { name: '工作区检查' })).toBeVisible({ timeout: 4_000 });
+  await expect(page.getByRole('listitem').filter({ hasText: '待审核' })).toBeVisible();
   await expect(page.getByPlaceholder('描述你想让 agent 完成的数据集任务…')).toBeEnabled();
 });
 

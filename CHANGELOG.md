@@ -4,6 +4,7 @@
 
 - 前端新增 Agent 任务面板（`Agent` / `⌘J`）：通过 Codex CLI + 项目 MCP 工具执行数据集任务，
   流式显示工具调用，支持停止、历史会话与本地持久化。
+- Agent 回复支持完整 Markdown（GFM：标题、列表、代码块、表格、引用和链接），原始 HTML 不执行。
 - `ldp_contact_sheet(inline=True)` 可把联系表 JPEG 作为 MCP image content 返回；Agent 的视觉判断
   必须先看图，不得只凭 booru 标签下结论。
 - Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，

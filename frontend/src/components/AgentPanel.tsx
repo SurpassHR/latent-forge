@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import type { AgentContext, AgentMessage } from '../api/types';
 import { useAgentSession, useAgentSessions, useAgentStatus, useAgentStream } from '../api/hooks';
 import { useStudioSource } from '../app/DataSourceContext';
@@ -305,7 +307,20 @@ function AgentMessageView({ message }: { message: AgentMessage }) {
     return (
       <div className={styles.assistantMessage}>
         <span className={styles.messageMark}><Icon name="sparkles" size={13} /></span>
-        <div><p><InlineText text={message.text} /></p><small>{formatTime(message.ts)}</small></div>
+        <div>
+          <div className={styles.markdown}>
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              skipHtml
+              components={{
+                a: ({ ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+              }}
+            >
+              {message.text}
+            </ReactMarkdown>
+          </div>
+          <small>{formatTime(message.ts)}</small>
+        </div>
       </div>
     );
   }
@@ -331,19 +346,6 @@ function AgentMessageView({ message }: { message: AgentMessage }) {
     return <div className={styles.commandMessage}><code>$ {message.command}</code><span>{message.status}{message.exit_code !== undefined ? ` · exit ${message.exit_code}` : ''}</span></div>;
   }
   return <div className={styles.errorMessage}><Icon name="warning" size={13} /> {message.text}</div>;
-}
-
-function InlineText({ text }: { text: string }) {
-  const parts = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).filter(Boolean);
-  return <>{parts.map((part, index) => {
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return <code key={`${index}-${part}`} className={styles.inlineCode}>{part.slice(1, -1)}</code>;
-    }
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return <strong key={`${index}-${part}`}>{part.slice(2, -2)}</strong>;
-    }
-    return <span key={`${index}-${part}`}>{part}</span>;
-  })}</>;
 }
 
 function formatTime(ts: number) {

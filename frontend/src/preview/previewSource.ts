@@ -527,7 +527,7 @@ class PreviewDataSource implements StudioDataSource {
     timers.push(window.setTimeout(() => {
       const reply = fetchRequested
         ? '设计预览里已模拟完成采集：候选任务 `preview_collection`，30 张，下一步会停在审核阶段。\n\n真实页面里我会通过 `ldp_fetch` 或 `studio_create_job` 执行。'
-        : `我检查了当前工作区：${context.project ? `项目 \`${context.project}\` 可用，` : ''}有 1 个待审核项目、1 个待补打标项目。建议先处理待审核批次，再补齐 caption。`;
+        : `### 工作区检查\n\n${context.project ? `项目 \`${context.project}\` 可用。` : ''}\n\n- **待审核**：1 个项目\n- **待补打标**：1 个项目\n\n建议先处理待审核批次，再补齐 \`caption\`。`;
       this.appendAgentMessage(session, { id: `assistant-${Date.now()}`, role: 'assistant', text: reply, ts: nowSeconds() });
       session.status = 'idle';
       this.emitAgent(session);

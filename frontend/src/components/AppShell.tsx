@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { DatasetSummary, WorkspaceStage } from '../api/types';
 import { useStudioStore } from '../store/studio';
 import { Icon, type IconName } from './Icon';
 import { Badge, Button, IconButton } from './ui';
 import { CommandPalette } from './CommandPalette';
 import { ToastHost } from './ToastHost';
-import { AgentPanel } from './AgentPanel';
 import { usePreviewMode } from '../app/PreviewContext';
 import { useAgentStore } from '../store/agent';
 import styles from './AppShell.module.css';
@@ -42,6 +41,8 @@ const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }>
   { stage: 'upscale', label: '放大', icon: 'upscale' },
   { stage: 'package', label: '组装与导出', icon: 'package' },
 ];
+
+const AgentPanel = lazy(() => import('./AgentPanel').then((module) => ({ default: module.AgentPanel })));
 
 const COLLECT_STAGES: WorkspaceStage[] = ['library', 'collect'];
 export function AppShell({
@@ -258,7 +259,11 @@ export function AppShell({
         )}
       </div>
       <ToastHost />
-      {agentOpen && <AgentPanel projectName={projectName} stage={activeStage} />}
+      {agentOpen && (
+        <Suspense fallback={null}>
+          <AgentPanel projectName={projectName} stage={activeStage} />
+        </Suspense>
+      )}
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}

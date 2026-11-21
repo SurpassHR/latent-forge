@@ -231,6 +231,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
               <div className={styles.welcomeNotes}>
                 <span><Icon name="check" size={12} /> 对话和结果会保存在本地</span>
                 <span><Icon name="check" size={12} /> 不会修改仓库代码</span>
+                <span><Icon name="check" size={12} /> 视觉判断会查看 contact sheet，不只看标签</span>
                 <span><Icon name="server" size={12} /> 消息会发送给本机 Codex 配置的模型服务</span>
                 <span><Icon name="warning" size={12} /> 删除、覆盖等危险动作会先询问</span>
               </div>

@@ -32,6 +32,7 @@ from PIL import Image
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.types import Image as MCPImage
 
 from . import __version__, labels as labels_mod, workspace
 from .build import build_dataset
@@ -64,6 +65,9 @@ INSTRUCTIONS = (
     "ldp_curate 按配额挑选 → ldp_normalize → ldp_caption → ldp_build → ldp_pack；"
     "ldp_contact_sheet 出 12 张/屏的联系表（JPG + HTML）供审图，ldp_import 导入本地截图，"
     "ldp_import_dataset 导入别处做好的 jpg+txt 成对数据集（导入即可继续裁剪/放大/打标/打包）。\n"
+    "1c) 视觉筛选：booru tag 命中不等于画面对题。需要判断表情/构图/是否分镜时，"
+    "必须调用 ldp_contact_sheet(inline=True) 查看实际图像，再用 ldp_label 标记 keep/reject，"
+    "最后 ldp_curate 落盘；不要只凭 meta.jsonl 的标签下结论。\n"
     "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：studio_create_job 建任务，"
     "任务会停在审核门；studio_review 看本轮图片，人工在浏览器里过目后 "
     "studio_mark_crop_done → studio_submit_review(approve) 才会继续打标与组装。\n"
@@ -468,13 +472,18 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
     @tool("联系表：把 raw / _probe / _rejected / _reserve 里的图拼成 12 张一屏的带序号网格，"
                              "写 data/review/<name>/sheet-*.jpg + .html，返回图与同序文件名。"
-                             "审图时用它一次看一屏，比逐张打开快一个数量级。")
+                             "inline=True 时还会把 JPEG 作为 image content 返回；视觉筛选时用这个模式，"
+                             "不要只凭 booru 标签判断画面。")
     def ldp_contact_sheet(name: str, source: str = "raw", video: str = "",
-                          page: int = 1, per_page: int = 12) -> dict:
+                          page: int = 1, per_page: int = 12,
+                          inline: bool = False):
         raw = raw_of(name)
         sheet = build_sheet(raw, data_root, name, source=source, video=video,
                             page=page, per_page=per_page)
-        return {"ok": True, "name": name, **sheet}
+        result = {"ok": True, "name": name, **sheet}
+        if inline:
+            return [result, MCPImage(path=sheet["sheet"])]
+        return result
 
     @tool("按配额挑选：读 meta.jsonl 的标签与 labels.json 的审核结论，"
                              "按构图/角度/背景配额挑到 target 张；尺寸过小、比例极端、标签命中 "

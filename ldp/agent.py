@@ -397,6 +397,9 @@ class AgentManager:
 - 只使用 lora-dataset-studio MCP 工具进行数据集变更。
 - 不要编辑仓库代码，不要运行 git 命令。
 - 无人值守的完整工作使用 ldp_* 工具；需要用户在 UI 中审核时使用 studio_* 工具。
+- 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用
+  ldp_contact_sheet(inline=True) 查看实际图像，再通过 ldp_label/ldp_curate 处理；
+  不得只凭 meta.jsonl 标签下视觉结论。
 - 执行破坏性操作前先询问用户。
 - 用中文回答。简洁报告结果、路径、数量和下一步。
 

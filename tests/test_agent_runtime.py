@@ -159,6 +159,7 @@ def test_prompt_and_cli_configuration(tmp_path, monkeypatch):
         assert "列出当前项目" in args[-1]
         assert '"route": "/project/demo/curate"' in args[-1]
         assert "只使用 lora-dataset-studio MCP 工具" in args[-1]
+        assert "ldp_contact_sheet(inline=True)" in args[-1]
         assert any(value.startswith("mcp_servers.lora-dataset-studio.command=") for value in args)
         assert any("LDP_STUDIO_URL" in value and "9123" in value for value in args)
         assert any("LDP_DATA_DIR" in value for value in args)

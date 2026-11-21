@@ -677,6 +677,26 @@ def test_label_curate_and_sheet_round_trip(tmp_path, server):
     assert sheet["url"].endswith(".html")
 
 
+def test_contact_sheet_can_inline_the_rendered_image(tmp_path, server):
+    """A vision-capable agent can receive the sheet itself, not just its path."""
+    server.connect()
+    write_collection(tmp_path / "data" / "raw" / "demo", ["a.jpg", "b.jpg"])
+    msg = server.call("ldp_contact_sheet", {
+        "name": "demo", "per_page": 12, "inline": True,
+    })
+    result = msg["result"]
+    assert not result.get("isError"), result
+    blocks = result.get("content", [])
+    images = [block for block in blocks if block.get("type") == "image"]
+    assert len(images) == 1
+    assert images[0]["mimeType"] == "image/jpeg"
+    texts = [block for block in blocks if block.get("type") == "text"]
+    assert texts
+    payload = json.loads(texts[0]["text"])
+    assert payload["total"] == 2
+    assert payload["files"] == ["a.jpg", "b.jpg"]
+
+
 def test_curate_refuses_a_missing_collection(server):
     server.connect()
     msg = server.call("ldp_curate", {"name": "nope"})

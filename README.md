@@ -69,6 +69,8 @@
 
 - 需要本机安装并登录 Codex CLI。默认自动查找 `codex`，macOS 也会尝试 ChatGPT App 内置路径；
   可用 `LDS_CODEX_CLI=/path/to/codex` 指定。
+- 视觉相关判断要求 agent 使用 `ldp_contact_sheet(inline=True)` 实际查看 contact sheet；
+  标签共现只能用于候选召回，不能当作“画面符合”的结论。
 - Agent 的工作目录是 `data/agent/workspaces/<session>/`，提示词禁止修改仓库代码或执行 git；
   数据集变更必须通过 MCP 工具。Codex 使用自动审批 + workspace-write 沙箱。
 - API 只接受本机回环地址请求。若确实要从局域网访问，需显式设置

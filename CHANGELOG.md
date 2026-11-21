@@ -7,6 +7,8 @@
 - Agent 回复支持完整 Markdown（GFM：标题、列表、代码块、表格、引用和链接），原始 HTML 不执行。
 - `ldp_contact_sheet(inline=True)` 可把联系表 JPEG 作为 MCP image content 返回；Agent 的视觉判断
   必须先看图，不得只凭 booru 标签下结论。
+- 新增单步 `ldp_reject` / `ldp_restore` 与 `studio_reject_review` / `studio_restore_review`；
+  误删撤回不再需要 agent 读源码或手拼 shell 命令。
 - Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，
   后续消息 resume 同一 thread。
 

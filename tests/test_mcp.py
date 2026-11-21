@@ -653,7 +653,23 @@ def test_frame_route_tools_are_registered(server):
     server.connect()
     names = set(server.names())
     assert {"ldp_frames", "ldp_import", "ldp_label",
-            "ldp_contact_sheet", "ldp_curate"} <= names
+            "ldp_contact_sheet", "ldp_curate", "ldp_reject",
+            "ldp_restore"} <= names
+
+
+def test_reject_and_restore_are_single_step_mcp_calls(tmp_path, server):
+    server.connect()
+    data = tmp_path / "data"
+    write_collection(data / "raw" / "demo", ["a.jpg", "b.jpg", "c.jpg"])
+    rejected = server.call_ok("ldp_reject", {"name": "demo", "files": ["b.jpg"]})
+    assert rejected["moved"] == ["b.jpg"]
+    assert not (data / "raw" / "demo" / "b.jpg").exists()
+    assert (data / "raw" / "demo" / "_rejected" / "b.jpg").is_file()
+
+    restored = server.call_ok("ldp_restore", {"name": "demo", "files": ["b.jpg"]})
+    assert restored["restored"] == ["b.jpg"]
+    assert (data / "raw" / "demo" / "b.jpg").is_file()
+    assert not (data / "raw" / "demo" / "_rejected" / "b.jpg").exists()
 
 
 def test_label_curate_and_sheet_round_trip(tmp_path, server):

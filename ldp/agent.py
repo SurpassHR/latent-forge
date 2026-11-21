@@ -400,6 +400,8 @@ class AgentManager:
 - 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用
   ldp_contact_sheet(inline=True) 查看实际图像，再通过 ldp_label/ldp_curate 处理；
   不得只凭 meta.jsonl 标签下视觉结论。
+- 撤回误删不要读源码或手写 mv：离线数据集调用 ldp_restore；Web 审核队列调用
+  studio_restore_review。需要排除文件时用 ldp_reject / studio_reject_review。
 - 执行破坏性操作前先询问用户。
 - 用中文回答。简洁报告结果、路径、数量和下一步。
 

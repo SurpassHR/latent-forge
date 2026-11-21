@@ -124,6 +124,8 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
 | `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
 | `ldp_crop` | 裁掉烧录字幕：`files` 里每张按 `bottom` 比例切掉底部一条（`0.11` = 底部 11%），或 `box=[x,y,w,h]` 指定裁剪框；原图备份进 `_original/`、记账到 `crops.json`、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
+| `ldp_reject` | 把明确列出的图移入 `_rejected/`，不覆盖同名文件；单步替代手写 `mv` |
+| `ldp_restore` | 单步撤回误删：把 `_rejected/`（或 `_reserve/`）整目录/指定文件移回原图目录；不覆盖活动文件，恢复 rejected 时把已有 verdict 改回 keep |
 | `ldp_contact_sheet` | 联系表：`source` 取 `raw`/`probe`/`rejected`/`reserve`，12 张一屏带序号，写 `data/review/<名>/sheet-*.jpg` + `.html`；`inline=True` 会把 JPEG 作为 MCP image content 返回，供视觉模型实际看图 |
 | `ldp_curate` | 按配额挑选：读 `meta.jsonl` 标签与 `labels.json`，按构图/角度/背景配额挑到 `target` 张；废图移 `_rejected/`、落选的合法图移 `_reserve/`；`dry_run` 只看报告，报告写 `curate_report.md/json` |
 
@@ -137,6 +139,8 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_list_jobs` | 进行中的任务列表 |
 | `studio_job_status` | 任务状态 + 增量事件日志（进度、错误原因） |
 | `studio_review` | 审核门当前这一轮的图片清单、裁剪门状态 |
+| `studio_reject_review` | 批量排除当前审核文件，服务端整批校验后移入 `_rejected/` |
+| `studio_restore_review` | 单步撤回当前审核轮次误删；省略 files 恢复该轮全部 rejected，不覆盖活动文件 |
 | `studio_mark_crop_done` | 标记本轮裁剪完成（服务端门禁：approve 之前必须这一步） |
 | `studio_submit_review` | 提交审核决定：`approve` 进入打标 / `refetch` 按删除数量补抓替换 |
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |

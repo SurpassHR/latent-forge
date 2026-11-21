@@ -45,6 +45,7 @@ from .frames import extract as extract_frames, probe_dir
 from .ingest import import_dataset, import_dir
 from .normalize import normalize_dir
 from .presets import DEFAULT_PRESET, is_known, preset_list, resolve as resolve_preset
+from .restore import reject_files, restore_files
 from .sheet import build as build_sheet
 from .sources import SOURCES
 from .studio import DEFAULT_STUDIO_URL, StudioClient, StudioError
@@ -68,6 +69,8 @@ INSTRUCTIONS = (
     "1c) 视觉筛选：booru tag 命中不等于画面对题。需要判断表情/构图/是否分镜时，"
     "必须调用 ldp_contact_sheet(inline=True) 查看实际图像，再用 ldp_label 标记 keep/reject，"
     "最后 ldp_curate 落盘；不要只凭 meta.jsonl 的标签下结论。\n"
+    "1d) 误删撤回：离线数据集直接 ldp_restore；Web 审核批次用 studio_restore_review。"
+    "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
     "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：studio_create_job 建任务，"
     "任务会停在审核门；studio_review 看本轮图片，人工在浏览器里过目后 "
     "studio_mark_crop_done → studio_submit_review(approve) 才会继续打标与组装。\n"
@@ -470,6 +473,22 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "crops": [crop_fractions(raw, f, x, y, w, h) for f in files],
                 "dataset": card(name)}
 
+    @tool("把明确列出的原图移入 _rejected/（单步撤销用 ldp_restore，不需要自己 shell mv）。"
+                             "files 必须是文件名，不会覆盖已有 _rejected/ 同名文件。")
+    def ldp_reject(name: str, files: list[str], dry_run: bool = False) -> dict:
+        raw = raw_of(name)
+        return {**reject_files(raw, files, dry_run=dry_run), "dataset": card(name)}
+
+    @tool("单步撤回误删：把 _rejected/（或 _reserve/）里的图片移回 data/raw/<name>/。"
+                             "files 省略或空列表=恢复整个 side 目录；不会覆盖已存在的活动图。"
+                             "source 取 rejected/reserve。恢复 rejected 时把已有 review label 的 verdict 改回 keep；"
+                             "dry_run=True 只报告。")
+    def ldp_restore(name: str, files: list[str] | None = None,
+                    source: str = "rejected", dry_run: bool = False) -> dict:
+        raw = raw_of(name)
+        return {**restore_files(raw, files, source=source, dry_run=dry_run),
+                "dataset": card(name)}
+
     @tool("联系表：把 raw / _probe / _rejected / _reserve 里的图拼成 12 张一屏的带序号网格，"
                              "写 data/review/<name>/sheet-*.jpg + .html，返回图与同序文件名。"
                              "inline=True 时还会把 JPEG 作为 image content 返回；视觉筛选时用这个模式，"
@@ -553,6 +572,21 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  "studio_submit_review 的 rejected 列表提交删除（文件会移入 _rejected/）。")
         def studio_review(job_id: str) -> dict:
             return {"job_id": job_id, **client.review(job_id)}
+
+        @tool("批量排除当前审核轮次的图片：files 为文件名列表。服务端会校验整批后移入 "
+                                 "_rejected/；需要撤回时直接调 studio_restore_review。")
+        def studio_reject_review(job_id: str, files: list[str]) -> dict:
+            if not files:
+                raise ValueError("files 不能为空")
+            return {"job_id": job_id, **client.reject_review(job_id, files)}
+
+        @tool("撤回当前审核轮次误删的图片。files 省略/空=恢复该轮全部 rejected；"
+                                 "只允许恢复 job.deleted 中记录的文件，不会覆盖活动文件。")
+        def studio_restore_review(job_id: str, files: list[str] | None = None) -> dict:
+            review = client.review(job_id)
+            target = files or review.get("rejected") or []
+            result = client.restore_review(job_id, target)
+            return {"job_id": job_id, "requested": target, **result}
 
         @tool("标记本轮裁剪完成（服务端门禁：approve 之前必须有这一步）。"
                                  "含义是「这一轮图我看过了」，不要求逐张都裁。补抓的新一批会重新上锁。")

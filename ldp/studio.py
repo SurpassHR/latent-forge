@@ -108,6 +108,14 @@ class StudioClient:
     def mark_crop_done(self, job_id: str) -> dict:
         return self.request("POST", f"/api/jobs/{job_id}/crop-done")
 
+    def reject_review(self, job_id: str, files: list[str]) -> dict:
+        return self.request("POST", f"/api/jobs/{job_id}/review/reject",
+                            json_body={"files": files})
+
+    def restore_review(self, job_id: str, files: list[str] | None = None) -> dict:
+        return self.request("POST", f"/api/jobs/{job_id}/review/restore",
+                            json_body={"files": files or []})
+
     def park(self, job_id: str) -> dict:
         return self.request("POST", f"/api/jobs/{job_id}/park")
 

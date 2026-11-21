@@ -132,6 +132,7 @@ Web 界面默认带人工审核。
 
 - **`ldp_*`**：库直调，只看 `data/`，不依赖 web 服务。采集 `ldp_fetch`、打标 `ldp_caption`、
   几何整理 `ldp_normalize`、放大 `ldp_upscale`、组装 `ldp_build`、训练包 `ldp_pack`，
+  单步排除/撤回误删 `ldp_reject` / `ldp_restore`，
   外加 `ldp_list_datasets` / `ldp_dataset_detail` / `ldp_presets` / `ldp_caption_status` /
   `ldp_caption_service`（预热/释放打标服务）等视图与开关——打标服务是内置的，
   不可用时 `ldp_caption` 会用本地 JoyCaption 自己拉起，不用你先准备
@@ -142,7 +143,8 @@ Web 界面默认带人工审核。
   本地截图或官方版权绘、`ldp_import_dataset` 导入现成的 jpg + txt 成对数据集
   （导入即组装，可继续裁剪/放大/重打标/打包）——动漫角色的训练集不必再依赖 booru 标签
 - **`studio_*`**：驱动正在运行的 web 后端（`studio_create_job`、`studio_job_status`、
-  `studio_review`、`studio_mark_crop_done`、`studio_submit_review`、`studio_rerun_stage`），
+  `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_mark_crop_done`、
+  `studio_submit_review`、`studio_rerun_stage`），
   保留「人工审核 → 裁剪 → 打标」门禁；后端没跑时这些工具不会被注册，agent 只会拿到
   可用的 `ldp_*`
 

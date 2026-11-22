@@ -15,6 +15,14 @@
   数据集库打开这类项目时直接进入审核工作区，不再只藏在「恢复组装」里。
 - 审核联系表支持直接点卡片左上角圆点累加多选（不再必须按 Shift / ⌘），
   保留 Shift 连选与 ⌘/Ctrl 点选，并在底部加入「清空选择」。
+- 打标页在数据集尚未组装或审核批次仍在 review 时禁用「开始打标」，
+  引导回审核/组装；服务端对未组装数据集的 caption 阶段返回可读的 409 而不是裸 404。
+- 审核预览、组装图片编辑器和打标检查器在图片下方直接显示 `宽 × 高 px`；
+  元数据缺失时从图片解码后读取，视频从 `loadedmetadata` 读取。
+- 新增「训练」阶段：连接 Modal 上部署的 Fizgig，上传已组装数据集、选择模型系列/预设/
+  epochs/MP、启动与停止训练、读取进度与日志，并代理下载 LoRA/epoch checkpoint。
+- 新增 `POST/GET /api/fizgig/*` 与 `studio_fizgig_*` MCP 工具；Agent 可检查连接、上传、
+  训练、轮询和停止。密码与 Modal 代理令牌只保存在本机 `data/fizgig.json`，工具不返回秘密。
 - Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，
   后续消息 resume 同一 thread。
 

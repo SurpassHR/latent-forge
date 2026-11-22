@@ -29,4 +29,5 @@ export const queryKeys = {
   agentStatus: ['agent-status'] as const,
   agentSessions: ['agent-sessions'] as const,
   agentSession: (id: string) => ['agent-session', id] as const,
+  fizgig: ['fizgig'] as const,
 };

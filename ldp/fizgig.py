@@ -1,0 +1,408 @@
+"""Client for a Modal-hosted Fizgig LoRA training server.
+
+Fizgig's web UI is protected by two independent layers on Modal:
+
+* Modal proxy auth (``requires_proxy_auth=True``) — the request needs a
+  workspace proxy token (``Authorization: Bearer wk-…ws-…``).
+* Fizgig's own password — the page first hands out a ``fizgig-token`` meta
+  value, which is exchanged at ``/api/login`` for a session cookie.
+
+This module keeps that handshake in one place for the Studio backend and the
+MCP server.  It deliberately knows nothing about the local dataset layout: the
+server zips a built dataset and passes the archive here.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import zipfile
+
+from pathlib import Path
+from typing import Any
+
+import requests
+
+
+CONFIG_FILE = "fizgig.json"
+DEFAULT_TIMEOUT = 30.0
+DATASET_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".txt"}
+
+
+class FizgigError(RuntimeError):
+    """A Fizgig request that could not be completed (readable in the UI)."""
+
+
+def _config_path(data_dir: Path) -> Path:
+    return Path(data_dir) / CONFIG_FILE
+
+
+def load_config(data_dir: Path) -> dict[str, Any]:
+    """Read the local connection/training defaults; never invents secrets."""
+    path = _config_path(data_dir)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "url": str(data.get("url") or "").rstrip("/"),
+        "password": str(data.get("password") or ""),
+        "proxy_token": str(data.get("proxy_token") or ""),
+        "family": str(data.get("family") or "krea2"),
+        "preset": str(data.get("preset") or ""),
+        "epochs": int(data.get("epochs") or 12),
+        "megapixels": str(data.get("megapixels") or "0.25"),
+        "lora_name": str(data.get("lora_name") or ""),
+        "sample_prompt": str(data.get("sample_prompt") or "A high quality photo"),
+    }
+
+
+def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
+    """Merge a configuration patch into ``data/fizgig.json``.
+
+    ``None`` means "keep the current value" for the two secret fields, so the
+    connection modal can leave the password/token untouched.  An empty string
+    explicitly clears one.
+    """
+    config = load_config(data_dir)
+    for key, value in patch.items():
+        if key not in config or value is None:
+            continue
+        if key == "url":
+            config[key] = str(value).strip().rstrip("/")
+        elif key in {"password", "proxy_token", "preset", "megapixels", "lora_name", "sample_prompt"}:
+            config[key] = str(value).strip()
+        elif key == "epochs":
+            try:
+                config[key] = max(1, int(value))
+            except (TypeError, ValueError):
+                pass
+        elif key == "family":
+            config[key] = str(value).strip() or config[key]
+    path = _config_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return config
+
+
+def public_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The safe half of the config for the browser and MCP tools."""
+    return {
+        "url": config.get("url", ""),
+        "has_password": bool(config.get("password")),
+        "has_proxy_token": bool(config.get("proxy_token")),
+        "family": config.get("family", "krea2"),
+        "preset": config.get("preset", ""),
+        "epochs": config.get("epochs", 12),
+        "megapixels": config.get("megapixels", "0.25"),
+        "lora_name": config.get("lora_name", ""),
+        "sample_prompt": config.get("sample_prompt", "A high quality photo"),
+    }
+
+
+def _normalise_proxy_token(value: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        return ""
+    return value if value.lower().startswith("bearer ") else f"Bearer {value}"
+
+
+def _http_error(response: requests.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        message = body.get("error") or body.get("detail")
+        if message:
+            return f"HTTP {response.status_code}: {message}"
+    text = (response.text or "").strip().replace("\n", " ")
+    return f"HTTP {response.status_code}: {text[:300]}"
+
+
+class FizgigClient:
+    """Small, cookie-aware client for one Fizgig/Modal deployment."""
+
+    def __init__(self, url: str, password: str = "", proxy_token: str = "",
+                 *, timeout: float = DEFAULT_TIMEOUT):
+        self.base_url = (url or "").strip().rstrip("/")
+        if not self.base_url:
+            raise FizgigError("尚未填写 Fizgig 地址")
+        self.password = password or ""
+        self.proxy_token = _normalise_proxy_token(proxy_token)
+        self.timeout = timeout
+        self.session = requests.Session()
+        self._page_token = ""
+        self._logged_in = False
+
+    # -- handshake -------------------------------------------------------
+    def _proxy_headers(self) -> dict[str, str]:
+        return {"Authorization": self.proxy_token} if self.proxy_token else {}
+
+    def _reset(self) -> None:
+        self._page_token = ""
+        self._logged_in = False
+        self.session.cookies.clear()
+
+    def _bootstrap(self) -> None:
+        headers = self._proxy_headers()
+        try:
+            page = self.session.get(self.base_url + "/", headers=headers,
+                                    timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise FizgigError(
+                f"连不上 Fizgig（{self.base_url}）：{exc}"
+            ) from exc
+        if page.status_code in (401, 403):
+            raise FizgigError(
+                "Modal 代理认证失败（HTTP 401/403）。请在连接设置里填入 Modal proxy token；"
+                "可用 `modal workspace proxy-tokens create --name lora-studio` 生成。"
+            )
+        if page.status_code == 404 and "modal-http" in (page.text or ""):
+            raise FizgigError(
+                "Modal endpoint 返回 invalid function call：确认 modal-fizgig 仍在运行，"
+                "并检查连接设置里的 Web URL（重新 deploy 后 URL 可能变化）。"
+            )
+        if page.status_code >= 400:
+            raise FizgigError(f"Fizgig 页面返回错误：{_http_error(page)}")
+        match = re.search(r'<meta\s+name="fizgig-token"\s+content="([^"]+)"', page.text)
+        if not match:
+            raise FizgigError("Fizgig 页面没有返回登录令牌（fizgig-token）")
+        self._page_token = match.group(1)
+        try:
+            login = self.session.post(
+                self.base_url + "/api/login",
+                headers={**headers, "X-Fizgig-Token": self._page_token,
+                         "Content-Type": "application/json"},
+                json={"password": self.password, "remember": True},
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise FizgigError(f"Fizgig 登录请求失败：{exc}") from exc
+        if login.status_code == 401:
+            raise FizgigError("Fizgig 密码错误")
+        if login.status_code >= 400:
+            raise FizgigError(f"Fizgig 登录失败：{_http_error(login)}")
+        self._logged_in = True
+
+    def _request(self, method: str, path: str, *, retry: bool = True,
+                 headers: dict[str, str] | None = None,
+                 timeout: float | None = None,
+                 json_body: Any = None, **kwargs):
+        if not self._logged_in:
+            self._bootstrap()
+        request_headers = {**self._proxy_headers(), **(headers or {})}
+        if self._page_token:
+            request_headers["X-Fizgig-Token"] = self._page_token
+        if json_body is not None:
+            kwargs["json"] = json_body
+            request_headers.setdefault("Content-Type", "application/json")
+        try:
+            response = self.session.request(
+                method, self.base_url + path, headers=request_headers,
+                timeout=timeout or self.timeout, **kwargs,
+            )
+        except requests.RequestException as exc:
+            raise FizgigError(f"Fizgig 请求失败（{path}）：{exc}") from exc
+        if response.status_code in (401, 403) and retry:
+            if kwargs.get("stream"):
+                response.close()
+            self._reset()
+            return self._request(method, path, retry=False, headers=headers,
+                                 timeout=timeout, json_body=json_body, **kwargs)
+        if response.status_code >= 400:
+            if kwargs.get("stream"):
+                response.close()
+            raise FizgigError(_http_error(response))
+        return response
+
+    def json(self, method: str, path: str, **kwargs) -> Any:
+        return self._request(method, path, **kwargs).json()
+
+    # -- reads -----------------------------------------------------------
+    def schema(self) -> dict:
+        return self.json("GET", "/api/schema")
+
+    def datasets(self) -> dict:
+        return self.json("GET", "/api/datasets")
+
+    def stats(self) -> dict:
+        return self.json("GET", "/api/stats")
+
+    def run(self) -> dict:
+        return self.json("GET", "/api/run")
+
+    def outputs(self) -> dict:
+        return self.json("GET", "/api/outputs")
+
+    # -- writes ----------------------------------------------------------
+    def plan(self, family: str, values: dict, image_folder: str) -> dict:
+        return self.json("POST", "/api/plan", json_body={
+            "family": family, "values": values, "image_folder": image_folder,
+        })
+
+    def start(self, family: str, values: dict, image_folder: str,
+              *, anyway: bool = False) -> dict:
+        return self.json("POST", "/api/start", json_body={
+            "family": family, "values": values, "image_folder": image_folder,
+            "anyway": bool(anyway),
+        })
+
+    def stop(self) -> dict:
+        return self.json("POST", "/api/stop", json_body={})
+
+    def upload_dataset(self, zip_path: Path, folder: str) -> dict:
+        """Upload one dataset zip; Fizgig unpacks it into its training folder."""
+        folder = _safe_name(folder)
+        if not folder:
+            raise FizgigError("数据集名不能为空")
+        for attempt in range(2):
+            if not self._logged_in:
+                self._bootstrap()
+            try:
+                with Path(zip_path).open("rb") as handle:
+                    response = self.session.post(
+                        self.base_url + "/api/upload",
+                        params={"folder": folder, "name": f"{folder}.zip"},
+                        headers={**self._proxy_headers(),
+                                 "X-Fizgig-Token": self._page_token,
+                                 "Content-Type": "application/zip"},
+                        data=handle,
+                        timeout=max(self.timeout, 600.0),
+                    )
+            except requests.RequestException as exc:
+                raise FizgigError(f"上传数据集失败：{exc}") from exc
+            if response.status_code in (401, 403) and attempt == 0:
+                self._reset()
+                continue
+            if response.status_code >= 400:
+                raise FizgigError(_http_error(response))
+            return response.json()
+        raise FizgigError("上传数据集时登录失效，请重试")
+
+    def log_lines(self, since: int = 0, wait: float = 2.0) -> dict:
+        """Read a short slice of Fizgig's SSE console stream (non-blocking-ish)."""
+        out: list[dict] = []
+        last = int(since or 0)
+        try:
+            response = self._request(
+                "GET", "/api/log", params={"since": last}, stream=True,
+                timeout=(5, max(0.2, wait)),
+            )
+            try:
+                for raw in response.iter_lines(decode_unicode=True):
+                    if raw is None:
+                        continue
+                    if raw.startswith("id: "):
+                        try:
+                            last = int(raw[4:].strip())
+                        except ValueError:
+                            pass
+                    elif raw.startswith("data: "):
+                        try:
+                            out.append({"line": last, "text": json.loads(raw[6:])})
+                        except ValueError:
+                            out.append({"line": last, "text": raw[6:]})
+            finally:
+                response.close()
+        except requests.Timeout:
+            pass
+        except requests.RequestException as exc:
+            raise FizgigError(f"读取 Fizgig 日志失败：{exc}") from exc
+        return {"lines": out, "next": last}
+
+    def open_download(self, path: str) -> requests.Response:
+        """Open a checkpoint download (the caller streams and closes it)."""
+        return self._request("GET", "/api/download", params={"path": path},
+                             stream=True, timeout=(10, 600))
+
+
+def _safe_name(value: str) -> str:
+    name = str(value or "").strip()
+    name = re.sub(r'[\\/:*?"<>|]+', "_", name).strip(". ")
+    return name[:96]
+
+
+def build_dataset_zip(dataset_dir: Path, zip_path: Path) -> int:
+    """Zip the paired image/.txt files at the dataset root (Fizgig's format)."""
+    files = [p for p in sorted(Path(dataset_dir).iterdir())
+             if p.is_file() and p.suffix.lower() in DATASET_SUFFIXES]
+    images = [p for p in files if p.suffix.lower() != ".txt"]
+    if not images:
+        raise FizgigError("数据集里没有可上传的图片")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as archive:
+        for path in files:
+            archive.write(path, arcname=path.name)
+    return len(images)
+
+
+def family_by_key(schema: dict, key: str) -> dict | None:
+    return next((family for family in schema.get("families", [])
+                 if family.get("key") == key), None)
+
+
+def default_values(family: dict) -> dict:
+    """Flatten the form defaults the web UI would show on first open."""
+    values: dict[str, Any] = {}
+    form = family.get("form") or {}
+    for section in form.get("sections") or []:
+        for row in section.get("rows") or []:
+            key = row.get("key")
+            if key and row.get("kind") not in ("note", "shown"):
+                values[key] = row.get("default", "")
+    return values
+
+
+def build_train_values(schema: dict, family_key: str, *, lora_name: str,
+                       epochs: int, megapixels: str = "", preset: str = "",
+                       sample_prompt: str = "",
+                       overrides: dict[str, Any] | None = None) -> tuple[dict, dict]:
+    family = family_by_key(schema, family_key)
+    if family is None:
+        choices = ", ".join(f.get("key", "?") for f in schema.get("families", []))
+        raise FizgigError(f"未知训练系列 {family_key!r}；可选：{choices}")
+    values = default_values(family)
+    presets = family.get("presets") or []
+    chosen = next((item for item in presets if item.get("name") == preset), None)
+    if chosen is None and presets:
+        chosen = presets[0]
+    if chosen:
+        values.update(chosen.get("values") or {})
+    values.update({
+        "LORA_NAME": _safe_name(lora_name) or "lora",
+        "MAX_TRAIN_EPOCHS": str(max(1, int(epochs))),
+        "FAMILY_KIND": "standard",
+        "TRAIN_SUBFOLDERS": False,
+        "DATASET_CAPTION_EXT": ".txt",
+        "ENABLE_BUCKET": True,
+        "SAMPLE_ENABLED": True,
+    })
+    if megapixels:
+        values["DATASET_MEGAPIXELS"] = str(megapixels)
+    if sample_prompt.strip():
+        values["SAMPLE_PROMPT"] = sample_prompt.strip()
+    for key, value in (overrides or {}).items():
+        if value is not None and key in values:
+            values[key] = value
+    return family, values
+
+
+def make_upload_zip(dataset_dir: Path) -> Path:
+    """Create a temporary zip for an upload; caller removes it."""
+    handle = tempfile.NamedTemporaryFile(prefix="fizgig-", suffix=".zip", delete=False)
+    handle.close()
+    path = Path(handle.name)
+    try:
+        build_dataset_zip(dataset_dir, path)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return path

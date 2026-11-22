@@ -1,7 +1,7 @@
 export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'canceled';
 export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'upscale';
 export type JobStage = 'fetch' | 'caption' | 'upscale' | 'build';
-export type ProjectStage = 'curate' | 'caption' | 'upscale' | 'package';
+export type ProjectStage = 'curate' | 'caption' | 'upscale' | 'package' | 'train';
 export type WorkspaceStage = 'library' | 'collect' | ProjectStage;
 
 export interface DatasetSummary {
@@ -30,6 +30,8 @@ export interface DatasetItem {
   caption: string;
   captioned: boolean;
   tags: string[];
+  width?: number;
+  height?: number;
   src?: string | null;
   size?: [number, number] | null;
   built?: boolean;
@@ -163,6 +165,142 @@ export interface UpscaleStatus {
   pending: number;
   files: string[];
   failures: Array<{ file: string; error: string }>;
+}
+
+export interface FizgigConnection {
+  url: string;
+  has_password: boolean;
+  has_proxy_token: boolean;
+  family: string;
+  preset: string;
+  epochs: number;
+  megapixels: string;
+  lora_name: string;
+  sample_prompt: string;
+}
+
+export interface FizgigFormRow {
+  key?: string;
+  label?: string;
+  kind?: string;
+  default?: unknown;
+}
+
+export interface FizgigSchemaFamily {
+  key: string;
+  display_name?: string;
+  gui_label?: string;
+  media?: string[];
+  is_refmod?: boolean;
+  presets?: Array<{ name: string; values: Record<string, unknown> }>;
+  form?: { sections?: Array<{ title?: string; rows?: FizgigFormRow[] }> };
+}
+
+export interface FizgigSchema {
+  families: FizgigSchemaFamily[];
+  order: string[];
+}
+
+export interface FizgigDataset {
+  name: string;
+  path: string;
+  pictures: number;
+  clips: number;
+  songs: number;
+  captioned: number;
+  time?: number;
+  sub_items?: number;
+}
+
+export interface FizgigRunProgress {
+  epoch?: number | null;
+  total_epochs?: number | null;
+  step?: number;
+  total_steps?: number;
+  percent?: number;
+  speed?: string;
+  loss?: string;
+  eta?: string;
+  lr?: string;
+  note?: string;
+}
+
+export interface FizgigRun {
+  state: string;
+  stage?: string;
+  lora?: string;
+  family?: string;
+  image_folder?: string;
+  output_dir?: string;
+  running?: boolean;
+  progress?: FizgigRunProgress | null;
+  error?: string;
+}
+
+export interface FizgigOutputFile {
+  name: string;
+  path: string;
+  size: number;
+  epoch?: number | null;
+  kind?: string;
+  download?: string;
+}
+
+export interface FizgigOutputRun {
+  name: string;
+  folder: string;
+  files: FizgigOutputFile[];
+  samples?: number;
+  time?: number;
+}
+
+export interface FizgigState extends FizgigConnection {
+  connected: boolean;
+  detail: string;
+  schema?: FizgigSchema;
+  stats?: { device_name?: string; vram?: number[]; ram?: number[]; vram_peak?: number };
+  run?: FizgigRun;
+  datasets?: { root: string; datasets: FizgigDataset[]; total?: number };
+  outputs?: { runs: FizgigOutputRun[]; folders: string[] };
+}
+
+export interface FizgigConnectionInput {
+  url?: string;
+  password?: string;
+  proxy_token?: string;
+  family?: string;
+  preset?: string;
+  epochs?: number;
+  megapixels?: string;
+  lora_name?: string;
+  sample_prompt?: string;
+}
+
+export interface FizgigTrainInput {
+  name: string;
+  family?: string;
+  lora_name?: string;
+  epochs?: number;
+  megapixels?: string;
+  preset?: string;
+  sample_prompt?: string;
+  upload?: boolean;
+  force?: boolean;
+  overrides?: Record<string, unknown>;
+}
+
+export interface FizgigTrainResult {
+  ok: boolean;
+  error?: string;
+  warnings?: string[];
+  problems?: string[];
+  uploaded?: { folder?: string; dataset?: FizgigDataset; files?: string[] } | null;
+  dataset?: FizgigDataset | null;
+  family?: string;
+  values?: Record<string, unknown>;
+  plan?: Record<string, unknown>;
+  start?: Record<string, unknown>;
+  run?: FizgigRun;
 }
 
 export interface StageStartResponse {

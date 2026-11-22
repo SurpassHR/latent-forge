@@ -170,7 +170,9 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const running = session?.status === 'running' || sending;
   const available = statusQuery.data?.available ?? true;
   const suggestions = projectName
-    ? ['检查这个项目下一步该做什么', '补齐当前项目未打标的图片', '生成训练包并报告自检结果']
+    ? stage === 'train'
+      ? ['检查 Fizgig 连接和当前训练', '把这个项目上传到 Fizgig 并训练 12 epochs', '列出 Fizgig 最近的 LoRA 输出']
+      : ['检查这个项目下一步该做什么', '补齐当前项目未打标的图片', '生成训练包并报告自检结果']
     : stage === 'collect'
       ? ['帮我采集 30 张动漫角色图并停在审核', '先检查数据源和打标服务状态', '列出我最近的数据集']
       : ['列出本地数据集并说明缺什么', '检查打标服务和 ComfyUI 状态', '帮我规划一个新数据集'];

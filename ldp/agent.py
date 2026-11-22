@@ -404,6 +404,9 @@ class AgentManager:
   然后把「去审核」的入口留给用户。
 - 如果 UI 上下文在 caption/package，但项目的 built=false 且没有进行中的审核任务，
   说明这批采集还没经过人工审核：先提示用户返回审核，不要直接补打标或组装。
+- 训练阶段连接 Modal 上的 Fizgig，用 studio_fizgig_* 工具查看连接、上传数据集、
+  启动/停止训练和读取输出。开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动；
+  连接地址、Fizgig 密码和 Modal 代理令牌只能在训练页的连接弹窗里填写，不要向用户索要密码。
 - 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用
   ldp_contact_sheet(inline=True) 查看实际图像，再通过 ldp_label/ldp_curate 处理；
   不得只凭 meta.jsonl 标签下视觉结论。

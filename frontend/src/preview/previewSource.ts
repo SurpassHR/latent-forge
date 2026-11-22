@@ -11,6 +11,11 @@ import type {
   DatasetDetail,
   DatasetItem,
   DatasetSummary,
+  FizgigConnectionInput,
+  FizgigOutputRun,
+  FizgigState,
+  FizgigTrainInput,
+  FizgigTrainResult,
   ImportResult,
   JobEvent,
   JobSnapshot,
@@ -161,6 +166,46 @@ class PreviewDataSource implements StudioDataSource {
   private agentSessions = new Map<string, AgentSession>();
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
   private agentTimers = new Map<string, number[]>();
+  private fizgig: FizgigState = {
+    connected: true,
+    detail: 'Fizgig 已连接 · NVIDIA L4',
+    url: 'https://demo--modal-fizgig-fizgigui-ui.us-east.modal.run',
+    has_password: true,
+    has_proxy_token: true,
+    family: 'krea2',
+    preset: 'Krea 2 · 1024',
+    epochs: 12,
+    megapixels: '0.25',
+    lora_name: 'miku_stage_02',
+    sample_prompt: 'miku_stage, a portrait in soft light',
+    stats: { device_name: 'NVIDIA L4 · 24 GB', vram: [8.4, 24], ram: [18, 64] },
+    schema: {
+      order: ['krea2', 'sdxl'],
+      families: [
+        {
+          key: 'krea2', display_name: 'Krea 2', gui_label: 'Krea 2', media: ['photo'],
+          presets: [{ name: 'Krea 2 · 1024', values: { DATASET_MEGAPIXELS: '0.25', NETWORK_DIM: '8' } }],
+        },
+        {
+          key: 'sdxl', display_name: 'SDXL', gui_label: 'SDXL', media: ['photo'],
+          presets: [{ name: 'SDXL · 1024', values: { DATASET_MEGAPIXELS: '0.5', NETWORK_DIM: '8' } }],
+        },
+      ],
+    },
+    run: { state: 'idle', stage: '', progress: null, running: false },
+    datasets: { root: '/mnt/fizgig/datasets', datasets: [], total: 0 },
+    outputs: {
+      folders: ['/mnt/fizgig/output_loras'],
+      runs: [{
+        name: 'miku_stage_02', folder: '/mnt/fizgig/output_loras', samples: 12, time: nowSeconds() - 3600,
+        files: [{
+          name: 'miku_stage_02.safetensors', path: '/mnt/fizgig/output_loras/miku_stage_02.safetensors',
+          size: 48_000_000, epoch: null, kind: 'lora',
+          download: 'data:text/plain,preview-lora',
+        }],
+      }],
+    },
+  };
 
   private summary(name: string): DatasetSummary {
     const items = this.itemsByProject[name] ?? [];
@@ -570,6 +615,91 @@ class PreviewDataSource implements StudioDataSource {
     session.messages.push({ id: `cancel-${Date.now()}`, role: 'error', text: '任务已停止（预览）。', ts: nowSeconds() });
     this.emitAgent(session);
     return structuredClone(session);
+  }
+
+  async getFizgig(): Promise<FizgigState> {
+    return structuredClone(this.fizgig);
+  }
+
+  async saveFizgig(input: FizgigConnectionInput): Promise<FizgigState> {
+    if (input.url !== undefined) this.fizgig.url = input.url;
+    if (input.password) this.fizgig.has_password = true;
+    if (input.proxy_token) this.fizgig.has_proxy_token = true;
+    if (input.family !== undefined) this.fizgig.family = input.family;
+    if (input.preset !== undefined) this.fizgig.preset = input.preset;
+    if (input.epochs !== undefined) this.fizgig.epochs = input.epochs;
+    if (input.megapixels !== undefined) this.fizgig.megapixels = input.megapixels;
+    if (input.lora_name !== undefined) this.fizgig.lora_name = input.lora_name;
+    if (input.sample_prompt !== undefined) this.fizgig.sample_prompt = input.sample_prompt;
+    this.fizgig.connected = true;
+    this.fizgig.detail = 'Fizgig 已连接 · NVIDIA L4';
+    return structuredClone(this.fizgig);
+  }
+
+  async uploadFizgigDataset(name: string) {
+    const current = this.fizgig.datasets?.datasets ?? [];
+    if (!current.some((dataset) => dataset.name === name)) {
+      current.push({
+        name, path: `/mnt/fizgig/datasets/${name}`, pictures: 18, clips: 0, songs: 0,
+        captioned: 18, time: nowSeconds(),
+      });
+      this.fizgig.datasets = { ...(this.fizgig.datasets || { root: '/mnt/fizgig/datasets' }), datasets: current, total: current.length };
+    }
+    return { ok: true, name, folder: `/mnt/fizgig/datasets/${name}` };
+  }
+
+  async startFizgigTraining(input: FizgigTrainInput): Promise<FizgigTrainResult> {
+    await this.uploadFizgigDataset(input.name);
+    const family = input.family || this.fizgig.family;
+    const lora = input.lora_name || this.fizgig.lora_name || input.name;
+    const run = {
+      state: 'running', stage: 'Training', lora, family,
+      image_folder: `/mnt/fizgig/datasets/${input.name}`, running: true,
+      progress: {
+        epoch: 1, total_epochs: input.epochs || this.fizgig.epochs, step: 12,
+        total_steps: 960, percent: 1.25, speed: '13.2s/it', loss: '0.54', eta: '3h 18m',
+        note: '',
+      },
+    };
+    this.fizgig.run = run;
+    const outputs = this.fizgig.outputs?.runs ?? [];
+    if (!outputs.some((item) => item.name === lora)) {
+      outputs.unshift({
+        name: lora, folder: '/mnt/fizgig/output_loras', samples: 0, time: nowSeconds(),
+        files: [{
+          name: `${lora}.safetensors`, path: `/mnt/fizgig/output_loras/${lora}.safetensors`,
+          size: 48_000_000, epoch: null, kind: 'lora',
+          download: 'data:text/plain,preview-lora',
+        }],
+      });
+      this.fizgig.outputs = { ...(this.fizgig.outputs || { folders: [] }), runs: outputs };
+    }
+    window.setTimeout(() => {
+      if (this.fizgig.run?.running) {
+        this.fizgig.run = {
+          ...this.fizgig.run,
+          progress: { ...(this.fizgig.run.progress || {}), epoch: 3, step: 240, percent: 25, loss: '0.47' },
+        };
+      }
+    }, 1600);
+    return { ok: true, family, run, warnings: [], uploaded: { folder: `/mnt/fizgig/datasets/${input.name}` } };
+  }
+
+  async getFizgigRun(since = 0) {
+    return { run: structuredClone(this.fizgig.run), logs: [], next: since };
+  }
+
+  async stopFizgigTraining() {
+    if (this.fizgig.run) this.fizgig.run = { ...this.fizgig.run, state: 'stopped', running: false };
+  }
+
+  async getFizgigOutputs(): Promise<{ runs: FizgigOutputRun[]; folders: string[] }> {
+    const outputs = this.fizgig.outputs ?? { runs: [], folders: [] };
+    return structuredClone(outputs);
+  }
+
+  fizgigDownloadUrl(path: string) {
+    return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview checkpoint: ${path}`)}`;
   }
 
   openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream {

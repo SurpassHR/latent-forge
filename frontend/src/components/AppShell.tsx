@@ -40,6 +40,7 @@ const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }>
   { stage: 'caption', label: '打标', icon: 'caption' },
   { stage: 'upscale', label: '放大', icon: 'upscale' },
   { stage: 'package', label: '组装与导出', icon: 'package' },
+  { stage: 'train', label: '训练', icon: 'play' },
 ];
 
 const AgentPanel = lazy(() => import('./AgentPanel').then((module) => ({ default: module.AgentPanel })));

@@ -39,6 +39,16 @@ test('multi-selects review items from the tile checkbox', async ({ page }) => {
   await expect(page.getByText('当前 3 / 12')).toBeVisible();
 });
 
+test('shows the image resolution below a review preview', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '立即审核' }).click();
+  const tile = page.locator('article').first();
+  await tile.hover();
+  await tile.getByRole('button', { name: '预览', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByText('1200 × 1500 px', { exact: true })).toBeVisible();
+});
+
 test('does not navigate away while a collection is running', async ({ page }) => {
   await page.goto('/#/preview/collect');
   await page.getByRole('button', { name: '开始采集' }).click();
@@ -71,6 +81,28 @@ test('returns an unbuilt collection from captioning to the review gate', async (
   await expect(page.getByRole('heading', { name: '审核与裁剪' })).toBeVisible();
   await expect(page.getByText('9 张待审核')).toBeVisible();
   await expect(page.getByRole('button', { name: '完成裁剪遍' })).toBeVisible();
+});
+
+test('does not start captioning while the batch is still at review', async ({ page }) => {
+  await page.goto('/#/preview/project/miku_stage_02/caption');
+  await expect(page.getByText('这批素材正在等待人工审核')).toBeVisible();
+  await expect(page.getByRole('button', { name: '去审核', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '开始打标' })).toHaveCount(0);
+});
+
+test('connects to Fizgig and starts a preview training run', async ({ page }) => {
+  await page.goto('/#/preview/project/moonlit_anime/train');
+  await expect(page.getByRole('heading', { name: '训练', exact: true })).toBeVisible();
+  await expect(page.getByText('Fizgig 在线')).toBeVisible();
+
+  await page.getByRole('button', { name: '连接设置' }).click();
+  await expect(page.getByRole('dialog', { name: '连接 Modal Fizgig' })).toBeVisible();
+  await page.getByRole('button', { name: '取消' }).click();
+
+  await page.getByRole('button', { name: '上传并开始训练' }).click();
+  await expect(page.getByText(/训练中 ·/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '停止训练' })).toBeVisible();
+  await expect(page.getByText('moonlit_anime.safetensors')).toBeVisible();
 });
 
 test('runs a tool-backed agent conversation from the header entry', async ({ page }) => {

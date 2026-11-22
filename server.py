@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -38,6 +38,9 @@ from ldp.caption import caption_dir
 from ldp.crop import crop_fractions, read_journal as read_crops
 from ldp.crop import restore_image
 from ldp.filters import Deduper
+from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
+                        family_by_key, load_config, make_upload_zip,
+                        public_config, save_config)
 from ldp.ingest import import_dataset as import_dataset_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
 from ldp.normalize import normalize_dir, variant_counts
@@ -1939,6 +1942,259 @@ def cancel_agent_turn(session_id: str, request: Request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+# ---------------- Modal Fizgig training ----------------
+
+class FizgigConnectionBody(BaseModel):
+    url: str = ""
+    password: str | None = None
+    proxy_token: str | None = None
+    family: str | None = None
+    preset: str | None = None
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str | None = None
+    lora_name: str | None = None
+    sample_prompt: str | None = None
+
+
+class FizgigUploadBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class FizgigTrainBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    family: str = ""
+    lora_name: str = ""
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+    preset: str = ""
+    sample_prompt: str = ""
+    upload: bool = True
+    force: bool = False
+    overrides: dict = Field(default_factory=dict)
+
+
+_fizgig_lock = threading.Lock()
+_fizgig_client_cache: FizgigClient | None = None
+_fizgig_client_signature: tuple[str, str, str] | None = None
+
+
+def _fizgig_client() -> FizgigClient:
+    """One cookie/session-aware client per saved connection."""
+    global _fizgig_client_cache, _fizgig_client_signature
+    cfg = load_config(DATA_DIR)
+    if not cfg["url"]:
+        raise FizgigError("尚未连接 Fizgig：先在训练页填写地址、密码和 Modal 代理令牌")
+    signature = (cfg["url"], cfg["password"], cfg["proxy_token"])
+    with _fizgig_lock:
+        if _fizgig_client_cache is None or _fizgig_client_signature != signature:
+            _fizgig_client_cache = FizgigClient(
+                cfg["url"], cfg["password"], cfg["proxy_token"])
+            _fizgig_client_signature = signature
+        return _fizgig_client_cache
+
+
+def _reset_fizgig_client() -> None:
+    global _fizgig_client_cache, _fizgig_client_signature
+    with _fizgig_lock:
+        _fizgig_client_cache = None
+        _fizgig_client_signature = None
+
+
+def _fizgig_payload() -> dict:
+    cfg = load_config(DATA_DIR)
+    public = public_config(cfg)
+    if not cfg["url"]:
+        return {**public, "connected": False,
+                "detail": "尚未连接 Fizgig：部署 modal-fizgig 后，在这里填入 Web URL、密码和 Modal 代理令牌"}
+    try:
+        client = _fizgig_client()
+        schema = client.schema()
+        stats = client.stats()
+        run = client.run()
+        datasets = client.datasets()
+        outputs = client.outputs()
+        return {**public, "connected": True,
+                "detail": f"Fizgig 已连接 · {stats.get('device_name') or 'GPU'}",
+                "schema": schema, "stats": stats, "run": run,
+                "datasets": datasets, "outputs": outputs}
+    except FizgigError as exc:
+        return {**public, "connected": False, "detail": str(exc)}
+
+
+def _fizgig_error(exc: FizgigError, *, status: int = 502):
+    return JSONResponse({"error": str(exc)}, status_code=status)
+
+
+def _fizgig_upload(name: str) -> dict:
+    dataset_dir = _dataset_dir(name)
+    if not dataset_dir:
+        raise FizgigError("数据集尚未组装：先在「组装与导出」生成成对图片和 caption")
+    zip_path = make_upload_zip(dataset_dir)
+    try:
+        uploaded = _fizgig_client().upload_dataset(zip_path, name)
+    finally:
+        zip_path.unlink(missing_ok=True)
+    remote = _fizgig_client().datasets()
+    dataset = next((item for item in remote.get("datasets", [])
+                    if item.get("name") == name), None)
+    return {"uploaded": uploaded, "dataset": dataset,
+            "files": uploaded.get("saved") or [],
+            "folder": uploaded.get("folder") or ""}
+
+
+def _fizgig_remote_dataset(name: str) -> dict | None:
+    remote = _fizgig_client().datasets()
+    return next((item for item in remote.get("datasets", [])
+                 if item.get("name") == name), None)
+
+
+@app.get("/api/fizgig")
+def fizgig_state():
+    return _fizgig_payload()
+
+
+@app.put("/api/fizgig")
+def update_fizgig_connection(body: FizgigConnectionBody):
+    patch = body.model_dump(exclude_none=True)
+    url = str(patch.get("url") or "").strip()
+    if url and not url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "Fizgig 地址必须以 http:// 或 https:// 开头"},
+                            status_code=400)
+    save_config(DATA_DIR, patch)
+    _reset_fizgig_client()
+    return _fizgig_payload()
+
+
+@app.post("/api/fizgig/upload")
+def upload_fizgig_dataset(body: FizgigUploadBody):
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        return {"ok": True, "name": name, **_fizgig_upload(name)}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.post("/api/fizgig/train")
+def start_fizgig_training(body: FizgigTrainBody):
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    cfg = load_config(DATA_DIR)
+    try:
+        uploaded = None
+        dataset = _fizgig_remote_dataset(name)
+        if body.upload:
+            uploaded = _fizgig_upload(name)
+            dataset = uploaded.get("dataset")
+        if not dataset or not dataset.get("path"):
+            raise FizgigError("Fizgig 上找不到这个训练文件夹；先上传数据集")
+        family_key = body.family or cfg["family"]
+        lora_name = body.lora_name or cfg["lora_name"] or name
+        epochs = body.epochs or cfg["epochs"]
+        megapixels = body.megapixels or cfg["megapixels"]
+        preset = body.preset if body.preset else cfg["preset"]
+        sample_prompt = body.sample_prompt or cfg["sample_prompt"]
+        schema = _fizgig_client().schema()
+        family, values = build_train_values(
+            schema, family_key, lora_name=lora_name, epochs=epochs,
+            megapixels=megapixels, preset=preset,
+            sample_prompt=sample_prompt, overrides=body.overrides,
+        )
+        image_folder = str(dataset["path"])
+        plan = _fizgig_client().plan(family_key, values, image_folder)
+        problems = plan.get("problems") or []
+        warnings = plan.get("warnings") or []
+        if problems:
+            return {"ok": False, "error": "Fizgig 无法启动这个训练",
+                    "problems": problems, "plan": plan, "values": values}
+        if warnings and not body.force:
+            return {"ok": False, "error": "Fizgig 启动检查有警告",
+                    "warnings": warnings, "plan": plan, "values": values}
+        result = _fizgig_client().start(family_key, values, image_folder,
+                                        anyway=body.force)
+        if result.get("error") or result.get("problems"):
+            return {"ok": False,
+                    "error": result.get("error") or "Fizgig 无法启动训练",
+                    "problems": result.get("problems") or [],
+                    "warnings": result.get("warnings") or [],
+                    "plan": plan, "values": values}
+        if result.get("warnings") and not body.force:
+            return {"ok": False, "error": "Fizgig 启动检查有警告",
+                    "warnings": result.get("warnings") or [],
+                    "plan": plan, "values": values}
+        save_config(DATA_DIR, {"family": family_key, "preset": preset,
+                              "epochs": epochs, "megapixels": megapixels,
+                              "lora_name": lora_name,
+                              "sample_prompt": sample_prompt})
+        return {"ok": True, "uploaded": uploaded, "dataset": dataset,
+                "family": family_key, "values": values, "plan": plan,
+                "warnings": warnings, "start": result,
+                "run": _fizgig_client().run()}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.get("/api/fizgig/run")
+def fizgig_run(since: int = 0):
+    try:
+        client = _fizgig_client()
+        run = client.run()
+        logs = client.log_lines(since=since, wait=1.5)
+        return {"run": run, "logs": logs.get("lines") or [],
+                "next": logs.get("next") or since}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.post("/api/fizgig/stop")
+def stop_fizgig_training():
+    try:
+        return {"ok": True, "result": _fizgig_client().stop()}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.get("/api/fizgig/outputs")
+def fizgig_outputs():
+    try:
+        outputs = _fizgig_client().outputs()
+        for run in outputs.get("runs", []):
+            for item in run.get("files", []):
+                item["download"] = ("/api/fizgig/download?path="
+                                     + quote(str(item.get("path") or ""), safe=""))
+        return outputs
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.get("/api/fizgig/download")
+def download_fizgig_output(path: str):
+    """Proxy one LoRA checkpoint so the browser never sees Modal/Fizgig auth."""
+    try:
+        outputs = _fizgig_client().outputs()
+        allowed = {item.get("path") for run in outputs.get("runs", [])
+                   for item in run.get("files", [])}
+        if path not in allowed or not str(path).lower().endswith(".safetensors"):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        upstream = _fizgig_client().open_download(path)
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+    def chunks():
+        try:
+            yield from upstream.iter_content(chunk_size=1 << 20)
+        finally:
+            upstream.close()
+
+    filename = Path(path).name
+    return StreamingResponse(
+        chunks(), media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
 def _settings_path() -> Path:
     return DATA_DIR / "ui_settings.json"
 
@@ -2518,6 +2774,12 @@ def rerun_stage(name: str, stage: str, body: StageBody):
     """
     d = _dataset_dir(name)
     if not d:
+        if stage == "caption" and _NAME_RE.match(name or "") \
+                and (DATA_DIR / "raw" / name).is_dir():
+            return JSONResponse(
+                {"error": "该采集还没有组装成数据集；先完成人工审核与裁剪，"
+                          "再到「组装与导出」生成 jpg + txt，打标才会解锁"},
+                status_code=409)
         return JSONResponse({"error": "not found"}, status_code=404)
     busy = _active_job_for(name)
     if busy:

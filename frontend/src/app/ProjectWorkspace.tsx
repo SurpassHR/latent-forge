@@ -51,6 +51,7 @@ export function ProjectWorkspace({
         ? { status: 'done' }
         : { status: 'attention', badge: dataset.items.filter((item) => !item.captioned).length },
     package: dataset && dataset.built !== false ? { status: 'done' } : undefined,
+    train: dataset?.built ? { status: 'idle' } : undefined,
   };
 
   const title = dataset ? `${dataset.items.length} 张 · ${dataset.items.filter((item) => item.captioned).length} 已打标` : undefined;

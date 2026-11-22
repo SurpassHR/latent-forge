@@ -143,8 +143,14 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_restore_review` | 单步撤回当前审核轮次误删；省略 files 恢复该轮全部 rejected，不覆盖活动文件 |
 | `studio_refetch_review` | 补齐当前审核批次：按已排除数量补抓替换，并再次停在审核门 |
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
+| `studio_fizgig_status` | 检查 Modal Fizgig 连接、GPU、当前 run、远端训练文件夹与输出 |
+| `studio_fizgig_upload` | 把已组装的 Studio 数据集打包上传到 Fizgig |
+| `studio_fizgig_train` | 在 Fizgig 上启动 LoRA 训练；会产生 GPU 费用，需用户明确要求 |
+| `studio_fizgig_run` | 读取当前 run 状态与增量日志 |
+| `studio_fizgig_stop` | 停止当前训练（已保存的 epoch/state 保留） |
+| `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 
-## 两条典型工作流
+## 几条典型工作流
 
 **1) 全自动（无人值守）**
 
@@ -186,6 +192,17 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 网页端对应「数据集库 → 导入数据集」（**选文件夹或选 .zip**，不填路径）与项目“组装与导出”里的
 「✂ 裁剪 → / 等比放大 →」；HTTP 侧另有 `POST /api/datasets/import/upload`（multipart）
 收浏览器上传，`POST /api/datasets/import`（JSON `source_dir`）收服务端路径。
+
+**5) Modal Fizgig 训练**
+
+> 把这个项目的 LoRA 放到 Modal 的 Fizgig 上训练 12 个 epoch。
+
+先在 Studio 的「训练」页连接 Fizgig（URL、Fizgig 密码、Modal proxy token）。
+连接配置只在本机的 `data/fizgig.json`，MCP 工具不会返回密码或令牌。
+之后 agent 可以调 `studio_fizgig_status` 检查连接，`studio_fizgig_upload` 上传，
+`studio_fizgig_train` 启动，`studio_fizgig_run` 轮询进度/日志，
+`studio_fizgig_stop` 停止，`studio_fizgig_outputs` 读取 LoRA 输出。
+训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意。
 
 ## 注意事项
 

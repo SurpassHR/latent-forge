@@ -22,6 +22,7 @@ import {
   type CropBox,
 } from '../../lib/crop';
 import { canReopenReview, stageLabel } from '../../lib/project';
+import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './CuratePage.module.css';
 
 const ASPECTS = [
@@ -56,6 +57,7 @@ export function CuratePage() {
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<CropBox>({ x: 0, y: 0, w: 1, h: 1 });
   const [previewItem, setPreviewItem] = useState<ReviewItem | null>(null);
+  const previewSize = useImageSize(previewItem?.url || '', previewItem?.width, previewItem?.height);
   const [frameCount, setFrameCount] = useState(6);
   const [extracting, setExtracting] = useState(false);
   const [finishing, setFinishing] = useState(false);
@@ -586,10 +588,11 @@ export function CuratePage() {
           <div className={styles.preview}>
             <div className={styles.previewMedia}>
               {previewItem.media === 'video' ? (
-                <video src={previewItem.url} poster={`/api/jobs/${encodeURIComponent(job?.id || '')}/review/${encodeURIComponent(previewItem.file)}/thumb`} controls autoPlay playsInline />
+                <video src={previewItem.url} poster={`/api/jobs/${encodeURIComponent(job?.id || '')}/review/${encodeURIComponent(previewItem.file)}/thumb`} controls autoPlay playsInline onLoadedMetadata={previewSize.onVideoMetadata} />
               ) : (
-                <img src={previewItem.url} alt={previewItem.file} />
+                <img src={previewItem.url} alt={previewItem.file} onLoad={previewSize.onLoad} />
               )}
+              <span className={styles.previewResolution}>{formatResolution(previewSize.size)}</span>
             </div>
             <div className={styles.previewMeta}>
               <div><span>尺寸</span><strong>{previewItem.width} × {previewItem.height}</strong></div>

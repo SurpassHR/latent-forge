@@ -8,6 +8,11 @@ import type {
   CropSaveResult,
   DatasetDetail,
   DatasetSummary,
+  FizgigConnectionInput,
+  FizgigOutputRun,
+  FizgigState,
+  FizgigTrainInput,
+  FizgigTrainResult,
   ImportResult,
   JobEvent,
   JobSnapshot,
@@ -228,6 +233,34 @@ class ApiStudioDataSource implements StudioDataSource {
       method: 'POST',
       body: form,
     });
+  }
+  getFizgig() {
+    return request<FizgigState>('/api/fizgig');
+  }
+  saveFizgig(input: FizgigConnectionInput) {
+    return json<FizgigState>('/api/fizgig', 'PUT', input);
+  }
+  uploadFizgigDataset(name: string) {
+    return json<{ ok: boolean; name: string; folder?: string; dataset?: unknown }>(
+      '/api/fizgig/upload', 'POST', { name },
+    );
+  }
+  startFizgigTraining(input: FizgigTrainInput) {
+    return json<FizgigTrainResult>('/api/fizgig/train', 'POST', input);
+  }
+  getFizgigRun(since = 0) {
+    return request<{ run: FizgigState['run']; logs: Array<{ line: number; text: string }>; next: number }>(
+      `/api/fizgig/run?since=${since}`,
+    );
+  }
+  async stopFizgigTraining() {
+    await json('/api/fizgig/stop', 'POST', {});
+  }
+  getFizgigOutputs() {
+    return request<{ runs: FizgigOutputRun[]; folders: string[] }>('/api/fizgig/outputs');
+  }
+  fizgigDownloadUrl(path: string) {
+    return `/api/fizgig/download?path=${encodeURIComponent(path)}`;
   }
   getAgentStatus() {
     return request<AgentStatus>('/api/agent/status');

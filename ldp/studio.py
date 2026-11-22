@@ -134,3 +134,28 @@ class StudioClient:
     def rebuild(self, name: str, body: dict | None = None) -> dict:
         return self.request("POST", f"/api/datasets/{name}/rebuild",
                             json_body=body or {})
+
+    # -- Modal Fizgig training -------------------------------------------
+    def fizgig(self) -> dict:
+        return self.request("GET", "/api/fizgig")
+
+    def save_fizgig(self, body: dict) -> dict:
+        return self.request("PUT", "/api/fizgig", json_body=body)
+
+    def upload_fizgig_dataset(self, name: str) -> dict:
+        return self.request("POST", "/api/fizgig/upload",
+                            json_body={"name": name}, timeout=1800)
+
+    def start_fizgig_training(self, body: dict) -> dict:
+        return self.request("POST", "/api/fizgig/train", json_body=body,
+                            timeout=1800)
+
+    def fizgig_run(self, since: int = 0) -> dict:
+        return self.request("GET", "/api/fizgig/run", params={"since": since},
+                            timeout=15)
+
+    def stop_fizgig(self) -> dict:
+        return self.request("POST", "/api/fizgig/stop", json_body={})
+
+    def fizgig_outputs(self) -> dict:
+        return self.request("GET", "/api/fizgig/outputs")

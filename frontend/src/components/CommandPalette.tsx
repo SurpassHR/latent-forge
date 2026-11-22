@@ -11,6 +11,7 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'caption', label: '打标当前项目', keywords: 'caption 打标' },
   { stage: 'upscale', label: '放大当前项目', keywords: 'upscale comfyui 放大' },
   { stage: 'package', label: '组装与导出当前项目', keywords: 'package export 打包 导出' },
+  { stage: 'train', label: '训练当前项目', keywords: 'train fizgig modal 训练 lora' },
 ];
 
 export function CommandPalette({

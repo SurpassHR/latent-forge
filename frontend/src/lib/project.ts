@@ -60,6 +60,7 @@ export function projectStageLabel(stage: ProjectStage): string {
     caption: '打标',
     upscale: '放大',
     package: '组装与导出',
+    train: '训练',
   }[stage];
 }
 

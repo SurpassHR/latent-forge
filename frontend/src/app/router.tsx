@@ -5,6 +5,7 @@ import { CuratePage } from '../features/curate/CuratePage';
 import { CaptionPage } from '../features/caption/CaptionPage';
 import { UpscalePage } from '../features/upscale/UpscalePage';
 import { PackagePage } from '../features/package/PackagePage';
+import { TrainPage } from '../features/train/TrainPage';
 import { PreviewPage } from '../preview/PreviewPage';
 import { useDatasets, useJobs } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
@@ -62,6 +63,7 @@ export const router = createHashRouter([
   { path: '/project/:name/caption', element: <CaptionPage /> },
   { path: '/project/:name/upscale', element: <UpscalePage /> },
   { path: '/project/:name/package', element: <PackagePage /> },
+  { path: '/project/:name/train', element: <TrainPage /> },
   {
     path: '/preview',
     element: <PreviewPage />,
@@ -74,6 +76,7 @@ export const router = createHashRouter([
       { path: 'project/:name/caption', element: <CaptionPage /> },
       { path: 'project/:name/upscale', element: <UpscalePage /> },
       { path: 'project/:name/package', element: <PackagePage /> },
+      { path: 'project/:name/train', element: <TrainPage /> },
       { path: 'review', element: <PreviewReviewRedirect /> },
       { path: 'crop', element: <PreviewReviewRedirect /> },
     ],

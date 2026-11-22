@@ -13,6 +13,7 @@ import { CommandBar } from '../../components/CommandBar';
 import { ConfirmDialog, Modal } from '../../components/Modal';
 import { useStudioStore } from '../../store/studio';
 import { formatDate } from '../../lib/project';
+import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './PackagePage.module.css';
 
 export function PackagePage() {
@@ -28,6 +29,7 @@ export function PackagePage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [report, setReport] = useState<NormReport | PackResponse | null>(null);
   const [editorItem, setEditorItem] = useState<DatasetItem | null>(null);
+  const editorSize = useImageSize(editorItem?.url || '', editorItem?.width, editorItem?.height);
   const [caption, setCaption] = useState('');
   const [savingCaption, setSavingCaption] = useState(false);
   const [deleteItemOpen, setDeleteItemOpen] = useState(false);
@@ -268,6 +270,7 @@ export function PackagePage() {
               <>
                 <Button icon="refresh" onClick={normalize} disabled={!built || Boolean(busy) || !preset}>{busy === 'normalize' ? '整理中…' : '几何整理'}</Button>
                 <Button icon="package" onClick={createPack} disabled={!built || Boolean(busy) || !preset}>{busy === 'pack' ? '生成中…' : '生成训练包'}</Button>
+                <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={!built}>进入训练</Button>
                 <Button variant="primary" icon="download" onClick={() => setExportOpen(true)} disabled={!built}>导出 .zip</Button>
               </>
             }
@@ -322,6 +325,7 @@ export function PackagePage() {
                   <Button icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/curate`)} disabled={!dataset?.has_raw}>继续裁剪</Button>
                   <Button icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>继续放大</Button>
                   <Button icon="caption" onClick={() => navigate(`/project/${encodeURIComponent(name)}/caption`)}>补打标</Button>
+                  <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)}>进入训练</Button>
                 </div>
               </div>
 
@@ -357,7 +361,10 @@ export function PackagePage() {
       >
         {editorItem && (
           <div className={styles.itemEditor}>
-            <div className={styles.editorImage}><img src={editorItem.url} alt={editorItem.file} /></div>
+            <div className={styles.editorImage}>
+              <img src={editorItem.url} alt={editorItem.file} onLoad={editorSize.onLoad} />
+              <span className={styles.imageResolution}>{formatResolution(editorSize.size)}</span>
+            </div>
             <div className={styles.editorForm}>
               <div className={styles.editorMeta}><Badge tone={editorItem.captioned ? 'accent' : 'warn'}>{editorItem.captioned ? '已打标' : '未打标'}</Badge><span>{editorItem.file}</span></div>
               <Field label="自然语言标注">

@@ -69,6 +69,15 @@ export function useVersion() {
   });
 }
 
+export function useFizgig() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.fizgig,
+    queryFn: () => source.getFizgig(),
+    retry: 0,
+  });
+}
+
 export function useJobStream(jobId: string | null | undefined, onEvent: (event: JobEvent) => void) {
   const source = useStudioSource();
   const handler = useRef(onEvent);

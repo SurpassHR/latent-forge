@@ -8,6 +8,11 @@ import type {
   CropSaveResult,
   DatasetDetail,
   DatasetSummary,
+  FizgigConnectionInput,
+  FizgigOutputRun,
+  FizgigState,
+  FizgigTrainInput,
+  FizgigTrainResult,
   ImportResult,
   JobEvent,
   JobSnapshot,
@@ -104,6 +109,15 @@ export interface StudioDataSource {
   discardRaw(name: string): Promise<void>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
+
+  getFizgig(): Promise<FizgigState>;
+  saveFizgig(input: FizgigConnectionInput): Promise<FizgigState>;
+  uploadFizgigDataset(name: string): Promise<{ ok: boolean; name: string; folder?: string; dataset?: unknown }>;
+  startFizgigTraining(input: FizgigTrainInput): Promise<FizgigTrainResult>;
+  getFizgigRun(since?: number): Promise<{ run: FizgigState['run']; logs: Array<{ line: number; text: string }>; next: number }>;
+  stopFizgigTraining(): Promise<void>;
+  getFizgigOutputs(): Promise<{ runs: FizgigOutputRun[]; folders: string[] }>;
+  fizgigDownloadUrl(path: string): string;
 
   getAgentStatus(): Promise<AgentStatus>;
   listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;

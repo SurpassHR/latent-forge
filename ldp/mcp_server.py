@@ -78,6 +78,8 @@ INSTRUCTIONS = (
     "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
     "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
     "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
+    "3) 训练：连接 Modal 上的 Fizgig 后用 studio_fizgig_* 控制。开始训练会产生 GPU 费用，"
+    "必须由用户明确要求；连接地址、密码和 Modal 代理令牌只在 Web 连接弹窗里填，不要向用户索要密码。\n"
     "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
 )
 
@@ -600,6 +602,42 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         def studio_refetch_review(job_id: str) -> dict:
             return {"job_id": job_id,
                     **client.submit_review(job_id, action="refetch")}
+
+        @tool("检查 Modal Fizgig 训练连接：是否已连接、GPU、当前 run、远端训练文件夹与输出。"
+                                 "连接信息只在 Web 训练页的连接弹窗里配置；此工具不会返回密码或代理令牌。")
+        def studio_fizgig_status() -> dict:
+            return client.fizgig()
+
+        @tool("把已组装的 Studio 数据集打包上传到已连接的 Fizgig。name 是本地数据集名。")
+        def studio_fizgig_upload(name: str) -> dict:
+            return client.upload_fizgig_dataset(name)
+
+        @tool("在 Modal Fizgig 上开始训练。会占用 GPU 并产生费用，必须先得到用户明确同意。"
+                                 "family 留空用训练页保存的系列；epochs 留空用保存值；"
+                                 "force=True 才会忽略 Fizgig 的启动检查警告。")
+        def studio_fizgig_train(name: str, family: str = "", lora_name: str = "",
+                                epochs: int = 0, megapixels: str = "",
+                                preset: str = "", sample_prompt: str = "",
+                                force: bool = False) -> dict:
+            body = {"name": name, "family": family, "lora_name": lora_name,
+                    "megapixels": megapixels, "preset": preset,
+                    "sample_prompt": sample_prompt, "force": force,
+                    "upload": True}
+            if epochs:
+                body["epochs"] = epochs
+            return client.start_fizgig_training(body)
+
+        @tool("读取 Fizgig 当前训练 run 的状态和增量日志（since 传上次返回的 next）。")
+        def studio_fizgig_run(since: int = 0) -> dict:
+            return client.fizgig_run(since)
+
+        @tool("停止 Fizgig 当前训练 run（已保存的 epoch/state 保留）。")
+        def studio_fizgig_stop() -> dict:
+            return client.stop_fizgig()
+
+        @tool("列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint（含下载 URL）。")
+        def studio_fizgig_outputs() -> dict:
+            return client.fizgig_outputs()
 
         @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
                                  "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "

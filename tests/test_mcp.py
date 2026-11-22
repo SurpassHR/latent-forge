@@ -550,7 +550,10 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
     studio_server.connect()
     names = set(studio_server.names())
     assert {"studio_create_job", "studio_review", "studio_reject_review",
-            "studio_restore_review", "studio_refetch_review"} <= names
+            "studio_restore_review", "studio_refetch_review",
+            "studio_fizgig_status", "studio_fizgig_upload",
+            "studio_fizgig_train", "studio_fizgig_run",
+            "studio_fizgig_stop", "studio_fizgig_outputs"} <= names
     # The human gate is not an agent-callable tool: the agent can inspect and
     # refetch, but only the browser may mark the crop done and approve.
     assert "studio_mark_crop_done" not in names
@@ -586,6 +589,29 @@ def test_studio_review_flow_hits_the_gate_endpoints(studio_server, studio):
     body = [c for c in studio.calls if c["path"] == "/api/jobs/job123/review"
             and c["method"] == "POST"][0]["body"]
     assert body == {"rejected": [], "action": "refetch"}
+
+
+def test_studio_fizgig_tools_hit_the_training_endpoints(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_fizgig_status")
+    assert "/api/fizgig" in studio.paths()
+
+    studio_server.call_ok("studio_fizgig_upload", {"name": "demo"})
+    upload = [c for c in studio.calls if c["path"] == "/api/fizgig/upload"][0]
+    assert upload["body"] == {"name": "demo"}
+
+    studio_server.call_ok("studio_fizgig_train", {
+        "name": "demo", "family": "krea2", "epochs": 4,
+        "lora_name": "demo_lora", "force": False,
+    })
+    train = [c for c in studio.calls if c["path"] == "/api/fizgig/train"][0]
+    assert train["body"]["name"] == "demo"
+    assert train["body"]["family"] == "krea2"
+    assert train["body"]["epochs"] == 4
+    assert train["body"]["upload"] is True
+
+    studio_server.call_ok("studio_fizgig_stop")
+    assert "/api/fizgig/stop" in studio.paths()
 
 
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):

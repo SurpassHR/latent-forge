@@ -11,6 +11,7 @@ import { Badge, Button, EmptyState, Field, Progress, Select } from '../../compon
 import { Icon } from '../../components/Icon';
 import { CommandBar } from '../../components/CommandBar';
 import { canReopenReview } from '../../lib/project';
+import { formatResolution, useImageSize } from '../../lib/image';
 import { useStudioStore } from '../../store/studio';
 import styles from './CaptionPage.module.css';
 
@@ -40,9 +41,13 @@ export function CaptionPage() {
   const dataset = datasetQuery.data;
   const items = dataset?.items ?? [];
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
+  const activeSize = useImageSize(activeItem?.url || '', activeItem?.width, activeItem?.height);
   const missing = items.filter((item) => !item.captioned).length;
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
-  const needsReview = canReopenReview(dataset, jobsQuery.data ?? []);
+  const reviewJob = jobsQuery.data?.find((job) => job.name === name && job.status === 'review');
+  const liveJob = jobsQuery.data?.find((job) => job.name === name && ['queued', 'running', 'review'].includes(job.status));
+  const canStartReview = canReopenReview(dataset, jobsQuery.data ?? []);
+  const needsReview = Boolean(dataset && dataset.built === false);
   const currentRunId = runId || activeJob?.id || null;
 
   useEffect(() => {
@@ -109,7 +114,7 @@ export function CaptionPage() {
 
   const startCaption = async () => {
     if (needsReview) {
-      pushToast({ message: '这批素材还没经过人工审核，先回审核与裁剪确认保留项' });
+      pushToast({ message: '数据集还没组装完成，先完成人工审核与组装，再开始打标' });
       return;
     }
     try {
@@ -124,8 +129,12 @@ export function CaptionPage() {
     }
   };
 
-  const reopenReview = async () => {
+  const enterReview = async () => {
     if (!dataset || reopening) return;
+    if (!canStartReview) {
+      navigate(`/project/${encodeURIComponent(name)}/${dataset.has_raw ? 'curate' : 'package'}`);
+      return;
+    }
     setReopening(true);
     try {
       await source.recoverDataset(name, dataset.trigger || '');
@@ -172,7 +181,8 @@ export function CaptionPage() {
           {activeItem ? (
             <>
               <div className={styles.previewImage}>
-                <img src={activeItem.url} alt={activeItem.file} />
+                <img src={activeItem.url} alt={activeItem.file} onLoad={activeSize.onLoad} />
+                <span className={styles.imageResolution}>{formatResolution(activeSize.size)}</span>
               </div>
               <section className={styles.inspectorSection}>
                 <div className={styles.itemHead}>
@@ -235,14 +245,14 @@ export function CaptionPage() {
       commandBar={
         <CommandBar
           left={<span className={styles.barMeta}>{items.length} 张 · {items.length - missing} 已打标</span>}
-          center={<span>{needsReview ? '等待人工审核' : currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
+          center={<span>{needsReview ? (liveJob ? '等待人工审核' : '尚未组装') : currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
           progress={needsReview ? 0 : currentRunId ? progress : captionCoverage}
           actions={
             <>
               <Button icon="list" onClick={() => setShowLogs((value) => !value)}>日志</Button>
               {needsReview ? (
-                <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>
-                  {reopening ? '正在提交…' : '返回人工审核'}
+                <Button variant="primary" icon="restore" onClick={enterReview} disabled={reopening}>
+                  {reopening ? '正在提交…' : canStartReview ? '返回人工审核' : '去审核'}
                 </Button>
               ) : missing > 0 && !currentRunId ? (
                 <Button variant="primary" icon="sparkles" onClick={startCaption}>开始打标</Button>
@@ -273,11 +283,17 @@ export function CaptionPage() {
           <div className={styles.reviewNotice}>
             <Icon name="warning" size={16} />
             <div>
-              <strong>这批素材还没有经过人工审核</strong>
-              <span>采集结果现在只在原图目录里。先回审核与裁剪确认保留项，再开始打标。</span>
+              <strong>{reviewJob
+                ? '这批素材正在等待人工审核'
+                : canStartReview ? '这批素材还没有经过人工审核' : '这批素材还没有组装完成'}</strong>
+              <span>{reviewJob
+                ? '审核与裁剪完成、组装成功后，打标才会解锁。'
+                : canStartReview
+                  ? '采集结果现在只在原图目录里。先回审核与裁剪确认保留项，再组装并打标。'
+                  : '先完成审核与裁剪，再到「组装与导出」生成数据集。'}</span>
             </div>
-            <Button size="sm" variant="accent" icon="restore" onClick={reopenReview} disabled={reopening}>
-              {reopening ? '正在提交…' : '去审核'}
+            <Button size="sm" variant="accent" icon="restore" onClick={enterReview} disabled={reopening}>
+              {reopening ? '正在提交…' : canStartReview ? '去审核' : '去审核与裁剪'}
             </Button>
           </div>
         )}

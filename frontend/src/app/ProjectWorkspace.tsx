@@ -5,6 +5,16 @@ import { Button, EmptyState, Loading } from '../components/ui';
 import { useDataset, useDatasets, useJobs, useServerStatus } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
 import type { ProjectStage, WorkspaceStage } from '../api/types';
+import styles from './ProjectWorkspace.module.css';
+import { Icon, type IconName } from '../components/Icon';
+
+const PIPELINE: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
+  { stage: 'curate', label: '审核与裁剪', icon: 'curate' },
+  { stage: 'caption', label: '打标', icon: 'caption' },
+  { stage: 'upscale', label: '放大', icon: 'upscale' },
+  { stage: 'package', label: '组装与导出', icon: 'package' },
+  { stage: 'train', label: '训练', icon: 'play' },
+];
 
 export function ProjectWorkspace({
   name,
@@ -58,7 +68,7 @@ export function ProjectWorkspace({
 
   return (
     <AppShell
-      activeStage={stage}
+      activeStage="library"
       projectName={name}
       projectSubtitle={title}
       serverOnline={Boolean(serverQuery.data?.running)}
@@ -68,6 +78,7 @@ export function ProjectWorkspace({
       onNavigate={(nextStage) => {
         if (nextStage === 'library') navigate('/library');
         else if (nextStage === 'collect') navigate('/collect');
+        else if (nextStage === 'queue') navigate('/train');
         else navigate(`/project/${encodeURIComponent(name)}/${nextStage}`);
       }}
       onOpenProject={(project) => {
@@ -80,6 +91,31 @@ export function ProjectWorkspace({
       inspectorActions={inspectorActions}
       commandBar={commandBar}
     >
+      <div className={styles.pipeline}>
+        <div className={styles.pipelineHead}>
+          <span className={styles.pipelineLabel}>数据集流水线</span>
+          <span className={styles.pipelineMeta}>{title || '正在读取项目…'}</span>
+        </div>
+        <div className={styles.pipelineTabs}>
+          {PIPELINE.map((item) => {
+            const state = navState[item.stage];
+            return (
+              <button
+                key={item.stage}
+                type="button"
+                className={`${styles.pipelineTab} ${stage === item.stage ? styles.pipelineTabActive : ''}`}
+                onClick={() => navigate(`/project/${encodeURIComponent(name)}/${item.stage}`)}
+                data-state={state?.status || 'idle'}
+              >
+                <Icon name={item.icon} size={13} />
+                <span>{item.label}</span>
+                {state?.badge !== undefined && <small>{state.badge}</small>}
+                {state?.status === 'done' && <Icon name="check" size={11} />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
       {datasetQuery.isLoading ? (
         <Loading label="正在读取项目…" />
       ) : datasetQuery.isError ? (

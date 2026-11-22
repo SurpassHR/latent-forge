@@ -2,7 +2,7 @@ export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'ca
 export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'upscale';
 export type JobStage = 'fetch' | 'caption' | 'upscale' | 'build';
 export type ProjectStage = 'curate' | 'caption' | 'upscale' | 'package' | 'train';
-export type WorkspaceStage = 'library' | 'collect' | ProjectStage;
+export type WorkspaceStage = 'library' | 'collect' | 'queue' | ProjectStage;
 
 export interface DatasetSummary {
   name: string;
@@ -169,7 +169,6 @@ export interface UpscaleStatus {
 
 export interface FizgigConnection {
   url: string;
-  has_password: boolean;
   has_proxy_token: boolean;
   family: string;
   preset: string;
@@ -266,7 +265,6 @@ export interface FizgigState extends FizgigConnection {
 
 export interface FizgigConnectionInput {
   url?: string;
-  password?: string;
   proxy_token?: string;
   family?: string;
   preset?: string;
@@ -301,6 +299,77 @@ export interface FizgigTrainResult {
   plan?: Record<string, unknown>;
   start?: Record<string, unknown>;
   run?: FizgigRun;
+}
+
+export type TrainingStrategy = 'test' | 'formal';
+export type TrainingQueueStatus =
+  | 'queued' | 'uploading' | 'starting' | 'running' | 'waiting_approval'
+  | 'completed' | 'approved' | 'failed' | 'blocked' | 'stopped'
+  | 'canceled' | 'paused' | 'interrupted';
+
+export interface TrainingSample {
+  name: string;
+  path: string;
+  epoch?: number | null;
+  time?: number;
+  prompt?: string;
+  url?: string;
+}
+
+export interface TrainingQueueJob {
+  id: string;
+  name: string;
+  strategy: TrainingStrategy;
+  status: TrainingQueueStatus;
+  family: string;
+  target_lora: string;
+  lora_name: string;
+  epochs: number;
+  megapixels: string;
+  formal_epochs: number;
+  formal_megapixels: string;
+  preset: string;
+  sample_prompt: string;
+  force: boolean;
+  created: number;
+  started?: number | null;
+  ended?: number | null;
+  error?: string;
+  warnings?: string[];
+  problems?: string[];
+  progress?: FizgigRunProgress | null;
+  run?: FizgigRun;
+  samples?: TrainingSample[];
+  parent_test?: string | null;
+  approved_job?: string | null;
+}
+
+export interface TrainingQueueSummary {
+  jobs: TrainingQueueJob[];
+  counts: Partial<Record<TrainingQueueStatus, number>>;
+  active: TrainingQueueJob | null;
+}
+
+export interface TrainingEnqueueInput {
+  name: string;
+  strategy?: TrainingStrategy;
+  family?: string;
+  lora_name?: string;
+  epochs?: number;
+  megapixels?: string;
+  test_epochs?: number;
+  test_megapixels?: string;
+  preset?: string;
+  sample_prompt?: string;
+  formal_epochs?: number;
+  formal_megapixels?: string;
+  force?: boolean;
+  overrides?: Record<string, unknown>;
+}
+
+export interface TrainingApproveInput {
+  epochs?: number;
+  megapixels?: string;
 }
 
 export interface StageStartResponse {

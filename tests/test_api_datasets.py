@@ -59,6 +59,21 @@ class TestRead:
         assert r.status_code == 200
         assert r.json()["preset"] == "sdxl"
 
+    def test_thumbnails_are_small_cached_webp(self, client, dataset, tmp_path):
+        r = client.get("/api/thumb", params={"path": "dataset/demo/0000.jpg", "w": 200})
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("image/webp")
+        with Image.open(io.BytesIO(r.content)) as thumb:
+            assert max(thumb.size) <= 200
+        first = r.headers["etag"]
+        cached = client.get("/api/thumb", params={"path": "dataset/demo/0000.jpg", "w": 200})
+        assert cached.status_code == 200 and cached.headers["etag"] == first
+        assert any((tmp_path / ".thumbs").iterdir())
+
+    def test_thumbnail_rejects_paths_outside_data(self, client):
+        assert client.get("/api/thumb", params={"path": "../etc/passwd"}).status_code == 404
+        assert client.get("/api/thumb", params={"path": "dataset/demo/nope.jpg"}).status_code == 404
+
     def test_legacy_dataset_without_items_json(self, client, dataset):
         (dataset / "items.json").unlink()
         r = client.get("/api/datasets/demo")

@@ -30,6 +30,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
+from PIL import Image, ImageOps
 
 from ldp import fetch
 from ldp.agent import AgentManager
@@ -48,6 +49,7 @@ from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models, models_dir
 from ldp.trainpack import bucket_fit, write_pack
+from ldp.trainqueue import TrainingQueue
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
                          WorkflowTemplate)
 from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
@@ -57,6 +59,12 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 agent_manager = AgentManager(ROOT, lambda: DATA_DIR)
+training_queue = TrainingQueue(
+    lambda: DATA_DIR / "train_queue.json",
+    client_factory=lambda: _fizgig_client(),
+    dataset_check=lambda name: _dataset_dir(name) is not None,
+    upload_dataset=lambda name: _fizgig_upload(name),
+)
 # ./models, or a sibling pipeline checkout that already downloaded them;
 # the rule lives in ldp/serve.py so every caption-service starter agrees
 MODELS_DIR = models_dir(ROOT)
@@ -1817,6 +1825,71 @@ def version():
     return {"version": __version__}
 
 
+@app.get("/api/thumb")
+def thumbnail(path: str, w: int = 360):
+    """Small cached WebP for grids; full images keep using /data/..."""
+    from pathlib import PurePosixPath
+
+    rel = PurePosixPath(path or "")
+    if (not rel.parts or rel.is_absolute() or ".." in rel.parts
+            or len(rel.parts) < 3 or rel.parts[0] not in {"dataset", "raw"}
+            or rel.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    target = DATA_DIR.joinpath(*rel.parts)
+    try:
+        if not target.is_file() or not target.resolve().is_relative_to(DATA_DIR.resolve()):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        stat = target.stat()
+    except OSError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    width = max(160, min(800, int(w or 360)))
+    key = hashlib.sha1(
+        f"{rel}|{stat.st_mtime_ns}|{stat.st_size}|{width}".encode()
+    ).hexdigest()
+    cache_dir = DATA_DIR / ".thumbs"
+    for suffix, media in ((".webp", "image/webp"), (".jpg", "image/jpeg")):
+        cache = cache_dir / f"{key}{suffix}"
+        if cache.is_file():
+            return Response(cache.read_bytes(), media_type=media,
+                            headers={"Cache-Control": "public, max-age=86400",
+                                     "ETag": key})
+    try:
+        with Image.open(target) as source:
+            if source.format == "JPEG":
+                source.draft("RGB", (width * 2, width * 2))
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((width, width), Image.Resampling.LANCZOS)
+            transparent = image.mode in {"RGBA", "LA"} or "transparency" in image.info
+            image = image.convert("RGBA" if transparent else "RGB")
+            buf = io.BytesIO()
+            try:
+                image.save(buf, "WEBP", quality=82, method=4)
+                suffix, media = ".webp", "image/webp"
+            except OSError:
+                buf = io.BytesIO()
+                if image.mode == "RGBA":
+                    bg = Image.new("RGB", image.size, (255, 255, 255))
+                    bg.paste(image, mask=image.getchannel("A"))
+                    image = bg
+                else:
+                    image = image.convert("RGB")
+                image.save(buf, "JPEG", quality=84, optimize=True)
+                suffix, media = ".jpg", "image/jpeg"
+    except (OSError, ValueError):
+        return JSONResponse({"error": "无法生成缩略图"}, status_code=400)
+    body = buf.getvalue()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache = cache_dir / f"{key}{suffix}"
+        temp = cache.with_suffix(cache.suffix + ".tmp")
+        temp.write_bytes(body)
+        temp.replace(cache)
+    except OSError:
+        pass
+    return Response(body, media_type=media,
+                    headers={"Cache-Control": "public, max-age=86400", "ETag": key})
+
+
 # ---------------- persisted UI settings (server-side, not localStorage) ----------------
 
 VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing", "google"}
@@ -1946,7 +2019,6 @@ def cancel_agent_turn(session_id: str, request: Request):
 
 class FizgigConnectionBody(BaseModel):
     url: str = ""
-    password: str | None = None
     proxy_token: str | None = None
     family: str | None = None
     preset: str | None = None
@@ -1966,6 +2038,8 @@ class FizgigTrainBody(BaseModel):
     lora_name: str = ""
     epochs: int | None = Field(default=None, ge=1, le=500)
     megapixels: str = ""
+    test_epochs: int | None = Field(default=None, ge=1, le=50)
+    test_megapixels: str = ""
     preset: str = ""
     sample_prompt: str = ""
     upload: bool = True
@@ -1975,7 +2049,7 @@ class FizgigTrainBody(BaseModel):
 
 _fizgig_lock = threading.Lock()
 _fizgig_client_cache: FizgigClient | None = None
-_fizgig_client_signature: tuple[str, str, str] | None = None
+_fizgig_client_signature: tuple[str, str] | None = None
 
 
 def _fizgig_client() -> FizgigClient:
@@ -1983,12 +2057,11 @@ def _fizgig_client() -> FizgigClient:
     global _fizgig_client_cache, _fizgig_client_signature
     cfg = load_config(DATA_DIR)
     if not cfg["url"]:
-        raise FizgigError("尚未连接 Fizgig：先在训练页填写地址、密码和 Modal 代理令牌")
-    signature = (cfg["url"], cfg["password"], cfg["proxy_token"])
+        raise FizgigError("尚未连接 Fizgig：先在训练页填写地址和 Modal 代理令牌")
+    signature = (cfg["url"], cfg["proxy_token"])
     with _fizgig_lock:
         if _fizgig_client_cache is None or _fizgig_client_signature != signature:
-            _fizgig_client_cache = FizgigClient(
-                cfg["url"], cfg["password"], cfg["proxy_token"])
+            _fizgig_client_cache = FizgigClient(cfg["url"], cfg["proxy_token"])
             _fizgig_client_signature = signature
         return _fizgig_client_cache
 
@@ -2005,7 +2078,7 @@ def _fizgig_payload() -> dict:
     public = public_config(cfg)
     if not cfg["url"]:
         return {**public, "connected": False,
-                "detail": "尚未连接 Fizgig：部署 modal-fizgig 后，在这里填入 Web URL、密码和 Modal 代理令牌"}
+                "detail": "尚未连接 Fizgig：部署 modal-fizgig 后，在这里填入 Web URL 和 Modal 代理令牌"}
     try:
         client = _fizgig_client()
         schema = client.schema()
@@ -2192,6 +2265,126 @@ def download_fizgig_output(path: str):
     return StreamingResponse(
         chunks(), media_type="application/octet-stream",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+class TrainingQueueBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    strategy: str = "test"
+    family: str = ""
+    lora_name: str = ""
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+    preset: str = ""
+    sample_prompt: str = ""
+    formal_epochs: int | None = Field(default=None, ge=1, le=500)
+    formal_megapixels: str = ""
+    force: bool = False
+    overrides: dict = Field(default_factory=dict)
+
+
+class TrainingApproveBody(BaseModel):
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+
+
+def _queue_error(exc: Exception):
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+    if isinstance(exc, ValueError):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if isinstance(exc, FizgigError):
+        return _fizgig_error(exc)
+    return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/train/queue")
+def training_queue_state():
+    try:
+        return training_queue.summary()
+    except Exception as exc:  # noqa: BLE001 - queue remains inspectable
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue")
+def enqueue_training(body: TrainingQueueBody):
+    try:
+        job = training_queue.enqueue(body.model_dump(exclude_none=True))
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/approve")
+def approve_training(job_id: str, body: TrainingApproveBody):
+    try:
+        job = training_queue.approve(
+            job_id, epochs=body.epochs,
+            megapixels=body.megapixels.strip(),
+        )
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/stop")
+def stop_training(job_id: str):
+    try:
+        job = training_queue.stop(job_id)
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/retry")
+def retry_training(job_id: str):
+    try:
+        job = training_queue.retry(job_id)
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.delete("/api/train/queue/{job_id}")
+def remove_training(job_id: str):
+    try:
+        training_queue.remove(job_id)
+        return {"ok": True, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.get("/api/train/queue/{job_id}/samples")
+def training_samples(job_id: str):
+    try:
+        payload = training_queue.samples(job_id)
+        for item in payload.get("items", []):
+            item["url"] = (f"/api/train/queue/{quote(job_id, safe='')}/sample?path="
+                           + quote(str(item.get("path") or ""), safe=""))
+        return payload
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.get("/api/train/queue/{job_id}/sample")
+def training_sample(job_id: str, path: str):
+    try:
+        upstream = training_queue.sample_response(job_id, path)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return _queue_error(exc)
+
+    def chunks():
+        try:
+            yield from upstream.iter_content(chunk_size=1 << 20)
+        finally:
+            upstream.close()
+
+    return StreamingResponse(
+        chunks(),
+        media_type=upstream.headers.get("Content-Type") or "image/png",
+        headers={"Cache-Control": "private, max-age=300"},
     )
 
 
@@ -3079,11 +3272,13 @@ def delete_raw_collection(name: str):
 @app.on_event("startup")
 def _load_interrupted_jobs():
     manager.load_orphans()  # revive jobs interrupted by a restart (parked at review)
+    training_queue.ensure_worker()  # resume the global queue after a restart
 
 
 @app.on_event("shutdown")
 def _stop_agent_turns():
     agent_manager.close_all()
+    training_queue.stop_worker()
 
 
 app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")

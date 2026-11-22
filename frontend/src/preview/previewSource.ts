@@ -27,6 +27,11 @@ import type {
   ReviewItem,
   ReviewSession,
   StageStartResponse,
+  TrainingApproveInput,
+  TrainingEnqueueInput,
+  TrainingQueueJob,
+  TrainingQueueSummary,
+  TrainingSample,
   UiSettings,
   UpscaleStatus,
 } from '../api/types';
@@ -170,7 +175,6 @@ class PreviewDataSource implements StudioDataSource {
     connected: true,
     detail: 'Fizgig 已连接 · NVIDIA L4',
     url: 'https://demo--modal-fizgig-fizgigui-ui.us-east.modal.run',
-    has_password: true,
     has_proxy_token: true,
     family: 'krea2',
     preset: 'Krea 2 · 1024',
@@ -206,6 +210,40 @@ class PreviewDataSource implements StudioDataSource {
       }],
     },
   };
+  private trainingQueue: TrainingQueueJob[] = [
+    {
+      id: 'tq_miku_test', name: 'miku_stage_02', strategy: 'test', status: 'waiting_approval',
+      family: 'krea2', target_lora: 'miku_stage_02', lora_name: 'miku_stage_02_test',
+      epochs: 2, megapixels: '0.25', formal_epochs: 12, formal_megapixels: '1.0',
+      preset: 'Krea 2 · 1024', sample_prompt: 'miku_stage, portrait, soft light',
+      force: false, created: nowSeconds() - 900, started: nowSeconds() - 840, ended: nowSeconds() - 360,
+      error: '', warnings: [], problems: [], progress: { epoch: 2, total_epochs: 2, percent: 100 },
+      run: { state: 'completed', lora: 'miku_stage_02_test' },
+      samples: [
+        { name: 'miku_stage_02_test_e000001_01.jpg', path: '/out/sample/test-01.jpg', epoch: 1, time: nowSeconds() - 500, prompt: 'miku_stage, portrait' },
+        { name: 'miku_stage_02_test_e000002_01.jpg', path: '/out/sample/test-02.jpg', epoch: 2, time: nowSeconds() - 380, prompt: 'miku_stage, portrait' },
+        { name: 'miku_stage_02_test_e000002_02.jpg', path: '/out/sample/test-03.jpg', epoch: 2, time: nowSeconds() - 370, prompt: 'miku_stage, close up' },
+      ],
+    },
+    {
+      id: 'tq_moonlit_formal', name: 'moonlit_anime', strategy: 'formal', status: 'running',
+      family: 'krea2', target_lora: 'moonlit_anime', lora_name: 'moonlit_anime',
+      epochs: 12, megapixels: '1.0', formal_epochs: 12, formal_megapixels: '1.0',
+      preset: 'Krea 2 · 1024', sample_prompt: 'moonlit, anime key visual',
+      force: false, created: nowSeconds() - 1600, started: nowSeconds() - 1500, ended: null,
+      error: '', warnings: [], problems: [],
+      progress: { epoch: 3, total_epochs: 12, step: 240, total_steps: 960, percent: 25, eta: '2h 40m', loss: '0.47' },
+      run: { state: 'running', lora: 'moonlit_anime' }, samples: [],
+    },
+    {
+      id: 'tq_ayaka_test', name: 'ayaka_portrait', strategy: 'test', status: 'queued',
+      family: 'sdxl', target_lora: 'ayaka_portrait', lora_name: 'ayaka_portrait_test',
+      epochs: 2, megapixels: '0.25', formal_epochs: 12, formal_megapixels: '1.0',
+      preset: 'SDXL · 1024', sample_prompt: 'ayaka, portrait',
+      force: false, created: nowSeconds() - 120, started: null, ended: null,
+      error: '', warnings: [], problems: [], progress: null, run: { state: 'idle' }, samples: [],
+    },
+  ];
 
   private summary(name: string): DatasetSummary {
     const items = this.itemsByProject[name] ?? [];
@@ -256,6 +294,9 @@ class PreviewDataSource implements StudioDataSource {
       stage: summary.stage,
       progress: summary.progress,
     };
+  }
+  thumbUrl(url: string) {
+    return url;
   }
 
   async listJobs() { return [...this.jobs]; }
@@ -623,7 +664,6 @@ class PreviewDataSource implements StudioDataSource {
 
   async saveFizgig(input: FizgigConnectionInput): Promise<FizgigState> {
     if (input.url !== undefined) this.fizgig.url = input.url;
-    if (input.password) this.fizgig.has_password = true;
     if (input.proxy_token) this.fizgig.has_proxy_token = true;
     if (input.family !== undefined) this.fizgig.family = input.family;
     if (input.preset !== undefined) this.fizgig.preset = input.preset;
@@ -700,6 +740,123 @@ class PreviewDataSource implements StudioDataSource {
 
   fizgigDownloadUrl(path: string) {
     return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview checkpoint: ${path}`)}`;
+  }
+
+  private queueSummary(): TrainingQueueSummary {
+    const jobs = structuredClone([...this.trainingQueue].sort((a, b) => a.created - b.created));
+    const counts: TrainingQueueSummary['counts'] = {};
+    for (const job of jobs) counts[job.status] = (counts[job.status] || 0) + 1;
+    const active = jobs.find((job) => ['uploading', 'starting', 'running'].includes(job.status)) ?? null;
+    return { jobs, counts, active };
+  }
+
+  async getTrainingQueue(): Promise<TrainingQueueSummary> {
+    return this.queueSummary();
+  }
+
+  async enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary> {
+    const strategy = input.strategy || 'test';
+    const target = input.lora_name || input.name;
+    const test = strategy === 'test';
+    const formalEpochs = input.epochs || 12;
+    const formalMegapixels = input.megapixels || '1.0';
+    const id = `tq_preview_${Date.now()}`;
+    const job: TrainingQueueJob = {
+      id, name: input.name, strategy, status: test ? 'running' : 'queued',
+      family: input.family || this.fizgig.family,
+      target_lora: target,
+      lora_name: test ? `${target}_test` : target,
+      epochs: test ? (input.test_epochs || 2) : formalEpochs,
+      megapixels: test ? (input.test_megapixels || '0.25') : formalMegapixels,
+      formal_epochs: input.formal_epochs || formalEpochs,
+      formal_megapixels: input.formal_megapixels || formalMegapixels,
+      preset: input.preset || this.fizgig.preset,
+      sample_prompt: input.sample_prompt || this.fizgig.sample_prompt,
+      force: Boolean(input.force), created: nowSeconds(), started: nowSeconds(), ended: null,
+      error: '', warnings: [], problems: [], progress: { epoch: 1, total_epochs: test ? 2 : formalEpochs, percent: 8 },
+      run: { state: 'running', lora: test ? `${target}_test` : target }, samples: [],
+    };
+    this.trainingQueue.push(job);
+    if (test) {
+      window.setTimeout(() => {
+        const current = this.trainingQueue.find((entry) => entry.id === id);
+        if (!current || current.status !== 'running') return;
+        current.status = 'waiting_approval';
+        current.progress = { epoch: 2, total_epochs: 2, percent: 100 };
+        current.ended = nowSeconds();
+        current.run = { state: 'completed', lora: current.lora_name };
+        current.samples = [0, 1, 2].map((index) => ({
+          name: `${current.lora_name}_e000002_0${index + 1}.jpg`,
+          path: `/out/sample/${current.lora_name}-${index + 1}.jpg`,
+          epoch: 2, time: nowSeconds() - index * 10,
+          prompt: current.sample_prompt,
+        }));
+      }, 1200);
+    }
+    return this.queueSummary();
+  }
+
+  async approveTraining(jobId: string, input: TrainingApproveInput = {}): Promise<TrainingQueueSummary> {
+    const test = this.trainingQueue.find((job) => job.id === jobId);
+    if (test && test.status === 'waiting_approval') {
+      test.status = 'approved';
+      const formal: TrainingQueueJob = {
+        id: `tq_preview_${Date.now()}`,
+        name: test.name, strategy: 'formal', status: 'queued',
+        family: test.family, target_lora: test.target_lora, lora_name: test.target_lora,
+        epochs: input.epochs || test.formal_epochs,
+        megapixels: input.megapixels || test.formal_megapixels,
+        formal_epochs: test.formal_epochs, formal_megapixels: test.formal_megapixels,
+        preset: test.preset, sample_prompt: test.sample_prompt, force: false,
+        created: nowSeconds(), started: null, ended: null, error: '', warnings: [], problems: [],
+        progress: null, run: { state: 'idle' }, samples: [], parent_test: test.id,
+      };
+      test.approved_job = formal.id;
+      this.trainingQueue.push(formal);
+    }
+    return this.queueSummary();
+  }
+
+  async stopTraining(jobId: string): Promise<TrainingQueueSummary> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    if (job) {
+      job.status = 'stopped';
+      job.ended = nowSeconds();
+    }
+    return this.queueSummary();
+  }
+
+  async retryTraining(jobId: string): Promise<TrainingQueueSummary> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    if (job) {
+      job.status = 'queued';
+      job.error = '';
+      job.progress = null;
+      job.run = { state: 'idle' };
+      job.ended = null;
+    }
+    return this.queueSummary();
+  }
+
+  async removeTraining(jobId: string): Promise<TrainingQueueSummary> {
+    this.trainingQueue = this.trainingQueue.filter((entry) => entry.id !== jobId);
+    return this.queueSummary();
+  }
+
+  async getTrainingSamples(jobId: string): Promise<{ job_id: string; items: TrainingSample[] }> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    return {
+      job_id: jobId,
+      items: (job?.samples || []).map((sample) => ({
+        ...sample,
+        url: this.trainingSampleUrl(jobId, sample.path),
+      })),
+    };
+  }
+
+  trainingSampleUrl(jobId: string, path: string) {
+    const index = Math.abs([...(`${jobId}${path}`)].reduce((sum, char) => sum + char.charCodeAt(0), 0));
+    return makeImage(index % 48);
   }
 
   openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream {

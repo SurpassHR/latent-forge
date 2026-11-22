@@ -19,7 +19,7 @@
   padding: 8px 9px 8px 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background: rgba(26, 27, 31, 0.96);
+  background: var(--toast-bg);
   box-shadow: var(--shadow-float);
   color: var(--text);
   font-size: 11.5px;

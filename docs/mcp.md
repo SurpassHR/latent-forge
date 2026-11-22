@@ -145,10 +145,15 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
 | `studio_fizgig_status` | 检查 Modal Fizgig 连接、GPU、当前 run、远端训练文件夹与输出 |
 | `studio_fizgig_upload` | 把已组装的 Studio 数据集打包上传到 Fizgig |
-| `studio_fizgig_train` | 在 Fizgig 上启动 LoRA 训练；会产生 GPU 费用，需用户明确要求 |
 | `studio_fizgig_run` | 读取当前 run 状态与增量日志 |
 | `studio_fizgig_stop` | 停止当前训练（已保存的 epoch/state 保留） |
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
+| `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
+| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal |
+| `studio_train_approve` | 通过 waiting_approval 的测试，安排正式高分辨率训练 |
+| `studio_train_stop` | 停止队列中的某个 run |
+| `studio_train_retry` | 重试失败/中断/停止的队列项 |
+| `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL |
 
 ## 几条典型工作流
 
@@ -197,12 +202,15 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 
 > 把这个项目的 LoRA 放到 Modal 的 Fizgig 上训练 12 个 epoch。
 
-先在 Studio 的「训练」页连接 Fizgig（URL、Fizgig 密码、Modal proxy token）。
-连接配置只在本机的 `data/fizgig.json`，MCP 工具不会返回密码或令牌。
-之后 agent 可以调 `studio_fizgig_status` 检查连接，`studio_fizgig_upload` 上传，
-`studio_fizgig_train` 启动，`studio_fizgig_run` 轮询进度/日志，
-`studio_fizgig_stop` 停止，`studio_fizgig_outputs` 读取 LoRA 输出。
-训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意。
+先在 Studio 的「训练」页连接 Fizgig（URL、Modal proxy token）。Modal 代理负责
+`requires_proxy_auth` 的 header 验证，Fizgig 没有单独的登录密码。连接配置只在
+本机的 `data/fizgig.json`，MCP 工具不会返回代理令牌。
+之后 agent 可以调 `studio_fizgig_status` 检查连接，`studio_train_enqueue` 把项目加入
+全局训练队列。默认是低分辨率 test（0.25 MP / 2 epochs）；test 完成停在
+`waiting_approval`，先调 `studio_train_samples` 把样例给用户看，用户明确确认后再调
+`studio_train_approve` 排正式高分辨率训练。`studio_train_queue` 查看所有数据集的队列，
+`studio_train_stop` / `studio_train_retry` 控制单项，`studio_fizgig_outputs` 读取 LoRA 输出。
+训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意；不要自动 approve。
 
 ## 注意事项
 

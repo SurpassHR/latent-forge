@@ -25,12 +25,12 @@
 }
 
 .primary {
-  background: var(--text);
-  color: #111214;
+  background: var(--primary-bg);
+  color: var(--primary-ink);
 }
 
 .primary:hover:not(:disabled) {
-  background: #fff;
+  background: var(--primary-hover);
 }
 
 .accent {
@@ -39,7 +39,7 @@
 }
 
 .accent:hover:not(:disabled) {
-  background: #6cf0c4;
+  background: var(--accent-hover);
 }
 
 .ghost {
@@ -165,7 +165,7 @@
 
 .input::placeholder,
 .textarea::placeholder {
-  color: #5f6065;
+  color: var(--placeholder);
 }
 
 .input:focus,
@@ -173,7 +173,7 @@
 .textarea:focus {
   border-color: rgba(66, 232, 180, 0.55);
   box-shadow: 0 0 0 3px rgba(66, 232, 180, 0.09);
-  background: #1d1e22;
+  background: var(--input-focus-bg);
 }
 
 .segmented {
@@ -202,8 +202,8 @@
 }
 
 .segmentActive {
-  background: var(--text);
-  color: #111214;
+  background: var(--inverse-bg);
+  color: var(--inverse-ink);
 }
 
 .badge {
@@ -250,7 +250,7 @@
   height: 3px;
   overflow: hidden;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--track);
 }
 
 .progress > span {
@@ -333,7 +333,7 @@
 .spinner {
   width: 14px;
   height: 14px;
-  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  border: 1.5px solid var(--line-strong);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;

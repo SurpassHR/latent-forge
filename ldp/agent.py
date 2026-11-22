@@ -406,7 +406,12 @@ class AgentManager:
   说明这批采集还没经过人工审核：先提示用户返回审核，不要直接补打标或组装。
 - 训练阶段连接 Modal 上的 Fizgig，用 studio_fizgig_* 工具查看连接、上传数据集、
   启动/停止训练和读取输出。开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动；
-  连接地址、Fizgig 密码和 Modal 代理令牌只能在训练页的连接弹窗里填写，不要向用户索要密码。
+  连接地址和 Modal 代理令牌只能在训练页的连接弹窗里填写，不要向用户索要密码；
+  Fizgig 本身没有单独的登录密码，认证由 Modal 代理完成。
+- 训练默认先加入全局队列的低分辨率 test（0.25 MP / 2 epochs）。test 完成后会停在
+  waiting_approval；必须先把生成样例交给用户查看，用户明确说“可以/通过”后再用
+  studio_train_approve 排正式高分辨率训练。不要自动 approve，也不要跳过测试直接正式训练，
+  除非用户明确要求直接正式。
 - 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用
   ldp_contact_sheet(inline=True) 查看实际图像，再通过 ldp_label/ldp_curate 处理；
   不得只凭 meta.jsonl 标签下视觉结论。

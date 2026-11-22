@@ -316,7 +316,7 @@ export function CaptionPage() {
         ) : (
           <div className={styles.gallery}>
             {items.map((item, index) => (
-              <CaptionTile key={item.file} item={item} index={index} active={item.file === activeItem?.file} onClick={() => setActiveFile(item.file)} />
+              <CaptionTile key={item.file} item={item} index={index} active={item.file === activeItem?.file} thumb={source.thumbUrl(item.url, dataset?.mtime)} onClick={() => setActiveFile(item.file)} />
             ))}
           </div>
         )}
@@ -334,11 +334,11 @@ export function CaptionPage() {
   );
 }
 
-function CaptionTile({ item, index, active, onClick }: { item: DatasetItem; index: number; active: boolean; onClick: () => void }) {
+function CaptionTile({ item, index, active, thumb, onClick }: { item: DatasetItem; index: number; active: boolean; thumb: string; onClick: () => void }) {
   return (
     <button type="button" className={`${styles.tile} ${active ? styles.tileActive : ''}`} onClick={onClick}>
       <div className={styles.thumb}>
-        <img src={item.url} alt={item.file} loading="lazy" />
+        <img src={thumb} alt={item.file} loading="lazy" decoding="async" />
         <span className={styles.tileIndex}>{String(index + 1).padStart(3, '0')}</span>
         {!item.captioned && <span className={styles.missingBadge}>未打标</span>}
       </div>

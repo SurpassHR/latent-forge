@@ -1,11 +1,10 @@
 """Client for a Modal-hosted Fizgig LoRA training server.
 
-Fizgig's web UI is protected by two independent layers on Modal:
-
-* Modal proxy auth (``requires_proxy_auth=True``) — the request needs a
-  workspace proxy token (``Authorization: Bearer wk-…ws-…``).
-* Fizgig's own password — the page first hands out a ``fizgig-token`` meta
-  value, which is exchanged at ``/api/login`` for a session cookie.
+Modal's authenticated proxy (``requires_proxy_auth=True``) is the only
+authentication layer: requests carry a workspace proxy token in the
+``Authorization: Bearer wk-…ws-…`` header.  Fizgig no longer has its own web
+password; the ``fizgig-token`` meta value in the page is just the per-process
+CSRF token that every API call must repeat in ``X-Fizgig-Token``.
 
 This module keeps that handshake in one place for the Studio backend and the
 MCP server.  It deliberately knows nothing about the local dataset layout: the
@@ -50,7 +49,6 @@ def load_config(data_dir: Path) -> dict[str, Any]:
         data = {}
     return {
         "url": str(data.get("url") or "").rstrip("/"),
-        "password": str(data.get("password") or ""),
         "proxy_token": str(data.get("proxy_token") or ""),
         "family": str(data.get("family") or "krea2"),
         "preset": str(data.get("preset") or ""),
@@ -64,9 +62,8 @@ def load_config(data_dir: Path) -> dict[str, Any]:
 def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
     """Merge a configuration patch into ``data/fizgig.json``.
 
-    ``None`` means "keep the current value" for the two secret fields, so the
-    connection modal can leave the password/token untouched.  An empty string
-    explicitly clears one.
+    ``None`` means "keep the current value" for the proxy token, so the
+    connection modal can leave it untouched.  An empty string clears it.
     """
     config = load_config(data_dir)
     for key, value in patch.items():
@@ -74,7 +71,7 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "url":
             config[key] = str(value).strip().rstrip("/")
-        elif key in {"password", "proxy_token", "preset", "megapixels", "lora_name", "sample_prompt"}:
+        elif key in {"proxy_token", "preset", "megapixels", "lora_name", "sample_prompt"}:
             config[key] = str(value).strip()
         elif key == "epochs":
             try:
@@ -97,7 +94,6 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
     """The safe half of the config for the browser and MCP tools."""
     return {
         "url": config.get("url", ""),
-        "has_password": bool(config.get("password")),
         "has_proxy_token": bool(config.get("proxy_token")),
         "family": config.get("family", "krea2"),
         "preset": config.get("preset", ""),
@@ -129,19 +125,18 @@ def _http_error(response: requests.Response) -> str:
 
 
 class FizgigClient:
-    """Small, cookie-aware client for one Fizgig/Modal deployment."""
+    """Small client for one Fizgig/Modal deployment."""
 
-    def __init__(self, url: str, password: str = "", proxy_token: str = "",
+    def __init__(self, url: str, proxy_token: str = "",
                  *, timeout: float = DEFAULT_TIMEOUT):
         self.base_url = (url or "").strip().rstrip("/")
         if not self.base_url:
             raise FizgigError("尚未填写 Fizgig 地址")
-        self.password = password or ""
         self.proxy_token = _normalise_proxy_token(proxy_token)
         self.timeout = timeout
         self.session = requests.Session()
         self._page_token = ""
-        self._logged_in = False
+        self._ready = False
 
     # -- handshake -------------------------------------------------------
     def _proxy_headers(self) -> dict[str, str]:
@@ -149,7 +144,7 @@ class FizgigClient:
 
     def _reset(self) -> None:
         self._page_token = ""
-        self._logged_in = False
+        self._ready = False
         self.session.cookies.clear()
 
     def _bootstrap(self) -> None:
@@ -175,29 +170,15 @@ class FizgigClient:
             raise FizgigError(f"Fizgig 页面返回错误：{_http_error(page)}")
         match = re.search(r'<meta\s+name="fizgig-token"\s+content="([^"]+)"', page.text)
         if not match:
-            raise FizgigError("Fizgig 页面没有返回登录令牌（fizgig-token）")
+            raise FizgigError("Fizgig 页面没有返回请求令牌（fizgig-token）")
         self._page_token = match.group(1)
-        try:
-            login = self.session.post(
-                self.base_url + "/api/login",
-                headers={**headers, "X-Fizgig-Token": self._page_token,
-                         "Content-Type": "application/json"},
-                json={"password": self.password, "remember": True},
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise FizgigError(f"Fizgig 登录请求失败：{exc}") from exc
-        if login.status_code == 401:
-            raise FizgigError("Fizgig 密码错误")
-        if login.status_code >= 400:
-            raise FizgigError(f"Fizgig 登录失败：{_http_error(login)}")
-        self._logged_in = True
+        self._ready = True
 
     def _request(self, method: str, path: str, *, retry: bool = True,
                  headers: dict[str, str] | None = None,
                  timeout: float | None = None,
                  json_body: Any = None, **kwargs):
-        if not self._logged_in:
+        if not self._ready:
             self._bootstrap()
         request_headers = {**self._proxy_headers(), **(headers or {})}
         if self._page_token:
@@ -218,10 +199,20 @@ class FizgigClient:
             self._reset()
             return self._request(method, path, retry=False, headers=headers,
                                  timeout=timeout, json_body=json_body, **kwargs)
-        if response.status_code >= 400:
+        if response.status_code in (401, 403):
+            error = _http_error(response)
             if kwargs.get("stream"):
                 response.close()
-            raise FizgigError(_http_error(response))
+            raise FizgigError(
+                "Fizgig/Modal 拒绝了请求（HTTP 401/403）。请确认 Modal proxy token "
+                "有效，并且 Web URL 指向启用 requires_proxy_auth 的部署；"
+                f"{error}"
+            )
+        if response.status_code >= 400:
+            error = _http_error(response)
+            if kwargs.get("stream"):
+                response.close()
+            raise FizgigError(error)
         return response
 
     def json(self, method: str, path: str, **kwargs) -> Any:
@@ -242,6 +233,11 @@ class FizgigClient:
 
     def outputs(self) -> dict:
         return self.json("GET", "/api/outputs")
+
+    def samples(self, folder: str, run: str = "") -> dict:
+        """Training previews under an output folder's ``sample/`` directory."""
+        return self.json("GET", "/api/samples",
+                         params={"dir": folder, "run": run})
 
     # -- writes ----------------------------------------------------------
     def plan(self, family: str, values: dict, image_folder: str) -> dict:
@@ -265,7 +261,7 @@ class FizgigClient:
         if not folder:
             raise FizgigError("数据集名不能为空")
         for attempt in range(2):
-            if not self._logged_in:
+            if not self._ready:
                 self._bootstrap()
             try:
                 with Path(zip_path).open("rb") as handle:
@@ -283,10 +279,15 @@ class FizgigClient:
             if response.status_code in (401, 403) and attempt == 0:
                 self._reset()
                 continue
+            if response.status_code in (401, 403):
+                raise FizgigError(
+                    "Fizgig/Modal 拒绝了上传（HTTP 401/403）。请确认 Modal proxy token "
+                    f"有效；{_http_error(response)}"
+                )
             if response.status_code >= 400:
                 raise FizgigError(_http_error(response))
             return response.json()
-        raise FizgigError("上传数据集时登录失效，请重试")
+        raise FizgigError("上传数据集时请求令牌失效，请重试")
 
     def log_lines(self, since: int = 0, wait: float = 2.0) -> dict:
         """Read a short slice of Fizgig's SSE console stream (non-blocking-ish)."""
@@ -323,6 +324,11 @@ class FizgigClient:
         """Open a checkpoint download (the caller streams and closes it)."""
         return self._request("GET", "/api/download", params={"path": path},
                              stream=True, timeout=(10, 600))
+
+    def media(self, path: str) -> requests.Response:
+        """Open one generated preview image (the caller streams and closes it)."""
+        return self._request("GET", "/api/media", params={"path": path},
+                             stream=True, timeout=(10, 120))
 
 
 def _safe_name(value: str) -> str:

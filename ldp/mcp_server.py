@@ -78,8 +78,11 @@ INSTRUCTIONS = (
     "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
     "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
     "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
-    "3) 训练：连接 Modal 上的 Fizgig 后用 studio_fizgig_* 控制。开始训练会产生 GPU 费用，"
-    "必须由用户明确要求；连接地址、密码和 Modal 代理令牌只在 Web 连接弹窗里填，不要向用户索要密码。\n"
+    "3) 训练：连接 Modal 上的 Fizgig 后用 studio_fizgig_* / studio_train_* 控制。"
+    "默认先入全局队列做低分辨率 test（0.25MP / 2 epochs）；test 完成停在 waiting_approval，"
+    "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
+    "开始训练会产生 GPU 费用；连接地址和 Modal 代理令牌只在 Web 连接弹窗里填，不要向用户索要密码；"
+    "Fizgig 没有单独的登录密码，认证由 Modal 代理完成。\n"
     "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
 )
 
@@ -604,28 +607,13 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     **client.submit_review(job_id, action="refetch")}
 
         @tool("检查 Modal Fizgig 训练连接：是否已连接、GPU、当前 run、远端训练文件夹与输出。"
-                                 "连接信息只在 Web 训练页的连接弹窗里配置；此工具不会返回密码或代理令牌。")
+                                 "连接信息只在 Web 训练页的连接弹窗里配置；此工具不会返回代理令牌。")
         def studio_fizgig_status() -> dict:
             return client.fizgig()
 
         @tool("把已组装的 Studio 数据集打包上传到已连接的 Fizgig。name 是本地数据集名。")
         def studio_fizgig_upload(name: str) -> dict:
             return client.upload_fizgig_dataset(name)
-
-        @tool("在 Modal Fizgig 上开始训练。会占用 GPU 并产生费用，必须先得到用户明确同意。"
-                                 "family 留空用训练页保存的系列；epochs 留空用保存值；"
-                                 "force=True 才会忽略 Fizgig 的启动检查警告。")
-        def studio_fizgig_train(name: str, family: str = "", lora_name: str = "",
-                                epochs: int = 0, megapixels: str = "",
-                                preset: str = "", sample_prompt: str = "",
-                                force: bool = False) -> dict:
-            body = {"name": name, "family": family, "lora_name": lora_name,
-                    "megapixels": megapixels, "preset": preset,
-                    "sample_prompt": sample_prompt, "force": force,
-                    "upload": True}
-            if epochs:
-                body["epochs"] = epochs
-            return client.start_fizgig_training(body)
 
         @tool("读取 Fizgig 当前训练 run 的状态和增量日志（since 传上次返回的 next）。")
         def studio_fizgig_run(since: int = 0) -> dict:
@@ -638,6 +626,54 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint（含下载 URL）。")
         def studio_fizgig_outputs() -> dict:
             return client.fizgig_outputs()
+
+        @tool("查看全局训练队列：所有数据集共享一个队列，一次只跑一个 GPU run。"
+                                 "测试 run 完成后停在 waiting_approval，需用户看样例后确认。")
+        def studio_train_queue() -> dict:
+            return client.train_queue()
+
+        @tool("把数据集加入全局训练队列。默认 strategy=test（低分辨率 0.25MP / 2 epochs，"
+                                 "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。")
+        def studio_train_enqueue(name: str, strategy: str = "test",
+                                 family: str = "", lora_name: str = "",
+                                 epochs: int = 0, megapixels: str = "",
+                                 test_epochs: int = 0, test_megapixels: str = "",
+                                 preset: str = "", sample_prompt: str = "",
+                                 formal_epochs: int = 0,
+                                 formal_megapixels: str = "") -> dict:
+            body = {"name": name, "strategy": strategy, "family": family,
+                    "lora_name": lora_name, "megapixels": megapixels,
+                    "test_megapixels": test_megapixels,
+                    "preset": preset, "sample_prompt": sample_prompt,
+                    "formal_megapixels": formal_megapixels}
+            if epochs:
+                body["epochs"] = epochs
+            if test_epochs:
+                body["test_epochs"] = test_epochs
+            if formal_epochs:
+                body["formal_epochs"] = formal_epochs
+            return client.enqueue_training(body)
+
+        @tool("通过一个 waiting_approval 的测试 run，安排正式高分辨率训练。"
+                                 "只有用户看过测试生成结果并明确同意后才能调用。")
+        def studio_train_approve(job_id: str, epochs: int = 0,
+                                 megapixels: str = "") -> dict:
+            body = {"megapixels": megapixels}
+            if epochs:
+                body["epochs"] = epochs
+            return client.approve_training(job_id, body)
+
+        @tool("停止全局队列中的某个训练 run（已保存的 epoch/state 保留）。")
+        def studio_train_stop(job_id: str) -> dict:
+            return client.stop_training(job_id)
+
+        @tool("重试队列中失败/中断/被停止的 run（会带 force 重新检查并启动）。")
+        def studio_train_retry(job_id: str) -> dict:
+            return client.retry_training(job_id)
+
+        @tool("读取测试/正式 run 的生成样例（Fizgig sample 图片 URL）。")
+        def studio_train_samples(job_id: str) -> dict:
+            return client.training_samples(job_id)
 
         @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
                                  "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "

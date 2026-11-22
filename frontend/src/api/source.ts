@@ -23,6 +23,10 @@ import type {
   RawListing,
   ReviewSession,
   StageStartResponse,
+  TrainingApproveInput,
+  TrainingEnqueueInput,
+  TrainingQueueSummary,
+  TrainingSample,
   UiSettings,
   UpscaleStatus,
 } from './types';
@@ -55,6 +59,7 @@ export interface StudioDataSource {
   readonly mode: 'api' | 'preview';
   listDatasets(): Promise<DatasetSummary[]>;
   getDataset(name: string): Promise<DatasetDetail>;
+  thumbUrl(url: string, version?: number | string, width?: number): string;
   listJobs(): Promise<JobSummary[]>;
   getJob(jobId: string): Promise<JobSnapshot>;
   getReview(jobId: string): Promise<ReviewSession>;
@@ -118,6 +123,15 @@ export interface StudioDataSource {
   stopFizgigTraining(): Promise<void>;
   getFizgigOutputs(): Promise<{ runs: FizgigOutputRun[]; folders: string[] }>;
   fizgigDownloadUrl(path: string): string;
+
+  getTrainingQueue(): Promise<TrainingQueueSummary>;
+  enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary>;
+  approveTraining(jobId: string, input?: TrainingApproveInput): Promise<TrainingQueueSummary>;
+  stopTraining(jobId: string): Promise<TrainingQueueSummary>;
+  retryTraining(jobId: string): Promise<TrainingQueueSummary>;
+  removeTraining(jobId: string): Promise<TrainingQueueSummary>;
+  getTrainingSamples(jobId: string): Promise<{ job_id: string; items: TrainingSample[] }>;
+  trainingSampleUrl(jobId: string, path: string): string;
 
   getAgentStatus(): Promise<AgentStatus>;
   listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;

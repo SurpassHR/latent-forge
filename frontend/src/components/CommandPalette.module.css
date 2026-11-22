@@ -19,7 +19,7 @@
   font-size: 14px;
 }
 
-.search input::placeholder { color: #696a70; }
+.search input::placeholder { color: var(--placeholder); }
 
 .search kbd {
   padding: 3px 5px;

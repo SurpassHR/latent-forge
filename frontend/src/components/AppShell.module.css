@@ -48,7 +48,7 @@
 .brandMark span:last-child {
   inset: 7px 3px 3px 7px;
   border-color: var(--text);
-  background: rgba(12, 13, 15, 0.55);
+  background: var(--brand-fill);
 }
 
 .brandName {
@@ -150,7 +150,7 @@
 
 .commandTrigger kbd {
   margin-left: auto;
-  color: #68696e;
+  color: var(--faint);
   font-family: var(--font-mono);
   font-size: 9px;
 }
@@ -202,7 +202,7 @@
 
 .railLabel {
   padding: 4px 8px 2px;
-  color: #5d5e63;
+  color: var(--faint);
   font-family: var(--font-mono);
   font-size: 8px;
   letter-spacing: 0.09em;
@@ -280,7 +280,7 @@
   padding: 0 5px;
   border-radius: 99px;
   background: var(--crop);
-  color: #1f1607;
+  color: var(--on-crop);
   font-family: var(--font-mono);
   font-size: 8.5px;
   font-weight: 650;
@@ -299,7 +299,7 @@
   justify-content: space-between;
   margin-top: auto;
   padding: 8px 8px 2px;
-  color: #54555a;
+  color: var(--faint-2);
   font-family: var(--font-mono);
   font-size: 8px;
   letter-spacing: 0.06em;

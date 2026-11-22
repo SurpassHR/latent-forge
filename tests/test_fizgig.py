@@ -16,6 +16,7 @@ import server as server_mod
 from ldp.fizgig import (FizgigClient, FizgigError, build_dataset_zip,
                         build_train_values, load_config, make_upload_zip,
                         save_config)
+from ldp.trainqueue import TrainingQueue
 
 
 SCHEMA = {
@@ -41,7 +42,6 @@ SCHEMA = {
 
 class FakeFizgig:
     token = "page-token"
-    password = "hunter2"
     auth = "Bearer wk-test.ws-test"
 
     def __init__(self):
@@ -51,6 +51,8 @@ class FakeFizgig:
         self.started = False
         self.stopped = False
         self.uploaded_bytes = 0
+        self.run_state = "idle"
+        self.run_lora = "miku_test"
 
         outer = self
 
@@ -74,12 +76,9 @@ class FakeFizgig:
                 if self.headers.get("Authorization") != outer.auth:
                     self._json({"error": "missing Modal proxy auth"}, 401)
                     return False
-                if self.path.startswith("/api/") and self.path != "/api/login":
+                if self.path.startswith("/api/"):
                     if self.headers.get("X-Fizgig-Token") != outer.token:
                         self._json({"error": "bad token"}, 403)
-                        return False
-                    if "fizgig_session=ok" not in (self.headers.get("Cookie") or ""):
-                        self._json({"error": "login required"}, 401)
                         return False
                 return True
 
@@ -101,13 +100,22 @@ class FakeFizgig:
                 elif path == "/api/stats":
                     self._json({"device_name": "NVIDIA L4"})
                 elif path == "/api/run":
-                    self._json({"state": "running" if outer.started else "idle", "progress": {"percent": 12}})
+                    self._json({"state": outer.run_state, "progress": {"percent": 12},
+                                "output_dir": "/out", "lora": outer.run_lora,
+                                "image_folder": "/uploads/demo"})
                 elif path == "/api/outputs":
                     self._json({"runs": [{"name": "miku", "folder": "/out", "files": [
                         {"name": "miku.safetensors", "path": "/out/miku.safetensors", "size": 123}
                     ]}], "folders": ["/out"]})
                 elif path == "/api/download":
                     self._send(200, b"safetensors-bytes", "application/octet-stream")
+                elif path == "/api/media":
+                    self._send(200, b"preview-image", "image/png")
+                elif path == "/api/samples":
+                    self._json({"items": [
+                        {"name": "demo_e000001_01.jpg", "path": "/out/sample/demo_e000001_01.jpg",
+                         "epoch": 1, "time": 123, "prompt": "demo, portrait"},
+                    ]})
                 elif path == "/api/log":
                     self._send(200, b"id: 1\ndata: \"hello\"\n\n", "text/event-stream")
                 else:
@@ -118,19 +126,6 @@ class FakeFizgig:
                 body = self.rfile.read(length) if length else b""
                 outer.requests.append(("POST", self.path, body))
                 path = self.path.split("?", 1)[0]
-                if path == "/api/login":
-                    if self.headers.get("Authorization") != outer.auth or self.headers.get("X-Fizgig-Token") != outer.token:
-                        self._json({"error": "bad auth"}, 401)
-                        return
-                    try:
-                        data = json.loads(body or b"{}")
-                    except ValueError:
-                        data = {}
-                    if data.get("password") != outer.password:
-                        self._json({"error": "Wrong password."}, 401)
-                        return
-                    self._json({"ok": True}, extra=[("Set-Cookie", "fizgig_session=ok; Path=/")])
-                    return
                 if not self._authed():
                     return
                 if path == "/api/upload":
@@ -142,10 +137,12 @@ class FakeFizgig:
                                 "stages": [{"name": "Cache"}, {"name": "Training"}]})
                 elif path == "/api/start":
                     outer.started = True
+                    outer.run_state = "running"
                     self._json({"ok": True, "stages": ["Cache", "Training"]})
                 elif path == "/api/stop":
                     outer.stopped = True
                     outer.started = False
+                    outer.run_state = "stopped"
                     self._json({"ok": True})
                 else:
                     self._json({"error": "not found"}, 404)
@@ -167,20 +164,17 @@ def fake():
     server.close()
 
 
-def client_for(fake: FakeFizgig, password: str = "hunter2") -> FizgigClient:
-    return FizgigClient(fake.url, password, "wk-test.ws-test", timeout=5)
+def client_for(fake: FakeFizgig) -> FizgigClient:
+    return FizgigClient(fake.url, "wk-test.ws-test", timeout=5)
 
 
 def test_client_handshake_schema_and_auth_errors(fake):
     client = client_for(fake)
     assert client.schema()["families"][0]["key"] == "krea2"
     assert client.log_lines(0, wait=2)["lines"][0]["text"] == "hello"
+    assert all(path != "/api/login" for _method, path, _body in fake.requests)
 
-    wrong = client_for(fake, password="nope")
-    with pytest.raises(FizgigError, match="密码错误"):
-        wrong.schema()
-
-    no_proxy = FizgigClient(fake.url, "hunter2", "", timeout=5)
+    no_proxy = FizgigClient(fake.url, "", timeout=5)
     with pytest.raises(FizgigError, match="Modal 代理认证失败"):
         no_proxy.schema()
 
@@ -232,23 +226,24 @@ def test_plan_warnings_are_returned_and_start_can_be_forced(fake):
 
 
 def test_config_never_returns_secrets(tmp_path):
-    save_config(tmp_path, {"url": "https://example.modal.run/", "password": "pw",
+    save_config(tmp_path, {"url": "https://example.modal.run/", "password": "legacy",
                           "proxy_token": "wk-a.ws-b", "epochs": 7})
     config = load_config(tmp_path)
     assert config["url"] == "https://example.modal.run"
-    assert config["password"] == "pw"
+    assert "password" not in config
     assert config["proxy_token"] == "wk-a.ws-b"
     assert config["epochs"] == 7
-    # None means keep; the connection modal sends untouched secrets as absent.
-    save_config(tmp_path, {"url": "https://next.modal.run", "password": None})
-    assert load_config(tmp_path)["password"] == "pw"
+    assert "password" not in json.loads((tmp_path / "fizgig.json").read_text())
+    # None means keep; the connection modal sends an untouched token as absent.
+    save_config(tmp_path, {"url": "https://next.modal.run", "proxy_token": None})
+    assert load_config(tmp_path)["proxy_token"] == "wk-a.ws-b"
 
 
 @pytest.fixture()
 def api_client(tmp_path, monkeypatch, dataset, fake):
     monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
-    save_config(tmp_path, {"url": fake.url, "password": fake.password,
-                          "proxy_token": "wk-test.ws-test", "epochs": 3})
+    save_config(tmp_path, {"url": fake.url, "proxy_token": "wk-test.ws-test",
+                          "epochs": 3})
     server_mod._reset_fizgig_client()
     try:
         yield TestClient(server_mod.app), fake
@@ -260,8 +255,8 @@ def test_fizgig_state_hides_secrets_and_reports_connection(api_client):
     client, fake = api_client
     body = client.get("/api/fizgig").json()
     assert body["connected"] is True
-    assert body["has_password"] is True and body["has_proxy_token"] is True
-    assert "password" not in body and "proxy_token" not in body
+    assert "has_password" not in body and "password" not in body
+    assert body["has_proxy_token"] is True and "proxy_token" not in body
     assert body["schema"]["families"][0]["key"] == "krea2"
     assert body["stats"]["device_name"] == "NVIDIA L4"
 
@@ -302,3 +297,153 @@ def test_fizgig_outputs_and_download_are_proxied(api_client):
 def test_fizgig_download_rejects_paths_outside_outputs(api_client):
     client, _fake = api_client
     assert client.get("/api/fizgig/download", params={"path": "/etc/passwd"}).status_code == 404
+
+
+def _queue(tmp_path, fake):
+    return TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=lambda name: {"dataset": {"name": name, "path": f"/uploads/{name}"}},
+        interval=0.01,
+        autostart=False,
+    )
+
+
+def test_training_queue_tests_then_waits_for_approval_then_formal(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "test", "family": "krea2",
+                         "lora_name": "demo", "epochs": 9, "megapixels": "0.5"})
+    assert job["status"] == "queued"
+    assert job["lora_name"] == "demo_test"
+    # A test strategy uses the low-resolution/short defaults; the body's
+    # epochs/MP describe the formal run that approval will queue.
+    assert job["epochs"] == 2 and job["megapixels"] == "0.25"
+    assert job["formal_epochs"] == 9 and job["formal_megapixels"] == "0.5"
+
+    queue.tick()
+    assert queue.list()[0]["status"] == "running"
+    assert fake.started is True
+
+    fake.run_state = "completed"
+    queue.tick()
+    waiting = queue.list()[0]
+    assert waiting["status"] == "waiting_approval"
+    assert waiting["samples"][0]["name"] == "demo_e000001_01.jpg"
+
+    formal = queue.approve(waiting["id"], epochs=5, megapixels="1.0")
+    assert formal["strategy"] == "formal"
+    assert formal["lora_name"] == "demo"
+    assert formal["epochs"] == 5 and formal["megapixels"] == "1.0"
+    assert queue.list()[0]["status"] == "approved"
+
+    fake.run_state = "idle"
+    fake.run_lora = "demo"
+    queue.tick()
+    assert queue.list()[-1]["status"] == "running"
+    fake.run_state = "completed"
+    queue.tick()
+    assert queue.list()[-1]["status"] == "completed"
+
+
+def test_training_queue_blocks_on_warnings_and_retries_with_force(fake, tmp_path):
+    fake.plan_warnings = ["2 pictures have no caption"]
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "formal"})
+    queue.tick()
+    blocked = queue.list()[0]
+    assert blocked["status"] == "blocked"
+    assert blocked["warnings"] == fake.plan_warnings
+
+    queue.retry(job["id"])
+    queue.tick()
+    assert queue.list()[0]["status"] == "running"
+    assert fake.started is True
+
+
+def test_training_queue_stop_and_sample_proxy(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "test"})
+    queue.tick()
+    stopped = queue.stop(job["id"])
+    assert stopped["status"] == "stopped" and fake.stopped is True
+
+    # A finished test's sample list can be fetched and its media proxied.
+    fake.run_state = "completed"
+    fake.started = True
+    queue.retry(job["id"])
+    queue.tick()
+    fake.run_state = "completed"
+    queue.tick()
+    sample = queue.samples(job["id"])["items"][0]
+    response = queue.sample_response(job["id"], sample["path"])
+    try:
+        assert response.content == b"preview-image"
+    finally:
+        response.close()
+    with pytest.raises(ValueError):
+        queue.sample_response(job["id"], "/etc/passwd")
+
+
+def test_training_queue_survives_a_restart(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "test"})
+    reloaded = _queue(tmp_path, fake)
+    jobs = reloaded.list()
+    assert jobs[0]["id"] == job["id"]
+    assert jobs[0]["status"] == "queued"
+
+
+@pytest.fixture()
+def queue_api(tmp_path, monkeypatch, dataset, fake):
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    save_config(tmp_path, {"url": fake.url, "proxy_token": "wk-test.ws-test",
+                          "epochs": 3})
+    server_mod._reset_fizgig_client()
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=lambda name: {"dataset": {"name": name, "path": f"/uploads/{name}"}},
+        autostart=False,
+    )
+    monkeypatch.setattr(server_mod, "training_queue", queue)
+    try:
+        yield TestClient(server_mod.app), queue, fake
+    finally:
+        server_mod._reset_fizgig_client()
+
+
+def test_training_queue_api_test_approve_and_samples(queue_api):
+    client, queue, fake = queue_api
+    created = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "test", "family": "krea2",
+        "lora_name": "demo", "epochs": 6, "megapixels": "1.0",
+    }).json()
+    assert created["ok"] is True
+    job = created["job"]
+    assert job["epochs"] == 2 and job["megapixels"] == "0.25"
+    assert job["formal_epochs"] == 6 and job["formal_megapixels"] == "1.0"
+
+    queue.tick()
+    fake.run_state = "completed"
+    queue.tick()
+    listing = client.get("/api/train/queue").json()
+    waiting = next(item for item in listing["jobs"] if item["id"] == job["id"])
+    assert waiting["status"] == "waiting_approval"
+
+    samples = client.get(f"/api/train/queue/{job['id']}/samples").json()
+    assert samples["items"][0]["url"].startswith("/api/train/queue/")
+    image = client.get(samples["items"][0]["url"])
+    assert image.status_code == 200 and image.content == b"preview-image"
+
+    approved = client.post(f"/api/train/queue/{job['id']}/approve", json={
+        "epochs": 8, "megapixels": "1.5",
+    }).json()
+    assert approved["ok"] is True
+    formal = next(item for item in approved["jobs"] if item["strategy"] == "formal")
+    assert formal["status"] == "queued"
+    assert formal["epochs"] == 8 and formal["megapixels"] == "1.5"
+
+    queue.tick()
+    assert fake.started is True

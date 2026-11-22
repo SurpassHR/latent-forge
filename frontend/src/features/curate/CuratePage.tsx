@@ -651,6 +651,7 @@ function ReviewTile({
   onReject: () => void;
   canReject?: boolean;
 }) {
+  const source = useStudioSource();
   const thumb = item.media === 'video'
     ? `/api/jobs/${encodeURIComponent(jobId || '')}/review/${encodeURIComponent(item.file)}/thumb`
     : item.url;
@@ -663,7 +664,7 @@ function ReviewTile({
             <span className={styles.videoFallback}><Icon name="play" size={24} /></span>
           </>
         ) : (
-          <img src={item.url} alt={item.file} loading="lazy" />
+          <img src={source.thumbUrl(item.url)} alt={item.file} loading="lazy" decoding="async" />
         )}
       </button>
       <span className={styles.tileTop}>
@@ -725,6 +726,7 @@ function CurateInspector({
   onCancel: () => void;
   canRefetch: boolean;
 }) {
+  const source = useStudioSource();
   return (
     <div className={styles.inspector}>
       {activeItem ? (
@@ -732,7 +734,7 @@ function CurateInspector({
           <span className={styles.inspectorLabel}>当前素材</span>
           <div className={styles.currentItem}>
             <div className={styles.currentImage}>
-              {activeItem.media === 'video' ? <Icon name="play" size={22} /> : <img src={activeItem.url} alt="" />}
+              {activeItem.media === 'video' ? <Icon name="play" size={22} /> : <img src={source.thumbUrl(activeItem.url)} alt="" loading="lazy" decoding="async" />}
             </div>
             <div>
               <strong>{activeItem.file}</strong>
@@ -829,13 +831,14 @@ function CropInspector({
   onRefit: () => void;
   onRestore?: () => void;
 }) {
+  const source = useStudioSource();
   const preset = presets.find((entry) => entry.id === presetId);
   return (
     <div className={styles.inspector}>
       <section className={styles.inspectorSection}>
         <span className={styles.inspectorLabel}>当前图片</span>
         <div className={styles.currentItem}>
-          <div className={styles.currentImage}><img src={item.url} alt="" /></div>
+          <div className={styles.currentImage}><img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" /></div>
           <div>
             <strong>{item.file}</strong>
             <span>{item.width} × {item.height}</span>
@@ -914,6 +917,7 @@ function Filmstrip({
   rejected: string[];
   onRestore: () => void;
 }) {
+  const source = useStudioSource();
   return (
     <div className={styles.filmstrip}>
       <div className={styles.filmstripScroll}>
@@ -925,7 +929,7 @@ function Filmstrip({
             onClick={() => onSelect(item.file)}
             title={item.file}
           >
-            {item.media === 'video' ? <span><Icon name="play" size={14} /></span> : <img src={item.url} alt="" />}
+            {item.media === 'video' ? <span><Icon name="play" size={14} /></span> : <img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" />}
             <small>{String(index + 1).padStart(2, '0')}</small>
             {item.cropped && <i><Icon name="check" size={9} /></i>}
           </button>

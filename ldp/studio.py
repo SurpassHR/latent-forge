@@ -159,3 +159,29 @@ class StudioClient:
 
     def fizgig_outputs(self) -> dict:
         return self.request("GET", "/api/fizgig/outputs")
+
+    # -- global training queue -------------------------------------------
+    def train_queue(self) -> dict:
+        return self.request("GET", "/api/train/queue")
+
+    def enqueue_training(self, body: dict) -> dict:
+        return self.request("POST", "/api/train/queue", json_body=body,
+                            timeout=1800)
+
+    def approve_training(self, job_id: str, body: dict | None = None) -> dict:
+        return self.request("POST", f"/api/train/queue/{job_id}/approve",
+                            json_body=body or {})
+
+    def stop_training(self, job_id: str) -> dict:
+        return self.request("POST", f"/api/train/queue/{job_id}/stop",
+                            json_body={})
+
+    def retry_training(self, job_id: str) -> dict:
+        return self.request("POST", f"/api/train/queue/{job_id}/retry",
+                            json_body={})
+
+    def remove_training(self, job_id: str) -> dict:
+        return self.request("DELETE", f"/api/train/queue/{job_id}")
+
+    def training_samples(self, job_id: str) -> dict:
+        return self.request("GET", f"/api/train/queue/{job_id}/samples")

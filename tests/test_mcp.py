@@ -552,8 +552,11 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
     assert {"studio_create_job", "studio_review", "studio_reject_review",
             "studio_restore_review", "studio_refetch_review",
             "studio_fizgig_status", "studio_fizgig_upload",
-            "studio_fizgig_train", "studio_fizgig_run",
-            "studio_fizgig_stop", "studio_fizgig_outputs"} <= names
+            "studio_fizgig_run",
+            "studio_fizgig_stop", "studio_fizgig_outputs",
+            "studio_train_queue", "studio_train_enqueue",
+            "studio_train_approve", "studio_train_stop",
+            "studio_train_retry", "studio_train_samples"} <= names
     # The human gate is not an agent-callable tool: the agent can inspect and
     # refetch, but only the browser may mark the crop done and approve.
     assert "studio_mark_crop_done" not in names
@@ -600,18 +603,31 @@ def test_studio_fizgig_tools_hit_the_training_endpoints(studio_server, studio):
     upload = [c for c in studio.calls if c["path"] == "/api/fizgig/upload"][0]
     assert upload["body"] == {"name": "demo"}
 
-    studio_server.call_ok("studio_fizgig_train", {
-        "name": "demo", "family": "krea2", "epochs": 4,
-        "lora_name": "demo_lora", "force": False,
-    })
-    train = [c for c in studio.calls if c["path"] == "/api/fizgig/train"][0]
-    assert train["body"]["name"] == "demo"
-    assert train["body"]["family"] == "krea2"
-    assert train["body"]["epochs"] == 4
-    assert train["body"]["upload"] is True
-
     studio_server.call_ok("studio_fizgig_stop")
     assert "/api/fizgig/stop" in studio.paths()
+
+
+def test_studio_train_queue_tools_hit_the_queue_endpoints(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_queue")
+    assert "/api/train/queue" in studio.paths()
+
+    studio_server.call_ok("studio_train_enqueue", {
+        "name": "demo", "strategy": "test", "family": "krea2",
+        "epochs": 6, "megapixels": "1.0",
+    })
+    enqueue = [c for c in studio.calls if c["path"] == "/api/train/queue"
+               and c["method"] == "POST"][0]
+    assert enqueue["body"]["name"] == "demo"
+    assert enqueue["body"]["strategy"] == "test"
+    assert enqueue["body"]["epochs"] == 6
+
+    studio_server.call_ok("studio_train_approve", {"job_id": "tq_1", "epochs": 8})
+    approve = [c for c in studio.calls if c["path"] == "/api/train/queue/tq_1/approve"][0]
+    assert approve["body"]["epochs"] == 8
+
+    studio_server.call_ok("studio_train_samples", {"job_id": "tq_1"})
+    assert "/api/train/queue/tq_1/samples" in studio.paths()
 
 
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):

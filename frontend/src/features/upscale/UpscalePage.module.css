@@ -1,4 +1,4 @@
-.page { min-height: 100%; padding: 23px 22px 28px; background-image: radial-gradient(rgba(255,255,255,.035) .7px, transparent .7px); background-size: 18px 18px; }
+.page { min-height: 100%; padding: 23px 22px 28px; background-image: radial-gradient(var(--dot-grid) .7px, transparent .7px); background-size: 18px 18px; }
 .pageHeader { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
 .kicker, .inspectorLabel { color: var(--muted); font-family: var(--font-mono); font-size: 8.5px; letter-spacing: .12em; }
 .pageHeader h1 { margin: 7px 0 5px; font-size: clamp(23px, 2.4vw, 32px); font-weight: 600; letter-spacing: -.045em; line-height: 1.1; }
@@ -19,9 +19,9 @@
 .failureList > div { display: flex; justify-content: space-between; gap: 15px; padding: 8px 3px; border-bottom: 1px solid var(--line); font-family: var(--font-mono); font-size: 8px; }
 .failureList strong { color: var(--danger); font-weight: 500; }
 .failureList span { color: var(--muted); }
-.logPanel { margin-top: 12px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: #0e0f11; }
+.logPanel { margin-top: 12px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-sunken); }
 .logHead { display: flex; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-family: var(--font-mono); font-size: 8px; }
-.logLines { max-height: 160px; overflow: auto; padding: 9px 12px; color: #8b8d92; font-family: var(--font-mono); font-size: 8.5px; line-height: 1.7; }
+.logLines { max-height: 160px; overflow: auto; padding: 9px 12px; color: var(--log-text); font-family: var(--font-mono); font-size: 8.5px; line-height: 1.7; }
 .inspector { padding: 14px; }
 .inspectorSection { padding: 13px 0; border-bottom: 1px solid var(--line); }
 .inspectorSection:first-child { padding-top: 2px; }

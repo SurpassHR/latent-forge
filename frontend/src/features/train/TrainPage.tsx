@@ -3,20 +3,20 @@ import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDataset, useFizgig } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
+import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
 import { CommandBar } from '../../components/CommandBar';
-import { Modal } from '../../components/Modal';
+import { FizgigConnectionModal } from '../../components/FizgigConnectionModal';
 import { Icon } from '../../components/Icon';
 import { useStudioStore } from '../../store/studio';
-import type { FizgigConnectionInput, FizgigRun, FizgigTrainResult } from '../../api/types';
+import type { FizgigConnectionInput, FizgigRun, TrainingStrategy } from '../../api/types';
 import styles from './TrainPage.module.css';
 
 function isRunning(run?: FizgigRun | null) {
   return Boolean(run && (run.running || ['starting', 'running'].includes(run.state)));
 }
-
 function formatBytes(value?: number) {
   if (!value) return '—';
   if (value > 1 << 30) return `${(value / (1 << 30)).toFixed(1)} GB`;
@@ -26,6 +26,7 @@ function formatBytes(value?: number) {
 
 export function TrainPage() {
   const { name = '' } = useParams();
+  const navigate = useWorkspaceNavigate();
   const source = useStudioSource();
   const client = useQueryClient();
   const datasetQuery = useDataset(name);
@@ -49,14 +50,12 @@ export function TrainPage() {
   const [preset, setPreset] = useState('');
   const [loraName, setLoraName] = useState('');
   const [epochs, setEpochs] = useState(12);
-  const [megapixels, setMegapixels] = useState('0.25');
+  const [megapixels, setMegapixels] = useState('1.0');
   const [samplePrompt, setSamplePrompt] = useState('');
+  const [strategy, setStrategy] = useState<TrainingStrategy>('test');
   const [connectOpen, setConnectOpen] = useState(false);
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const [pendingResult, setPendingResult] = useState<FizgigTrainResult | null>(null);
   const [starting, setStarting] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [stopping, setStopping] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const since = useRef(0);
 
@@ -66,7 +65,9 @@ export function TrainPage() {
     setPreset((current) => current || fizgig.preset || '');
     setLoraName((current) => current || name);
     setEpochs((current) => current || fizgig.epochs || 12);
-    setMegapixels((current) => current || fizgig.megapixels || '0.25');
+    // The saved Fizgig value is the formal-run target; test runs always use
+    // the queue's low-resolution defaults (0.25 MP / 2 epochs).
+    setMegapixels((current) => current || '1.0');
     setSamplePrompt((current) => current || fizgig.sample_prompt || '');
   }, [families, fizgig, name]);
 
@@ -134,58 +135,28 @@ export function TrainPage() {
     }
   };
 
-  const start = async (force = false, upload = true) => {
-    if (paused) {
-      pushToast({ message: 'Fizgig 里有一个暂停的 run；先继续或结束它，再开新的训练', tone: 'danger' });
-      return;
-    }
+  const start = async () => {
     if (!familyKey) {
       pushToast({ message: '先选择一个 Fizgig 训练系列', tone: 'danger' });
       return;
     }
     setStarting(true);
     try {
-      const result = await source.startFizgigTraining({
-        name, family: familyKey, lora_name: loraName || name, epochs,
-        megapixels, preset, sample_prompt: samplePrompt, upload, force,
+      await source.enqueueTraining({
+        name, strategy, family: familyKey, lora_name: loraName || name,
+        epochs, megapixels, preset, sample_prompt: samplePrompt,
+        formal_epochs: epochs, formal_megapixels: megapixels,
       });
-      if (result.warnings?.length && !force) {
-        setWarnings(result.warnings);
-        setPendingResult(result);
-        return;
-      }
-      if (result.problems?.length) {
-        setWarnings(result.problems);
-        setPendingResult(result);
-        return;
-      }
-      if (!result.ok) {
-        pushToast({ message: result.error || 'Fizgig 没有开始训练', tone: 'danger' });
-        return;
-      }
-      setWarnings([]);
-      setPendingResult(null);
-      if (result.run) setLiveRun(result.run);
-      setLogs(['训练任务已提交，等待 Fizgig 缓存与第一个 epoch…']);
-      pushToast({ message: `训练已开始 · ${loraName || name}`, tone: 'success' });
-      await refresh();
+      pushToast({ message: strategy === 'test' ? '测试训练已加入全局队列' : '正式训练已加入全局队列', tone: 'success' });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.trainingQueue }),
+        client.invalidateQueries({ queryKey: queryKeys.fizgig }),
+      ]);
+      navigate('/train');
     } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '无法开始训练', tone: 'danger' });
+      pushToast({ message: error instanceof Error ? error.message : '无法加入训练队列', tone: 'danger' });
     } finally {
       setStarting(false);
-    }
-  };
-
-  const stop = async () => {
-    setStopping(true);
-    try {
-      await source.stopFizgigTraining();
-      pushToast({ message: '已请求停止训练；已保存的 epoch 会保留', tone: 'success' });
-      await refresh();
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '无法停止训练', tone: 'danger' });
-    } finally {
-      setStopping(false);
     }
   };
 
@@ -201,12 +172,18 @@ export function TrainPage() {
           <Badge tone={connected ? 'accent' : 'warn'} dot>{connected ? '在线' : '未连接'}</Badge>
         </div>
         <div className={styles.connectionName}>{fizgig?.url || '尚未配置'}</div>
-        <p className={styles.hint}>{fizgig?.detail || '填写 Modal Fizgig 地址、密码和代理令牌。'}</p>
+        <p className={styles.hint}>{fizgig?.detail || '填写 Modal Fizgig 地址和 Modal 代理令牌。'}</p>
         <Button size="sm" icon="server" onClick={() => setConnectOpen(true)}>连接设置</Button>
       </section>
 
       <section className={styles.section}>
         <span className={styles.label}>训练参数</span>
+        <Field label="训练策略" hint="默认先低分辨率测试，看样例后再排正式训练">
+          <Select value={strategy} onChange={(event) => setStrategy(event.target.value as TrainingStrategy)}>
+            <option value="test">先测试（0.25 MP / 2 epochs）→ 确认后正式</option>
+            <option value="formal">直接正式训练（高分辨率）</option>
+          </Select>
+        </Field>
         <Field label="训练系列">
           <Select value={familyKey} onChange={(event) => { setFamilyKey(event.target.value); setPreset(''); }}>
             {families.map((entry) => <option key={entry.key} value={entry.key}>{entry.gui_label || entry.display_name || entry.key}</option>)}
@@ -223,10 +200,10 @@ export function TrainPage() {
           <input className={styles.input} value={loraName} onChange={(event) => setLoraName(event.target.value)} placeholder={name} />
         </Field>
         <div className={styles.pair}>
-          <Field label="Epochs">
+          <Field label="正式 Epochs">
             <input className={styles.input} type="number" min={1} max={100} value={epochs} onChange={(event) => setEpochs(Math.max(1, Number(event.target.value) || 1))} />
           </Field>
-          <Field label="MP">
+          <Field label="正式 MP">
             <Select value={megapixels} onChange={(event) => setMegapixels(event.target.value)}>
               {['0.25', '0.37', '0.5', '0.75', '1.0'].map((value) => <option key={value} value={value}>{value}</option>)}
             </Select>
@@ -235,7 +212,9 @@ export function TrainPage() {
         <Field label="预览 prompt" hint="Fizgig 每个 epoch 的样例图">
           <input className={styles.input} value={samplePrompt} onChange={(event) => setSamplePrompt(event.target.value)} placeholder="A high quality photo" />
         </Field>
-        <p className={styles.hint}>开始训练会占用 Modal GPU 并按分钟计费；停止后已保存的 epoch 仍在。</p>
+        <p className={styles.hint}>{strategy === 'test'
+          ? '测试阶段固定 2 epochs / 0.25 MP；通过后队列会按上面的正式参数安排高分辨率训练。'
+          : '直接正式训练会按上面的 Epochs / MP 排队；开始训练会占用 Modal GPU 并按分钟计费。'}</p>
       </section>
 
       <section className={styles.section}>
@@ -269,13 +248,10 @@ export function TrainPage() {
             actions={
               <>
                 <Button icon="refresh" onClick={refresh} disabled={fizgigQuery.isFetching}>刷新</Button>
-                {running ? (
-                  <Button variant="danger" icon="close" onClick={stop} disabled={stopping}>{stopping ? '停止中…' : '停止训练'}</Button>
-                ) : (
-                  <Button variant="primary" icon="play" onClick={() => void start()} disabled={!connected || !dataset?.built || paused || starting || uploading}>
-                    {starting ? '上传并启动…' : '上传并开始训练'}
-                  </Button>
-                )}
+                <Button icon="list" onClick={() => navigate('/train')}>训练队列</Button>
+                <Button variant="primary" icon="plus" onClick={() => void start()} disabled={!connected || !dataset?.built || starting || uploading}>
+                  {starting ? '加入中…' : strategy === 'test' ? '加入测试队列' : '加入正式队列'}
+                </Button>
               </>
             }
           />
@@ -301,12 +277,12 @@ export function TrainPage() {
                 title="连接 Modal Fizgig"
                 action={<Button variant="accent" icon="server" onClick={() => setConnectOpen(true)}>打开连接设置</Button>}
               >
-                填写 Fizgig 的 Modal Web URL、Fizgig 密码和 Modal 代理令牌。连接只保存在本机，不会上传数据集，直到你点「上传并开始训练」。
+                填写 Fizgig 的 Modal Web URL 和 Modal 代理令牌。Modal 代理会完成 header 身份验证，Fizgig 没有单独的登录密码；连接只保存在本机，不会上传数据集，直到你加入训练队列。
               </EmptyState>
               <div className={styles.helpGrid}>
                 <div><span>01</span><strong>部署 modal-fizgig</strong><p>已有部署可直接填 URL；模型和训练输出都在 Modal Volume。</p></div>
                 <div><span>02</span><strong>生成代理令牌</strong><p><code>modal workspace proxy-tokens create --name lora-studio</code></p></div>
-                <div><span>03</span><strong>连接并训练</strong><p>上传成对数据，选系列和 epochs，Fizgig 会在 GPU 上训练。</p></div>
+                <div><span>03</span><strong>加入训练队列</strong><p>默认先低分辨率测试，看样例确认后再排正式高分辨率训练。</p></div>
               </div>
             </div>
           ) : (
@@ -314,7 +290,7 @@ export function TrainPage() {
               <div className={styles.runPanel}>
                 <div className={styles.runHead}>
                   <div>
-                    <span className={styles.kicker}>TRAINING RUN</span>
+                    <span className={styles.kicker}>FIZGIG CURRENT RUN · GLOBAL</span>
                     <h2>{run?.lora || loraName || name}</h2>
                   </div>
                   <Badge tone={running ? 'accent' : run?.state === 'failed' ? 'danger' : 'default'} dot>
@@ -373,28 +349,13 @@ export function TrainPage() {
         </div>
       </ProjectWorkspace>
 
-      <ConnectionModal
+      <FizgigConnectionModal
         open={connectOpen}
         initial={fizgig}
         onClose={() => setConnectOpen(false)}
         onSave={saveConnection}
       />
 
-      <Modal
-        open={warnings.length > 0}
-        title="Fizgig 启动检查"
-        onClose={() => { setWarnings([]); setPendingResult(null); }}
-        footer={
-          <>
-            <Button onClick={() => { setWarnings([]); setPendingResult(null); }}>取消</Button>
-            {pendingResult?.warnings?.length ? (
-              <Button variant="danger" onClick={() => { setWarnings([]); setPendingResult(null); void start(true, false); }}>仍然开始</Button>
-            ) : null}
-          </>
-        }
-      >
-        <ul className={styles.warningList}>{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
-      </Modal>
     </>
   );
 }
@@ -409,69 +370,5 @@ function Check({ ok, label, detail }: { ok: boolean; label: string; detail: stri
       <span className={ok ? styles.checkOk : styles.checkWait}>{ok ? <Icon name="check" size={11} /> : '·'}</span>
       <div><strong>{label}</strong><small>{detail}</small></div>
     </div>
-  );
-}
-
-function ConnectionModal({
-  open, initial, onClose, onSave,
-}: {
-  open: boolean;
-  initial?: import('../../api/types').FizgigState;
-  onClose: () => void;
-  onSave: (input: FizgigConnectionInput) => Promise<import('../../api/types').FizgigState>;
-}) {
-  const [url, setUrl] = useState('');
-  const [password, setPassword] = useState('');
-  const [proxyToken, setProxyToken] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!open) return;
-    setUrl(initial?.url || '');
-    setPassword('');
-    setProxyToken('');
-    setError('');
-  }, [initial?.url, open]);
-
-  const save = async () => {
-    setSaving(true);
-    setError('');
-    try {
-      const state = await onSave({
-        url,
-        ...(password ? { password } : {}),
-        ...(proxyToken ? { proxy_token: proxyToken } : {}),
-      });
-      if (state.connected) onClose();
-      else setError(state.detail || '连接失败');
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '连接失败');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal
-      open={open}
-      title="连接 Modal Fizgig"
-      onClose={onClose}
-      footer={<><Button onClick={onClose} disabled={saving}>取消</Button><Button variant="primary" icon="server" onClick={save} disabled={saving || !url.trim()}>{saving ? '测试连接…' : '测试并保存'}</Button></>}
-    >
-      <div className={styles.connectForm}>
-        <Field label="Fizgig Web URL" hint="Modal deploy 输出的 https://…modal.run">
-          <input className={styles.input} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://…modal.run" />
-        </Field>
-        <Field label="Fizgig 密码" hint={initial?.has_password ? '已保存；留空保持不变' : 'modal-fizgig 的 FIZGIG_PASSWORD'}>
-          <input className={styles.input} type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={initial?.has_password ? '已保存' : '输入 Fizgig 密码'} />
-        </Field>
-        <Field label="Modal 代理令牌" hint={initial?.has_proxy_token ? '已保存；留空保持不变' : 'modal workspace proxy-tokens create --name lora-studio'}>
-          <input className={styles.input} value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} placeholder={initial?.has_proxy_token ? '已保存' : 'wk-…ws-… 或 Bearer wk-…ws-…'} />
-        </Field>
-        <p className={styles.hint}>令牌是 Modal 工作区级认证，只保存在本机 <code>data/fizgig.json</code>。Fizgig 密码与令牌都不会出现在 agent 对话里。</p>
-        {error && <p className={styles.dangerLine}>{error}</p>}
-      </div>
-    </Modal>
   );
 }

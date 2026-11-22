@@ -78,6 +78,16 @@ export function useFizgig() {
   });
 }
 
+export function useTrainingQueue() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.trainingQueue,
+    queryFn: () => source.getTrainingQueue(),
+    refetchInterval: 3_000,
+    retry: 0,
+  });
+}
+
 export function useJobStream(jobId: string | null | undefined, onEvent: (event: JobEvent) => void) {
   const source = useStudioSource();
   const handler = useRef(onEvent);

@@ -227,12 +227,7 @@ export function CollectPage() {
       onNavigate={(stage) => {
         if (stage === 'library') navigate('/library');
         else if (stage === 'collect') return;
-        else if (live) {
-          if (stage === 'curate') navigate(`/project/${encodeURIComponent(live.name)}/curate`);
-          else if (stage === 'caption') navigate(`/project/${encodeURIComponent(live.name)}/caption`);
-          else if (stage === 'upscale') navigate(`/project/${encodeURIComponent(live.name)}/upscale`);
-          else navigate(`/project/${encodeURIComponent(live.name)}/package`);
-        }
+        else if (stage === 'queue') navigate('/train');
       }}
       inspectorTitle="采集公式"
       inspectorEyebrow="COLLECT"

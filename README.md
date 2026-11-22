@@ -8,8 +8,9 @@
 前端是 **React 19 + TypeScript + Vite** 的暗色“数字暗房”工作台：左侧流水线轨道、中央联系表/
 裁剪画布、右侧检查器、底部上下文命令栏。图像是主视觉，技术参数和危险操作收进对应阶段。
 
-- **阶段路由**：`#/library` 数据集库 · `#/collect` 采集 · `#/project/<名>/curate` 审核与裁剪 ·
-  `/caption` 打标 · `/upscale` 放大 · `/package` 组装与导出 · `/train` 训练。旧 `#/gallery/<名>`、`#/review`、
+- **导航与项目页**：左轨只有 `#/library` 数据集库 · `#/collect` 采集 · `#/train` 训练队列。
+  从数据集库打开 `#/project/<名>/curate` 后，数据集页内部显示该项目自己的流水线
+  （审核与裁剪 / 打标 / 放大 / 组装与导出 / 训练）。旧 `#/gallery/<名>`、`#/review`、
   `#/crop` 入口自动重定向。刷新回到同一项目与阶段。
 - **设计预览**：开发构建里的 `#/preview/library` 用本地 fixture 提供可点击的全流程演示，
   覆盖空状态、运行中、审核、裁剪、打标、放大和打包；不写真实数据。
@@ -28,13 +29,20 @@
   API 格式工作流。产物不覆盖原图，完成后在“组装与导出”重建。
 - **组装与导出**：集中几何整理、kohya `train_network.toml`、`preflight.md`、重建、上传、
   补抓、删除和 `.zip` 导出。导出可临时前置触发词，只修改 zip 副本。
-- **训练（Modal Fizgig）**：可选阶段。连接已部署的 `modal-fizgig`，上传成对数据集，
-  选择模型系列、预设、epochs、MP 和预览 prompt，启动/停止训练并下载 LoRA。
-  连接地址、Fizgig 密码和 Modal 代理令牌只保存在本机；Agent 可通过
-  `studio_fizgig_*` 查看状态、上传、训练、读日志和停止。连接和接口细节见
+- **训练（Modal Fizgig）**：可选阶段。连接已部署的 `modal-fizgig`，项目页把数据集加入
+  全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
+  `#/train` 可跨数据集查看/停止/重试所有队列项并下载 LoRA。
+  连接地址和 Modal 代理令牌只保存在本机（Modal 代理负责 header 验证，Fizgig
+  没有单独的登录密码）；Agent 可通过
+  `studio_fizgig_*` / `studio_train_*` 查看状态、上传、入队、读日志和停止。连接和接口细节见
   [docs/fizgig-training.md](docs/fizgig-training.md)。
 - **交互状态**：toast、行内错误、乐观更新、撤销排除、`⌘K` 命令面板、检查器固定/收起、
-  紧凑/舒适密度；采集配置仍保存到服务端 `data/ui_settings.json`，纯视图偏好保存在浏览器本地。
+  紧凑/舒适密度、亮/暗主题切换；采集配置仍保存到服务端 `data/ui_settings.json`，
+  纯视图偏好（含主题）保存在浏览器本地。
+- **数据集页**：打开数据集后，右主区顶部显示「数据集流水线」（审核与裁剪 / 打标 /
+  放大 / 组装与导出 / 训练），阶段状态和待处理数量直接标在流水线标签上。
+- **大图集性能**：网格使用 `/api/thumb` 生成的缓存 WebP 缩略图，配合懒加载、异步解码和
+  `content-visibility`；原图只在预览/编辑器/裁剪画布中加载。
 - **Agent 任务助手**：顶栏 `Agent`（`⌘J`）打开对话面板。任务交给本机 Codex CLI，执行过程以
   MCP 工具卡、命令和消息流实时显示；可停止当前 turn、查看历史会话、新建任务。
 - 图像侧数据仍遵循 `_hr` > `_norm` > 原图；视频保留预览和服务器匀速取帧；所有生成、裁剪、
@@ -149,7 +157,7 @@ Web 界面默认带人工审核。
   （导入即组装，可继续裁剪/放大/重打标/打包）——动漫角色的训练集不必再依赖 booru 标签
 - **`studio_*`**：驱动正在运行的 web 后端（`studio_create_job`、`studio_job_status`、
   `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_refetch_review`、
-  `studio_rerun_stage`、`studio_fizgig_*`），保留「人工审核 → 裁剪 → 打标」门禁；最终 approve 与
+  `studio_rerun_stage`、`studio_fizgig_*`、`studio_train_*`），保留「人工审核 → 裁剪 → 打标」门禁；最终 approve 与
   crop-done 只在浏览器里完成，不暴露给 agent。后端没跑时这些工具不会被注册，
   agent 只会拿到可用的 `ldp_*`
 - **采集默认走人工审核**：用户说「采集 / 抓取 / 收集 / 补图」时，agent 使用
@@ -213,6 +221,8 @@ lora-dataset-studio/
 ## API
 
 - `GET /api/server` 打标服务状态 · `GET /api/version` 版本
+- `GET /api/thumb?path=dataset/<名>/<file>&w=360` 缓存 WebP 缩略图（也支持 `raw/<名>/<file>`；
+  网格专用，原图仍走 `/data/...`）
 - **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
   `GET /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
@@ -258,10 +268,12 @@ lora-dataset-studio/
 - `GET /api/comfyui/status` ComfyUI 可达性（`?url=`，默认 `$COMFYUI_BASE_URL` 或
   `http://127.0.0.1:8188`）；放大用的模型可用 `$SEEDVR2_DIT_MODEL` / `$SEEDVR2_VAE_MODEL` /
   `$SEEDVR2_DEVICE` 覆盖
-- **Modal Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL、密码与 Modal 代理令牌
+- **Modal Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与 Modal 代理令牌
   · `POST /api/fizgig/upload` 上传已组装数据集 · `POST /api/fizgig/train` 规划并启动训练
   · `GET /api/fizgig/run?since=` run 状态与增量日志 · `POST /api/fizgig/stop` 停止
   · `GET /api/fizgig/outputs` 输出 LoRA/checkpoint · `GET /api/fizgig/download?path=` 代理下载
+  · **全局队列**：`GET/POST /api/train/queue` · `POST /api/train/queue/{id}/approve|stop|retry`
+  · `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`
 - `POST /api/datasets/{name}/recover` 恢复未登记采集（审核 → 打标 → 组装）
   · `DELETE /api/raw/{name}` 丢弃未登记采集记录
 - `DELETE /api/datasets/{name}` 删除数据集（`?raw=1` 同时删除 `data/raw/<name>` 原始采集，

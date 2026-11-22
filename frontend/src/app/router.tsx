@@ -6,6 +6,7 @@ import { CaptionPage } from '../features/caption/CaptionPage';
 import { UpscalePage } from '../features/upscale/UpscalePage';
 import { PackagePage } from '../features/package/PackagePage';
 import { TrainPage } from '../features/train/TrainPage';
+import { TrainingQueuePage } from '../features/train/TrainingQueuePage';
 import { PreviewPage } from '../preview/PreviewPage';
 import { useDatasets, useJobs } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
@@ -58,6 +59,7 @@ export const router = createHashRouter([
   { path: '/', element: <Navigate replace to="/library" /> },
   { path: '/library', element: <LibraryPage /> },
   { path: '/collect', element: <CollectPage /> },
+  { path: '/train', element: <TrainingQueuePage /> },
   { path: '/project/:name', element: <ProjectRedirect /> },
   { path: '/project/:name/curate', element: <CuratePage /> },
   { path: '/project/:name/caption', element: <CaptionPage /> },
@@ -71,6 +73,7 @@ export const router = createHashRouter([
       { index: true, element: <Navigate replace to="/preview/library" /> },
       { path: 'library', element: <LibraryPage /> },
       { path: 'collect', element: <CollectPage /> },
+      { path: 'train', element: <TrainingQueuePage /> },
       { path: 'project/:name', element: <PreviewProjectRedirect /> },
       { path: 'project/:name/curate', element: <CuratePage /> },
       { path: 'project/:name/caption', element: <CaptionPage /> },

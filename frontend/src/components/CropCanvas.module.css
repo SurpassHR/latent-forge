@@ -5,9 +5,9 @@
   min-height: 100%;
   padding: 28px;
   background:
-    linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px),
-    #0e0f11;
+    linear-gradient(var(--canvas-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--canvas-grid) 1px, transparent 1px),
+    var(--media-bg);
   background-size: 22px 22px;
   overflow: hidden;
 }
@@ -68,7 +68,7 @@
   z-index: 2;
   width: 11px;
   height: 11px;
-  border: 1px solid #1a150b;
+  border: 1px solid var(--crop-ink);
   background: var(--crop);
   touch-action: none;
 }
@@ -84,7 +84,7 @@
   bottom: 8px;
   padding: 3px 6px;
   border-radius: 3px;
-  background: rgba(8, 9, 11, 0.82);
+  background: var(--media-overlay);
   color: var(--crop);
   font-family: var(--font-mono);
   font-size: 8px;

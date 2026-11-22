@@ -19,10 +19,22 @@
   引导回审核/组装；服务端对未组装数据集的 caption 阶段返回可读的 409 而不是裸 404。
 - 审核预览、组装图片编辑器和打标检查器在图片下方直接显示 `宽 × 高 px`；
   元数据缺失时从图片解码后读取，视频从 `loadedmetadata` 读取。
+- 新增亮/暗主题切换（顶栏太阳/月亮按钮、`⌘K` 命令），偏好写入本地并在刷新后保持；
+  亮色主题使用独立语义令牌，图像画布、日志和代码块保留低对比背景。
+- 新增全局训练队列（`#/train`）：所有数据集共享一个 GPU 队列，项目页只负责入队；
+  默认先跑 0.25 MP / 2 epochs 测试，样例确认后才由人工/agent 排正式高分辨率训练。
+- 左轨收敛为数据集库 / 采集 / 训练队列三项；在数据集库打开数据集后，右侧数据集页
+  内部显示该项目的审核、打标、放大、组装和训练流水线。
+- 图像密集页面改用缩略图：新增 `/api/thumb`（WebP、磁盘缓存、按 mtime/宽度失效），
+  数据集库封面、审核联系表、打标网格和组装网格不再加载原图；配合 `loading=lazy`、
+  `decoding=async` 与 `content-visibility`，80 张数据集滚动明显更轻。
+- 新增 `studio_train_*` MCP 工具与 `/api/train/queue*` 接口；队列持久化到
+  `data/train_queue.json`，支持停止、重试、移除、样例代理和测试通过后的正式入队。
 - 新增「训练」阶段：连接 Modal 上部署的 Fizgig，上传已组装数据集、选择模型系列/预设/
   epochs/MP、启动与停止训练、读取进度与日志，并代理下载 LoRA/epoch checkpoint。
 - 新增 `POST/GET /api/fizgig/*` 与 `studio_fizgig_*` MCP 工具；Agent 可检查连接、上传、
-  训练、轮询和停止。密码与 Modal 代理令牌只保存在本机 `data/fizgig.json`，工具不返回秘密。
+  训练、轮询和停止。Modal 代理令牌只保存在本机 `data/fizgig.json`，工具不返回秘密。
+  Fizgig 不再使用单独的 Web 密码，认证完全由 Modal proxy auth 负责。
 - Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，
   后续消息 resume 同一 thread。
 

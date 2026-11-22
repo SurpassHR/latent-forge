@@ -94,6 +94,7 @@ export function LibraryPage() {
         onNavigate={(stage) => {
           if (stage === 'collect') navigate('/collect');
           else if (stage === 'library') navigate('/library');
+          else if (stage === 'queue') navigate('/train');
         }}
         onOpenProject={(name) => {
           const dataset = datasets.find((item) => item.name === name);
@@ -293,6 +294,7 @@ function DatasetCard({
   onContinueReview: () => void;
   onDelete: () => void;
 }) {
+  const source = useStudioSource();
   const progress = projectProgress(dataset);
   const status = dataset.orphan
     ? { label: dataset.note || '待恢复', tone: 'warn' as const }
@@ -305,7 +307,7 @@ function DatasetCard({
   return (
     <article className={styles.card} style={{ animationDelay: `${Math.min(index, 8) * 28}ms` }}>
       <button type="button" className={styles.cover} onClick={onOpen} aria-label={`打开 ${dataset.name}`}>
-        {dataset.cover ? <img src={dataset.cover} alt="" loading="lazy" /> : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
+        {dataset.cover ? <img src={source.thumbUrl(dataset.cover, dataset.mtime, 640)} alt="" loading="lazy" decoding="async" /> : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
         <span className={styles.coverShade} />
         <span className={styles.cardIndex}>{String(index + 1).padStart(2, '0')}</span>
         <Badge tone={status.tone} dot>{status.label}</Badge>

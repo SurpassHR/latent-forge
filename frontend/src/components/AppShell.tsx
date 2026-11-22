@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import type { DatasetSummary, WorkspaceStage } from '../api/types';
 import { useStudioStore } from '../store/studio';
 import { Icon, type IconName } from './Icon';
@@ -36,16 +36,11 @@ interface AppShellProps {
 const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }> = [
   { stage: 'library', label: '数据集库', icon: 'library' },
   { stage: 'collect', label: '采集', icon: 'collect' },
-  { stage: 'curate', label: '审核与裁剪', icon: 'curate' },
-  { stage: 'caption', label: '打标', icon: 'caption' },
-  { stage: 'upscale', label: '放大', icon: 'upscale' },
-  { stage: 'package', label: '组装与导出', icon: 'package' },
-  { stage: 'train', label: '训练', icon: 'play' },
+  { stage: 'queue', label: '训练队列', icon: 'list' },
 ];
 
 const AgentPanel = lazy(() => import('./AgentPanel').then((module) => ({ default: module.AgentPanel })));
 
-const COLLECT_STAGES: WorkspaceStage[] = ['library', 'collect'];
 export function AppShell({
   activeStage,
   projectName,
@@ -73,9 +68,18 @@ export function AppShell({
   const setInspectorOpen = useStudioStore((state) => state.setInspectorOpen);
   const density = useStudioStore((state) => state.density);
   const setDensity = useStudioStore((state) => state.setDensity);
+  const theme = useStudioStore((state) => state.theme);
+  const toggleTheme = useStudioStore((state) => state.toggleTheme);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const agentOpen = useAgentStore((state) => state.open);
   const toggleAgent = useAgentStore((state) => state.toggle);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    document.querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', theme === 'light' ? '#f2f2ee' : '#0c0d0f');
+  }, [theme]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -117,11 +121,7 @@ export function AppShell({
     return () => window.removeEventListener('keydown', escape);
   }, [inspectorOpen, inspectorPinned, setInspectorOpen]);
 
-  const visibleNav = useMemo(
-    () => NAV_ITEMS.filter((item) => COLLECT_STAGES.includes(item.stage) || projectName),
-    [projectName],
-  );
-  const projectStagesDisabled = !projectName;
+  const visibleNav = NAV_ITEMS;
 
   return (
     <div className={`${styles.app} ${density === 'compact' ? styles.compact : ''}`}>
@@ -177,6 +177,11 @@ export function AppShell({
             {serverOnline ? '打标在线' : '打标待启动'}
           </span>
           <IconButton
+            icon={theme === 'dark' ? 'sun' : 'moon'}
+            label={theme === 'dark' ? '切换为亮色主题' : '切换为暗色主题'}
+            onClick={toggleTheme}
+          />
+          <IconButton
             icon={density === 'compact' ? 'list' : 'grid'}
             label={density === 'compact' ? '切换为舒适密度' : '切换为紧凑密度'}
             onClick={() => setDensity(density === 'compact' ? 'comfortable' : 'compact')}
@@ -188,26 +193,12 @@ export function AppShell({
       <div className={`${styles.workspace} ${inspectorOpen ? styles.withInspector : ''}`}>
         <aside className={styles.rail} aria-label="流水线导航">
           <div className={styles.railGroup}>
-            {visibleNav.slice(0, 2).map((item) => (
+            {visibleNav.map((item) => (
               <RailButton
                 key={item.stage}
                 item={item}
                 active={activeStage === item.stage}
                 state={navState[item.stage]}
-                onClick={() => onNavigate(item.stage)}
-              />
-            ))}
-          </div>
-          <div className={styles.railRule} />
-          <div className={styles.railGroup}>
-            <span className={styles.railLabel}>当前项目</span>
-            {visibleNav.slice(2).map((item) => (
-              <RailButton
-                key={item.stage}
-                item={item}
-                active={activeStage === item.stage}
-                state={navState[item.stage]}
-                disabled={projectStagesDisabled}
                 onClick={() => onNavigate(item.stage)}
               />
             ))}

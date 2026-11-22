@@ -336,7 +336,7 @@ export function PackagePage() {
                   {items.map((item, index) => (
                     <button type="button" className={styles.item} key={item.file} onClick={() => openItem(item)}>
                       <div className={styles.itemImage}>
-                        <img src={item.url} alt={item.file} loading="lazy" />
+                        <img src={source.thumbUrl(item.url, dataset?.mtime)} alt={item.file} loading="lazy" decoding="async" />
                         <span className={styles.itemIndex}>{String(index + 1).padStart(3, '0')}</span>
                         {!item.captioned && <span className={styles.itemMissing}>未打标</span>}
                       </div>

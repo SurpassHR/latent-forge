@@ -23,6 +23,10 @@ import type {
   RawListing,
   ReviewSession,
   StageStartResponse,
+  TrainingApproveInput,
+  TrainingEnqueueInput,
+  TrainingQueueSummary,
+  TrainingSample,
   UiSettings,
   UpscaleStatus,
 } from './types';
@@ -69,6 +73,18 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getDataset(name: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}`);
+  }
+  thumbUrl(url: string, version?: number | string, width = 360) {
+    if (!url.startsWith('/data/')) return url;
+    const [path, query = ''] = url.split('?');
+    const params = new URLSearchParams({
+      path: path.slice('/data/'.length),
+      w: String(width),
+    });
+    const existing = new URLSearchParams(query).get('v');
+    const stamp = version ?? existing;
+    if (stamp !== undefined && stamp !== null && stamp !== '') params.set('v', String(stamp));
+    return `/api/thumb?${params.toString()}`;
   }
   listJobs() {
     return request<JobSummary[]>('/api/jobs');
@@ -261,6 +277,34 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   fizgigDownloadUrl(path: string) {
     return `/api/fizgig/download?path=${encodeURIComponent(path)}`;
+  }
+  getTrainingQueue() {
+    return request<TrainingQueueSummary>('/api/train/queue');
+  }
+  enqueueTraining(input: TrainingEnqueueInput) {
+    return json<TrainingQueueSummary>('/api/train/queue', 'POST', input);
+  }
+  approveTraining(jobId: string, input: TrainingApproveInput = {}) {
+    return json<TrainingQueueSummary>(
+      `/api/train/queue/${pathPart(jobId)}/approve`, 'POST', input,
+    );
+  }
+  stopTraining(jobId: string) {
+    return json<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}/stop`, 'POST', {});
+  }
+  retryTraining(jobId: string) {
+    return json<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}/retry`, 'POST', {});
+  }
+  removeTraining(jobId: string) {
+    return request<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}`, { method: 'DELETE' });
+  }
+  getTrainingSamples(jobId: string) {
+    return request<{ job_id: string; items: TrainingSample[] }>(
+      `/api/train/queue/${pathPart(jobId)}/samples`,
+    );
+  }
+  trainingSampleUrl(jobId: string, path: string) {
+    return `/api/train/queue/${pathPart(jobId)}/sample?path=${encodeURIComponent(path)}`;
   }
   getAgentStatus() {
     return request<AgentStatus>('/api/agent/status');

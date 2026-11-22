@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
 export type Density = 'comfortable' | 'compact';
+export type Theme = 'dark' | 'light';
 export type ToastTone = 'default' | 'success' | 'danger';
 
 export interface ToastAction {
@@ -23,6 +24,7 @@ interface StudioUiState {
   inspectorPinned: boolean;
   inspectorOpen: boolean;
   density: Density;
+  theme: Theme;
   cropAspect: number;
   toasts: ToastMessage[];
   selectOnly: (file: string, index: number) => void;
@@ -32,6 +34,8 @@ interface StudioUiState {
   setInspectorOpen: (value: boolean) => void;
   toggleInspector: () => void;
   setDensity: (density: Density) => void;
+  setTheme: (theme: Theme) => void;
+  toggleTheme: () => void;
   setCropAspect: (aspect: number) => void;
   pushToast: (toast: Omit<ToastMessage, 'id' | 'tone'> & { tone?: ToastTone }) => number;
   dismissToast: (id: number) => void;
@@ -55,6 +59,7 @@ export const useStudioStore = create<StudioUiState>()(
       inspectorPinned: false,
       inspectorOpen: true,
       density: 'comfortable',
+      theme: 'dark',
       cropAspect: 1,
       toasts: [],
       selectOnly: (file, index) => set({ selection: [file], lastSelectedIndex: index }),
@@ -82,6 +87,8 @@ export const useStudioStore = create<StudioUiState>()(
       setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
       toggleInspector: () => set({ inspectorOpen: !get().inspectorOpen }),
       setDensity: (density) => set({ density }),
+      setTheme: (theme) => set({ theme }),
+      toggleTheme: () => set({ theme: get().theme === 'dark' ? 'light' : 'dark' }),
       setCropAspect: (cropAspect) => set({ cropAspect }),
       pushToast: ({ message, tone = 'default', action, duration = 5000 }) => {
         const id = ++toastSequence;
@@ -103,6 +110,7 @@ export const useStudioStore = create<StudioUiState>()(
         inspectorPinned: state.inspectorPinned,
         inspectorOpen: state.inspectorOpen,
         density: state.density,
+        theme: state.theme,
         cropAspect: state.cropAspect,
       }),
     },

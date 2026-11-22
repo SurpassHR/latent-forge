@@ -10,12 +10,12 @@ describe('AppShell', () => {
     useStudioStore.setState({ inspectorOpen: true, inspectorPinned: false, selection: [] });
   });
 
-  it('keeps project stages visible and toggles the inspector', async () => {
+  it('keeps only the global sections in the rail and toggles the inspector', async () => {
     const user = userEvent.setup();
     render(
       <PreviewProvider value>
         <AppShell
-          activeStage="curate"
+          activeStage="library"
           projectName="miku"
           serverOnline
           onNavigate={vi.fn()}
@@ -27,8 +27,10 @@ describe('AppShell', () => {
       </PreviewProvider>,
     );
 
-    expect(screen.getByText('审核与裁剪')).toBeInTheDocument();
-    expect(screen.getByText('打标')).toBeInTheDocument();
+    expect(screen.getByText('数据集库')).toBeInTheDocument();
+    expect(screen.getByText('采集')).toBeInTheDocument();
+    expect(screen.getByText('训练队列')).toBeInTheDocument();
+    expect(screen.queryByText('审核与裁剪')).not.toBeInTheDocument();
     expect(screen.getByText('检查器内容')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '收起检查器' }));

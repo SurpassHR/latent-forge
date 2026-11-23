@@ -9,9 +9,12 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'library', label: '前往数据集库', keywords: 'library gallery 数据集' },
   { stage: 'collect', label: '开始新的采集', keywords: 'collect 采集 抓取' },
   { stage: 'queue', label: '查看训练队列', keywords: 'train queue 训练 队列' },
-  { stage: 'curate', label: '审核与裁剪当前项目', keywords: 'review curate crop 审核 裁剪' },
+  { stage: 'workflows', label: '查看 Agent 工作流', keywords: 'workflow agent 自动化 流程' },
+  { stage: 'settings', label: 'Provider 与模型设置', keywords: 'provider model 模型 codex 设置' },
+  { stage: 'curate', label: '审核当前项目', keywords: 'review curate 审核' },
   { stage: 'caption', label: '打标当前项目', keywords: 'caption 打标' },
   { stage: 'upscale', label: '放大当前项目', keywords: 'upscale comfyui 放大' },
+  { stage: 'crop', label: '裁剪当前项目', keywords: 'crop 裁剪 放大图' },
   { stage: 'package', label: '组装与导出当前项目', keywords: 'package export 打包 导出' },
 ];
 
@@ -39,7 +42,7 @@ export function CommandPalette({
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     const stageCommands = STAGE_COMMANDS.filter((command) => {
-      if (!projectName && !['library', 'collect', 'queue'].includes(command.stage)) return false;
+      if (!projectName && !['library', 'collect', 'queue', 'workflows', 'settings'].includes(command.stage)) return false;
       return !q || `${command.label} ${command.keywords}`.toLowerCase().includes(q);
     }).map((command) => ({ type: 'stage' as const, key: `stage-${command.stage}`, label: command.label, meta: '', run: () => onNavigate(command.stage) }));
     const themeCommand = (!q || `主题 theme ${theme}`.includes(q))

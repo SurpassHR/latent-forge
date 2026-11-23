@@ -3,17 +3,37 @@ import { useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AgentContext, AgentMessage } from '../api/types';
-import { useAgentSession, useAgentSessions, useAgentStatus, useAgentStream } from '../api/hooks';
+import type { AgentContext, AgentMessage, AgentModelSelection } from '../api/types';
+import { useAgentSession, useAgentSessions, useAgentSettings, useAgentStatus, useAgentStream } from '../api/hooks';
+import { StudioApiError } from '../api/client';
 import { useStudioSource } from '../app/DataSourceContext';
 import { queryKeys } from '../app/query';
 import { usePreviewMode } from '../app/PreviewContext';
+import { useWorkspaceNavigate } from '../app/useWorkspaceNavigate';
 import { useAgentStore } from '../store/agent';
 import { Badge, Button, IconButton, Loading } from './ui';
 import { Icon } from './Icon';
 import styles from './AgentPanel.module.css';
 
 const ACTIVE_SESSION_KEY = 'lora-studio-agent-session';
+
+interface AgentPanelError {
+  message: string;
+  code?: string;
+  suggestions?: string[];
+}
+
+function panelErrorFrom(error: unknown, fallback: string): AgentPanelError {
+  if (error instanceof StudioApiError) {
+    return {
+      message: error.message || fallback,
+      code: String(error.payload.code || ''),
+      suggestions: Array.isArray(error.payload.suggestions)
+        ? error.payload.suggestions.map(String) : [],
+    };
+  }
+  return { message: error instanceof Error ? error.message : fallback };
+}
 
 function loadActiveSession(): string | null {
   try {
@@ -50,22 +70,36 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const source = useStudioSource();
   const client = useQueryClient();
   const location = useLocation();
+  const navigate = useWorkspaceNavigate();
   const preview = usePreviewMode();
   const context = useMemo(() => contextFromLocation(location, preview), [location, preview]);
   const statusQuery = useAgentStatus(open);
+  const settingsQuery = useAgentSettings('', open);
   const sessionsQuery = useAgentSessions(open);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(loadActiveSession);
   const sessionQuery = useAgentSession(open ? activeSessionId : null);
   const session = sessionQuery.data ?? null;
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [panelError, setPanelError] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [panelError, setPanelError] = useState<AgentPanelError | null>(null);
   const [creating, setCreating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const selectLatestOnce = useRef(false);
 
-  useAgentStream(open ? activeSessionId : null, (message) => setPanelError(message));
+  useAgentStream(open ? activeSessionId : null, (message) => setPanelError({ message }));
+
+  const effectiveProvider = session?.model_selection?.provider_id
+    || settingsQuery.data?.selection.provider_id || '';
+  const effectiveModel = session?.model_selection?.model_id
+    || settingsQuery.data?.selection.model_id || '';
+  const providerQuery = useAgentSettings(effectiveProvider, open && Boolean(effectiveProvider));
+  const availableModels = providerQuery.data?.models ?? settingsQuery.data?.models ?? [];
+  const effectiveModelEntry = availableModels.find((model) => model.id === effectiveModel);
+  const modelHealth = effectiveModelEntry?.available
+    ? 'valid'
+    : (availableModels.length ? 'invalid' : 'unknown');
 
   useEffect(() => {
     if (!open) return;
@@ -122,7 +156,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
       setInput('');
       window.setTimeout(() => inputRef.current?.focus(), 40);
     } catch (error) {
-      setPanelError(error instanceof Error ? error.message : '无法创建 Agent 会话');
+      setPanelError(panelErrorFrom(error, '无法创建 Agent 会话'));
     } finally {
       setCreating(false);
     }
@@ -148,20 +182,41 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
       await client.invalidateQueries({ queryKey: queryKeys.agentSessions });
       setInput('');
     } catch (error) {
-      setPanelError(error instanceof Error ? error.message : 'Agent 消息发送失败');
+      setPanelError(panelErrorFrom(error, 'Agent 消息发送失败'));
     } finally {
       setSending(false);
     }
   };
 
   const stop = async () => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || stopping) return;
+    setStopping(true);
     try {
       const stopped = await source.cancelAgentTurn(activeSessionId);
       client.setQueryData(queryKeys.agentSession(activeSessionId), stopped);
       await client.invalidateQueries({ queryKey: queryKeys.agentSessions });
     } catch (error) {
-      setPanelError(error instanceof Error ? error.message : '无法停止 Agent');
+      setPanelError(panelErrorFrom(error, '无法停止 Agent'));
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const switchModel = async (selection: AgentModelSelection) => {
+    if (!selection.provider_id || !selection.model_id) return;
+    setPanelError(null);
+    try {
+      if (session) {
+        const updated = await source.setAgentSessionModel(session.id, selection);
+        client.setQueryData(queryKeys.agentSession(session.id), updated);
+        await client.invalidateQueries({ queryKey: queryKeys.agentSessions });
+      } else {
+        await source.saveAgentSettings(selection);
+        await client.invalidateQueries({ queryKey: ['agent-settings'] });
+        await client.invalidateQueries({ queryKey: queryKeys.agentStatus });
+      }
+    } catch (error) {
+      setPanelError(panelErrorFrom(error, '切换模型失败'));
     }
   };
 
@@ -175,7 +230,9 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
       : ['检查这个项目下一步该做什么', '补齐当前项目未打标的图片', '生成训练包并报告自检结果']
     : stage === 'collect'
       ? ['帮我采集 30 张动漫角色图并停在审核', '先检查数据源和打标服务状态', '列出我最近的数据集']
-      : ['列出本地数据集并说明缺什么', '检查打标服务和 ComfyUI 状态', '帮我规划一个新数据集'];
+      : stage === 'workflows'
+        ? ['检查所有工作流并说明卡在哪一步', '列出等待人工审核的工作流', '用已有数据集跑一个测试后确认的工作流']
+        : ['列出本地数据集并说明缺什么', '检查打标服务和 ComfyUI 状态', '帮我规划一个新数据集'];
 
   return (
     <div className={styles.layer}>
@@ -190,10 +247,19 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
             </div>
           </div>
           <div className={styles.headerActions}>
-            <Badge tone={running ? 'accent' : available ? 'default' : 'danger'} dot>
-              {running ? '工作中' : available ? '就绪' : '不可用'}
+            <Badge tone={running ? 'accent' : available && modelHealth !== 'invalid' ? 'default' : 'danger'} dot>
+              {running ? '工作中' : !available ? '不可用' : modelHealth === 'invalid' ? '模型不可用' : '就绪'}
             </Badge>
+            {running && (
+              <IconButton
+                icon="stop"
+                label={stopping ? '正在停止任务' : '停止当前任务'}
+                onClick={stop}
+                disabled={stopping}
+              />
+            )}
             <IconButton icon="list" label="历史会话" active={historyOpen} onClick={() => setHistoryOpen(!historyOpen)} />
+            <IconButton icon="settings" label="模型设置" onClick={() => { setOpen(false); navigate('/settings'); }} />
             <IconButton icon="plus" label="新对话" onClick={createSession} disabled={creating} />
             <IconButton icon="close" label="收起任务助手" onClick={() => setOpen(false)} />
           </div>
@@ -202,6 +268,19 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
         <div className={styles.contextBar}>
           <span className={styles.contextDot} />
           <span>{preview ? '设计预览 · ' : ''}{projectName || '工作区'}{stage ? ` / ${stage}` : ''}</span>
+          <label className={styles.modelPicker}>
+            <span data-state={modelHealth} />
+            <select
+              value={effectiveModel}
+              onChange={(event) => void switchModel({ provider_id: effectiveProvider, model_id: event.target.value })}
+              aria-label="当前对话模型"
+            >
+              {!availableModels.some((model) => model.id === effectiveModel) && effectiveModel && (
+                <option value={effectiveModel}>{effectiveModel} · 不可用</option>
+              )}
+              {availableModels.map((model) => <option key={model.id} value={model.id}>{model.display_name || model.id}</option>)}
+            </select>
+          </label>
           <span className={styles.contextRoute}>{context.route}</span>
         </div>
 
@@ -243,7 +322,13 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
           )}
 
           {sessionQuery.isLoading && <Loading label="正在读取会话…" />}
-          {session?.messages.map((message) => <AgentMessageView key={message.id} message={message} />)}
+          {session?.messages.map((message) => (
+            <AgentMessageView
+              key={message.id}
+              message={message}
+              onOpenSettings={() => { setOpen(false); navigate('/settings'); }}
+            />
+          ))}
           {running && (
             <div className={styles.runningLine}>
               <span className={styles.pulse} />
@@ -261,7 +346,15 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
             </div>
           </div>
         )}
-        {panelError && <div className={styles.errorLine}><Icon name="warning" size={13} /> {panelError}</div>}
+        {panelError && (
+          <div className={styles.errorLine}>
+            <Icon name="warning" size={13} />
+            <div>
+              <span>{panelError.message}</span>
+              {panelError.code === 'model_unavailable' && <button type="button" onClick={() => { setOpen(false); navigate('/settings'); }}>切换模型</button>}
+            </div>
+          </div>
+        )}
 
         {(!session || session.messages.length === 0) && (
           <div className={styles.suggestions}>
@@ -290,7 +383,9 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
           <div className={styles.composerFooter}>
             <span>Enter 发送 · Shift+Enter 换行</span>
             {running ? (
-              <Button size="sm" variant="danger" icon="close" onClick={stop}>停止</Button>
+              <Button size="sm" variant="danger" icon="close" onClick={stop} disabled={stopping}>
+                {stopping ? '停止中…' : '停止'}
+              </Button>
             ) : (
               <Button size="sm" variant="accent" icon="arrow-right" onClick={() => void send()} disabled={!input.trim() || !available}>发送</Button>
             )}
@@ -301,7 +396,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   );
 }
 
-function AgentMessageView({ message }: { message: AgentMessage }) {
+export function AgentMessageView({ message, onOpenSettings }: { message: AgentMessage; onOpenSettings: () => void }) {
   if (message.role === 'user') {
     return <div className={styles.userMessage}><div>{message.text}</div><small>{formatTime(message.ts)}</small></div>;
   }
@@ -347,7 +442,23 @@ function AgentMessageView({ message }: { message: AgentMessage }) {
   if (message.role === 'command') {
     return <div className={styles.commandMessage}><code>$ {message.command}</code><span>{message.status}{message.exit_code !== undefined ? ` · exit ${message.exit_code}` : ''}</span></div>;
   }
-  return <div className={styles.errorMessage}><Icon name="warning" size={13} /> {message.text}</div>;
+  if (message.role === 'notice') {
+    return <div className={styles.noticeMessage}><Icon name="server" size={13} /> {message.text}</div>;
+  }
+  return (
+    <div className={styles.errorMessage}>
+      <Icon name="warning" size={13} />
+      <div>
+        <span>{message.text}</span>
+        {message.code === 'model_unavailable' && (
+          <div className={styles.errorActions}>
+            {message.suggestions?.slice(0, 3).map((model) => <code key={model}>{model}</code>)}
+            <button type="button" onClick={onOpenSettings}>切换模型</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function formatTime(ts: number) {

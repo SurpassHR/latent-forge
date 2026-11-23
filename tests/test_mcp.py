@@ -235,6 +235,8 @@ class StubStudio:
             return {"version": "9.9.9"}
         if path.startswith("/api/server"):
             return {"caption": "ready"}
+        if path == "/api/workflows" and method == "GET":
+            return []
         if path == "/api/jobs" and method == "POST":
             return {"job_id": "job123"}
         if path.startswith("/api/jobs"):
@@ -556,7 +558,13 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
             "studio_fizgig_stop", "studio_fizgig_outputs",
             "studio_train_queue", "studio_train_enqueue",
             "studio_train_approve", "studio_train_stop",
-            "studio_train_retry", "studio_train_samples"} <= names
+            "studio_train_retry", "studio_train_samples",
+            "studio_modal_status", "studio_modal_start", "studio_modal_stop",
+            "studio_workflow_list", "studio_workflow_start", "studio_workflow_status",
+            "studio_workflow_resume", "studio_workflow_approve_test",
+            "studio_workflow_cancel", "studio_workflow_retry",
+            "studio_dataset_rebuild", "studio_dataset_export",
+            "studio_train_download_outputs"} <= names
     # The human gate is not an agent-callable tool: the agent can inspect and
     # refetch, but only the browser may mark the crop done and approve.
     assert "studio_mark_crop_done" not in names
@@ -622,7 +630,9 @@ def test_studio_train_queue_tools_hit_the_queue_endpoints(studio_server, studio)
     assert enqueue["body"]["strategy"] == "test"
     assert enqueue["body"]["epochs"] == 6
 
-    studio_server.call_ok("studio_train_approve", {"job_id": "tq_1", "epochs": 8})
+    studio_server.call_ok("studio_train_approve", {
+        "job_id": "tq_1", "epochs": 8, "confirm_user_approval": True,
+    })
     approve = [c for c in studio.calls if c["path"] == "/api/train/queue/tq_1/approve"][0]
     assert approve["body"]["epochs"] == 8
 
@@ -637,6 +647,44 @@ def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):
     body = [c for c in studio.calls
             if c["path"] == "/api/datasets/demo/stages/upscale"][0]["body"]
     assert body["preset"] == "sdxl" and body["force"] is True
+
+
+def test_studio_workflow_and_modal_tools(studio_server, studio):
+    studio_server.connect()
+    started = studio_server.call_ok("studio_workflow_start", {
+        "name": "demo", "mode": "collect", "sources": ["danbooru"],
+        "tags": "miku", "confirm_spend": False,
+    })
+    assert started["ok"] is True
+    create = next(call for call in studio.calls if call["path"] == "/api/workflows")
+    assert create["body"]["sources"] == [{"name": "danbooru", "tags": "miku"}]
+    studio_server.call_ok("studio_workflow_list")
+    studio_server.call_ok("studio_workflow_status", {"workflow_id": "wf_1"})
+    studio_server.call_ok("studio_workflow_resume", {"workflow_id": "wf_1", "confirm_spend": True})
+    refused_approval = studio_server.call("studio_workflow_approve_test", {"workflow_id": "wf_1"})
+    assert refused_approval["result"]["isError"] is True
+    studio_server.call_ok("studio_workflow_approve_test", {
+        "workflow_id": "wf_1", "confirm_user_approval": True,
+    })
+    studio_server.call_ok("studio_workflow_cancel", {"workflow_id": "wf_1"})
+    studio_server.call_ok("studio_workflow_retry", {"workflow_id": "wf_1"})
+
+    before = len(studio.calls)
+    refused = studio_server.call("studio_modal_start", {})
+    assert refused["result"]["isError"] is True
+    assert len(studio.calls) == before
+    studio_server.call_ok("studio_modal_start", {"confirm_spend": True})
+    assert any(call["path"] == "/api/modal/start" for call in studio.calls)
+    studio_server.call_ok("studio_modal_stop")
+
+
+def test_studio_download_and_export_tools(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_download_outputs", {"job_id": "tq_1"})
+    studio_server.call_ok("studio_dataset_rebuild", {"name": "demo", "trigger": "miku"})
+    exported = studio_server.call_ok("studio_dataset_export", {"name": "demo"})
+    assert exported["path"].endswith("exports/demo.zip")
+    assert any(call["path"] == "/api/datasets/demo/export" for call in studio.calls)
 
 
 def test_studio_status_explains_how_to_get_the_job_tools(server):

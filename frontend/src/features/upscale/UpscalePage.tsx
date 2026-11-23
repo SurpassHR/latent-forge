@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useDataset, useJobStream, useJobs, usePresets, useSettings } from '../../api/hooks';
+import { useDataset, useJobStream, useJobs, usePresets } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
@@ -19,12 +19,18 @@ export function UpscalePage() {
   const client = useQueryClient();
   const datasetQuery = useDataset(name);
   const presetsQuery = usePresets();
-  const settingsQuery = useSettings();
+  const configQuery = useQuery({
+    queryKey: queryKeys.comfyConfig,
+    queryFn: () => source.getComfyConfig(),
+    retry: 0,
+  });
   const jobsQuery = useJobs();
   const pushToast = useStudioStore((state) => state.pushToast);
   const [preset, setPreset] = useState('');
   const [comfyUrl, setComfyUrl] = useState('');
   const [workflow, setWorkflow] = useState('');
+  const [proxyToken, setProxyToken] = useState('');
+  const [maxShortEdge, setMaxShortEdge] = useState(1280);
   const [force, setForce] = useState(false);
   const [reachable, setReachable] = useState<boolean | null>(null);
   const [comfyDetail, setComfyDetail] = useState('');
@@ -45,11 +51,12 @@ export function UpscalePage() {
   const status = statusQuery.data;
 
   useEffect(() => {
-    if (settingsQuery.data) {
-      setComfyUrl((current) => current || settingsQuery.data?.comfyuiUrl || '');
-      setWorkflow((current) => current || settingsQuery.data?.upscaleWorkflow || '');
+    if (configQuery.data) {
+      setComfyUrl((current) => current || configQuery.data.url || '');
+      setWorkflow((current) => current || configQuery.data.workflow || '');
+      setMaxShortEdge(configQuery.data.max_short_edge || 1280);
     }
-  }, [settingsQuery.data]);
+  }, [configQuery.data]);
 
   useEffect(() => {
     const datasetPreset = dataset?.preset || (dataset?.cfg?.preset as string | undefined) || '';
@@ -78,9 +85,15 @@ export function UpscalePage() {
     }
   });
 
-  const saveNetworkSettings = async (nextUrl = comfyUrl, nextWorkflow = workflow) => {
+  const saveNetworkSettings = async (nextUrl = comfyUrl, nextWorkflow = workflow, nextMax = maxShortEdge) => {
     try {
-      await source.saveSettings({ comfyuiUrl: nextUrl, upscaleWorkflow: nextWorkflow });
+      await source.saveComfyConfig({
+        url: nextUrl,
+        workflow: nextWorkflow,
+        max_short_edge: nextMax,
+        ...(proxyToken ? { proxy_token: proxyToken } : {}),
+      });
+      await client.invalidateQueries({ queryKey: queryKeys.comfyConfig });
     } catch {
       /* a dropped settings save must not block the upscale action */
     }
@@ -89,7 +102,7 @@ export function UpscalePage() {
   const checkConnection = async () => {
     setChecking(true);
     try {
-      const result = await source.getComfyStatus(comfyUrl);
+      const result = await source.testComfyConfig({ url: comfyUrl, proxy_token: proxyToken || null });
       setReachable(result.reachable);
       setComfyDetail(result.detail);
       await saveNetworkSettings();
@@ -123,7 +136,7 @@ export function UpscalePage() {
   };
 
   const total = status?.total ?? dataset?.items.length ?? 0;
-  const done = status?.hr_files ?? 0;
+  const done = status?.hr_src_files ?? status?.hr_files ?? 0;
   const needed = status?.needed ?? 0;
   const pending = status?.pending ?? 0;
   const coverage = total ? done / total : 0;
@@ -149,7 +162,18 @@ export function UpscalePage() {
             <Field label="HTTP endpoint">
               <input className={styles.input} value={comfyUrl} onChange={(event) => setComfyUrl(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="http://127.0.0.1:8188" />
             </Field>
+            <Field label="Modal 代理令牌" hint={configQuery.data?.has_proxy_token ? '已保存；留空保持不变' : 'Modal App 使用 requires_proxy_auth 时填写'}>
+              <input className={styles.input} type="password" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder={configQuery.data?.has_proxy_token ? 'wk-…ws-… 已保存' : 'wk-…ws-…'} />
+            </Field>
+            <Field label="T4 短边上限" hint="1280 默认；1536 可能 OOM">
+              <Select value={String(maxShortEdge)} onChange={(event) => { const value = Number(event.target.value); setMaxShortEdge(value); void saveNetworkSettings(comfyUrl, workflow, value); }}>
+                <option value="1024">1024 · 最稳</option>
+                <option value="1280">1280 · 推荐</option>
+                <option value="1536">1536 · 高风险</option>
+              </Select>
+            </Field>
             <Button size="sm" icon="server" onClick={checkConnection} disabled={checking}>{checking ? '检测中…' : '检测连接'}</Button>
+            <p>首次检测/放大会唤醒 T4，冷启动约 1–3 分钟并产生 GPU 费用。</p>
             {reachable !== null && (
               <div className={`${styles.connection} ${reachable ? styles.connected : styles.disconnected}`}>
                 <span />
@@ -184,9 +208,9 @@ export function UpscalePage() {
               {currentRunId ? (
                 <Button variant="primary" disabled>{Math.round(progress * 100)}% · 放大中</Button>
               ) : (
-                <Button variant="primary" icon="upscale" onClick={start} disabled={starting || needed === 0}>{starting ? '正在提交…' : '开始等比放大'}</Button>
+                <Button variant="primary" icon="upscale" onClick={start} disabled={starting || pending === 0}>{starting ? '正在提交…' : '开始等比放大'}</Button>
               )}
-              <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>去组装</Button>
+              <Button variant="accent" icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/crop`)}>去裁剪</Button>
             </>
           }
         />
@@ -197,7 +221,7 @@ export function UpscalePage() {
           <div>
             <span className={styles.kicker}>UPSCALE / SEEDVR2</span>
             <h1>等比放大</h1>
-            <p>只处理短边不足训练底座的图片。Studio 把图片和私有工作流交给本机 ComfyUI，输出放回原始采集目录。</p>
+            <p>只处理短边不足训练底座的图片。Studio 把图片交给 Modal T4 上的 headless SeedVR2，输出写入 _hr_src，等待裁剪。</p>
           </div>
           <Badge tone={needed ? 'warn' : 'accent'} dot>{needed ? `${needed} 张待处理` : '无需放大'}</Badge>
         </div>

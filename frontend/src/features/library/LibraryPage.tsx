@@ -95,6 +95,8 @@ export function LibraryPage() {
           if (stage === 'collect') navigate('/collect');
           else if (stage === 'library') navigate('/library');
           else if (stage === 'queue') navigate('/train');
+          else if (stage === 'workflows') navigate('/workflows');
+          else if (stage === 'settings') navigate('/settings');
         }}
         onOpenProject={(name) => {
           const dataset = datasets.find((item) => item.name === name);

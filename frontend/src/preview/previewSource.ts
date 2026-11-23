@@ -1,11 +1,18 @@
 import type {
   AgentContext,
+  AgentModel,
+  AgentModelSelection,
+  AgentModelSettings,
   AgentMessage,
+  AgentProvider,
+  AgentProviderInput,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
   AgentStreamEvent,
   ComfyStatus,
+  ComfyUIConfig,
+  CropStatus,
   CaptionMode,
   CropSaveResult,
   DatasetDetail,
@@ -20,6 +27,8 @@ import type {
   JobEvent,
   JobSnapshot,
   JobSummary,
+  ModalRuntimeInput,
+  ModalRuntimeStatus,
   NormalizeResponse,
   PackResponse,
   PresetResponse,
@@ -34,6 +43,12 @@ import type {
   TrainingSample,
   UiSettings,
   UpscaleStatus,
+  Workflow,
+  WorkflowStartInput,
+  WorkflowStatus,
+  WorkflowStep,
+  WorkflowStepKey,
+  WorkflowStepStatus,
 } from '../api/types';
 import type { CreateJobInput, JobStream, JobStreamHandlers, StudioDataSource } from '../api/source';
 import type { AgentStreamHandlers } from '../api/source';
@@ -115,6 +130,83 @@ function makeReviewItems(count: number): ReviewItem[] {
 function nowSeconds() {
   return Date.now() / 1000;
 }
+
+const WORKFLOW_STEPS: Array<[WorkflowStepKey, string]> = [
+  ['collect', '采集'], ['review', '人工审核'], ['dataset', '数据准备'],
+  ['modal', 'Modal / Fizgig'], ['test_train', '测试训练'],
+  ['test_approval', '人工确认'], ['formal_train', '正式训练'],
+  ['artifacts', '产物归档'], ['release', '资源释放'],
+];
+
+function wfStep(key: WorkflowStepKey, label: string, status: WorkflowStepStatus,
+  detail: string, action = ''): WorkflowStep {
+  return { key, label, status, detail, action, started: null, ended: null };
+}
+
+function makeWorkflow(
+  id: string, name: string, status: WorkflowStatus,
+  state: Partial<Record<WorkflowStepKey, [WorkflowStepStatus, string, string?]>>,
+  created: number, artifacts: Workflow['artifacts'] = [], error = '',
+  queue: Workflow['queue'] = {},
+): Workflow {
+  const steps = WORKFLOW_STEPS.map(([key, label]) => {
+    const [stepStatus = 'pending', detail = '', action = ''] = state[key] || [];
+    return wfStep(key, label, stepStatus, detail, action);
+  });
+  const current = steps.find((step) => !['done', 'skipped'].includes(step.status));
+  return {
+    id, name, mode: 'existing', status, current_step: current?.key || 'done',
+    steps,
+    config: { family: 'krea2', formal_epochs: 12, formal_megapixels: '1.0' },
+    created, updated: created + 300, error, queue, artifacts, events: [],
+    links: {
+      project: `#/preview/project/${encodeURIComponent(name)}/curate`,
+      review: `#/preview/project/${encodeURIComponent(name)}/curate`,
+      train: `#/preview/project/${encodeURIComponent(name)}/train`,
+      queue: '#/preview/train', workflow: `#/preview/workflows/${id}`,
+    },
+  };
+}
+
+const PREVIEW_PROVIDERS: AgentProvider[] = [
+  {
+    id: 'command_code', name: 'Command Code', base_url: 'http://127.0.0.1:10100/v1',
+    wire_api: 'responses', source: 'codex', editable: false, has_token: true,
+    auth_kind: 'config', manual_models: [], allow_unverified: false,
+    is_codex_default: true, compatible: true,
+  },
+  {
+    id: 'studio_local', name: 'Local Responses', base_url: 'http://127.0.0.1:1234/v1',
+    wire_api: 'responses', source: 'studio', editable: true, has_token: true,
+    auth_kind: 'studio', manual_models: ['local/manual-model'], allow_unverified: true,
+    is_codex_default: false, compatible: true,
+  },
+];
+
+const PREVIEW_MODELS: Record<string, AgentModel[]> = {
+  command_code: [
+    ['gpt-5.6-terra', 'GPT-5.6-Terra'],
+    ['gpt-6-sol', 'GPT-6-Sol'],
+    ['commandcode/deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
+    ['google-antigravity/claude-sonnet-4-6', 'Claude Sonnet 4.6'],
+  ].map(([id, name]) => ({
+    id, display_name: name, provider_id: 'command_code', source: 'discovered',
+    available: true, verification: 'valid', description: 'Preview model',
+    context_window: 272000, reasoning_levels: ['low', 'medium', 'high'],
+  })),
+  studio_local: [
+    {
+      id: 'local/vision-agent', display_name: 'Local Vision Agent', provider_id: 'studio_local',
+      source: 'discovered', available: true, verification: 'valid',
+      context_window: 131072, reasoning_levels: ['low', 'medium'],
+    },
+    {
+      id: 'local/manual-model', display_name: 'Local Manual Model', provider_id: 'studio_local',
+      source: 'manual', available: true, verification: 'unverified',
+      description: '手工添加，未通过 Provider 模型发现验证',
+    },
+  ],
+};
 
 class PreviewDataSource implements StudioDataSource {
   readonly mode = 'preview' as const;
@@ -210,6 +302,78 @@ class PreviewDataSource implements StudioDataSource {
       }],
     },
   };
+  private modalRuntime: ModalRuntimeStatus = {
+    phase: 'ready',
+    detail: 'Fizgig 已就绪 · NVIDIA L4',
+    error: '',
+    owned: true,
+    logs: ['部署 modal-fizgig · GPU L4->A10G', 'Fizgig endpoint: demo modal.run', 'Fizgig 已就绪'],
+    project_dir: '/Users/demo/Projects/modal-fizgig',
+    app_file: 'app.py',
+    cli_path: '',
+    app_file_resolved: '/Users/demo/Projects/modal-fizgig/app.py',
+    cli_resolved: '/Users/demo/Projects/modal-fizgig/.venv/bin/modal',
+    cli_found: true,
+    project_exists: true,
+    app_file_exists: true,
+    configured: true,
+    app_name: 'modal-fizgig',
+    profile: '',
+    environment: '',
+    gpu: 'L4->A10G',
+    min_containers: 1,
+    scaledown_seconds: 3600,
+    prefetch_models: false,
+    auto_proxy_token: true,
+    auto_stop: true,
+    stop_grace_seconds: 90,
+    startup_timeout_seconds: 1200,
+    auto_stopped: false,
+    auto_stop_wait: null,
+    fizgig_url: 'https://demo--modal-fizgig-fizgigui-ui.us-east.modal.run',
+    has_proxy_token: true,
+    started_at: nowSeconds() - 3600,
+    ready_at: nowSeconds() - 3300,
+    stopped_at: null,
+    queue: { jobs: 1, busy: false, pending_approval: 1, queued: 0 },
+  };
+  private workflows: Workflow[] = [
+    makeWorkflow('wf_miku_test', 'miku_stage_02', 'waiting_test_approval', {
+      collect: ['skipped', '使用已有数据集'],
+      review: ['skipped', '已审核'],
+      dataset: ['done', '18 张 · caption 18/18'],
+      modal: ['done', 'Fizgig 已就绪 · NVIDIA L4'],
+      test_train: ['done', '低分辨率测试完成'],
+      test_approval: ['waiting', '查看测试样例并确认正式训练', 'test_approval'],
+    }, nowSeconds() - 2400, [], '', { test: 'tq_miku_test' }),
+    makeWorkflow('wf_moonlit_review', 'moonlit_anime', 'waiting_review', {
+      collect: ['done', '采集完成 · 24 张候选'],
+      review: ['waiting', '等待人工审核、裁剪与确认', 'review'],
+    }, nowSeconds() - 420),
+    makeWorkflow('wf_ayaka_done', 'ayaka_portrait', 'completed', {
+      collect: ['skipped', '使用已有数据集'],
+      review: ['skipped', '已审核'],
+      dataset: ['done', '12 张 · caption 12/12'],
+      modal: ['done', 'Fizgig 已就绪'],
+      test_train: ['done', '测试完成'],
+      test_approval: ['done', '测试已通过'],
+      formal_train: ['done', '正式训练完成'],
+      artifacts: ['done', '已拉回 2 个文件'],
+      release: ['done', 'Modal 已停止，GPU 已释放'],
+    }, nowSeconds() - 7200, [
+      { name: 'ayaka_portrait.safetensors', path: 'train_outputs/wf_ayaka_done/ayaka_portrait.safetensors',
+        size: 48_000_000, url: makeImage(9) },
+    ]),
+    makeWorkflow('wf_kaede_error', 'kaede_v3', 'failed', {
+      collect: ['skipped', '使用已有数据集'],
+      review: ['skipped', '已审核'],
+      dataset: ['failed', 'caption 仍缺 2 张', 'retry'],
+    }, nowSeconds() - 1200, [], 'caption 仍缺 2 张'),
+  ];
+  private agentProviders: AgentProvider[] = structuredClone(PREVIEW_PROVIDERS);
+  private agentSelection: AgentModelSelection = {
+    provider_id: 'command_code', model_id: 'google-antigravity/gemini-4-argon',
+  };
   private trainingQueue: TrainingQueueJob[] = [
     {
       id: 'tq_miku_test', name: 'miku_stage_02', strategy: 'test', status: 'waiting_approval',
@@ -257,12 +421,14 @@ class PreviewDataSource implements StudioDataSource {
         live: true, kind: liveJob.kind, stage: liveJob.stage,
         stage_status: liveJob.status === 'review' ? 'review' : 'running',
         progress: liveJob.progress, parked: Boolean(liveJob.parked),
+        hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     if (name === 'kaede_v3') {
       return {
         name, images: 9, captioned: 0, trigger: 'kaede', cover: items[0]?.url || '',
         built: false, has_raw: true, mtime: nowSeconds() - 86400 * 3, orphan: true, note: '已放弃',
+        hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     const captioned = items.filter((item) => item.captioned).length;
@@ -270,6 +436,7 @@ class PreviewDataSource implements StudioDataSource {
       name, images: items.length, captioned, trigger: name === 'ayaka_portrait' ? 'ayaka' : name === 'moonlit_anime' ? 'moonlit' : 'chibi',
       cover: items[0]?.url || '', built: this.builtProjects.has(name), has_raw: true,
       mtime: nowSeconds() - ({ ayaka_portrait: 3600, moonlit_anime: 86400 * 2, chibi_sprite_sheet: 86400 * 8 }[name] ?? 0),
+      hr_src: items.length, hr: items.length, crop_done: true, reviewed: true,
     };
   }
 
@@ -293,6 +460,10 @@ class PreviewDataSource implements StudioDataSource {
       live: summary.live,
       stage: summary.stage,
       progress: summary.progress,
+      hr_src: summary.hr_src,
+      hr: summary.hr,
+      crop_done: summary.crop_done,
+      reviewed: summary.reviewed,
     };
   }
   thumbUrl(url: string) {
@@ -335,7 +506,7 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async getServerStatus() { return { running: true }; }
-  async getVersion() { return { version: '0.10.0-preview' }; }
+  async getVersion() { return { version: '0.15.0-preview' }; }
 
   async createJob(input: CreateJobInput) {
     const id = 'preview-collect';
@@ -390,10 +561,9 @@ class PreviewDataSource implements StudioDataSource {
     const job = this.jobs.find((entry) => entry.id === jobId);
     if (!job) return;
     if (action === 'approve') {
-      job.status = 'done'; job.progress = 1; job.stage = 'build';
-      this.builtProjects.add(job.name);
-      const items = this.itemsByProject[job.name] ?? [];
-      items.forEach((item, index) => { item.caption = CAPTIONS[index % CAPTIONS.length]; item.captioned = true; });
+      job.status = 'review'; job.progress = 0.45; job.stage = 'crop';
+      job.crop_done = false;
+      this.review.crop_done = false;
     } else {
       this.review.round += 1;
       this.review.crop_done = false;
@@ -489,7 +659,7 @@ class PreviewDataSource implements StudioDataSource {
 
   async getUpscaleStatus(name: string): Promise<UpscaleStatus> {
     const items = this.itemsByProject[name] ?? [];
-    return { name, preset: 'sdxl', summary: {}, hr_files: Math.floor(items.length * 0.45), total: items.length, needed: Math.ceil(items.length * 0.55), pending: Math.ceil(items.length * 0.35), files: [], failures: [] };
+    return { name, preset: 'sdxl', summary: {}, hr_files: Math.floor(items.length * 0.45), hr_src_files: Math.floor(items.length * 0.45), crop_done: false, total: items.length, needed: Math.ceil(items.length * 0.55), pending: Math.ceil(items.length * 0.35), files: [], failures: [] };
   }
 
   async startUpscale(name: string, _input: { preset?: string; base_url?: string; workflow?: string; force?: boolean }): Promise<StageStartResponse> {
@@ -499,6 +669,53 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async getComfyStatus(_url: string): Promise<ComfyStatus> { return { reachable: true, detail: 'ComfyUI 0.3.68 · CUDA/MPS ready' }; }
+  async getComfyConfig(): Promise<ComfyUIConfig> {
+    return { url: 'https://preview--seedvr2.modal.run', workflow: '', color_correction: 'wavelet', max_short_edge: 1280, max_resolution: 2048, has_proxy_token: true };
+  }
+  async saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig> {
+    return { ...(await this.getComfyConfig()), ...input, has_proxy_token: input.proxy_token ? true : (await this.getComfyConfig()).has_proxy_token };
+  }
+  async testComfyConfig(_input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus> {
+    return { reachable: true, detail: 'T4 · 16GB · SeedVR2 3B ready' };
+  }
+  async getCropStatus(name: string): Promise<CropStatus> {
+    const items = this.itemsByProject[name] ?? [];
+    const job = this.jobs.find((entry) => entry.name === name && entry.stage === 'crop');
+    const done = Boolean(job?.crop_done);
+    return {
+      name, done, total: items.length, cropped: done ? items.length : 0, skipped: 0,
+      preset: 'sdxl', preset_label: 'SDXL · 1024', upscale_needed: 0,
+      items: items.map((item) => ({
+        file: item.file, source_url: item.url, url: item.url,
+        final_url: item.url, source_variant: 'hr_src',
+        source_size: (item.size as [number, number]) || [1024, 1024],
+        width: item.width || 1024, height: item.height || 1024,
+        cropped: false, skipped: false, has_final: true, cropV: 0,
+      })),
+    };
+  }
+  async cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
+    return this.cropRawItem(name, file, box);
+  }
+  async restoreUpscaledCrop(name: string, file: string) {
+    return this.restoreRawCrop(name, file);
+  }
+  async finishCrop(_name: string) {
+    const job = this.jobs.find((entry) => entry.name === _name && entry.stage === 'crop');
+    if (job) {
+      job.crop_done = true;
+      job.status = 'done';
+      job.stage = 'build';
+      job.progress = 1;
+      this.builtProjects.add(_name);
+      const items = this.itemsByProject[_name] ?? [];
+      items.forEach((item, index) => {
+        item.caption = CAPTIONS[index % CAPTIONS.length];
+        item.captioned = true;
+      });
+    }
+    return { ok: true, done: true, files: (this.itemsByProject[_name] ?? []).length };
+  }
 
   async normalizeDataset(_name: string, preset: string): Promise<NormalizeResponse> {
     return { preset, long_edge_cap: 2048, normalized: 12, unchanged: 4, cached: 2, failed: 0, total: 18, note: '预览数据：没有修改本地文件。' };
@@ -539,7 +756,106 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async getAgentStatus(): Promise<AgentStatus> {
-    return { available: true, codex_path: 'preview-agent', error: null, running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length };
+    return {
+      available: true, codex_path: 'preview-agent', error: null,
+      running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length,
+      model_selection: structuredClone(this.agentSelection),
+    };
+  }
+
+  private agentSettingsFor(providerId = ''): AgentModelSettings {
+    const activeId = providerId || this.agentSelection.provider_id || this.agentProviders[0]?.id || '';
+    const provider = this.agentProviders.find((item) => item.id === activeId) || null;
+    const models = structuredClone(PREVIEW_MODELS[activeId] || []);
+    const matching = this.agentSelection.provider_id === activeId
+      && models.some((model) => model.id === this.agentSelection.model_id && model.available);
+    return {
+      providers: structuredClone(this.agentProviders),
+      provider: provider ? structuredClone(provider) : null,
+      models,
+      models_status: 'ok',
+      models_detail: '',
+      models_cached: false,
+      selection: structuredClone(this.agentSelection),
+      validation: matching
+        ? { status: 'valid', detail: '模型在 Provider 的可用列表中', checked_at: nowSeconds(), suggestions: [] }
+        : {
+            status: 'invalid',
+            detail: this.agentSelection.provider_id === activeId
+              ? `Provider 的模型列表中没有 ${this.agentSelection.model_id}`
+              : '当前默认模型属于另一个 Provider',
+            checked_at: nowSeconds(),
+            suggestions: models.filter((model) => model.available).map((model) => model.id).slice(0, 5),
+          },
+      codex_home: '~/.codex',
+    };
+  }
+
+  async getAgentSettings(providerId = '', _refresh = false): Promise<AgentModelSettings> {
+    return this.agentSettingsFor(providerId);
+  }
+
+  async saveAgentSettings(selection: AgentModelSelection): Promise<AgentModelSettings> {
+    this.agentSelection = structuredClone(selection);
+    return this.agentSettingsFor(selection.provider_id);
+  }
+
+  async listAgentProviders(): Promise<AgentProvider[]> {
+    return structuredClone(this.agentProviders);
+  }
+
+  async createAgentProvider(input: AgentProviderInput): Promise<AgentProvider> {
+    const provider: AgentProvider = {
+      id: `studio_preview_${Date.now()}`,
+      name: input.name || 'Studio Provider',
+      base_url: input.base_url || '',
+      wire_api: 'responses', source: 'studio', editable: true,
+      has_token: Boolean(input.api_key), auth_kind: 'studio',
+      manual_models: input.manual_models || [],
+      allow_unverified: Boolean(input.allow_unverified),
+      is_codex_default: false, compatible: true,
+    };
+    this.agentProviders.push(provider);
+    PREVIEW_MODELS[provider.id] = (provider.manual_models || []).map((id) => ({
+      id, display_name: id, provider_id: provider.id, source: 'manual',
+      available: provider.allow_unverified, verification: 'unverified',
+    }));
+    return structuredClone(provider);
+  }
+
+  async updateAgentProvider(providerId: string, input: AgentProviderInput): Promise<AgentProvider> {
+    const provider = this.agentProviders.find((item) => item.id === providerId);
+    if (!provider) throw new Error('预览 Provider 不存在');
+    Object.assign(provider, {
+      name: input.name || provider.name,
+      base_url: input.base_url || provider.base_url,
+      has_token: input.api_key ? true : provider.has_token,
+      manual_models: input.manual_models || provider.manual_models,
+      allow_unverified: input.allow_unverified ?? provider.allow_unverified,
+    });
+    return structuredClone(provider);
+  }
+
+  async deleteAgentProvider(providerId: string): Promise<void> {
+    this.agentProviders = this.agentProviders.filter((item) => item.id !== providerId || item.source === 'codex');
+  }
+
+  async testAgentProvider(providerId: string) {
+    const provider = this.agentProviders.find((item) => item.id === providerId);
+    if (!provider) throw new Error('预览 Provider 不存在');
+    return {
+      ok: true, provider: structuredClone(provider),
+      models: structuredClone(PREVIEW_MODELS[providerId] || []),
+      status: 'ok', provider_id: providerId, detail: '预览连接成功', fetched_at: nowSeconds(),
+    };
+  }
+
+  async setAgentSessionModel(sessionId: string, selection: AgentModelSelection) {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    session.model_selection = structuredClone(selection);
+    this.emitAgent(session);
+    return structuredClone(session);
   }
 
   async listAgentSessions(limit = 20): Promise<AgentSessionSummary[]> {
@@ -674,6 +990,144 @@ class PreviewDataSource implements StudioDataSource {
     this.fizgig.connected = true;
     this.fizgig.detail = 'Fizgig 已连接 · NVIDIA L4';
     return structuredClone(this.fizgig);
+  }
+
+  async getModalRuntime(): Promise<ModalRuntimeStatus> {
+    return structuredClone(this.modalRuntime);
+  }
+
+  async saveModalRuntime(input: ModalRuntimeInput): Promise<ModalRuntimeStatus> {
+    const { fizgig_url: url, proxy_token: token, ...config } = input;
+    this.modalRuntime = {
+      ...this.modalRuntime,
+      ...config,
+      project_exists: Boolean(config.project_dir ?? this.modalRuntime.project_dir),
+      app_file_exists: true,
+      cli_found: true,
+      configured: Boolean(config.project_dir ?? this.modalRuntime.project_dir),
+      ...(url ? { fizgig_url: url } : {}),
+      ...(token ? { has_proxy_token: true } : {}),
+    };
+    if (url) this.fizgig.url = url;
+    if (token) this.fizgig.has_proxy_token = true;
+    return structuredClone(this.modalRuntime);
+  }
+
+  async startModalRuntime(): Promise<ModalRuntimeStatus> {
+    if (!this.modalRuntime.configured) throw new Error('Modal 启动配置不完整');
+    this.modalRuntime = {
+      ...this.modalRuntime,
+      phase: 'deploying',
+      detail: '正在部署 Modal 应用（预览）',
+      error: '',
+      owned: false,
+      logs: ['部署 modal-fizgig · GPU L4->A10G', '正在构建镜像…'],
+    };
+    window.setTimeout(() => {
+      this.modalRuntime = {
+        ...this.modalRuntime,
+        phase: 'starting_fizgig',
+        detail: '正在启动 Fizgig GPU 容器（预览）',
+        logs: [...this.modalRuntime.logs, 'Modal 部署完成', '正在唤醒 Fizgig…'],
+      };
+    }, 700);
+    window.setTimeout(() => {
+      this.modalRuntime = {
+        ...this.modalRuntime,
+        phase: 'ready',
+        detail: 'Fizgig 已就绪 · NVIDIA L4（预览）',
+        owned: true,
+        ready_at: nowSeconds(),
+        logs: [...this.modalRuntime.logs, 'Fizgig 已就绪 · NVIDIA L4'],
+      };
+    }, 1500);
+    return structuredClone(this.modalRuntime);
+  }
+
+  async stopModalRuntime(): Promise<ModalRuntimeStatus> {
+    this.modalRuntime = {
+      ...this.modalRuntime,
+      phase: 'stopping',
+      detail: '正在停止 Modal 应用并释放 GPU（预览）',
+      auto_stopped: false,
+    };
+    window.setTimeout(() => {
+      this.modalRuntime = {
+        ...this.modalRuntime,
+        phase: 'stopped',
+        owned: false,
+        stopped_at: nowSeconds(),
+        detail: 'Modal 应用已停止，GPU 资源已释放；Volume 中的模型和产物保留',
+      };
+    }, 550);
+    return structuredClone(this.modalRuntime);
+  }
+
+  async listWorkflows(): Promise<Workflow[]> {
+    return structuredClone(this.workflows);
+  }
+
+  async getWorkflow(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    return structuredClone(workflow);
+  }
+
+  async startWorkflow(input: WorkflowStartInput): Promise<Workflow> {
+    const workflow = makeWorkflow(
+      `wf_preview_${Date.now()}`, input.name, input.confirm_spend ? 'running' : 'waiting_spend', {
+        ...(input.mode === 'collect'
+          ? { collect: ['done', '采集任务已创建'], review: ['waiting', '等待人工审核', 'review'] }
+          : { collect: ['skipped', '使用已有数据集'] }),
+        ...(!input.mode || input.mode === 'existing'
+          ? { review: ['skipped', '已审核'], dataset: ['done', '数据准备完成'] } : {}),
+        ...(!input.confirm_spend ? { modal: ['waiting', '需要确认启动付费 GPU', 'spend'] } : {}),
+      } as Partial<Record<WorkflowStepKey, [WorkflowStepStatus, string, string?]>>,
+      nowSeconds(), [], '',
+    );
+    this.workflows.unshift(workflow);
+    return structuredClone(workflow);
+  }
+
+  async resumeWorkflow(workflowId: string, confirmSpend = false): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    if (workflow.status === 'waiting_spend' && confirmSpend) {
+      workflow.status = 'running';
+      const modal = workflow.steps.find((step) => step.key === 'modal');
+      if (modal) { modal.status = 'running'; modal.detail = '正在启动 Modal 与 Fizgig'; }
+    } else if (workflow.status === 'waiting_review') {
+      workflow.status = 'running';
+    }
+    return structuredClone(workflow);
+  }
+
+  async approveWorkflowTest(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    workflow.status = 'running';
+    const approval = workflow.steps.find((step) => step.key === 'test_approval');
+    const formal = workflow.steps.find((step) => step.key === 'formal_train');
+    if (approval) { approval.status = 'done'; approval.detail = '测试已通过'; }
+    if (formal) { formal.status = 'running'; formal.detail = '正式高分辨率训练中'; }
+    return structuredClone(workflow);
+  }
+
+  async cancelWorkflow(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    workflow.status = 'canceled';
+    return structuredClone(workflow);
+  }
+
+  async retryWorkflow(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    const failed = workflow.steps.find((step) => step.status === 'failed');
+    if (failed) { failed.status = 'running'; failed.detail = '正在重试'; failed.action = ''; }
+    workflow.status = 'running';
+    workflow.error = '';
+    return structuredClone(workflow);
   }
 
   async uploadFizgigDataset(name: string) {

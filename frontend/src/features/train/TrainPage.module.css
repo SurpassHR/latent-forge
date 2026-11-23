@@ -24,7 +24,7 @@
 .facts > div { display: flex; justify-content: space-between; padding: 7px 8px; background: var(--surface); color: var(--muted); font-size: 8.5px; }
 .facts strong { color: var(--text); font-family: var(--font-mono); font-size: 8px; font-weight: 500; }
 
-.connectEmpty { max-width: 940px; }
+.connectEmpty { width: 100%; max-width: 940px; margin: 0 auto; }
 .helpGrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
 .helpGrid > div { min-height: 110px; padding: 13px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .helpGrid span { color: var(--accent); font-family: var(--font-mono); font-size: 8px; }

@@ -228,6 +228,8 @@ export function CollectPage() {
         if (stage === 'library') navigate('/library');
         else if (stage === 'collect') return;
         else if (stage === 'queue') navigate('/train');
+        else if (stage === 'workflows') navigate('/workflows');
+        else if (stage === 'settings') navigate('/settings');
       }}
       inspectorTitle="采集公式"
       inspectorEyebrow="COLLECT"
@@ -253,7 +255,7 @@ export function CollectPage() {
             </div>
             <div className={styles.rule}>
               <span className={styles.ruleIndex}>02</span>
-              <p><b>审核与裁剪</b>始终暂停，等你做决定。</p>
+              <p><b>人工审核</b>始终暂停，等你决定保留项；随后再放大、裁剪。</p>
             </div>
             <div className={styles.rule}>
               <span className={styles.ruleIndex}>03</span>

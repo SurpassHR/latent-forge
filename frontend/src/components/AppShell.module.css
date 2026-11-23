@@ -117,6 +117,30 @@
 .agentTrigger:hover, .agentTriggerActive { border-color: rgba(66, 232, 180, 0.55); background: rgba(66, 232, 180, 0.18); }
 .agentTrigger kbd { color: rgba(66, 232, 180, 0.58); font-family: var(--font-mono); font-size: 7px; }
 
+.modelTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: 238px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 8.5px;
+  cursor: pointer;
+}
+
+.modelTrigger:hover { border-color: var(--line-strong); }
+.modelTrigger.modelInvalid { border-color: rgba(255, 107, 107, 0.38); }
+.modelDot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--muted); }
+.modelDot[data-state='valid'] { background: var(--accent); }
+.modelDot[data-state='invalid'] { background: var(--danger); }
+.modelDot[data-state='unknown'] { background: var(--warn, #f5b74b); }
+.modelProvider { overflow: hidden; max-width: 86px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.modelName { overflow: hidden; max-width: 112px; color: var(--text); font-family: var(--font-mono); font-size: 7.5px; text-overflow: ellipsis; white-space: nowrap; }
+
 .commandTrigger {
   display: flex;
   align-items: center;
@@ -446,6 +470,8 @@
   .commandTrigger,
   .serverPill { display: none; }
   .agentTrigger span, .agentTrigger kbd { display: none; }
+  .modelTrigger { max-width: 34px; padding: 0 9px; }
+  .modelProvider, .modelName { display: none; }
   .workspace,
   .workspace.withInspector {
     display: flex;

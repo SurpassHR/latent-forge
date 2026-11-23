@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import shutil
 import threading
 import time
 import uuid
@@ -45,6 +47,9 @@ class TrainingQueue:
         client_factory: Callable[[], Any],
         dataset_check: Callable[[str], bool],
         upload_dataset: Callable[[str], dict],
+        ready_check: Callable[[], tuple[bool, str]] | None = None,
+        samples_dir: Callable[[], Path] | None = None,
+        sample_fallback: Callable[[str, Path], bool] | None = None,
         interval: float = 4.0,
         autostart: bool = True,
     ):
@@ -52,6 +57,9 @@ class TrainingQueue:
         self._client_factory = client_factory
         self._dataset_check = dataset_check
         self._upload_dataset = upload_dataset
+        self._ready_check = ready_check
+        self._samples_dir = samples_dir
+        self._sample_fallback = sample_fallback
         self._interval = interval
         self._autostart = autostart
         self._lock = threading.RLock()
@@ -143,6 +151,18 @@ class TrainingQueue:
             queued = next((job for job in self._jobs if job.get("status") == "queued"), None)
             if queued is None:
                 return
+            if self._ready_check is not None:
+                try:
+                    ready, detail = self._ready_check()
+                except Exception as exc:  # noqa: BLE001 - keep the queue parked
+                    ready, detail = False, str(exc)
+                if not ready:
+                    detail = detail or "Modal/Fizgig 尚未就绪，训练会继续排队"
+                    if queued.get("error") != detail or not queued.get("waiting_for_runtime"):
+                        queued["error"] = detail
+                        queued["waiting_for_runtime"] = True
+                        self._save_locked()
+                    return
             self._start_locked(queued)
 
     def _client(self):
@@ -193,24 +213,120 @@ class TrainingQueue:
         try:
             payload = self._client().samples(str(Path(output_dir) / "sample"), lora)
         except FizgigError:
-            return job.get("samples") or []
-        items = []
-        for item in payload.get("items") or []:
+            items = copy.deepcopy(job.get("samples") or [])
+        else:
+            items = []
+            for item in payload.get("items") or []:
+                path = str(item.get("path") or "")
+                if not path:
+                    continue
+                items.append({
+                    "name": item.get("name") or Path(path).name,
+                    "path": path,
+                    "epoch": item.get("epoch"),
+                    "time": item.get("time"),
+                    "prompt": item.get("prompt") or "",
+                })
+        return self._cache_samples_locked(job, items[:32])
+
+    def _samples_root(self) -> Path:
+        if self._samples_dir is not None:
+            return Path(self._samples_dir())
+        return self._path().parent / "train_samples"
+
+    @staticmethod
+    def _sample_name(value: str) -> str:
+        name = Path(str(value or "sample.png")).name
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+        if not name:
+            name = "sample.png"
+        if not Path(name).suffix:
+            name += ".png"
+        return name[:140]
+
+    @staticmethod
+    def _safe_component(value: str) -> str:
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("._")
+        return name[:80] or "job"
+
+    def _cache_samples_locked(self, job: dict, items: list[dict]) -> list[dict]:
+        """Persist previews before Modal releases the GPU container.
+
+        Fizgig serves previews through ``/api/media`` from the live container;
+        after a test finishes the container may be stopped, making those URLs
+        useless.  Copy each preview into ``data/train_samples/<job>/`` and
+        serve that local copy first.  If the live endpoint is already gone,
+        the Modal volume fallback can still recover the file.
+        """
+        job_id = str(job.get("id") or "").strip()
+        if not job_id or not items:
+            return items
+        root = self._samples_root() / self._safe_component(job_id)
+        root.mkdir(parents=True, exist_ok=True)
+        failures: list[str] = []
+        for index, item in enumerate(items):
             path = str(item.get("path") or "")
             if not path:
                 continue
-            items.append({
-                "name": item.get("name") or Path(path).name,
-                "path": path,
-                "epoch": item.get("epoch"),
-                "time": item.get("time"),
-                "prompt": item.get("prompt") or "",
-            })
-        return items[:32]
+            name = f"{index:02d}_{self._sample_name(str(item.get('name') or path))}"
+            target = root / name
+            if target.is_file() and target.stat().st_size > 0:
+                item["local"] = name
+                continue
+            saved = False
+            try:
+                response = self._client().media(path)
+                try:
+                    with target.open("wb") as handle:
+                        for chunk in response.iter_content(chunk_size=1 << 20):
+                            if chunk:
+                                handle.write(chunk)
+                finally:
+                    response.close()
+                saved = target.is_file() and target.stat().st_size > 0
+            except Exception:  # noqa: BLE001 - fallback below
+                saved = False
+            if not saved:
+                target.unlink(missing_ok=True)
+                if self._sample_fallback is not None:
+                    try:
+                        saved = bool(self._sample_fallback(path, target))
+                    except Exception:  # noqa: BLE001 - leave the remote item
+                        saved = False
+            if saved and target.is_file() and target.stat().st_size > 0:
+                item["local"] = name
+            else:
+                target.unlink(missing_ok=True)
+                failures.append(name)
+        job["samples_error"] = (
+            f"{len(failures)} 张样例未能保存到本地；容器停止后可能无法查看"
+            if failures else ""
+        )
+        return items
+
+    def sample_file(self, job_id: str, path: str) -> Path | None:
+        with self._lock:
+            self._ensure_loaded()
+            job = self._find(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            item = next((entry for entry in (job.get("samples") or [])
+                         if entry.get("path") == path), None)
+            if item is None:
+                raise ValueError("sample not found")
+            local = str(item.get("local") or "")
+            if not local:
+                return None
+            root = (self._samples_root() / self._safe_component(job_id)).resolve()
+            candidate = (root / self._sample_name(local)).resolve()
+            if root not in candidate.parents or not candidate.is_file():
+                return None
+            return candidate
 
     def _start_locked(self, job: dict) -> None:
         job["status"] = "starting"
         job["error"] = ""
+        job["waiting_for_runtime"] = False
         job["warnings"] = []
         job["problems"] = []
         job["started"] = _now()
@@ -310,6 +426,7 @@ class TrainingQueue:
             "started": None,
             "ended": None,
             "error": "",
+            "waiting_for_runtime": False,
             "warnings": [],
             "problems": [],
             "progress": None,
@@ -402,6 +519,7 @@ class TrainingQueue:
             job["started"] = None
             job["ended"] = None
             job["force"] = True
+            job["waiting_for_runtime"] = False
             self._save_locked()
             self.ensure_worker()
             return copy.deepcopy(job)
@@ -416,6 +534,10 @@ class TrainingQueue:
                 raise ValueError("训练进行中；先停止再移除")
             self._jobs = [item for item in self._jobs if item.get("id") != job_id]
             self._save_locked()
+            shutil.rmtree(
+                self._samples_root() / self._safe_component(job_id),
+                ignore_errors=True,
+            )
 
     def samples(self, job_id: str) -> dict:
         with self._lock:
@@ -428,7 +550,11 @@ class TrainingQueue:
             if samples != job.get("samples"):
                 job["samples"] = samples
                 self._save_locked()
-            return {"job_id": job_id, "items": copy.deepcopy(samples)}
+            return {
+                "job_id": job_id,
+                "items": copy.deepcopy(samples),
+                "error": job.get("samples_error") or "",
+            }
 
     def sample_response(self, job_id: str, path: str):
         with self._lock:

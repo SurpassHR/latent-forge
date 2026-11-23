@@ -1,5 +1,79 @@
 # Changelog
 
+## v0.15.0 (2026-11-23)
+
+- 流水线改为「审核 → SeedVR2 放大 → 裁剪 → 打标 → 组装 → 训练」。Curate 只负责保留/排除；
+  新增独立 Crop 阶段，裁剪 `_hr_src` 放大图写入 `_hr`，raw 原图不变。
+- 新增专用 `lora-seedvr2` Modal T4 App：headless ComfyUI、SeedVR2 3B FP8、VAE tiling、
+  proxy auth、5 分钟空闲缩容；部署和连接说明见 `docs/seedvr2-modal.md`。
+- 内置 SeedVR2 工作流精简为 5 个节点，移除 TTP 分块、SimpleMath、ResizeImageMask、
+  FastFilmGrain 和 rgthree 节点。
+- Studio 新增 `data/comfyui.json`（0600）保存 ComfyUI URL/代理令牌；`ComfyUIClient` 支持
+  Bearer auth、401/404/冷启动可读错误。
+- `_hr_src` / `_hr` / `crop_state.json` 新数据模型；旧 `_hr` 懒迁移为 `_hr_src` 并保留
+  已完成状态，不删除旧图。Caption 改为描述最终 `_hr` 像素，Caption 启动前检查裁剪门禁。
+- 测试样例、Modal 代理绕过、Agent 停止/thread writer 修复一并保留。
+
+## v0.14.0 (2026-11-23)
+
+- 新增 `#/settings` Provider / Models 设置中心：导入 Codex Provider、管理 Studio 本地
+  OpenAI Responses Provider、自动发现 `/v1/models`、手工模型、默认模型与连接测试。
+- 顶栏新增 Provider/Model 健康胶囊；Agent 面板增加当前会话模型下拉与模型设置入口。
+- Studio 默认 Provider/Model 保存在 `data/agent_settings.json`；每个会话可独立覆盖，不重置
+  Codex thread，模型失效的旧对话可以切换模型后继续。
+- 检测 Codex 的跨 Provider resume 限制：无法 resume 时自动携带最近对话上下文开启新 thread；
+  同 Provider 内模型切换继续复用原 thread，并在消息流显示切换提示。
+- 发送前校验模型是否在 Provider 模型列表中；无效模型阻止发送并返回候选模型，Codex 403
+  `No usable ... account lists the model` 会归一化为简短错误和“切换模型”动作。
+- Codex 执行使用 Studio 局部 `-c model/model_provider` 覆盖，不修改 `~/.codex/config.toml`；
+  自定义 Provider 密钥通过子进程环境注入，不进入 argv、日志或 API 响应。
+- Agent 不再使用 `--approve-for-me`：自动审批固定依赖 `codex-auto-review`，第三方 Provider
+  没有该模型时所有 MCP 调用都会失败。Studio MCP 工具改为预授权，Codex 保持在
+  `workspace-write` 沙箱；MCP 自身的花费确认与人工审核门禁不变。
+- 停止 Agent 时先发 SIGINT 让 Codex 保存中断状态，再升级到 SIGTERM/SIGKILL；`turn.failed`
+  不再提前把会话标成 idle，避免进程仍在运行但界面已经隐藏停止按钮。
+- `turn.completed` 不再提前释放会话：等 Codex 进程真正退出后才允许下一轮，避免旧进程仍持有
+  thread writer lock 时 resume 报 `already has an active writer`。检测到该冲突会等待锁释放并
+  自动重试一次；取消时也会等待 worker 收尾。
+- 为第三方 Provider 的短模型 ID 生成 catalog 别名（`data/agent/model_catalog.json`），通过
+  `model_catalog_json` 注入 Codex，恢复真实上下文窗口与能力元数据，消除 fallback metadata 警告。
+- Modal CLI 子进程自动追加 `NO_PROXY=api.modal.com,modal.com,.modal.com,.modal.run`，避免
+  本机 Clash/Surge 系统代理卡住 Modal gRPC 后误报 `Could not connect to the Modal server`；
+  代理令牌、deploy、app stop 共用这套环境，停止命令也能正常确认结果。
+- 测试样例在 run 完成时自动下载到 `data/train_samples/<job>/`，不再依赖仍存活的 Fizgig
+  容器；容器已停止时通过 `modal volume get` 从持久 Volume 恢复。样例接口优先返回本地文件，
+  打开样例弹窗时会主动刷新一次，避免 GPU 释放后出现破图。
+- 新增可交互 Demo `#/preview/settings`，覆盖无效模型、Provider 切换、模型搜索与保存默认。
+
+## v0.13.0 (2026-11-22)
+
+- 新增持久化 Agent 工作流：从新采集或已有数据集依次完成人工审核、数据准备、Modal/Fizgig、
+  测试训练、人工确认、正式训练、LoRA 归档与资源释放，状态保存在 `data/workflows.json`。
+- 新增 `studio_workflow_*` MCP 工具和 `GET/POST /api/workflows` API；工作流可跨页面刷新和
+  Studio 重启恢复，失败步骤可原地重试，不重复入队。
+- 新增 `studio_modal_status/start/stop`；Agent 启动付费 GPU 必须传 `confirm_spend=true`，
+  没有确认时工作流停在 `waiting_spend`。
+- 正式训练完成后先把 `.safetensors` 拉到 `data/train_outputs/<workflow-id>/` 再释放 Modal；
+  新增 workflow runtime hold，防止产物归档期间被训练队列自动停止。
+- 新增 `studio_train_download_outputs`、`studio_dataset_rebuild`、`studio_dataset_export`。
+- 左轨新增「工作流」：全局列表和九节点 SVG 流程图，支持审核跳转、测试样例确认、GPU 授权、
+  重试、停止和查看本地产物；新增 `#/preview/workflows` 可点击演示。
+- 审核 approve / crop-done 仍不暴露给 Agent；测试通过也必须由用户明确确认。
+
+## v0.12.0 (2026-11-22)
+
+- 新增 Modal 启动配置与生命周期管理：Studio 直接驱动本机 `modal-fizgig` checkout 的
+  `modal deploy`，自动准备 Modal 代理令牌、发现 Fizgig URL，并轮询到 Fizgig schema 就绪。
+- 训练队列新增 `GET/PUT /api/modal`、`POST /api/modal/start`、`POST /api/modal/stop`；
+  启动配置保存在 `data/modal.json`，不返回代理令牌。
+- 训练队列与 Modal 就绪状态联动：Modal 未启动时任务保持排队并显示原因，启动就绪后自动继续。
+- 队列排空后自动 `modal app stop` 释放 GPU；待确认测试、暂停/中断项会保活以避免误杀或丢失
+  样例，Modal Volume 中的模型、数据集和 LoRA 不删除。
+- 训练队列与项目训练页新增「Modal 运行时」卡片和启动配置弹窗，可查看部署阶段、Fizgig 状态、
+  启动日志、GPU 配置和手动停止状态。
+- 新增 `tests/test_modal_runtime.py` 与 `ModalRuntimeCard` / `ModalRuntimeModal` 前端测试，
+  覆盖部署命令、令牌生成、Fizgig 唤醒、自动释放门禁和配置表单。
+
 ## v0.11.0 (2026-11-21)
 
 - 前端新增 Agent 任务面板（`Agent` / `⌘J`）：通过 Codex CLI + 项目 MCP 工具执行数据集任务，

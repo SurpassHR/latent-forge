@@ -11,6 +11,7 @@ import base64
 import hashlib
 import io
 import json
+import mimetypes
 import os
 import queue
 import re
@@ -27,29 +28,37 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from PIL import Image, ImageOps
 
 from ldp import fetch
 from ldp.agent import AgentManager
+from ldp.agent_models import (AgentModelError, CodexModelRegistry,
+                              ModelUnavailableError)
 from ldp.build import append_to_dataset, build_dataset, compose_txt
 from ldp.caption import caption_dir
-from ldp.crop import crop_fractions, read_journal as read_crops
-from ldp.crop import restore_image
+from ldp.crop import (crop_fractions, crop_status as upscaled_crop_status,
+                      crop_upscaled_fractions, ensure_crop_layout,
+                      mark_upscaled_crop_done, read_crop_state,
+                      read_journal as read_crops, reset_crop_done,
+                      restore_image,
+                      restore_upscaled_crop, skip_upscaled_crop)
 from ldp.filters import Deduper
 from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
                         family_by_key, load_config, make_upload_zip,
                         public_config, save_config)
 from ldp.ingest import import_dataset as import_dataset_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
+from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
 from ldp.normalize import normalize_dir, variant_counts
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models, models_dir
 from ldp.trainpack import bucket_fit, write_pack
 from ldp.trainqueue import TrainingQueue
+from ldp.workflows import WorkflowManager
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
                          WorkflowTemplate)
 from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
@@ -58,12 +67,16 @@ from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-agent_manager = AgentManager(ROOT, lambda: DATA_DIR)
+agent_model_registry = CodexModelRegistry(lambda: DATA_DIR)
+agent_manager = AgentManager(ROOT, lambda: DATA_DIR, model_registry=agent_model_registry)
 training_queue = TrainingQueue(
     lambda: DATA_DIR / "train_queue.json",
     client_factory=lambda: _fizgig_client(),
     dataset_check=lambda name: _dataset_dir(name) is not None,
     upload_dataset=lambda name: _fizgig_upload(name),
+    ready_check=lambda: modal_runtime.ready_state(),
+    samples_dir=lambda: DATA_DIR / "train_samples",
+    sample_fallback=lambda path, target: modal_runtime.fetch_volume_file(path, target),
 )
 # ./models, or a sibling pipeline checkout that already downloaded them;
 # the rule lives in ldp/serve.py so every caption-service starter agrees
@@ -390,7 +403,7 @@ class JobManager:
         The address is a control setting (data/ui_settings.json), shared with
         the 「放大」页; env COMFYUI_BASE_URL / the built-in default fallback.
         """
-        return _saved_setting("comfyuiUrl") or DEFAULT_COMFYUI_URL
+        return _load_comfyui_config()["url"] or DEFAULT_COMFYUI_URL
 
     def _comfy_workflow(self) -> str:
         """Optional custom API-format workflow for the automatic upscale step.
@@ -398,7 +411,15 @@ class JobManager:
         Same control setting the 「放大」页 writes (data/ui_settings.json,
         ``upscaleWorkflow``); empty means the built-in SeedVR2 graph.
         """
-        return _saved_setting("upscaleWorkflow")
+        return _load_comfyui_config()["workflow"]
+
+    def _upscale_options(self) -> UpscaleOptions:
+        config = _load_comfyui_config()
+        return UpscaleOptions(
+            color_correction=config["color_correction"],
+            max_short_edge=config["max_short_edge"],
+            max_resolution=config["max_resolution"],
+        )
 
     def _progress_fn(self, job: Job, raw_dir: Path):
         """Map per-stage events into the job's overall 0..1 progress."""
@@ -515,6 +536,7 @@ class JobManager:
                 # a fresh batch means fresh pixels: the crop step must be done
                 # again for this round (a resume with skip_fetch keeps the flag)
                 job.crop_done = False
+                reset_crop_done(raw_dir)
 
             new_files = sorted(_media_names(raw_dir) - job.baseline)
             job.review_files = new_files if job.kind == "topup" else None
@@ -648,7 +670,7 @@ class JobManager:
                       f"（短边 ≥ {preset.resolution}px），跳过"})
             return
         base_url = self._comfy_base_url()
-        client = ComfyUIClient(base_url)
+        client = _comfy_client(base_url)
         ok, why = client.reachable()
         if not ok:
             job.emit({"type": "log", "message":
@@ -667,7 +689,7 @@ class JobManager:
                   + (f"，自定义工作流 {template.describe()}" if template else "")})
         try:
             summary = upscale_dir(raw_dir, preset, client=client, files=files,
-                                  options=UpscaleOptions(), workflow=template,
+                                  options=self._upscale_options(), workflow=template,
                                   progress=self._progress_fn(job, raw_dir))
         except ComfyUIError as exc:
             job.emit({"type": "log", "message":
@@ -676,23 +698,35 @@ class JobManager:
             return
         job.emit({"type": "log", "message":
                   f"等比放大完成：新生成 {summary['upscaled']} 张 · 复用 {summary['skipped']} 张 · "
-                  f"失败 {summary['failed']} 张 -> data/raw/{job.name}/_hr/"})
+                  f"失败 {summary['failed']} 张 -> data/raw/{job.name}/_hr_src/"})
 
     def _caption_and_build(self, job: Job):
         cfg = job.cfg
         raw_dir = DATA_DIR / "raw" / cfg.name
         out_dir = DATA_DIR / "dataset" / cfg.name
         preset = resolve_preset(cfg.preset) if cfg.preset else None
-        if preset:
-            self._normalize_before_caption(job, raw_dir, preset)
+        derivatives_ready = bool(job.params.get("derivatives_ready"))
+        if not derivatives_ready:
+            if preset:
+                self._normalize_before_caption(job, raw_dir, preset)
+            if self._wants_upscale(job):
+                self._upscale_before_build(job, raw_dir, preset)
+            job.params["derivatives_ready"] = True
+            job.save()
+        if not job.crop_done:
+            job.stage = "crop"
+            job.status = "review"
+            job.parked = False
+            job.emit({"type": "review", "dataset": cfg.name,
+                      "message": "SeedVR2 放大完成；请先完成裁剪，再继续打标"})
+            job.save()
+            return
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
-        if self._wants_upscale(job):
-            self._upscale_before_build(job, raw_dir, preset)
         build_dataset(raw_dir, out_dir, trigger=cfg.trigger,
                       progress=self._progress_fn(job, raw_dir))
         info_path = out_dir / "dataset_info.json"
@@ -710,6 +744,19 @@ class JobManager:
                   "message": f"数据集就绪: data/dataset/{cfg.name}（{n} 张）"})
         job.status = "done"
         job.save()
+
+    def resume_crop(self, job: Job) -> None:
+        """Resume a pipeline paused at the crop gate after human confirmation."""
+        if job.status != "review" or job.stage != "crop":
+            return
+        job.status = "running"
+        job.stage = "caption"
+        job.parked = False
+        job.save()
+        target = self._finish_topup if job.kind in {"topup", "recover"} else self._caption_and_build
+        thread = threading.Thread(target=target, args=(job,),
+                                  name=f"lds-resume-crop-{job.id}", daemon=True)
+        thread.start()
 
     def _finish_recover(self, job: Job):
         """Resume an unregistered/aborted fetch: caption what's there and build."""
@@ -765,16 +812,28 @@ class JobManager:
         # the final pixels (the review gate may have just picked a preset; the
         # full set is one 「几何整理」 away on the dataset page)
         preset = resolve_preset(cfg.preset) if cfg.preset else None
-        if preset:
-            self._normalize_before_caption(job, raw_dir, preset, files=new_files)
+        derivatives_ready = bool(job.params.get("derivatives_ready"))
+        if not derivatives_ready:
+            if preset:
+                self._normalize_before_caption(job, raw_dir, preset, files=new_files)
+            if self._wants_upscale(job):
+                self._upscale_before_build(job, raw_dir, preset, files=new_files)
+            job.params["derivatives_ready"] = True
+            job.save()
+        if not job.crop_done:
+            job.stage = "crop"
+            job.status = "review"
+            job.parked = False
+            job.emit({"type": "review", "dataset": cfg.name,
+                      "message": "SeedVR2 放大完成；请先完成新批次的裁剪，再继续打标"})
+            job.save()
+            return
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
-        if self._wants_upscale(job):
-            self._upscale_before_build(job, raw_dir, preset, files=new_files)
         if out_dir.is_dir():
             # append only the newcomers: manual edits in items.json survive
             info = json.loads((out_dir / "dataset_info.json").read_text()) \
@@ -884,11 +943,10 @@ class JobManager:
         base_url = job.params.get("base_url") or DEFAULT_COMFYUI_URL
         workflow_path = (job.params.get("workflow") or "").strip()
         template = WorkflowTemplate.load(workflow_path) if workflow_path else None
-        options = UpscaleOptions(
-            dit_model=job.params.get("dit_model") or UpscaleOptions.dit_model,
-            vae_model=job.params.get("vae_model") or UpscaleOptions.vae_model,
-            device=job.params.get("device") or UpscaleOptions.device,
-        )
+        options = self._upscale_options()
+        options.dit_model = job.params.get("dit_model") or options.dit_model
+        options.vae_model = job.params.get("vae_model") or options.vae_model
+        options.device = job.params.get("device") or options.device
         job.status = "running"
         plan = plan_upscale(raw_dir, preset)
         job.emit({"type": "log", "message":
@@ -896,7 +954,7 @@ class JobManager:
                   f"需处理 {plan['needed']}/{plan['total']} 张（ComfyUI {base_url}）"
                   + (f"，工作流 {template.describe()}" if template else "")})
         job.save()
-        summary = upscale_dir(raw_dir, preset, client=ComfyUIClient(base_url),
+        summary = upscale_dir(raw_dir, preset, client=_comfy_client(base_url),
                               force=force, options=options, workflow=template,
                               progress=lambda ev: job.emit(ev))
         if summary.get("total") == 0:
@@ -1063,19 +1121,16 @@ def review_images(job_id: str):
 
 @app.post("/api/jobs/{job_id}/crop-done")
 def mark_crop_done(job_id: str):
-    """The 「裁剪」页's 「✂ 裁剪完成，返回审核」: unlock 确认开始打标.
-
-    审核门禁（用户要求「得等裁剪完毕之后才可以打标」）：审核页的确认按钮在
-    这一步之前不可用，服务端同样拦截 approve；每来一批新图（补抓/重抓）标记
-    会被清掉，新像素要重新过一遍裁剪。裁剪本身不是必须逐张做的——裁剪页的
-    「跳过」就是明确选择不裁，标记本体只表示「这一轮我看过了」。
-    """
+    """Mark the upscaled crop pass complete and resume a paused pipeline."""
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
     if job.status != "review":
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
                             status_code=400)
+    raw_dir = DATA_DIR / "raw" / job.name
+    if raw_dir.is_dir():
+        mark_upscaled_crop_done(raw_dir)
     changed = not job.crop_done
     job.crop_done = True
     if changed:
@@ -1083,6 +1138,8 @@ def mark_crop_done(job_id: str):
                   "message": "裁剪完成：可回审核页「确认，开始打标」"
                              + (f"（第 {job.round + 1} 轮）" if job.round else "")})
     job.save()
+    if job.stage == "crop":
+        manager.resume_crop(job)
     return {"ok": True, "crop_done": True, "round": job.round}
 
 
@@ -1104,11 +1161,6 @@ def submit_review(job_id: str, body: ReviewBody):
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"}, status_code=400)
     if body.action not in {"approve", "refetch"}:
         return JSONResponse({"error": "action 必须是 approve 或 refetch"}, status_code=400)
-    if body.action == "approve" and not job.crop_done:
-        return JSONResponse(
-            {"error": "请先在「裁剪」页完成本轮裁剪（可逐张裁或跳过），"
-                      "点「✂ 裁剪完成，返回审核」后再确认开始打标"},
-            status_code=400)
     if job.dormant:
         # parked (or restart-recovered): no thread is waiting on the gate, so
         # setting the event alone would leave a stale decision that the next
@@ -1915,6 +1967,90 @@ class UiSettings(BaseModel):
     upscaleWorkflow: str | None = Field(default=None, max_length=400)
 
 
+COMFYUI_CONFIG_FILE = "comfyui.json"
+
+
+class ComfyUIConfigBody(BaseModel):
+    url: str | None = Field(default=None, max_length=300)
+    proxy_token: str | None = None
+    workflow: str | None = Field(default=None, max_length=400)
+    color_correction: str | None = Field(default=None, max_length=16)
+    max_short_edge: int | None = Field(default=None, ge=512, le=2048)
+    max_resolution: int | None = Field(default=None, ge=0, le=4096)
+
+
+def _comfyui_path() -> Path:
+    return DATA_DIR / COMFYUI_CONFIG_FILE
+
+
+def _load_comfyui_config() -> dict:
+    path = _comfyui_path()
+    data: dict = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+        except ValueError:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not data:
+        # one-time migration from the old UI settings
+        try:
+            old = json.loads(_settings_path().read_text()) if _settings_path().exists() else {}
+        except ValueError:
+            old = {}
+        data = {
+            "url": str(old.get("comfyuiUrl") or ""),
+            "workflow": str(old.get("upscaleWorkflow") or ""),
+        }
+    return {
+        "url": str(data.get("url") or ""),
+        "proxy_token": str(data.get("proxy_token") or ""),
+        "workflow": str(data.get("workflow") or ""),
+        "color_correction": str(data.get("color_correction") or "wavelet"),
+        "max_short_edge": int(data.get("max_short_edge") or 1280),
+        "max_resolution": int(data.get("max_resolution") or 2048),
+    }
+
+
+def _public_comfyui_config() -> dict:
+    config = _load_comfyui_config()
+    return {
+        "url": config["url"],
+        "workflow": config["workflow"],
+        "color_correction": config["color_correction"],
+        "max_short_edge": config["max_short_edge"],
+        "max_resolution": config["max_resolution"],
+        "has_proxy_token": bool(config["proxy_token"]),
+    }
+
+
+def _save_comfyui_config(patch: dict) -> dict:
+    config = _load_comfyui_config()
+    for key in ("url", "workflow", "color_correction"):
+        if key in patch and patch[key] is not None:
+            config[key] = str(patch[key]).strip()
+    if "proxy_token" in patch and patch["proxy_token"] is not None:
+        config["proxy_token"] = str(patch["proxy_token"]).strip()
+    for key in ("max_short_edge", "max_resolution"):
+        if key in patch and patch[key] is not None:
+            config[key] = int(patch[key])
+    path = _comfyui_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=1) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return config
+
+
+def _comfy_client(url: str = "", *, timeout: float = 300.0) -> ComfyUIClient:
+    config = _load_comfyui_config()
+    return ComfyUIClient(url or config["url"] or DEFAULT_COMFYUI_URL,
+                         timeout=timeout, proxy_token=config["proxy_token"])
+
+
 class AgentCreateBody(BaseModel):
     title: str = Field(default="", max_length=120)
     context: dict = Field(default_factory=dict)
@@ -1923,6 +2059,23 @@ class AgentCreateBody(BaseModel):
 class AgentMessageBody(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     context: dict = Field(default_factory=dict)
+
+
+class AgentProviderBody(BaseModel):
+    name: str = Field(default="", max_length=120)
+    base_url: str = Field(default="", max_length=400)
+    api_key: str | None = None
+    manual_models: list[str] = Field(default_factory=list)
+    allow_unverified: bool = False
+
+
+class AgentSelectionBody(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=64)
+    model_id: str = Field(min_length=1, max_length=240)
+
+
+class AgentSessionModelBody(AgentSelectionBody):
+    pass
 
 
 _AGENT_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -1954,6 +2107,106 @@ def _agent_forbidden(request: Request):
 def agent_status():
     """Local Codex CLI availability for the in-app task assistant."""
     return agent_manager.status()
+
+
+def _agent_model_error(exc: Exception):
+    if isinstance(exc, ModelUnavailableError):
+        return JSONResponse(exc.as_payload(), status_code=409)
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": "Agent 会话不存在"}, status_code=404)
+    if isinstance(exc, (AgentModelError, ValueError)):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/agent/settings")
+def get_agent_settings(request: Request, provider_id: str = "", refresh: bool = False):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.settings_payload(
+            provider_id=provider_id or None, refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.put("/api/agent/settings")
+def save_agent_settings(body: AgentSelectionBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        selection = agent_model_registry.save_default(body.provider_id, body.model_id)
+        return {**agent_model_registry.settings_payload(
+            provider_id=body.provider_id), "selection": selection}
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.get("/api/agent/providers")
+def list_agent_providers(request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_model_registry.provider_public_list()
+
+
+@app.post("/api/agent/providers")
+def create_agent_provider(body: AgentProviderBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.create_provider(body.model_dump(exclude_none=True))
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.put("/api/agent/providers/{provider_id}")
+def update_agent_provider(provider_id: str, body: AgentProviderBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.update_provider(provider_id, body.model_dump(exclude_none=True))
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.delete("/api/agent/providers/{provider_id}")
+def delete_agent_provider(provider_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        agent_model_registry.delete_provider(provider_id)
+        return {"ok": True}
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.get("/api/agent/providers/{provider_id}/models")
+def agent_provider_models(provider_id: str, request: Request, refresh: bool = False):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.list_models(provider_id, refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.post("/api/agent/providers/{provider_id}/test")
+def test_agent_provider(provider_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        listing = agent_model_registry.list_models(provider_id, refresh=True)
+        return {"ok": listing.get("status") == "ok", **listing}
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
 
 
 @app.get("/api/agent/sessions")
@@ -1998,6 +2251,28 @@ def send_agent_message(session_id: str, body: AgentMessageBody, request: Request
             context=body.context,
             studio_url=str(request.base_url).rstrip("/"),
         )
+    except ModelUnavailableError as exc:
+        return JSONResponse(exc.as_payload(), status_code=409)
+    except AgentModelError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.put("/api/agent/sessions/{session_id}/model")
+def set_agent_session_model(session_id: str, body: AgentSessionModelBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.set_session_model(
+            session_id, body.provider_id, body.model_id)
+    except ModelUnavailableError as exc:
+        return JSONResponse(exc.as_payload(), status_code=409)
+    except AgentModelError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except (KeyError, ValueError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -2071,6 +2346,19 @@ def _reset_fizgig_client() -> None:
     with _fizgig_lock:
         _fizgig_client_cache = None
         _fizgig_client_signature = None
+
+
+def _save_fizgig_connection(patch: dict) -> None:
+    save_config(DATA_DIR, patch)
+    _reset_fizgig_client()
+
+
+modal_runtime = ModalRuntime(
+    lambda: DATA_DIR,
+    queue_summary=lambda: training_queue.summary(),
+    fizgig_config=lambda: load_config(DATA_DIR),
+    save_fizgig=_save_fizgig_connection,
+)
 
 
 def _fizgig_payload() -> dict:
@@ -2268,6 +2556,74 @@ def download_fizgig_output(path: str):
     )
 
 
+class ModalRuntimeBody(BaseModel):
+    project_dir: str | None = None
+    app_file: str | None = None
+    cli_path: str | None = None
+    app_name: str | None = None
+    profile: str | None = None
+    environment: str | None = None
+    gpu: str | None = None
+    min_containers: int | None = Field(default=None, ge=0, le=1)
+    scaledown_seconds: int | None = Field(default=None, ge=60, le=3600)
+    prefetch_models: bool | None = None
+    auto_proxy_token: bool | None = None
+    auto_stop: bool | None = None
+    stop_grace_seconds: int | None = Field(default=None, ge=0, le=3600)
+    startup_timeout_seconds: int | None = Field(default=None, ge=60, le=7200)
+    fizgig_url: str | None = None
+    proxy_token: str | None = None
+
+
+@app.get("/api/modal")
+def modal_runtime_state():
+    try:
+        return modal_runtime.status()
+    except Exception as exc:  # noqa: BLE001 - configuration stays inspectable
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.put("/api/modal")
+def update_modal_runtime(body: ModalRuntimeBody):
+    patch = body.model_dump(exclude_none=True)
+    url = str(patch.pop("fizgig_url", "") or "").strip().rstrip("/")
+    proxy_token = patch.pop("proxy_token", None)
+    if url and not url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "Fizgig URL 必须以 http:// 或 https:// 开头"},
+                            status_code=400)
+    try:
+        state = modal_runtime.save(patch)
+        fizgig_patch: dict = {}
+        if url:
+            fizgig_patch["url"] = url
+        if proxy_token is not None:
+            fizgig_patch["proxy_token"] = str(proxy_token).strip()
+        if fizgig_patch:
+            _save_fizgig_connection(fizgig_patch)
+            state = modal_runtime.status()
+        return state
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/modal/start")
+def start_modal_runtime():
+    try:
+        return modal_runtime.start()
+    except ModalRuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.post("/api/modal/stop")
+def stop_modal_runtime():
+    try:
+        return modal_runtime.stop()
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
 class TrainingQueueBody(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     strategy: str = "test"
@@ -2369,6 +2725,18 @@ def training_samples(job_id: str):
 @app.get("/api/train/queue/{job_id}/sample")
 def training_sample(job_id: str, path: str):
     try:
+        local = training_queue.sample_file(job_id, path)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, (KeyError, ValueError)):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return _queue_error(exc)
+    if local is not None:
+        return FileResponse(
+            local,
+            media_type=mimetypes.guess_type(local.name)[0] or "image/png",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+    try:
         upstream = training_queue.sample_response(job_id, path)
     except Exception as exc:  # noqa: BLE001
         if isinstance(exc, ValueError):
@@ -2386,6 +2754,25 @@ def training_sample(job_id: str, path: str):
         media_type=upstream.headers.get("Content-Type") or "image/png",
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+@app.post("/api/train/queue/{job_id}/download-outputs")
+def download_training_outputs(job_id: str):
+    """Archive a completed run's safetensors into data/train_outputs."""
+    try:
+        summary = training_queue.summary()
+        job = next((item for item in summary.get("jobs", [])
+                    if item.get("id") == job_id), None)
+        if job is None:
+            return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+        if job.get("status") != "completed":
+            return JSONResponse({"error": "训练尚未完成，不能下载产物"}, status_code=400)
+        artifacts = _archive_job_outputs(job, DATA_DIR / "train_outputs" / job_id)
+        return {"ok": True, "job_id": job_id, "artifacts": artifacts}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 def _settings_path() -> Path:
@@ -2455,6 +2842,8 @@ def list_datasets():
                 info = json.loads(info_path.read_text())
             cover = next((i["file"] for i in items
                           if (d / i["file"]).is_file()), None)
+            counts = _pipeline_counts(DATA_DIR / "raw" / d.name)
+            counts["reviewed"] = True
             out.append({
                 "name": d.name,
                 "images": len(items),
@@ -2464,6 +2853,7 @@ def list_datasets():
                 "built": True,
                 "has_raw": (DATA_DIR / "raw" / d.name).is_dir(),
                 "mtime": d.stat().st_mtime,
+                **counts,
             })
     by_name = {c["name"]: c for c in out}
     for job in manager.jobs.values():
@@ -2485,7 +2875,8 @@ def list_datasets():
             card = {"name": name, "images": len(raws), "captioned": captioned,
                     "trigger": job.cfg.trigger if job.cfg else "",
                     "cover": f"/data/raw/{name}/{raws[0]}" if raws else "",
-                    "built": False, "mtime": time.time(), **live}
+                    "built": False, "mtime": time.time(),
+                    **_pipeline_counts(raw_dir), **live}
             out.append(card)
             by_name[name] = card
         else:
@@ -2523,6 +2914,7 @@ def list_datasets():
                 "built": False,
                 "mtime": d.stat().st_mtime,
                 "orphan": True, "note": note,
+                **_pipeline_counts(d),
             })
     out.sort(key=lambda c: (not c.get("live", False), -c["mtime"]))
     return out
@@ -2539,6 +2931,53 @@ def _recorded_preset(info: dict) -> str:
     if isinstance(cfg, dict):
         return str(cfg.get("preset") or info.get("preset") or "")
     return str(info.get("preset") or "")
+
+
+def _pipeline_counts(raw_dir: Path) -> dict:
+    if not raw_dir.is_dir():
+        return {"hr_src": 0, "hr": 0, "crop_done": False, "reviewed": False}
+    ensure_crop_layout(raw_dir)
+    def count(sub: str) -> int:
+        path = raw_dir / sub
+        return sum(1 for p in path.iterdir()
+                   if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if path.is_dir() else 0
+    reviewed = False
+    try:
+        job_data = json.loads((raw_dir / "job.json").read_text())
+        reviewed = (job_data.get("status") == "done"
+                    or (job_data.get("status") == "review" and job_data.get("stage") == "crop"))
+    except (OSError, ValueError):
+        pass
+    reviewed = reviewed or bool(read_crop_state(raw_dir)) or count("_hr_src") > 0
+    return {"hr_src": count("_hr_src"), "hr": count("_hr"),
+            "crop_done": bool(read_crop_state(raw_dir).get("done")),
+            "reviewed": reviewed}
+
+
+def _caption_gate(name: str, raw_dir: Path) -> JSONResponse | None:
+    if _dataset_dir(name):
+        return None
+    if not raw_dir.is_dir() or ensure_crop_layout(raw_dir).get("done"):
+        return None
+    preset_id = _raw_preset(name)
+    if preset_id:
+        plan = plan_upscale(raw_dir, resolve_preset(preset_id))
+        src = raw_dir / "_hr_src"
+        ready = sum(1 for p in src.iterdir()
+                    if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+        if plan["needed"] > ready:
+            return JSONResponse(
+                {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
+                 "code": "upscale_required",
+                 "route": f"#/project/{quote(name, safe='')}/upscale"},
+                status_code=409,
+            )
+    return JSONResponse(
+        {"error": "请先在「裁剪」页完成本轮裁剪，再开始打标",
+         "code": "crop_required",
+         "route": f"#/project/{quote(name, safe='')}/crop"},
+        status_code=409,
+    )
 
 
 def _live_info(job: Job) -> dict:
@@ -2570,6 +3009,7 @@ def dataset_detail(name: str):
             "has_raw": (DATA_DIR / "raw" / name).is_dir(),
             "mtime": d.stat().st_mtime,
             "items": items,
+            **{**_pipeline_counts(DATA_DIR / "raw" / name), "reviewed": True},
             **live,
         }
     # not assembled yet — show the fetch/caption stage view from the raw dir
@@ -2593,6 +3033,7 @@ def dataset_detail(name: str):
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
             "recoverable": job is None,
+            **_pipeline_counts(raw_dir),
             "items": items, **live}
 
 
@@ -2969,10 +3410,14 @@ def rerun_stage(name: str, stage: str, body: StageBody):
     if not d:
         if stage == "caption" and _NAME_RE.match(name or "") \
                 and (DATA_DIR / "raw" / name).is_dir():
-            return JSONResponse(
-                {"error": "该采集还没有组装成数据集；先完成人工审核与裁剪，"
-                          "再到「组装与导出」生成 jpg + txt，打标才会解锁"},
-                status_code=409)
+            raw_dir = DATA_DIR / "raw" / name
+            gate = _caption_gate(name, raw_dir)
+            if gate is not None:
+                return gate
+            mode = body.mode or "long"
+            job = manager.create(None, kind="caption",
+                                 params={"name": name, "mode": mode, "force": body.force})
+            return {"job_id": job.id, "mode": mode, "force": body.force}
         return JSONResponse({"error": "not found"}, status_code=404)
     busy = _active_job_for(name)
     if busy:
@@ -2995,6 +3440,10 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         job = manager.create(cfg, kind="topup", params={"count": count})
         return {"job_id": job.id, "count": count}
     if stage == "caption":
+        raw_dir = DATA_DIR / "raw" / name
+        gate = _caption_gate(name, raw_dir)
+        if gate is not None:
+            return gate
         mode = body.mode or (info.get("cfg") or {}).get("mode") or "long"
         job = manager.create(None, kind="caption",
                              params={"name": name, "mode": mode, "force": body.force})
@@ -3038,7 +3487,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
         done = [e for e in plan["entries"]
-                if e["needed"] and (raw_dir / "_hr" / e["file"]).is_file()]
+                if e["needed"] and (raw_dir / "_hr_src" / e["file"]).is_file()]
         pending = plan["needed"] - len(done)
         if not plan["needed"]:
             return {"ok": True, "stage": "upscale", "needed": 0, "pending": 0,
@@ -3046,7 +3495,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         if pending == 0 and not body.force:
             return {"ok": True, "stage": "upscale", "needed": plan["needed"],
                     "pending": 0, "cached": len(done),
-                    "message": f"{plan['needed']} 张需要放大的图都已有 _hr 结果，无需重复处理"
+                    "message": f"{plan['needed']} 张需要放大的图都已有 _hr_src 结果，无需重复处理"
                                f"（要重做：ldp upscale --force，或换更强的预设）"}
         job = manager.create(None, kind="upscale", params={
             "name": name, "preset": preset.id, "force": body.force,
@@ -3062,13 +3511,35 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         status_code=400)
 
 
+@app.get("/api/comfyui")
+def get_comfyui_config():
+    return _public_comfyui_config()
+
+
+@app.put("/api/comfyui")
+def put_comfyui_config(body: ComfyUIConfigBody):
+    _save_comfyui_config(body.model_dump(exclude_none=True))
+    return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/test")
+def test_comfyui_config(body: ComfyUIConfigBody):
+    config = _load_comfyui_config()
+    url = (body.url or config["url"] or "").strip()
+    token = config["proxy_token"] if body.proxy_token is None else str(body.proxy_token)
+    client = ComfyUIClient(url or DEFAULT_COMFYUI_URL, timeout=300.0, proxy_token=token)
+    ok, detail = client.reachable()
+    return {"reachable": ok, "url": client.base_url, "detail": detail}
+
+
 @app.get("/api/comfyui/status")
 def comfyui_status(url: str = ""):
     """Is the ComfyUI that would run the upscale stage reachable right now?"""
-    client = ComfyUIClient(url or DEFAULT_COMFYUI_URL, timeout=4.0)
+    client = _comfy_client(url, timeout=300.0)
     ok, detail = client.reachable()
     return {"reachable": ok, "url": client.base_url, "detail": detail,
-            "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model}
+            "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model,
+            "config": _public_comfyui_config()}
 
 
 @app.get("/api/datasets/{name}/stages/upscale")
@@ -3082,11 +3553,17 @@ def upscale_status(name: str):
     raw = DATA_DIR / "raw" / name
     if not raw.is_dir():
         return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
-    hr = raw / "_hr"
+    ensure_crop_layout(raw)
+    hr = raw / "_hr_src"
+    legacy_hr = raw / "_hr"
+    if not hr.is_dir() and legacy_hr.is_dir():
+        hr = legacy_hr
     done = [p.name for p in sorted(hr.iterdir())
             if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES] if hr.is_dir() else []
     manifest: dict = {}
     mp = hr / "manifest.json"
+    if not mp.is_file() and (legacy_hr / "manifest.json").is_file():
+        mp = legacy_hr / "manifest.json"
     if mp.is_file():
         try:
             manifest = json.loads(mp.read_text())
@@ -3104,7 +3581,10 @@ def upscale_status(name: str):
             "workflow": manifest.get("workflow", ""),
             "finished": manifest.get("finished"),
             "summary": manifest.get("summary"),
-            "hr_files": len(done), "total": plan["total"], "needed": plan["needed"],
+            "hr_src_files": len(done), "hr_files": len([p for p in (raw / "_hr").iterdir()
+                                                       if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]) if (raw / "_hr").is_dir() else 0,
+            "crop_done": bool(ensure_crop_layout(raw).get("done")),
+            "total": plan["total"], "needed": plan["needed"],
             "pending": max(0, plan["needed"] - len(done)),
             "files": done, "failures": failures}
 
@@ -3150,6 +3630,102 @@ def _raw_file(name: str, file: str) -> Path | None:
         return None
     path = DATA_DIR / "raw" / name / file
     return path if path.is_file() else None
+
+
+def _crop_source_url(name: str, file: str, variant: str) -> str:
+    if variant == "hr_src":
+        return f"/data/raw/{name}/_hr_src/{file}"
+    if variant == "norm":
+        return f"/data/raw/{name}/_norm/{file}"
+    return f"/data/raw/{name}/{file}"
+
+
+@app.get("/api/datasets/{name}/crop")
+def crop_stage(name: str):
+    """The upscale-first crop workbench: source is _hr_src, final is _hr."""
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
+    status = upscaled_crop_status(raw)
+    for item in status["items"]:
+        item["source_url"] = _crop_source_url(name, item["file"], item["source_variant"])
+        item["url"] = item["source_url"]
+        item["final_url"] = f"/data/raw/{name}/_hr/{item['file']}"
+    info_path = DATA_DIR / "dataset" / name / "dataset_info.json"
+    info = json.loads(info_path.read_text()) if info_path.exists() else {}
+    preset_id = _recorded_preset(info)
+    preset = resolve_preset(preset_id)
+    plan = plan_upscale(raw, preset) if preset_id else {"needed": 0}
+    src = raw / "_hr_src"
+    ready = sum(1 for p in src.iterdir()
+                if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+    return {"name": name, **status, "preset": preset.id,
+            "preset_label": preset.label,
+            "upscale_needed": max(0, plan["needed"] - ready)}
+
+
+@app.post("/api/datasets/{name}/{file}/crop")
+def crop_stage_item(name: str, file: str, body: CropBody):
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        entry = crop_upscaled_fractions(raw, file, body.x, body.y, body.w, body.h)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **entry}
+
+
+@app.delete("/api/datasets/{name}/{file}/crop")
+def restore_crop_stage_item(name: str, file: str):
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    try:
+        entry = restore_upscaled_crop(raw, file)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **entry}
+
+
+@app.post("/api/datasets/{name}/crop-done")
+def finish_crop_stage(name: str):
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    preset_id = _raw_preset(name)
+    plan = plan_upscale(raw, resolve_preset(preset_id)) if preset_id else {"needed": 0}
+    src = raw / "_hr_src"
+    ready = sum(1 for p in src.iterdir()
+                if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+    if plan["needed"] > ready:
+        return JSONResponse(
+            {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
+             "code": "upscale_required",
+             "route": f"#/project/{quote(name, safe='')}/upscale"},
+            status_code=409,
+        )
+    state = mark_upscaled_crop_done(raw)
+    job = _active_job_for(name)
+    if job is not None:
+        job.crop_done = True
+        job.save()
+        if job.stage == "crop" and job.status == "review":
+            manager.resume_crop(job)
+    return {"ok": True, "done": True, "files": len(state.get("files") or {})}
+
+
+@app.get("/api/datasets/{name}/stages/crop")
+def crop_stage_status(name: str):
+    return crop_stage(name)
 
 
 def _raw_preset(name: str) -> str:
@@ -3269,16 +3845,275 @@ def delete_raw_collection(name: str):
     return {"ok": True}
 
 
+class WorkflowBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    mode: str = "existing"
+    sources: list[SourceSpec] = Field(default_factory=list)
+    limit: int = Field(default=30, ge=1, le=500)
+    ratings: str = "g,s"
+    min_size: int = Field(default=512, ge=1)
+    caption_mode: str = "long"
+    trigger: str = ""
+    preset: str = ""
+    normalize: bool = False
+    upscale: bool = False
+    family: str = "krea2"
+    lora_name: str = ""
+    sample_prompt: str = ""
+    test_epochs: int = Field(default=2, ge=1, le=50)
+    test_megapixels: str = "0.25"
+    formal_epochs: int = Field(default=12, ge=1, le=500)
+    formal_megapixels: str = "1.0"
+    repeats: int = Field(default=10, ge=1, le=100)
+    batch_size: int = Field(default=1, ge=1, le=64)
+    tag_dropout: float = Field(default=0.0, ge=0.0, le=1.0)
+    no_shuffle: bool = False
+    download_artifacts: bool = True
+    confirm_spend: bool = False
+
+
+class WorkflowResumeBody(BaseModel):
+    confirm_spend: bool = False
+
+
+class WorkflowApproveBody(BaseModel):
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+
+
+def _api_payload(result):
+    """Call a route helper directly and surface its JSON error as ValueError."""
+    if isinstance(result, JSONResponse):
+        try:
+            body = json.loads(result.body)
+        except (TypeError, ValueError):
+            body = {}
+        raise ValueError(str(body.get("error") or body.get("detail") or "Studio 请求失败"))
+    return result
+
+
+def _workflow_create_job(body: dict) -> dict:
+    return _api_payload(create_job(JobConfig.model_validate(body)))
+
+
+def _workflow_job_status(job_id: str, since: int = 0) -> dict:
+    job = manager.jobs.get(job_id)
+    if job is None:
+        raise KeyError(job_id)
+    return job.snapshot(since)
+
+
+def _workflow_find_job(name: str) -> dict | None:
+    jobs = [job for job in manager.jobs.values() if _job_name(job) == name]
+    if not jobs:
+        return None
+    job = max(jobs, key=lambda item: item.created)
+    return {"id": job.id, "status": job.status, "stage": job.stage,
+            "error": job.error, "crop_done": job.crop_done}
+
+
+def _workflow_dataset_state(name: str) -> dict | None:
+    return next((card for card in list_datasets() if card.get("name") == name), None)
+
+
+def _workflow_stage(name: str, stage: str, body: dict) -> dict:
+    return _api_payload(rerun_stage(name, stage, StageBody.model_validate(body)))
+
+
+def _workflow_rebuild(name: str, body: dict) -> dict:
+    return _api_payload(rebuild_dataset(name, RebuildBody.model_validate(body)))
+
+
+def _workflow_queue_summary() -> dict:
+    return training_queue.summary()
+
+
+def _workflow_enqueue(body: dict) -> dict:
+    return training_queue.enqueue(body)
+
+
+def _workflow_approve_training(job_id: str, body: dict) -> dict:
+    return training_queue.approve(
+        job_id, epochs=body.get("epochs"),
+        megapixels=str(body.get("megapixels") or ""),
+    )
+
+
+def _workflow_retry_training(job_id: str) -> dict:
+    return training_queue.retry(job_id)
+
+
+def _workflow_stop_training(job_id: str) -> None:
+    training_queue.stop(job_id)
+
+
+def _archive_job_outputs(queue_job: dict, destination: Path) -> list[dict]:
+    """Archive one completed queue job's safetensors to a local folder."""
+    run = queue_job.get("run") or {}
+    output_dir = str(run.get("output_dir") or "").rstrip("/")
+    lora = str(run.get("lora") or queue_job.get("lora_name") or "")
+    outputs = _fizgig_client().outputs()
+    candidates = []
+    for output in outputs.get("runs", []):
+        folder = str(output.get("folder") or "").rstrip("/")
+        name = str(output.get("name") or "")
+        if (output_dir and folder == output_dir) or (lora and name == lora) \
+                or (lora and lora in folder):
+            candidates.append(output)
+    if not candidates:
+        raise ValueError("Fizgig 输出里找不到这次正式训练的目录")
+    files = [item for output in candidates for item in output.get("files", [])
+             if str(item.get("path") or "").lower().endswith(".safetensors")]
+    if not files:
+        raise ValueError("正式训练没有生成 .safetensors 文件")
+    destination.mkdir(parents=True, exist_ok=True)
+    client = _fizgig_client()
+    archived = []
+    for item in files:
+        source = str(item.get("path") or "")
+        filename = Path(source).name
+        if not filename or Path(filename).suffix.lower() != ".safetensors":
+            continue
+        target = destination / filename
+        expected = int(item.get("size") or 0)
+        if not target.is_file() or (expected and target.stat().st_size != expected):
+            upstream = client.open_download(source)
+            part = target.with_suffix(target.suffix + ".part")
+            try:
+                with part.open("wb") as handle:
+                    for chunk in upstream.iter_content(chunk_size=1 << 20):
+                        if chunk:
+                            handle.write(chunk)
+                part.replace(target)
+            finally:
+                upstream.close()
+                part.unlink(missing_ok=True)
+        relative = target.relative_to(DATA_DIR).as_posix()
+        archived.append({
+            "name": filename,
+            "path": relative,
+            "size": target.stat().st_size,
+            "url": "/data/" + quote(relative, safe="/"),
+        })
+    if not archived:
+        raise ValueError("没有成功归档任何 .safetensors 文件")
+    return archived
+
+
+def _workflow_download_outputs(flow: dict) -> list[dict]:
+    """Archive a formal run's safetensors before Modal is released."""
+    formal_id = (flow.get("queue") or {}).get("formal")
+    if not formal_id:
+        raise ValueError("工作流没有正式训练队列项")
+    summary = training_queue.summary()
+    queue_job = next((job for job in summary.get("jobs", [])
+                      if job.get("id") == formal_id), None)
+    if queue_job is None:
+        raise ValueError("正式训练队列项不存在")
+    if queue_job.get("status") != "completed":
+        raise ValueError("正式训练尚未完成，不能归档产物")
+    return _archive_job_outputs(queue_job, DATA_DIR / "train_outputs" / str(flow["id"]))
+
+
+workflow_manager = WorkflowManager(
+    lambda: DATA_DIR / "workflows.json",
+    create_job=_workflow_create_job,
+    job_status=_workflow_job_status,
+    find_job=_workflow_find_job,
+    dataset_state=_workflow_dataset_state,
+    stage=_workflow_stage,
+    rebuild=_workflow_rebuild,
+    modal_status=lambda: modal_runtime.status(),
+    modal_start=lambda: modal_runtime.start(),
+    modal_stop=lambda: modal_runtime.stop(),
+    hold_runtime=lambda hold_id, reason: modal_runtime.hold_runtime(hold_id, reason),
+    release_runtime=lambda hold_id: modal_runtime.release_runtime(hold_id),
+    enqueue_training=_workflow_enqueue,
+    approve_training=_workflow_approve_training,
+    retry_training=_workflow_retry_training,
+    stop_training=_workflow_stop_training,
+    queue_summary=_workflow_queue_summary,
+    download_outputs=_workflow_download_outputs,
+)
+
+
+def _workflow_error(exc: Exception):
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": "工作流不存在"}, status_code=404)
+    if isinstance(exc, ValueError):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/workflows")
+def list_workflows():
+    return workflow_manager.list()
+
+
+@app.post("/api/workflows")
+def create_workflow(body: WorkflowBody):
+    try:
+        return workflow_manager.create(body.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.get("/api/workflows/{workflow_id}")
+def get_workflow(workflow_id: str):
+    try:
+        return workflow_manager.get(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/resume")
+def resume_workflow(workflow_id: str, body: WorkflowResumeBody = WorkflowResumeBody()):
+    try:
+        return workflow_manager.resume(workflow_id, confirm_spend=body.confirm_spend)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/approve-test")
+def approve_workflow_test(workflow_id: str, body: WorkflowApproveBody = WorkflowApproveBody()):
+    try:
+        return workflow_manager.approve_test(
+            workflow_id, epochs=body.epochs, megapixels=body.megapixels.strip())
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/cancel")
+def cancel_workflow(workflow_id: str):
+    try:
+        return workflow_manager.cancel(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/retry")
+def retry_workflow(workflow_id: str):
+    try:
+        return workflow_manager.retry(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
 @app.on_event("startup")
 def _load_interrupted_jobs():
     manager.load_orphans()  # revive jobs interrupted by a restart (parked at review)
     training_queue.ensure_worker()  # resume the global queue after a restart
+    workflow_manager.restore_holds()
+    workflow_manager.ensure_worker()
+    modal_runtime.ensure_monitor()  # release Modal once training work has drained
 
 
 @app.on_event("shutdown")
 def _stop_agent_turns():
     agent_manager.close_all()
     training_queue.stop_worker()
+    workflow_manager.stop_worker()
+    modal_runtime.stop_monitor()
 
 
 app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")

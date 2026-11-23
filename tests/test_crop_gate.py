@@ -1,14 +1,12 @@
-"""审核 → 裁剪 → 打标 的门禁：裁剪没走完，打标不能开始。
+"""审核 → 放大 → 裁剪 → 打标 的门禁。
 
-The review gate used to hand the batch straight to captioning on approve, so a
-collection could reach training with the bucket-crop step skipped entirely.
-Now the round must be marked done on the 「裁剪」页 (「✂ 裁剪完成，返回审核」 →
-``POST /api/jobs/{id}/crop-done``) before ``approve`` is accepted — enforced
-server-side, mirrored by a disabled button — and every fresh batch (refetch /
-补抓) locks it again.
+Approve no longer requires the crop mark: it starts the upscale pass and parks
+the pipeline at the Crop stage.  Captioning is gated on the project crop state;
+every fresh batch (refetch / 补抓) clears it again.
 """
 
 import json
+import time
 
 import pytest
 
@@ -29,8 +27,17 @@ def park_at_review(client, tmp_path, name="gate_a", count=2):
     return job
 
 
+def wait_stage(job, stage, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if job.stage == stage and job.status == "review":
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"job did not park at {stage}: {job.status}/{job.stage}")
+
+
 class TestCropGate:
-    def test_approve_is_refused_before_the_crop_step(
+    def test_approve_parks_at_crop_before_captioning(
             self, client, tmp_path, stub_fetch, stub_caption, stub_llama):
         job = park_at_review(client, tmp_path)
         listing = client.get(f"/api/jobs/{job.id}/review").json()
@@ -38,9 +45,10 @@ class TestCropGate:
 
         r = client.post(f"/api/jobs/{job.id}/review",
                         json={"rejected": [], "action": "approve"})
-        assert r.status_code == 400
-        assert "裁剪" in r.json()["error"]
-        assert job.status == "review"                 # still waiting, nothing captioned
+        assert r.status_code == 200
+        wait_stage(job, "crop")
+        assert job.stage == "crop"
+        assert job.crop_done is False
         assert not (tmp_path / "dataset" / "gate_a").exists()
 
     def test_crop_done_unlocks_approve(
@@ -97,8 +105,10 @@ class TestCropGate:
 
         r = client.post(f"/api/jobs/{job.id}/review",
                         json={"rejected": [], "action": "approve"})
-        assert r.status_code == 400 and "裁剪" in r.json()["error"]
-        approve(client, job)
+        assert r.status_code == 200
+        wait_stage(job, "crop")
+        assert job.stage == "crop"
+        mark_crop_done(client, job)
         wait_status(job, "done")
 
     def test_refetch_itself_needs_no_crop_mark(
@@ -114,7 +124,10 @@ class TestCropGate:
             self, client, tmp_path, stub_fetch, stub_caption, stub_llama):
         assert client.post("/api/jobs/ghost/crop-done").status_code == 404
         job = park_at_review(client, tmp_path)
-        approve(client, job)
+        assert client.post(f"/api/jobs/{job.id}/review",
+                           json={"rejected": [], "action": "approve"}).status_code == 200
+        wait_stage(job, "crop")
+        mark_crop_done(client, job)
         wait_status(job, "done")
         r = client.post(f"/api/jobs/{job.id}/crop-done")
         assert r.status_code == 400

@@ -196,18 +196,8 @@ export function CuratePage() {
     }
   };
 
-  const finishCrop = async () => {
-    if (!job) return;
-    setFinishing(true);
-    try {
-      await source.markCropDone(job.id);
-      updateReviewCache((current) => ({ ...current, crop_done: true }));
-      pushToast({ message: '裁剪遍已完成，可以确认打标', tone: 'success' });
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '无法完成裁剪', tone: 'danger' });
-    } finally {
-      setFinishing(false);
-    }
+  const finishCrop = () => {
+    navigate(`/project/${encodeURIComponent(name)}/crop`);
   };
 
   const approve = async () => {
@@ -220,7 +210,7 @@ export function CuratePage() {
         client.invalidateQueries({ queryKey: queryKeys.datasets }),
         client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
       ]);
-      navigate(`/project/${encodeURIComponent(name)}/caption`);
+      navigate(`/project/${encodeURIComponent(name)}/upscale`);
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '确认失败', tone: 'danger' });
     } finally {
@@ -350,8 +340,8 @@ export function CuratePage() {
   };
 
   const openCrop = (item: ReviewItem) => {
-    setActiveFile(item.file);
-    setMode('crop');
+    void item;
+    navigate(`/project/${encodeURIComponent(name)}/crop`);
   };
 
   const chooseItem = (item: ReviewItem, index: number, event: React.MouseEvent) => {
@@ -436,7 +426,7 @@ export function CuratePage() {
                 {mode === 'crop' ? `${activeIndex + 1} / ${items.length}` : selection.length ? `已选 ${selection.length} 张` : activeItem ? `当前 ${activeIndex + 1} / ${items.length}` : '等待素材'}
               </span>
             }
-            center={review ? `第 ${review.round + 1} 轮 · ${review.crop_done ? '裁剪已完成' : '裁剪待完成'}${rejected.length ? ` · 已排除 ${rejected.length}` : ''}` : rawMode ? `数据集原图 · ${items.length} 张` : liveJob ? stageLabel(liveJob.stage) : '暂无审核任务'}
+            center={review ? `第 ${review.round + 1} 轮 · ${liveJob?.stage === 'crop' ? '等待裁剪' : review.crop_done ? '已审核' : '审核中'}${rejected.length ? ` · 已排除 ${rejected.length}` : ''}` : rawMode ? `数据集原图 · ${items.length} 张` : liveJob ? stageLabel(liveJob.stage) : '暂无审核任务'}
             progress={review ? (review.crop_done ? 0.72 : 0.32) : liveJob?.progress}
             actions={
               mode === 'crop' ? (
@@ -453,7 +443,6 @@ export function CuratePage() {
               ) : rawMode ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
-                  <Button icon="crop" onClick={() => activeItem && openCrop(activeItem)} disabled={!activeItem}>裁剪当前</Button>
                   {canReview
                     ? <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>{reopening ? '正在提交…' : '提交人工审核'}</Button>
                     : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>返回组装</Button>}
@@ -461,14 +450,11 @@ export function CuratePage() {
               ) : review ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
-                  <Button icon="curate" onClick={() => activeItem && openCrop(activeItem)} disabled={!activeItem}>裁剪当前</Button>
                   {selection.length > 0 && <Button variant="quiet" onClick={clearSelection}>清空选择</Button>}
                   {selection.length > 0 && <Button variant="danger" icon="reject" onClick={() => void exclude(selection)}>排除 {selection.length}</Button>}
-                  {!review.crop_done ? (
-                    <Button variant="primary" icon="crop" onClick={finishCrop} disabled={finishing}>完成裁剪遍</Button>
-                  ) : (
-                    <Button variant="accent" icon="check" onClick={approve} disabled={finishing}>确认并开始打标</Button>
-                  )}
+                  {liveJob?.stage === 'crop'
+                    ? <Button variant="accent" icon="crop" onClick={finishCrop}>去裁剪</Button>
+                    : <Button variant="accent" icon="check" onClick={approve} disabled={finishing}>完成审核，去放大</Button>}
                 </>
               ) : liveJob ? (
                 <Button variant="primary" icon="refresh" onClick={() => client.invalidateQueries({ queryKey: queryKeys.review(liveJob.id) })}>刷新进度</Button>
@@ -480,18 +466,18 @@ export function CuratePage() {
         <div className={styles.page}>
           <div className={styles.pageHeader}>
             <div>
-              <span className={styles.kicker}>CURATE / CROP</span>
-              <h1>审核与裁剪</h1>
+              <span className={styles.kicker}>CURATE / REVIEW</span>
+              <h1>审核</h1>
               <p>{rawMode
                 ? canReview
-                  ? '这批采集还没有经过人工审核。先在联系表里排除不要的图、按桶比例裁剪，再提交人工审核。'
-                  : '直接在数据集原图上裁剪；保存后回「组装与导出」重建，新像素才会进入训练集。'
-                : '先在联系表里排除不要的图，再把主体裁到训练桶比例。完成裁剪遍后，确认按钮才会解锁。'}</p>
+                  ? '这批采集还没有经过人工审核。先在联系表里排除不要的图，再提交人工审核。'
+                  : '在联系表里检查数据集原图；裁剪与放大在后续阶段完成。'
+                : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}</p>
             </div>
             <div className={styles.headerStatus}>
               {review && (
                 <>
-                  <Badge tone={review.crop_done ? 'accent' : 'warn'} dot>{review.crop_done ? '裁剪已完成' : '裁剪待完成'}</Badge>
+                  <Badge tone="accent" dot>人工审核</Badge>
                   <span className={styles.count}><b>{items.length}</b> 张待审核</span>
                   {rejected.length > 0 && <span className={styles.rejectedCount}>{rejected.length} 张已排除</span>}
                 </>
@@ -504,7 +490,6 @@ export function CuratePage() {
               )}
               <div className={styles.viewToggle}>
                 <button type="button" className={mode === 'grid' ? styles.viewActive : ''} onClick={() => setMode('grid')}><Icon name="grid" size={14} />联系表</button>
-                <button type="button" className={mode === 'crop' ? styles.viewActive : ''} onClick={() => activeItem && setMode('crop')} disabled={!activeItem}><Icon name="crop" size={14} />裁剪</button>
               </div>
             </div>
           </div>

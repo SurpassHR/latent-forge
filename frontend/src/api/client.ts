@@ -4,7 +4,13 @@ import type {
   AgentSessionSummary,
   AgentStatus,
   AgentStreamEvent,
+  AgentModelSelection,
+  AgentModelSettings,
+  AgentProvider,
+  AgentProviderInput,
   ComfyStatus,
+  ComfyUIConfig,
+  CropStatus,
   CropSaveResult,
   DatasetDetail,
   DatasetSummary,
@@ -17,6 +23,8 @@ import type {
   JobEvent,
   JobSnapshot,
   JobSummary,
+  ModalRuntimeInput,
+  ModalRuntimeStatus,
   NormalizeResponse,
   PackResponse,
   PresetResponse,
@@ -29,6 +37,8 @@ import type {
   TrainingSample,
   UiSettings,
   UpscaleStatus,
+  Workflow,
+  WorkflowStartInput,
 } from './types';
 import type {
   AgentStreamHandlers,
@@ -38,6 +48,18 @@ import type {
   StudioDataSource,
 } from './source';
 
+export class StudioApiError extends Error {
+  status: number;
+  payload: Record<string, unknown>;
+
+  constructor(message: string, status: number, payload: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'StudioApiError';
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   const contentType = response.headers.get('content-type') || '';
@@ -45,10 +67,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     ? await response.json()
     : await response.text();
   if (!response.ok) {
-    const message = typeof body === 'object' && body && 'error' in body
-      ? String(body.error)
+    const payload = typeof body === 'object' && body ? body as Record<string, unknown> : {};
+    const message = payload.error
+      ? String(payload.error)
       : `请求失败（${response.status}）`;
-    throw new Error(message);
+    throw new StudioApiError(message, response.status, payload);
   }
   return body as T;
 }
@@ -212,6 +235,34 @@ class ApiStudioDataSource implements StudioDataSource {
       `/api/comfyui/status?url=${encodeURIComponent(url)}`,
     );
   }
+  getComfyConfig() {
+    return request<ComfyUIConfig>('/api/comfyui');
+  }
+  saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }) {
+    return json<ComfyUIConfig>('/api/comfyui', 'PUT', input);
+  }
+  testComfyConfig(input: { url?: string; proxy_token?: string | null }) {
+    return json<ComfyStatus>('/api/comfyui/test', 'POST', input);
+  }
+  getCropStatus(name: string) {
+    return request<CropStatus>(`/api/datasets/${pathPart(name)}/crop`);
+  }
+  cropUpscaledItem(name: string, file: string,
+                   box: { x: number; y: number; w: number; h: number }) {
+    return json<CropSaveResult>(
+      `/api/datasets/${pathPart(name)}/${pathPart(file)}/crop`, 'POST', box,
+    );
+  }
+  async restoreUpscaledCrop(name: string, file: string) {
+    await request(`/api/datasets/${pathPart(name)}/${pathPart(file)}/crop`, {
+      method: 'DELETE',
+    });
+  }
+  finishCrop(name: string) {
+    return json<{ ok: boolean; done: boolean; files: number }>(
+      `/api/datasets/${pathPart(name)}/crop-done`, 'POST', {},
+    );
+  }
   normalizeDataset(name: string, preset: string) {
     return json<NormalizeResponse>(
       `/api/datasets/${pathPart(name)}/stages/normalize`, 'POST', { preset },
@@ -278,6 +329,18 @@ class ApiStudioDataSource implements StudioDataSource {
   fizgigDownloadUrl(path: string) {
     return `/api/fizgig/download?path=${encodeURIComponent(path)}`;
   }
+  getModalRuntime() {
+    return request<ModalRuntimeStatus>('/api/modal');
+  }
+  saveModalRuntime(input: ModalRuntimeInput) {
+    return json<ModalRuntimeStatus>('/api/modal', 'PUT', input);
+  }
+  startModalRuntime() {
+    return json<ModalRuntimeStatus>('/api/modal/start', 'POST', {});
+  }
+  stopModalRuntime() {
+    return json<ModalRuntimeStatus>('/api/modal/stop', 'POST', {});
+  }
   getTrainingQueue() {
     return request<TrainingQueueSummary>('/api/train/queue');
   }
@@ -299,12 +362,35 @@ class ApiStudioDataSource implements StudioDataSource {
     return request<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}`, { method: 'DELETE' });
   }
   getTrainingSamples(jobId: string) {
-    return request<{ job_id: string; items: TrainingSample[] }>(
+    return request<{ job_id: string; items: TrainingSample[]; error?: string }>(
       `/api/train/queue/${pathPart(jobId)}/samples`,
     );
   }
   trainingSampleUrl(jobId: string, path: string) {
     return `/api/train/queue/${pathPart(jobId)}/sample?path=${encodeURIComponent(path)}`;
+  }
+  listWorkflows() {
+    return request<Workflow[]>('/api/workflows');
+  }
+  getWorkflow(workflowId: string) {
+    return request<Workflow>(`/api/workflows/${pathPart(workflowId)}`);
+  }
+  startWorkflow(input: WorkflowStartInput) {
+    return json<Workflow>('/api/workflows', 'POST', input);
+  }
+  resumeWorkflow(workflowId: string, confirmSpend = false) {
+    return json<Workflow>(
+      `/api/workflows/${pathPart(workflowId)}/resume`, 'POST', { confirm_spend: confirmSpend },
+    );
+  }
+  approveWorkflowTest(workflowId: string, input: { epochs?: number; megapixels?: string } = {}) {
+    return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/approve-test`, 'POST', input);
+  }
+  cancelWorkflow(workflowId: string) {
+    return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/cancel`, 'POST', {});
+  }
+  retryWorkflow(workflowId: string) {
+    return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/retry`, 'POST', {});
   }
   getAgentStatus() {
     return request<AgentStatus>('/api/agent/status');
@@ -320,6 +406,38 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   sendAgentMessage(sessionId: string, text: string, context: AgentContext) {
     return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/messages`, 'POST', { text, context });
+  }
+  getAgentSettings(providerId = '', refresh = false) {
+    const params = new URLSearchParams();
+    if (providerId) params.set('provider_id', providerId);
+    if (refresh) params.set('refresh', 'true');
+    const query = params.toString();
+    return request<AgentModelSettings>(`/api/agent/settings${query ? `?${query}` : ''}`);
+  }
+  saveAgentSettings(selection: AgentModelSelection) {
+    return json<AgentModelSettings>('/api/agent/settings', 'PUT', selection);
+  }
+  listAgentProviders() {
+    return request<AgentProvider[]>('/api/agent/providers');
+  }
+  createAgentProvider(input: AgentProviderInput) {
+    return json<AgentProvider>('/api/agent/providers', 'POST', input);
+  }
+  updateAgentProvider(providerId: string, input: AgentProviderInput) {
+    return json<AgentProvider>(`/api/agent/providers/${pathPart(providerId)}`, 'PUT', input);
+  }
+  async deleteAgentProvider(providerId: string) {
+    await request(`/api/agent/providers/${pathPart(providerId)}`, { method: 'DELETE' });
+  }
+  testAgentProvider(providerId: string) {
+    return json<{ ok: boolean; [key: string]: unknown }>(
+      `/api/agent/providers/${pathPart(providerId)}/test`, 'POST', {},
+    );
+  }
+  setAgentSessionModel(sessionId: string, selection: AgentModelSelection) {
+    return json<AgentSession>(
+      `/api/agent/sessions/${pathPart(sessionId)}/model`, 'PUT', selection,
+    );
   }
   cancelAgentTurn(sessionId: string) {
     return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/cancel`, 'POST', {});

@@ -330,6 +330,9 @@ def test_training_queue_tests_then_waits_for_approval_then_formal(fake, tmp_path
     waiting = queue.list()[0]
     assert waiting["status"] == "waiting_approval"
     assert waiting["samples"][0]["name"] == "demo_e000001_01.jpg"
+    assert waiting["samples"][0]["local"]
+    local_sample = queue.sample_file(waiting["id"], waiting["samples"][0]["path"])
+    assert local_sample is not None and local_sample.read_bytes() == b"preview-image"
 
     formal = queue.approve(waiting["id"], epochs=5, megapixels="1.0")
     assert formal["strategy"] == "formal"
@@ -376,6 +379,8 @@ def test_training_queue_stop_and_sample_proxy(fake, tmp_path):
     fake.run_state = "completed"
     queue.tick()
     sample = queue.samples(job["id"])["items"][0]
+    assert sample["local"]
+    assert queue.sample_file(job["id"], sample["path"]) is not None
     response = queue.sample_response(job["id"], sample["path"])
     try:
         assert response.content == b"preview-image"
@@ -385,6 +390,48 @@ def test_training_queue_stop_and_sample_proxy(fake, tmp_path):
         queue.sample_response(job["id"], "/etc/passwd")
 
 
+def test_sample_volume_fallback_recovers_when_fizgig_is_stopped(fake, tmp_path):
+    class OfflineClient:
+        def media(self, _path):
+            raise FizgigError("container stopped")
+
+    def fallback(_path, target):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"from-volume")
+        return True
+
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: OfflineClient(),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=lambda name: {},
+        samples_dir=lambda: tmp_path / "train_samples",
+        sample_fallback=fallback,
+        autostart=False,
+    )
+    items = queue._cache_samples_locked({"id": "tq_volume"}, [{
+        "name": "demo_e000002_00.png",
+        "path": "/mnt/fizgig/output_loras/sample/demo_e000002_00.png",
+        "epoch": 2,
+    }])
+    assert items[0]["local"]
+    queue._loaded_path = str(queue._path())
+    queue._jobs = [{"id": "tq_volume", "samples": items}]
+    assert queue.sample_file("tq_volume", items[0]["path"]).read_bytes() == b"from-volume"
+
+
+def test_removing_a_job_deletes_its_local_sample_cache(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "test"})
+    queue.tick()
+    fake.run_state = "completed"
+    queue.tick()
+    sample_dir = tmp_path / "train_samples" / job["id"]
+    assert sample_dir.is_dir() and any(sample_dir.iterdir())
+    queue.remove(job["id"])
+    assert not sample_dir.exists()
+
+
 def test_training_queue_survives_a_restart(fake, tmp_path):
     queue = _queue(tmp_path, fake)
     job = queue.enqueue({"name": "demo", "strategy": "test"})
@@ -392,6 +439,32 @@ def test_training_queue_survives_a_restart(fake, tmp_path):
     jobs = reloaded.list()
     assert jobs[0]["id"] == job["id"]
     assert jobs[0]["status"] == "queued"
+
+
+def test_training_queue_waits_for_modal_runtime_without_failing(fake, tmp_path):
+    ready = {"ok": False, "detail": "Modal 尚未启动"}
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=lambda name: {"dataset": {"name": name, "path": f"/uploads/{name}"}},
+        ready_check=lambda: (ready["ok"], ready["detail"]),
+        interval=0.01,
+        autostart=False,
+    )
+    job = queue.enqueue({"name": "demo", "strategy": "formal"})
+    queue.tick()
+    waiting = queue.list()[0]
+    assert waiting["status"] == "queued"
+    assert waiting["waiting_for_runtime"] is True
+    assert waiting["error"] == "Modal 尚未启动"
+    assert fake.started is False
+
+    ready["ok"] = True
+    queue.tick()
+    assert queue.list()[0]["status"] == "running"
+    assert fake.started is True
+    assert queue.list()[0]["waiting_for_runtime"] is False
 
 
 @pytest.fixture()

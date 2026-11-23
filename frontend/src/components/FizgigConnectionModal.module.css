@@ -1,6 +1,0 @@
-.form { display: grid; gap: 11px; }
-.input { width: 100%; min-height: 31px; padding: 0 9px; border: 1px solid var(--line); border-radius: 5px; outline: 0; background: var(--surface-raised); color: var(--text); font-size: 10px; }
-.input:focus { border-color: rgba(66,232,180,.5); box-shadow: 0 0 0 3px rgba(66,232,180,.07); }
-.hint { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
-.hint code { color: var(--text-secondary); font-family: var(--font-mono); font-size: 8px; }
-.error { margin: 0; color: var(--danger); font-size: 9px; line-height: 1.6; }

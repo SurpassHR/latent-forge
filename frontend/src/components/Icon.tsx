@@ -20,6 +20,7 @@ export type IconName =
   | 'reject'
   | 'restore'
   | 'play'
+  | 'stop'
   | 'upload'
   | 'download'
   | 'refresh'
@@ -34,7 +35,8 @@ export type IconName =
   | 'trash'
   | 'plus'
   | 'sun'
-  | 'moon';
+  | 'moon'
+  | 'workflow';
 
 const paths: Record<IconName, React.ReactNode> = {
   library: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
@@ -56,6 +58,7 @@ const paths: Record<IconName, React.ReactNode> = {
   reject: <><path d="m6 6 12 12" /><path d="m18 6-12 12" /></>,
   restore: <><path d="M4 8V4h4" /><path d="M4.6 4.6A9 9 0 1 1 3 12" /></>,
   play: <path d="m8 5 11 7-11 7V5Z" />,
+  stop: <rect x="6" y="6" width="12" height="12" rx="1" />,
   upload: <><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M5 20h14" /></>,
   download: <><path d="M12 4v12" /><path d="m7 11 5 5 5-5" /><path d="M5 20h14" /></>,
   refresh: <><path d="M20 7v5h-5" /><path d="M4 17v-5h5" /><path d="M18.4 9a7 7 0 0 0-12-2L4 12" /><path d="M5.6 15a7 7 0 0 0 12 2l2-5" /></>,
@@ -71,6 +74,7 @@ const paths: Record<IconName, React.ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
   sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41" /></>,
   moon: <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z" />,
+  workflow: <><rect x="3" y="3" width="6" height="6" rx="1" /><rect x="15" y="15" width="6" height="6" rx="1" /><path d="M9 6h5a4 4 0 0 1 4 4v2" /><path d="m6 9 0 5a4 4 0 0 0 4 4h2" /></>,
 };
 
 export function Icon({ name, size = 16, ...props }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {

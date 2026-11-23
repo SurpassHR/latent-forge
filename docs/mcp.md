@@ -17,6 +17,8 @@ agent（Claude Code / Codex / Cursor 等）可以自己完成「采集 → 打�
 Web 界面顶栏的 `Agent`（`⌘J`）已经内置这个桥接：后端在本机启动 Codex CLI，显式注入本项目的
 `lora-dataset-studio` MCP server，并把工具调用/命令/消息流式显示在对话面板里。会话记录保存在
 `data/agent/`；详细安全边界见 README 的「Agent 任务助手」。
+Provider / Model 由 Studio 的 `#/settings` 管理；MCP server 不接收模型凭据，Codex 子进程使用
+Studio 注入的局部 Provider/Model 覆盖，详见 [agent-models.md](agent-models.md)。
 
 ## 一次性准备
 
@@ -118,7 +120,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_normalize` | 几何整理：去边框、限长边（不放大）→ `_norm/`，幂等 |
 | `ldp_build` | 组装 kohya 数据集：`0000.jpg` + `0000.txt` 成对文件（取 `_hr` > `_norm` > 原图） |
 | `ldp_pack` | 生成 `train_network.toml`（含桶参数）与 `preflight.md/json` 自检报告 |
-| `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr/`；`plan_only` 只看计划不连 ComfyUI |
+| `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr_src/`；裁剪由用户在 Crop 页完成；`plan_only` 只看计划不连 ComfyUI |
 | `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |
 | `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径） |
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
@@ -150,10 +152,23 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
 | `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal |
-| `studio_train_approve` | 通过 waiting_approval 的测试，安排正式高分辨率训练 |
+| `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
 | `studio_train_stop` | 停止队列中的某个 run |
 | `studio_train_retry` | 重试失败/中断/停止的队列项 |
-| `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL |
+| `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL（优先本地缓存，容器停止后仍可查看） |
+| `studio_modal_status` | Modal/Fizgig 启动配置、阶段、自动释放与 workflow hold |
+| `studio_modal_start` | 启动 Modal 并唤醒 Fizgig；必须传 `confirm_spend=true` |
+| `studio_modal_stop` | 停止 Modal 应用并释放 GPU，Volume 内容保留 |
+| `studio_workflow_list` | 列出所有 Agent 工作流及当前步骤 |
+| `studio_workflow_start` | 从新采集或已有数据集创建持久工作流 |
+| `studio_workflow_status` | 读取工作流步骤、事件、队列关联和产物 |
+| `studio_workflow_resume` | 立即推进/恢复工作流，可确认 GPU 花费 |
+| `studio_workflow_approve_test` | 用户确认样例后通过工作流测试；需传 `confirm_user_approval=true` |
+| `studio_workflow_cancel` | 停止工作流活动训练、hold 与流程启动的 Modal |
+| `studio_workflow_retry` | 重试工作流失败步骤，不重复入队 |
+| `studio_train_download_outputs` | 把完成的正式训练 safetensors 拉回本机 |
+| `studio_dataset_rebuild` | 从记录的 raw 目录重建已组装数据集 |
+| `studio_dataset_export` | 把已组装数据集导出 zip 到 `data/exports/` |
 
 ## 几条典型工作流
 
@@ -202,15 +217,35 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 
 > 把这个项目的 LoRA 放到 Modal 的 Fizgig 上训练 12 个 epoch。
 
-先在 Studio 的「训练」页连接 Fizgig（URL、Modal proxy token）。Modal 代理负责
+先在 Studio 的「训练队列 → 启动配置」里配置本机 `modal-fizgig` 项目并启动 Modal +
+Fizgig，或只保存已有部署的 URL 与 Modal proxy token。Modal 代理负责
 `requires_proxy_auth` 的 header 验证，Fizgig 没有单独的登录密码。连接配置只在
 本机的 `data/fizgig.json`，MCP 工具不会返回代理令牌。
+Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 工具暴露；启动云 GPU
+需要你在界面上明确点击。agent 只操作已经就绪的队列。
 之后 agent 可以调 `studio_fizgig_status` 检查连接，`studio_train_enqueue` 把项目加入
 全局训练队列。默认是低分辨率 test（0.25 MP / 2 epochs）；test 完成停在
 `waiting_approval`，先调 `studio_train_samples` 把样例给用户看，用户明确确认后再调
 `studio_train_approve` 排正式高分辨率训练。`studio_train_queue` 查看所有数据集的队列，
 `studio_train_stop` / `studio_train_retry` 控制单项，`studio_fizgig_outputs` 读取 LoRA 输出。
 训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意；不要自动 approve。
+
+**6) Agent 全流程工作流**
+
+> 用已有数据集训练一个 LoRA，测试后让我看图确认，完成后把 LoRA 拉回本地并释放 Modal。
+
+Agent 用 `studio_workflow_start` 创建持久工作流。`mode=existing` 使用已组装、已打标的数据集；
+`mode=collect` 从数据源开始，并停在现有审核门等待用户裁剪与确认。工作流会依次准备数据、
+部署/唤醒 Fizgig、跑测试训练、停在 `waiting_test_approval`、排正式训练、下载 `.safetensors`
+到 `data/train_outputs/<workflow>/`，最后停止由流程启动的 Modal。
+
+Modal GPU 启动受 `confirm_spend=true` 门禁；没有用户明确授权时工作流停在 `waiting_spend`。
+审核 approve / crop-done 仍不是 Agent 工具；测试确认也必须由用户看过样例后明确要求。
+`studio_workflow_resume` 可推进/修复暂停流程，`studio_workflow_cancel` 会停止活动训练并释放
+workflow hold，`studio_workflow_retry` 从失败步骤继续而不重复入队。
+
+`#/workflows` 页面用流程图展示相同状态；节点可直接进入审核页、查看测试样例、授权 GPU、
+确认正式训练或停止流程。
 
 ## 注意事项
 
@@ -230,5 +265,5 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
   而不是悄悄跳过。库路线没有「跳过继续」的语义，Studio 流水线里才有。
 - **数据源合规**：`rule34xxx` 以 NSFW 为主，请只用于合法合规用途；分级过滤用标签里的
   `rating:general`（danbooru）/ `--ratings g,s`（`ratings` 参数）控制。
-- **数据落盘位置**：`data/raw/<名>/`（原图、`meta.jsonl`、`captions.json`、`_norm/`、`_hr/`、
+- **数据落盘位置**：`data/raw/<名>/`（原图、`meta.jsonl`、`captions.json`、`_norm/`、`_hr_src/`、`_hr/`、`crop_state.json`、
   `_rejected/`）与 `data/dataset/<名>/`（组装好的成对文件与配置）。数据集中文名可用。

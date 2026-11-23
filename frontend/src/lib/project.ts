@@ -2,6 +2,7 @@ import type { DatasetDetail, DatasetSummary, JobStage, JobSummary, ProjectStage 
 
 export function nextProjectStage(dataset: DatasetSummary): ProjectStage {
   if (dataset.live) {
+    if (dataset.stage === 'crop') return 'crop';
     if (dataset.stage_status === 'review') return 'curate';
     if (dataset.kind === 'caption' || dataset.stage === 'caption') return 'caption';
     if (dataset.kind === 'upscale' || dataset.stage === 'upscale') return 'upscale';
@@ -11,9 +12,16 @@ export function nextProjectStage(dataset: DatasetSummary): ProjectStage {
   if (!dataset.built) {
     // A raw collection without a live job has not passed the review gate yet.
     // Send it to Curate (raw grid + 「提交人工审核」) instead of the package page.
-    if (dataset.has_raw && !dataset.live) return 'curate';
+    if (dataset.has_raw && !dataset.live) {
+      if (!dataset.reviewed) return 'curate';
+      if (!dataset.hr_src) return 'upscale';
+      if (!dataset.crop_done) return 'crop';
+      if (dataset.captioned < dataset.images) return 'caption';
+      return 'package';
+    }
     return dataset.kind === 'recover' ? 'curate' : 'package';
   }
+  if (dataset.hr_src && !dataset.crop_done && dataset.has_raw) return 'crop';
   if (dataset.captioned < dataset.images) return 'caption';
   return 'package';
 }
@@ -47,6 +55,7 @@ const STAGE_LABELS: Record<JobStage, string> = {
   fetch: '采集与审核',
   caption: '打标',
   upscale: '放大',
+  crop: '裁剪',
   build: '组装',
 };
 
@@ -56,7 +65,8 @@ export function stageLabel(stage: JobStage | undefined): string {
 
 export function projectStageLabel(stage: ProjectStage): string {
   return {
-    curate: '审核与裁剪',
+    curate: '审核',
+    crop: '裁剪',
     caption: '打标',
     upscale: '放大',
     package: '组装与导出',

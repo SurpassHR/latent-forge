@@ -18,6 +18,8 @@ import requests
 
 from tqdm import tqdm
 
+from .normalize import variant_for
+
 # JoyCaption Beta One official usage: system "You are a helpful image captioner.",
 # temperature 0.6, top_p 0.9 (fancyfeast/llama-joycaption-beta-one-hf-llava model card).
 SYSTEM_PROMPT = "You are a helpful image captioner."
@@ -104,9 +106,15 @@ def caption_dir(
     mode: str = "long",
     max_tokens: int = 512,
     overwrite: bool = False,
+    variant: str = "auto",
     progress=None,
 ) -> Path:
-    """Caption every image in raw_dir, writing captions.json incrementally."""
+    """Caption every image in raw_dir, writing captions.json incrementally.
+
+    ``variant="auto"`` captions the pixels build will actually ship:
+    ``_hr`` > ``_norm`` > raw.  This keeps captions aligned after upscaling and
+    cropping instead of describing the pre-crop source.
+    """
     out_path = raw_dir / "captions.json"
     results: dict[str, dict] = {}
     if out_path.exists() and not overwrite:
@@ -116,12 +124,22 @@ def caption_dir(
     resolved_model = client.check_server()
     print(f"[caption] server {base_url} model={resolved_model} mode={mode}")
 
-    images = sorted(
-        p
-        for p in raw_dir.iterdir()
+    raw_images = sorted(
+        p for p in raw_dir.iterdir()
         if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
     )
-    todo = [p for p in images if overwrite or p.name not in results]
+    images: list[tuple[str, Path]] = []
+    for p in raw_images:
+        if variant == "auto":
+            path, _ = variant_for(raw_dir, p.name)
+        elif variant in {"hr", "norm"}:
+            candidate = raw_dir / f"_{variant}" / p.name
+            path = candidate if candidate.is_file() else p
+        else:
+            path = p
+        images.append((p.name, path))
+    todo = [(name, path) for name, path in images
+            if overwrite or name not in results]
     print(f"[caption] {len(todo)} to caption ({len(images) - len(todo)} already done)")
     if progress:
         progress({"type": "caption_start", "total": len(todo),
@@ -130,17 +148,17 @@ def caption_dir(
 
     failed = 0
     iterator = tqdm(todo, desc="caption", unit="img") if progress is None else todo
-    for idx, path in enumerate(iterator, 1):
+    for idx, (name, path) in enumerate(iterator, 1):
         try:
             text = client.caption_image(path)
-            results[path.name] = {"caption": text, "mode": mode, "model": resolved_model}
+            results[name] = {"caption": text, "mode": mode, "model": resolved_model}
         except RuntimeError as exc:
             print(f"\n  {exc}", file=sys.stderr)
             failed += 1
             continue
         out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
         if progress:
-            progress({"type": "caption_image", "done": idx, "total": len(todo), "file": path.name})
+            progress({"type": "caption_image", "done": idx, "total": len(todo), "file": name})
     out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
     print(f"[caption] done: {len(results)} captions, {failed} failed -> {out_path}")
     if progress:

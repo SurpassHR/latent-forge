@@ -7,6 +7,7 @@ import { CommandPalette } from './CommandPalette';
 import { ToastHost } from './ToastHost';
 import { usePreviewMode } from '../app/PreviewContext';
 import { useAgentStore } from '../store/agent';
+import { useAgentSettings } from '../api/hooks';
 import styles from './AppShell.module.css';
 
 export interface StageNavState {
@@ -37,6 +38,7 @@ const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }>
   { stage: 'library', label: '数据集库', icon: 'library' },
   { stage: 'collect', label: '采集', icon: 'collect' },
   { stage: 'queue', label: '训练队列', icon: 'list' },
+  { stage: 'workflows', label: '工作流', icon: 'workflow' },
 ];
 
 const AgentPanel = lazy(() => import('./AgentPanel').then((module) => ({ default: module.AgentPanel })));
@@ -73,6 +75,11 @@ export function AppShell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const agentOpen = useAgentStore((state) => state.open);
   const toggleAgent = useAgentStore((state) => state.toggle);
+  const modelSettings = useAgentSettings().data;
+  const modelProvider = modelSettings?.provider;
+  const modelSelection = modelSettings?.selection;
+  const modelHealth = modelSettings?.validation.status;
+  const modelLabel = modelSelection?.model_id?.split('/').at(-1) || '选择模型';
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -158,6 +165,17 @@ export function AppShell({
             <span>Agent</span>
             <kbd>⌘J</kbd>
           </button>
+          <button
+            type="button"
+            className={`${styles.modelTrigger} ${modelHealth === 'invalid' ? styles.modelInvalid : ''}`}
+            onClick={() => { window.location.hash = showPreview ? '#/preview/settings' : '#/settings'; }}
+            title="Provider / Models 设置"
+            aria-label="Provider 与模型设置"
+          >
+            <span className={styles.modelDot} data-state={modelHealth || 'unknown'} />
+            <span className={styles.modelProvider}>{modelProvider?.name || modelSelection?.provider_id || '模型'}</span>
+            <span className={styles.modelName}>{modelLabel}</span>
+          </button>
           {showPreview && (
             <button
               type="button"
@@ -205,7 +223,7 @@ export function AppShell({
           </div>
           <div className={styles.railFooter}>
             <span className={styles.railMeta}>LOCAL</span>
-            <span className={styles.railMeta}>v0.11</span>
+            <span className={styles.railMeta}>v0.14</span>
           </div>
         </aside>
 

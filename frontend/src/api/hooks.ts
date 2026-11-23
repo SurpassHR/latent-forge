@@ -88,6 +88,42 @@ export function useTrainingQueue() {
   });
 }
 
+export function useModalRuntime() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.modalRuntime,
+    queryFn: () => source.getModalRuntime(),
+    refetchInterval: (query) => {
+      const phase = query.state.data?.phase;
+      return phase && ['preparing', 'deploying', 'starting_fizgig', 'stopping'].includes(phase)
+        ? 2_000
+        : 8_000;
+    },
+    retry: 0,
+  });
+}
+
+export function useWorkflows() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: () => source.listWorkflows(),
+    refetchInterval: 4_000,
+    retry: 0,
+  });
+}
+
+export function useWorkflow(workflowId: string | undefined) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.workflow(workflowId || ''),
+    queryFn: () => source.getWorkflow(workflowId as string),
+    enabled: Boolean(workflowId),
+    refetchInterval: 2_000,
+    retry: 0,
+  });
+}
+
 export function useJobStream(jobId: string | null | undefined, onEvent: (event: JobEvent) => void) {
   const source = useStudioSource();
   const handler = useRef(onEvent);
@@ -107,6 +143,17 @@ export function useAgentStatus(enabled = true) {
     queryFn: () => source.getAgentStatus(),
     enabled,
     staleTime: 10_000,
+    retry: 0,
+  });
+}
+
+export function useAgentSettings(providerId = '', enabled = true) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentSettings(providerId),
+    queryFn: () => source.getAgentSettings(providerId),
+    enabled,
+    staleTime: 20_000,
     retry: 0,
   });
 }

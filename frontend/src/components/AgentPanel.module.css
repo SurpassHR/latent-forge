@@ -93,6 +93,11 @@
 }
 
 .contextDot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.modelPicker { display: inline-flex; align-items: center; gap: 4px; min-width: 0; margin-left: 8px; }
+.modelPicker > span { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--muted); }
+.modelPicker > span[data-state='valid'] { background: var(--accent); }
+.modelPicker > span[data-state='invalid'] { background: var(--danger); }
+.modelPicker select { max-width: 132px; height: 20px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; outline: 0; background: var(--surface); color: var(--text-secondary); font-family: var(--font-mono); font-size: 7px; }
 
 .contextRoute {
   min-width: 0;
@@ -257,6 +262,7 @@
 }
 
 .commandMessage code { flex: 1; overflow: hidden; font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.noticeMessage { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 10px 33px; padding: 7px 9px; border: 1px solid rgba(66,232,180,.2); border-radius: 5px; background: rgba(66,232,180,.045); color: var(--muted); font-size: 8.5px; line-height: 1.55; }
 
 .errorMessage, .errorLine {
   display: flex;
@@ -269,6 +275,10 @@
 
 .errorMessage { margin: 0 0 10px 33px; padding: 8px; border: 1px solid rgba(255, 107, 107, 0.22); border-radius: 5px; background: var(--danger-soft); }
 .errorLine { flex: none; padding: 7px 13px; border-top: 1px solid rgba(255, 107, 107, 0.2); background: rgba(255, 107, 107, 0.06); }
+.errorLine > div, .errorMessage > div { display: flex; flex-direction: column; gap: 5px; }
+.errorLine button, .errorActions button { align-self: flex-start; padding: 3px 7px; border: 1px solid rgba(255,107,107,.35); border-radius: 4px; background: transparent; color: var(--danger); font-size: 8px; cursor: pointer; }
+.errorActions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.errorActions code { padding: 2px 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); font-size: 7px; }
 
 .runningLine { display: flex; align-items: center; gap: 6px; margin-left: 33px; color: var(--muted); font-size: 8.5px; }
 .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }

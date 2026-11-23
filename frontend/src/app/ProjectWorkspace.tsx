@@ -9,9 +9,10 @@ import styles from './ProjectWorkspace.module.css';
 import { Icon, type IconName } from '../components/Icon';
 
 const PIPELINE: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
-  { stage: 'curate', label: '审核与裁剪', icon: 'curate' },
-  { stage: 'caption', label: '打标', icon: 'caption' },
+  { stage: 'curate', label: '审核', icon: 'curate' },
   { stage: 'upscale', label: '放大', icon: 'upscale' },
+  { stage: 'crop', label: '裁剪', icon: 'crop' },
+  { stage: 'caption', label: '打标', icon: 'caption' },
   { stage: 'package', label: '组装与导出', icon: 'package' },
   { stage: 'train', label: '训练', icon: 'play' },
 ];
@@ -55,6 +56,12 @@ export function ProjectWorkspace({
         : runningJob
           ? { status: 'active' }
           : { status: 'idle' },
+    upscale: dataset && dataset.hr_src
+      ? { status: 'done' }
+      : dataset ? { status: 'attention', badge: '放' } : undefined,
+    crop: dataset?.crop_done
+      ? { status: 'done' }
+      : dataset?.hr_src ? { status: 'attention', badge: '裁' } : undefined,
     caption: !dataset
       ? undefined
       : dataset.items.every((item) => item.captioned)
@@ -79,6 +86,8 @@ export function ProjectWorkspace({
         if (nextStage === 'library') navigate('/library');
         else if (nextStage === 'collect') navigate('/collect');
         else if (nextStage === 'queue') navigate('/train');
+        else if (nextStage === 'workflows') navigate('/workflows');
+        else if (nextStage === 'settings') navigate('/settings');
         else navigate(`/project/${encodeURIComponent(name)}/${nextStage}`);
       }}
       onOpenProject={(project) => {

@@ -38,6 +38,7 @@ class _StubComfy(http.server.BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        _StubComfy.state.setdefault("auth", []).append(self.headers.get("Authorization"))
         if self.path.startswith("/system_stats"):
             return self._json({"devices": [{"name": "stub-gpu", "vram_total": 24 * 2**30}]})
         if self.path.startswith("/history/"):
@@ -158,8 +159,23 @@ class TestPlan:
         assert wf["2"]["class_type"] == "SeedVR2LoadDiTModel"
         assert wf["3"]["inputs"]["encode_tiled"] is True
 
+    def test_builtin_workflow_has_no_third_party_tiling_nodes(self):
+        wf = up_mod.compose_workflow("lds/a.png", 1536)
+        classes = {node["class_type"] for node in wf.values()}
+        assert classes == {"LoadImage", "SeedVR2LoadDiTModel",
+                           "SeedVR2LoadVAEModel", "SeedVR2VideoUpscaler",
+                           "SaveImage"}
+        assert not any(name.startswith("TTP_") for name in classes)
+        assert wf["4"]["inputs"]["resolution"] == 1280
+
 
 class TestWorker:
+    def test_modal_proxy_token_is_sent_as_bearer(self, stub_comfy):
+        url, state = stub_comfy
+        client = up_mod.ComfyUIClient(url, proxy_token="wk-test.ws-secret")
+        assert client.reachable()[0] is True
+        assert state["auth"][0] == "Bearer wk-test.ws-secret"
+
     def test_upload_queue_wait_view_save(self, tmp_path, stub_comfy):
         url, state = stub_comfy
         raw = tmp_path / "raw"

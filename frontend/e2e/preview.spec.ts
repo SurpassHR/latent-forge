@@ -10,20 +10,18 @@ test('walks the full interactive design preview', async ({ page }) => {
   await expect(page.getByText('设计预览')).toBeVisible();
 
   await page.getByRole('button', { name: '立即审核' }).click();
-  await expect(page.getByRole('heading', { name: '审核与裁剪' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '审核', exact: true })).toBeVisible();
   await expect(page.getByText('12 张待审核')).toBeVisible();
 
+  await page.getByRole('button', { name: '完成审核，去放大' }).click();
+  await expect(page.getByRole('heading', { name: '等比放大' })).toBeVisible();
+  await page.getByRole('button', { name: '去裁剪' }).click();
+  await expect(page.getByRole('heading', { name: '裁剪放大图' })).toBeVisible();
   await page.getByRole('button', { name: '完成裁剪遍' }).click();
-  await expect(page.getByRole('button', { name: '确认并开始打标' })).toBeEnabled();
-  await page.getByRole('button', { name: '确认并开始打标' }).click();
   await expect(page.getByRole('heading', { name: '打标' })).toBeVisible();
   await expect(page.getByText('18 / 18 已打标')).toBeVisible();
-
-  await page.getByRole('button', { name: '放大', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '等比放大' })).toBeVisible();
   await page.getByRole('button', { name: '组装与导出', exact: true }).click();
   await expect(page.getByRole('heading', { name: '组装与导出' })).toBeVisible();
-  await expect(page.getByText('训练包可用')).toBeVisible();
 
   expect(errors).toEqual([]);
 });
@@ -64,16 +62,67 @@ test('toggles and remembers the light theme', async ({ page }) => {
 test('opens a dataset from the library and uses its internal pipeline', async ({ page }) => {
   await page.goto('/#/preview/library');
   const rail = page.getByRole('complementary', { name: '流水线导航' });
-  await expect(rail.getByRole('button')).toHaveCount(3);
-  await expect(rail.getByRole('button', { name: /审核与裁剪/ })).toHaveCount(0);
+  await expect(rail.getByRole('button')).toHaveCount(4);
+  await expect(rail.getByRole('button', { name: /审核/ })).toHaveCount(0);
 
   await page.getByRole('button', { name: '打开 ayaka_portrait' }).click();
   await expect(page).toHaveURL(/#\/preview\/project\/ayaka_portrait\/caption$/);
   await expect(page.getByText('数据集流水线')).toBeVisible();
 
-  await page.getByRole('button', { name: /审核与裁剪/ }).click();
+  await page.getByRole('button', { name: '审核', exact: true }).click();
   await expect(page).toHaveURL(/#\/preview\/project\/ayaka_portrait\/curate$/);
-  await expect(page.getByRole('heading', { name: '审核与裁剪', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '审核', exact: true })).toBeVisible();
+});
+
+test('shows Agent workflows and resumes a test approval', async ({ page }) => {
+  await page.goto('/#/preview/workflows');
+  await expect(page.getByRole('heading', { level: 1, name: '工作流' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '打开工作流 miku_stage_02' })).toBeVisible();
+
+  await page.getByRole('button', { name: '打开工作流 miku_stage_02' }).click();
+  await expect(page.getByRole('button', { name: '人工确认 · waiting' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '测试训练 · done' })).toBeVisible();
+  await page.getByRole('button', { name: '查看样例并确认' }).click();
+  await expect(page.getByRole('dialog', { name: /miku_stage_02 · 测试样例/ })).toBeVisible();
+  await expect(page.getByRole('img', { name: /miku_stage_02_test_e000002/ }).first()).toBeVisible();
+  await page.getByRole('button', { name: '通过测试，安排正式训练' }).click();
+  await expect(page.getByRole('button', { name: '正式训练 · running' })).toBeVisible();
+});
+
+test('links a waiting review workflow to the dataset curate page', async ({ page }) => {
+  await page.goto('/#/preview/workflows');
+  await page.getByRole('button', { name: '打开工作流 moonlit_anime' }).click();
+  await expect(page.getByRole('button', { name: '人工审核 · waiting' })).toBeVisible();
+  await page.getByRole('button', { name: '前往审核' }).first().click();
+  await expect(page).toHaveURL(/#\/preview\/project\/moonlit_anime\/curate$/);
+  await expect(page.getByRole('heading', { name: '审核', exact: true })).toBeVisible();
+});
+
+test('switches an invalid Agent model from Provider settings', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByLabel('Provider 与模型设置').click();
+  await expect(page).toHaveURL(/#\/preview\/settings$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Provider & Models' })).toBeVisible();
+  await expect(page.getByText('当前默认模型不可用')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'GPT-5.6-Terra gpt-5.6-terra 272k ctx 发现' })).toBeVisible();
+  await page.getByRole('button', { name: /GPT-5.6-Terra/ }).click();
+  await page.getByRole('button', { name: '设为默认' }).click();
+  await expect(page.getByText('默认 Provider / Model 已保存')).toBeVisible();
+  await expect(page.getByLabel('Provider 与模型设置')).toContainText('gpt-5.6-terra');
+
+  await page.getByRole('button', { name: /Local Responses/ }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Local Responses' })).toBeVisible();
+  await expect(page.getByText('Local Manual Model')).toBeVisible();
+});
+
+test('switches the current Agent model from the conversation panel', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: /Agent/ }).click();
+  const picker = page.getByLabel('当前对话模型');
+  await expect(picker).toBeVisible();
+  await expect(picker).toHaveValue('google-antigravity/gemini-4-argon');
+  await picker.selectOption('gpt-5.6-terra');
+  await expect(page.getByLabel('Provider 与模型设置')).toContainText('gpt-5.6-terra');
 });
 
 test('does not navigate away while a collection is running', async ({ page }) => {
@@ -85,11 +134,9 @@ test('does not navigate away while a collection is running', async ({ page }) =>
   await expect(page).toHaveURL(/#\/preview\/collect$/);
 });
 
-test('crops a finished dataset and jumps with the command palette', async ({ page }) => {
-  await page.goto('/#/preview/project/moonlit_anime/curate');
-  await expect(page.getByText('数据集原图', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '裁剪当前' }).click();
-  await expect(page.getByRole('heading', { name: '裁剪设置' })).toBeVisible();
+test('crops an upscaled dataset and jumps with the command palette', async ({ page }) => {
+  await page.goto('/#/preview/project/moonlit_anime/crop');
+  await expect(page.getByRole('heading', { name: '裁剪放大图' })).toBeVisible();
   await page.getByRole('button', { name: '保存裁剪' }).click();
   await expect(page.getByText(/已裁剪/)).toBeVisible();
 
@@ -105,15 +152,15 @@ test('returns an unbuilt collection from captioning to the review gate', async (
   await expect(page.getByRole('button', { name: '开始打标' })).toHaveCount(0);
 
   await page.getByRole('button', { name: '返回人工审核' }).click();
-  await expect(page.getByRole('heading', { name: '审核与裁剪' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '审核', exact: true })).toBeVisible();
   await expect(page.getByText('9 张待审核')).toBeVisible();
-  await expect(page.getByRole('button', { name: '完成裁剪遍' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '完成审核，去放大' })).toBeVisible();
 });
 
 test('does not start captioning while the batch is still at review', async ({ page }) => {
   await page.goto('/#/preview/project/miku_stage_02/caption');
   await expect(page.getByText('这批素材正在等待人工审核')).toBeVisible();
-  await expect(page.getByRole('button', { name: '去审核', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '去审核', exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: '开始打标' })).toHaveCount(0);
 });
 
@@ -122,8 +169,8 @@ test('queues a preview training run from the project train page', async ({ page 
   await expect(page.getByRole('heading', { name: '训练', exact: true })).toBeVisible();
   await expect(page.getByText('Fizgig 在线')).toBeVisible();
 
-  await page.getByRole('button', { name: '连接设置' }).click();
-  await expect(page.getByRole('dialog', { name: '连接 Modal Fizgig' })).toBeVisible();
+  await page.getByRole('button', { name: '启动配置' }).click();
+  await expect(page.getByRole('dialog', { name: 'Modal 启动配置' })).toBeVisible();
   await page.getByRole('button', { name: '取消' }).click();
 
   await page.getByRole('button', { name: '加入测试队列' }).click();
@@ -131,6 +178,21 @@ test('queues a preview training run from the project train page', async ({ page 
   await expect(page.getByRole('heading', { level: 1, name: '训练队列' })).toBeVisible();
   await expect(page.getByText('miku_stage_02').first()).toBeVisible();
   await expect(page.getByText('测试完成 · 待确认')).toBeVisible();
+});
+
+test('stops and restarts the Modal runtime from the queue', async ({ page }) => {
+  await page.goto('/#/preview/train');
+  await expect(page.getByText('已就绪').first()).toBeVisible();
+
+  await page.getByRole('button', { name: '停止并释放' }).click();
+  const confirm = page.getByRole('dialog', { name: '停止 Modal 并释放 GPU？' });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: '停止并释放' }).click();
+  await expect(page.getByText('已停止').first()).toBeVisible();
+
+  await page.getByRole('button', { name: /启动 Modal \+ Fizgig/ }).first().click();
+  await expect(page.getByText(/部署中|Fizgig 启动中/).first()).toBeVisible();
+  await expect(page.getByText('已就绪').first()).toBeVisible({ timeout: 8_000 });
 });
 
 test('reviews a test run and queues the formal training', async ({ page }) => {
@@ -174,7 +236,7 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 
     await page.screenshot({ path: `test-results/library-${viewport.width}.png`, fullPage: false });
 
     await page.goto('/#/preview/project/moonlit_anime/package');
-    for (const label of ['审核与裁剪', '打标', '放大', '组装与导出']) {
+    for (const label of ['审核', '放大', '裁剪', '打标', '组装与导出']) {
       await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
     }
     await page.getByRole('button', { name: '显示设置' }).click();
@@ -183,10 +245,24 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toHaveCount(0);
     await page.getByRole('button', { name: /Agent/ }).click();
     await expect(page.getByRole('heading', { name: '任务助手' })).toBeVisible();
+    await page.getByRole('button', { name: '收起任务助手' }).click();
 
     await page.goto('/#/preview/train');
     await expect(page.getByRole('heading', { level: 1, name: '训练队列' })).toBeVisible();
     const queueOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     expect(queueOverflow).toBe(false);
+
+    await page.goto('/#/preview/workflows');
+    await expect(page.getByRole('heading', { level: 1, name: '工作流' })).toBeVisible();
+    const workflowOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(workflowOverflow).toBe(false);
+    await page.getByRole('button', { name: '打开工作流 miku_stage_02' }).click();
+    await expect(page.getByRole('button', { name: '人工确认 · waiting' })).toBeVisible();
+    const detailOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(detailOverflow).toBe(false);
+    await page.goto('/#/preview/settings');
+    await expect(page.getByRole('heading', { level: 1, name: 'Provider & Models' })).toBeVisible();
+    const settingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(settingsOverflow).toBe(false);
   });
 }

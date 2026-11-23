@@ -92,7 +92,7 @@ class TestPipelineUpscaleStep:
         # the reviewed set survives an unavailable external GPU
         wait_status(job, "done")
         raw = tmp_path / "raw" / "ups_a"
-        assert not (raw / "_hr").exists()
+        assert not (raw / "_hr_src").exists()
         log = job_log(job)
         assert "等比放大跳过" in log and "ComfyUI 不可达" in log
         assert (tmp_path / "dataset" / "ups_a" / "items.json").is_file()
@@ -104,7 +104,7 @@ class TestPipelineUpscaleStep:
         approve(client, job)
         wait_status(job, "done")
         raw = tmp_path / "raw" / "ups_a"
-        assert not (raw / "_hr").exists()
+        assert not (raw / "_hr_src").exists()
         assert "等比放大跳过：未选训练底座" in job_log(job)
 
     def test_plain_jobs_never_touch_the_step(self, client, tmp_path,
@@ -115,7 +115,7 @@ class TestPipelineUpscaleStep:
                            json={"preset": "sdxl"}).status_code == 200
         approve(client, job)
         wait_status(job, "done")
-        assert not (tmp_path / "raw" / "ups_a" / "_hr").exists()
+        assert not (tmp_path / "raw" / "ups_a" / "_hr_src").exists()
         assert "等比放大" not in job_log(job)
 
 

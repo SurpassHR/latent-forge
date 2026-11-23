@@ -10,6 +10,8 @@
 }
 
 .box {
+  display: flex;
+  flex-direction: column;
   width: min(440px, 100%);
   max-height: min(760px, calc(100vh - 48px));
   overflow: hidden;
@@ -24,6 +26,7 @@
 .wide { width: min(760px, 100%); }
 
 .header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -53,12 +56,14 @@
 .close:hover { background: var(--surface-hover); color: var(--text); }
 
 .body {
-  max-height: calc(100vh - 190px);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 18px;
 }
 
 .footer {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 8px;

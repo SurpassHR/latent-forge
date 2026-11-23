@@ -44,10 +44,16 @@ export function CaptionPage() {
   const activeSize = useImageSize(activeItem?.url || '', activeItem?.width, activeItem?.height);
   const missing = items.filter((item) => !item.captioned).length;
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
-  const reviewJob = jobsQuery.data?.find((job) => job.name === name && job.status === 'review');
+  const reviewJob = jobsQuery.data?.find((job) => job.name === name
+    && job.status === 'review' && job.stage !== 'crop');
   const liveJob = jobsQuery.data?.find((job) => job.name === name && ['queued', 'running', 'review'].includes(job.status));
   const canStartReview = canReopenReview(dataset, jobsQuery.data ?? []);
-  const needsReview = Boolean(dataset && dataset.built === false);
+  const needsReview = Boolean(reviewJob)
+    || Boolean(dataset && dataset.built === false && dataset.has_raw && !dataset.crop_done);
+  const cropPending = Boolean(dataset && dataset.crop_done === false
+    && (dataset.hr_src || (dataset.built === false && dataset.reviewed)));
+  const upscalePending = Boolean(dataset && dataset.built === false
+    && dataset.reviewed && !dataset.hr_src);
   const currentRunId = runId || activeJob?.id || null;
 
   useEffect(() => {
@@ -113,6 +119,11 @@ export function CaptionPage() {
   }, [activeJob?.id, activeJob?.progress]);
 
   const startCaption = async () => {
+    if (cropPending) {
+      pushToast({ message: '请先在「裁剪」页完成放大图裁剪，再开始打标', tone: 'danger' });
+      navigate(`/project/${encodeURIComponent(name)}/crop`);
+      return;
+    }
     if (needsReview) {
       pushToast({ message: '数据集还没组装完成，先完成人工审核与组装，再开始打标' });
       return;
@@ -254,6 +265,10 @@ export function CaptionPage() {
                 <Button variant="primary" icon="restore" onClick={enterReview} disabled={reopening}>
                   {reopening ? '正在提交…' : canStartReview ? '返回人工审核' : '去审核'}
                 </Button>
+              ) : upscalePending ? (
+                <Button variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>去放大</Button>
+              ) : cropPending ? (
+                <Button variant="accent" icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/crop`)}>去裁剪</Button>
               ) : missing > 0 && !currentRunId ? (
                 <Button variant="primary" icon="sparkles" onClick={startCaption}>开始打标</Button>
               ) : currentRunId ? (
@@ -271,7 +286,7 @@ export function CaptionPage() {
           <div>
             <span className={styles.kicker}>LOCAL CAPTIONING</span>
             <h1>打标</h1>
-            <p>每张图约 10 秒。点选图片后可直接修改描述；批量运行只补未打标，勾选后才会全部重跑。</p>
+            <p>打标读取裁剪后的 _hr 像素；每张图约 10 秒。点选图片后可直接修改描述。</p>
           </div>
           <div className={styles.coverage}>
             <span className={styles.coverageValue}>{Math.round(captionCoverage * 100)}<small>%</small></span>
@@ -287,14 +302,25 @@ export function CaptionPage() {
                 ? '这批素材正在等待人工审核'
                 : canStartReview ? '这批素材还没有经过人工审核' : '这批素材还没有组装完成'}</strong>
               <span>{reviewJob
-                ? '审核与裁剪完成、组装成功后，打标才会解锁。'
+                ? '审核、放大与裁剪完成后，打标才会解锁。'
                 : canStartReview
-                  ? '采集结果现在只在原图目录里。先回审核与裁剪确认保留项，再组装并打标。'
-                  : '先完成审核与裁剪，再到「组装与导出」生成数据集。'}</span>
+                  ? '采集结果现在只在原图目录里。先回审核确认保留项，再放大和裁剪。'
+                  : '先完成审核、放大与裁剪，再开始打标。'}</span>
             </div>
             <Button size="sm" variant="accent" icon="restore" onClick={enterReview} disabled={reopening}>
-              {reopening ? '正在提交…' : canStartReview ? '去审核' : '去审核与裁剪'}
+              {reopening ? '正在提交…' : canStartReview ? '去审核' : '去审核'}
             </Button>
+          </div>
+        )}
+
+        {!needsReview && (upscalePending || cropPending) && (
+          <div className={styles.reviewNotice}>
+            <Icon name={upscalePending ? 'upscale' : 'crop'} size={16} />
+            <div>
+              <strong>{upscalePending ? '还没有 SeedVR2 放大' : '放大图还没有裁剪'}</strong>
+              <span>{upscalePending ? '先完成放大，再裁剪最终像素。' : '先完成裁剪遍，打标才会描述最终训练像素。'}</span>
+            </div>
+            <Button size="sm" variant="accent" icon={upscalePending ? 'upscale' : 'crop'} onClick={() => navigate(`/project/${encodeURIComponent(name)}/${upscalePending ? 'upscale' : 'crop'}`)}>{upscalePending ? '去放大' : '去裁剪'}</Button>
           </div>
         )}
 

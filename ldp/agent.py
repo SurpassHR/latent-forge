@@ -31,6 +31,13 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
+
+from .agent_models import CodexModelRegistry, ModelUnavailableError
+
 
 DEFAULT_CODEX = Path(
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/"
@@ -42,8 +49,6 @@ NOISY_ERRORS = (
     "unrecognized configuration setting",
     "preferred_auth_method",
 )
-
-
 def _now() -> float:
     """Seconds since epoch, matching the browser's ``Date.now()/1000``."""
     return round(time.time(), 3)
@@ -110,6 +115,15 @@ def _is_noisy_error(text: str) -> bool:
     return any(marker in lowered for marker in NOISY_ERRORS)
 
 
+def _is_provider_change_error(text: str) -> bool:
+    lowered = (text or "").lower()
+    return "cannot change this thread's model provider" in lowered
+
+
+def _is_active_writer_error(text: str) -> bool:
+    return "already has an active writer" in (text or "").lower()
+
+
 def _preview(value) -> str | None:
     if value is None:
         return None
@@ -162,9 +176,11 @@ def _compact_command(value) -> str:
 class AgentManager:
     """Persist and run the Studio's Codex-backed chat sessions."""
 
-    def __init__(self, root: Path, data_dir: Callable[[], Path]):
+    def __init__(self, root: Path, data_dir: Callable[[], Path],
+                 model_registry: CodexModelRegistry | None = None):
         self.root = Path(root).resolve()
         self._data_dir = data_dir
+        self.model_registry = model_registry or CodexModelRegistry(data_dir)
         self._lock = threading.RLock()
         self._sessions: dict[str, dict] = {}
         self._subscribers: dict[str, set[queue.Queue]] = {}
@@ -208,6 +224,7 @@ class AgentManager:
 
     def status(self) -> dict:
         codex_path, error = self._resolve_codex()
+        selection = self.model_registry.default_selection()
         with self._lock:
             self._load_all_locked()
             running = sum(
@@ -219,6 +236,7 @@ class AgentManager:
             "codex_path": codex_path,
             "error": error,
             "running": running,
+            "model_selection": selection,
         }
 
     # ------------------------------------------------------------- sessions
@@ -232,8 +250,10 @@ class AgentManager:
             "updated": stamp,
             "status": "idle",
             "thread_id": None,
+            "thread_provider": None,
             "context": context,
             "messages": [],
+            "model_selection": None,
         }
 
     def create_session(self, context: dict | None = None, title: str = "") -> dict:
@@ -273,6 +293,7 @@ class AgentManager:
         session.setdefault("updated", session["created"])
         session.setdefault("status", "idle")
         session.setdefault("thread_id", None)
+        session.setdefault("thread_provider", None)
         session.setdefault("context", None)
         self._sessions[session_id] = session
         return session
@@ -321,6 +342,21 @@ class AgentManager:
     def get_session(self, session_id: str) -> dict:
         with self._lock:
             return copy.deepcopy(self._read_locked(session_id))
+
+    def set_session_model(self, session_id: str, provider_id: str,
+                          model_id: str) -> dict:
+        session = self.get_session(session_id)
+        if session.get("status") == "running":
+            raise ValueError("Agent 正在执行任务，等本轮结束后再切换模型")
+        selection = self.model_registry.set_session_selection(
+            session, provider_id, model_id,
+        )
+        with self._lock:
+            current = self._read_locked(session_id)
+            current["model_selection"] = selection
+            self._save_locked(current)
+            self._broadcast_locked(current)
+            return copy.deepcopy(current)
 
     # --------------------------------------------------------------- streams
     def subscribe(self, session_id: str) -> queue.Queue:
@@ -410,8 +446,17 @@ class AgentManager:
   Fizgig 本身没有单独的登录密码，认证由 Modal 代理完成。
 - 训练默认先加入全局队列的低分辨率 test（0.25 MP / 2 epochs）。test 完成后会停在
   waiting_approval；必须先把生成样例交给用户查看，用户明确说“可以/通过”后再用
-  studio_train_approve 排正式高分辨率训练。不要自动 approve，也不要跳过测试直接正式训练，
+  studio_train_approve(confirm_user_approval=true) 排正式高分辨率训练。不要自动 approve，也不要跳过测试直接正式训练，
   除非用户明确要求直接正式。
+- 用户要求“从采集/已有数据集一路跑到训练并归档”时，优先用 studio_workflow_start
+  创建持久工作流；用 studio_workflow_status 汇报步骤和人工等待点。工作流停在
+  waiting_review 时让用户去浏览器审核；停在 waiting_test_approval 时先把样例给用户看，
+  用户明确确认后才调用 studio_workflow_approve_test(confirm_user_approval=true)。
+- 启动 Modal GPU 必须同时满足：用户明确要求启动/训练、当前步骤确实需要 Modal，并且调用
+  studio_modal_start 或 studio_workflow_resume 时传 confirm_spend=true。不要自行假设用户
+  同意付费；连接地址和代理令牌仍只能在 Web 启动配置里填写。
+- workflow 的失败步骤用 studio_workflow_retry 继续，不要重复创建训练队列项；取消流程用
+  studio_workflow_cancel。审核 approve 和 crop-done 仍不是你的工具。
 - 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用
   ldp_contact_sheet(inline=True) 查看实际图像，再通过 ldp_label/ldp_curate 处理；
   不得只凭 meta.jsonl 标签下视觉结论。
@@ -426,7 +471,47 @@ class AgentManager:
 {text}
 """.strip()
 
-    def _config_args(self, studio_url: str) -> list[str]:
+    @staticmethod
+    def _handoff_context(session: dict) -> str:
+        """Replay recent local transcript when Codex cannot resume a thread."""
+        messages = session.get("messages") or []
+        lines: list[str] = []
+        for message in messages[-28:]:
+            role = str(message.get("role") or "")
+            if role == "tool":
+                text = f"tool {message.get('tool', '?')} · {message.get('status', '')}"
+            elif role == "command":
+                text = f"command {message.get('command', '')} · {message.get('status', '')}"
+            else:
+                text = str(message.get("text") or "").strip()
+            if not text:
+                continue
+            lines.append(f"{role}: {text[:1800]}")
+        if not lines:
+            return ""
+        body = "\n".join(lines)
+        if len(body) > 12000:
+            body = body[-12000:]
+        return (
+            "以下是同一 Studio 对话在切换模型 Provider 前的最近记录。"
+            "请把它作为上下文继续当前任务，不要重复已完成的操作：\n"
+            + body
+        )
+
+    @staticmethod
+    def _infer_thread_provider(session: dict) -> str:
+        pattern = re.compile(
+            r"cannot change this thread's model provider from `([^`]+)`",
+            re.I,
+        )
+        for message in reversed(session.get("messages") or []):
+            text = str(message.get("text") or "")
+            match = pattern.search(text)
+            if match:
+                return match.group(1)
+        return ""
+
+    def _config_args(self, studio_url: str, selection: dict) -> list[str]:
         data_dir = str(self._root())
         values = {
             "command": sys.executable,
@@ -434,19 +519,46 @@ class AgentManager:
             "cwd": str(self.root),
             "startup_timeout_sec": 30,
             "tool_timeout_sec": 1800,
+            # The Studio MCP server is the agent's only sanctioned way to
+            # mutate datasets.  Its tools enforce their own confirmation
+            # gates, so they do not need a second model-based approval pass.
+            "default_tools_approval_mode": "approve",
             "env": {
                 "LDP_STUDIO_URL": studio_url,
                 "LDP_DATA_DIR": data_dir,
             },
         }
         result: list[str] = []
+        # Do not use ``--approve-for-me`` here.  Auto-review always asks for
+        # the OpenAI ``codex-auto-review`` model, which third-party providers
+        # such as OpenCode Go do not expose.  Keep the agent in a workspace
+        # sandbox and let the MCP server's explicit gates handle dangerous
+        # operations instead.
+        result.extend(["-c", "approval_policy=\"never\""])
+        result.extend(["-c", "approvals_reviewer=\"user\""])
+        result.extend(["-c", "sandbox_mode=\"workspace-write\""])
         for key, value in values.items():
             result.extend(["-c", f"mcp_servers.{MCP_SERVER}.{key}={_toml(value)}"])
+        if selection.get("provider_id") and selection.get("model_id"):
+            launch = self.model_registry.launch_config(selection)
+            for item in launch.get("args") or []:
+                result.extend(["-c", str(item)])
+            catalog = self.model_registry.model_catalog_path(selection)
+            if catalog is not None:
+                result.extend(["-c", f"model_catalog_json={_toml(str(catalog))}"])
         return result
 
+    def _selection_env(self, selection: dict) -> dict[str, str]:
+        env = os.environ.copy()
+        if selection.get("provider_id") and selection.get("model_id"):
+            launch = self.model_registry.launch_config(selection)
+            for key, value in (launch.get("env") or {}).items():
+                env[str(key)] = str(value)
+        return env
+
     def _command(self, codex: str, workspace: Path, thread_id: str | None,
-                 studio_url: str, prompt: str) -> list[str]:
-        config = self._config_args(studio_url)
+                 studio_url: str, prompt: str, selection: dict) -> list[str]:
+        config = self._config_args(studio_url, selection)
         if thread_id:
             return [
                 codex, "exec", "resume", thread_id, "--json",
@@ -454,7 +566,7 @@ class AgentManager:
             ]
         return [
             codex, "exec", "--json", "--skip-git-repo-check",
-            "--approve-for-me", "-C", str(workspace), *config, prompt,
+            "-C", str(workspace), *config, prompt,
         ]
 
     # ---------------------------------------------------------------- sending
@@ -467,9 +579,44 @@ class AgentManager:
         clean_context = _jsonable(context) if context is not None else None
         with self._lock:
             session = self._read_locked(session_id)
-            if session.get("status") == "running":
+            if self._busy(session_id, session):
+                raise ValueError("Agent 正在执行上一条任务")
+            selection = self.model_registry.session_selection(session)
+        # Validate before appending the user message.  The provider probe may
+        # use the network, so it runs outside the session lock.
+        if selection.get("provider_id") and selection.get("model_id"):
+            self.model_registry.require_available(
+                selection["provider_id"], selection["model_id"],
+            )
+        with self._lock:
+            session = self._read_locked(session_id)
+            if self._busy(session_id, session):
                 raise ValueError("Agent 正在执行上一条任务")
 
+            history_prefix = self._handoff_context(session)
+            thread_id = session.get("thread_id")
+            thread_provider = str(session.get("thread_provider") or "")
+            if thread_id and not thread_provider:
+                inferred = self._infer_thread_provider(session)
+                if inferred:
+                    thread_provider = inferred
+                    session["thread_provider"] = inferred
+            provider_changed = bool(
+                thread_id and thread_provider
+                and thread_provider != selection.get("provider_id")
+            )
+            if provider_changed:
+                session["thread_id"] = None
+                session["thread_provider"] = None
+                thread_id = None
+                session["messages"].append({
+                    "id": f"notice_{uuid.uuid4().hex[:16]}",
+                    "role": "notice",
+                    "text": (f"Provider 已从 {thread_provider} 切换到 "
+                             f"{selection.get('provider_id')}。Codex 不支持跨 Provider "
+                             "resume，已携带最近对话上下文开启新 thread。"),
+                    "ts": _now(),
+                })
             if clean_context is not None:
                 session["context"] = clean_context
             session["messages"].append({
@@ -484,11 +631,13 @@ class AgentManager:
             self._save_locked(session)
             snapshot = copy.deepcopy(session)
             prompt = self._prompt(text, session.get("context"))
-            thread_id = session.get("thread_id")
+            if provider_changed and history_prefix:
+                prompt = history_prefix + "\n\n" + prompt
 
         worker = threading.Thread(
             target=self._run_turn,
-            args=(session_id, token, prompt, studio_url, thread_id),
+            args=(session_id, token, prompt, studio_url, thread_id, selection,
+                  history_prefix),
             name=f"lds-agent-{session_id}",
             daemon=True,
         )
@@ -500,6 +649,46 @@ class AgentManager:
     # --------------------------------------------------------------- running
     def _current(self, session_id: str, token: int) -> bool:
         return self._tokens.get(session_id) == token
+
+    def _busy(self, session_id: str, session: dict) -> bool:
+        """A turn still owns the Codex thread until its worker fully exits."""
+        return bool(
+            session.get("status") == "running"
+            or session_id in self._procs
+            or session_id in self._threads
+        )
+
+    def _wait_thread_writer_unlock(self, thread_id: str,
+                                   timeout: float = 6.0) -> bool:
+        """Wait for Codex's per-thread writer lock to be released.
+
+        ``codex exec resume`` fails fast when another Codex process is still
+        writing the thread.  A previous turn can be in its final cleanup for a
+        fraction of a second, so probe the same lock file instead of surfacing
+        a transient conflict to the user.
+        """
+        if fcntl is None:
+            return False
+        lock = (self.model_registry.home() / "thread-writer-locks"
+                / f"{thread_id}.lock")
+        deadline = time.monotonic() + timeout
+        while True:
+            if not lock.exists():
+                return True
+            try:
+                with lock.open("a+") as handle:
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                        return True
+            except OSError:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def _mutate(self, session_id: str, token: int, fn: Callable[[dict], bool]) -> bool:
         with self._lock:
@@ -515,25 +704,44 @@ class AgentManager:
             self._save_locked(session)
             return True
 
-    def _append_error(self, session_id: str, token: int, text: str) -> None:
+    def _append_error(self, session_id: str, token: int, text: str,
+                      mark_status: bool = True) -> None:
         text = (text or "Agent 执行失败").strip()
         if not text or _is_noisy_error(text):
             return
+        selection = None
+        try:
+            with self._lock:
+                selection = self.model_registry.session_selection(
+                    self._read_locked(session_id))
+        except KeyError:
+            pass
+        model_error = self.model_registry.failure_payload(text, selection)
+        if model_error:
+            text = model_error["error"]
 
         def add(session: dict) -> bool:
-            session["messages"].append({
+            message = {
                 "id": f"err_{uuid.uuid4().hex[:16]}",
                 "role": "error",
                 "text": text,
                 "ts": _now(),
-            })
-            session["status"] = "error"
+            }
+            if model_error:
+                message.update({key: value for key, value in model_error.items()
+                                if key != "error"})
+            session["messages"].append(message)
+            # ``turn.failed`` can arrive while Codex is still retrying or
+            # unwinding.  Keep the session marked running until the process
+            # actually exits so the UI keeps offering a way to stop it.
+            if mark_status:
+                session["status"] = "error"
             return True
 
         self._mutate(session_id, token, add)
 
     def _finish(self, session_id: str, token: int, returncode: int,
-                completed: bool, stderr_tail: str) -> None:
+                completed: bool, stderr_tail: str, selection: dict) -> None:
         with self._lock:
             if not self._current(session_id, token):
                 return
@@ -544,84 +752,142 @@ class AgentManager:
             changed = False
             if returncode != 0 and not completed:
                 detail = stderr_tail.strip()
-                text = f"Codex 退出码 {returncode}"
-                if detail:
-                    text += f"：{detail[-2000:]}"
+                if _is_active_writer_error(detail):
+                    text = "上一轮 Codex 进程仍在写入该对话；已阻止并发执行，请稍等几秒再发一次。"
+                    extra = None
+                else:
+                    model_error = self.model_registry.failure_payload(detail, selection)
+                    if model_error:
+                        text = model_error["error"]
+                        extra = model_error
+                    else:
+                        text = f"Codex 退出码 {returncode}"
+                        if detail:
+                            text += f"：{detail[-2000:]}"
+                        extra = None
                 if not _is_noisy_error(text):
-                    session["messages"].append({
+                    message = {
                         "id": f"err_{uuid.uuid4().hex[:16]}",
                         "role": "error",
                         "text": text,
                         "ts": _now(),
-                    })
+                    }
+                    if extra:
+                        message.update({key: value for key, value in extra.items()
+                                        if key != "error"})
+                    session["messages"].append(message)
                 session["status"] = "error"
                 changed = True
-            elif not completed and session.get("status") == "running":
+            elif session.get("status") != "idle":
                 session["status"] = "idle"
                 changed = True
             if changed:
                 self._save_locked(session)
 
     def _run_turn(self, session_id: str, token: int, prompt: str,
-                  studio_url: str, thread_id: str | None) -> None:
+                  studio_url: str, thread_id: str | None,
+                  selection: dict, history_prefix: str = "") -> None:
         proc = None
-        stderr_tail: list[str] = []
-        completed = False
         try:
             codex, error = self._resolve_codex()
             if not codex:
                 self._append_error(session_id, token, error or "Codex CLI 不可用")
                 return
             workspace = self._workspace(session_id)
-            command = self._command(codex, workspace, thread_id, studio_url, prompt)
-            proc = subprocess.Popen(
-                command, cwd=str(workspace), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", errors="replace", bufsize=1,
-                start_new_session=True, env=os.environ.copy(),
-            )
-            with self._lock:
+            current_thread = thread_id
+            current_prompt = prompt
+            active_writer_retried = False
+            while True:
+                stderr_tail: list[str] = []
+                completed = False
+                command = self._command(
+                    codex, workspace, current_thread, studio_url,
+                    current_prompt, selection,
+                )
+                proc = subprocess.Popen(
+                    command, cwd=str(workspace), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace", bufsize=1,
+                    start_new_session=True, env=self._selection_env(selection),
+                )
+                with self._lock:
+                    if not self._current(session_id, token):
+                        self._terminate(proc)
+                        return
+                    self._procs[session_id] = proc
+
+                def drain():
+                    try:
+                        assert proc.stderr is not None
+                        for line in proc.stderr:
+                            stderr_tail.append(line)
+                            if len(stderr_tail) > 100:
+                                del stderr_tail[:50]
+                    except Exception:
+                        pass
+
+                stderr_thread = threading.Thread(target=drain, daemon=True)
+                stderr_thread.start()
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    if not self._current(session_id, token):
+                        break
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and self._handle_event(
+                        session_id, token, event, selection
+                    ):
+                        completed = True
+                # ``cancel`` may have raced with process registration, or a
+                # token may have been invalidated by shutdown.  Never leave a
+                # live Codex process behind just because stdout closed.
                 if not self._current(session_id, token):
                     self._terminate(proc)
                     return
-                self._procs[session_id] = proc
-
-            def drain():
-                try:
-                    assert proc.stderr is not None
-                    for line in proc.stderr:
-                        stderr_tail.append(line)
-                        if len(stderr_tail) > 100:
-                            del stderr_tail[:50]
-                except Exception:
-                    pass
-
-            stderr_thread = threading.Thread(target=drain, daemon=True)
-            stderr_thread.start()
-            assert proc.stdout is not None
-            for raw in proc.stdout:
-                if not self._current(session_id, token):
-                    break
-                line = raw.strip()
-                if not line:
+                returncode = proc.wait()
+                stderr_thread.join(timeout=1.0)
+                with self._lock:
+                    if self._procs.get(session_id) is proc:
+                        self._procs.pop(session_id, None)
+                if (returncode != 0 and not completed and current_thread
+                        and not active_writer_retried
+                        and _is_active_writer_error("".join(stderr_tail))):
+                    active_writer_retried = True
+                    if self._wait_thread_writer_unlock(current_thread):
+                        continue
+                if (returncode != 0 and not completed and current_thread
+                        and _is_provider_change_error("".join(stderr_tail))):
+                    def reset_thread(session: dict) -> bool:
+                        session["thread_id"] = None
+                        session["thread_provider"] = None
+                        session["messages"].append({
+                            "id": f"notice_{uuid.uuid4().hex[:16]}",
+                            "role": "notice",
+                            "text": ("当前 Codex thread 不能切换 Provider；"
+                                     "已携带最近对话上下文开启新 thread。"),
+                            "ts": _now(),
+                        })
+                        return True
+                    self._mutate(session_id, token, reset_thread)
+                    current_thread = None
+                    current_prompt = ((history_prefix + "\n\n") if history_prefix else "") + prompt
                     continue
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(event, dict) and self._handle_event(
-                    session_id, token, event
-                ):
-                    completed = True
-            returncode = proc.wait()
-            stderr_thread.join(timeout=1.0)
+                break
             self._finish(
-                session_id, token, returncode, completed, "".join(stderr_tail)
+                session_id, token, returncode, completed,
+                "".join(stderr_tail), selection,
             )
         except Exception as exc:
             self._append_error(session_id, token, f"Agent 启动或执行失败：{exc}")
         finally:
             if proc is not None:
+                if proc.poll() is None:
+                    self._terminate(proc)
                 with self._lock:
                     if self._procs.get(session_id) is proc:
                         self._procs.pop(session_id, None)
@@ -629,33 +895,38 @@ class AgentManager:
                 if self._threads.get(session_id) is threading.current_thread():
                     self._threads.pop(session_id, None)
 
-    def _handle_event(self, session_id: str, token: int, event: dict) -> bool:
+    def _handle_event(self, session_id: str, token: int, event: dict,
+                      selection: dict | None = None) -> bool:
         kind = str(event.get("type") or event.get("event") or "")
         if kind == "thread.started":
             thread_id = (event.get("thread_id") or event.get("threadId")
                          or (event.get("thread") or {}).get("id"))
             if thread_id:
                 def set_thread(session: dict) -> bool:
-                    if session.get("thread_id") == thread_id:
+                    provider_id = (selection or {}).get("provider_id") or ""
+                    if (session.get("thread_id") == thread_id
+                            and session.get("thread_provider") == provider_id):
                         return False
                     session["thread_id"] = str(thread_id)
+                    session["thread_provider"] = provider_id or None
                     return True
                 self._mutate(session_id, token, set_thread)
             return False
 
         if kind == "turn.completed":
-            def finish_turn(session: dict) -> bool:
-                if session.get("status") == "idle":
-                    return False
-                session["status"] = "idle"
-                return True
-            self._mutate(session_id, token, finish_turn)
+            # Keep the session running until the Codex process actually
+            # exits.  Marking idle here lets a second turn start while the
+            # old process still owns the thread writer lock, which surfaces
+            # as ``thread ... already has an active writer`` on resume.
             return True
 
         if kind in ("turn.failed", "error"):
             detail = (event.get("message") or event.get("error")
                       or (event.get("item") or {}).get("message") or kind)
-            self._append_error(session_id, token, _text_of(detail))
+            text = _text_of(detail)
+            if _is_provider_change_error(text):
+                return False
+            self._append_error(session_id, token, text, mark_status=False)
             return False
 
         if kind not in ("item.started", "item.completed"):
@@ -815,25 +1086,34 @@ class AgentManager:
     def _terminate(proc: subprocess.Popen) -> None:
         if proc.poll() is not None:
             return
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
+
+        def signal_group(sig: int) -> None:
             try:
-                proc.terminate()
-            except OSError:
-                pass
+                os.killpg(os.getpgid(proc.pid), sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.send_signal(sig)
+                except OSError:
+                    pass
+
+        # Give Codex a chance to persist an interrupted turn before forcing
+        # the process group down.  This keeps a cancelled thread resumable.
+        signal_group(signal.SIGINT)
         try:
-            proc.wait(timeout=1.5)
+            proc.wait(timeout=2.0)
             return
         except subprocess.TimeoutExpired:
             pass
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            try:
-                proc.kill()
-            except OSError:
-                pass
+            signal_group(signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        signal_group(signal.SIGKILL)
         try:
             proc.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
@@ -843,13 +1123,16 @@ class AgentManager:
         session_id = _session_id(session_id)
         with self._lock:
             session = self._read_locked(session_id)
-            was_running = session.get("status") == "running"
             self._tokens[session_id] = self._tokens.get(session_id, 0) + 1
             proc = self._procs.pop(session_id, None)
+            thread = self._threads.get(session_id)
+            was_running = bool(
+                session.get("status") == "running" or proc is not None or thread is not None
+            )
             if was_running:
                 session["messages"].append({
                     "id": f"cancel_{uuid.uuid4().hex[:16]}",
-                    "role": "error",
+                    "role": "notice",
                     "text": "任务已取消。",
                     "ts": _now(),
                 })
@@ -858,6 +1141,8 @@ class AgentManager:
             snapshot = copy.deepcopy(session)
         if proc is not None:
             self._terminate(proc)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
         return snapshot
 
     def close_all(self) -> None:

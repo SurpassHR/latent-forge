@@ -22,6 +22,7 @@ Cropping never upscales and never changes the file name or format.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 
 from pathlib import Path
@@ -33,11 +34,15 @@ ORIGINAL_DIR = "_original"
 
 #: derivative variants (tags as in ldp.normalize.VARIANT_DIRS) that were made
 #: from the old pixels and must be re-derived after a crop
-DERIVATIVE_DIRS = {"norm": "_norm", "hr": "_hr"}
+DERIVATIVE_DIRS = {"norm": "_norm", "hr_src": "_hr_src", "hr": "_hr"}
 
 JOURNAL_NAME = "crops.json"
+HR_SRC_DIR = "_hr_src"
+HR_DIR = "_hr"
+CROP_STATE_NAME = "crop_state.json"
 
 MIN_SIDE = 8  # pixels; anything smaller is a misclick, not a crop
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def journal_path(raw_dir: Path) -> Path:
@@ -188,3 +193,224 @@ def restore_image(raw_dir: Path, name: str) -> dict:
     return {"file": name, "restored": True, "size": size,
             "orig_size": entry.get("orig_size") or size,
             "dropped_variants": dropped}
+
+
+# ---------------------------------------------------------------- upscale crop
+
+def _crop_state_path(raw_dir: Path) -> Path:
+    return raw_dir / CROP_STATE_NAME
+
+
+def read_crop_state(raw_dir: Path) -> dict:
+    try:
+        data = json.loads(_crop_state_path(raw_dir).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_crop_state(raw_dir: Path, state: dict) -> None:
+    path = _crop_state_path(raw_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+
+
+def reset_crop_done(raw_dir: Path) -> None:
+    state = read_crop_state(raw_dir)
+    if not state:
+        return
+    state["done"] = False
+    write_crop_state(raw_dir, state)
+
+
+def ensure_crop_layout(raw_dir: Path) -> dict:
+    """Migrate the old ``_hr`` final variant into the new ``_hr_src`` layout.
+
+    Non-destructive: existing ``_hr`` pixels are copied to ``_hr_src`` so the
+    Crop page can re-crop them, while ``_hr`` stays valid as the legacy final
+    output.  A dataset that already had ``_hr`` is treated as crop-done until
+    the user explicitly recrops it.
+    """
+    raw_dir = Path(raw_dir)
+    hr = raw_dir / HR_DIR
+    src = raw_dir / HR_SRC_DIR
+    state_path = _crop_state_path(raw_dir)
+    existed = state_path.exists()
+    state = read_crop_state(raw_dir)
+    state.setdefault("files", {})
+    fresh_upscale = src.is_dir()
+    if hr.is_dir() and not existed and not fresh_upscale:
+        src.mkdir(parents=True, exist_ok=True)
+        for item in hr.iterdir():
+            if not item.is_file() or item.suffix.lower() not in IMAGE_SUFFIXES:
+                continue
+            target = src / item.name
+            if not target.is_file():
+                shutil.copy2(item, target)
+            if item.name not in state["files"]:
+                try:
+                    with Image.open(item) as im:
+                        size = [im.width, im.height]
+                except Exception:  # noqa: BLE001
+                    size = [0, 0]
+                state["files"][item.name] = {
+                    "source_variant": "legacy_hr",
+                    "source_size": size,
+                    "size": size,
+                    "cropped": False,
+                    "skipped": False,
+                    "migrated": True,
+                    "ts": time.time(),
+                }
+        state["done"] = True
+        state["migrated"] = True
+        legacy_manifest = hr / "manifest.json"
+        migrated: dict = {"migrated": True}
+        if legacy_manifest.is_file():
+            try:
+                migrated = {**json.loads(legacy_manifest.read_text()), "migrated": True}
+            except ValueError:
+                pass
+        (src / "manifest.json").write_text(json.dumps(migrated, ensure_ascii=False, indent=1))
+    elif hr.is_dir() and not existed and fresh_upscale:
+        # A fresh upscale writes _hr as a convenience copy, but the human crop
+        # pass is still pending. Do not mistake it for a legacy final image.
+        state["done"] = False
+        for item in hr.iterdir():
+            if not item.is_file() or item.suffix.lower() not in IMAGE_SUFFIXES:
+                continue
+            state["files"].setdefault(item.name, {
+                "source_variant": "hr_src", "cropped": False,
+                "skipped": False, "ts": time.time(),
+            })
+    state.setdefault("done", False)
+    if not existed:
+        write_crop_state(raw_dir, state)
+    return state
+
+
+def crop_source(raw_dir: Path, name: str) -> tuple[Path, str]:
+    """Pixels the Crop stage edits: upscaled source, then normalized, then raw."""
+    for tag, sub in (("hr_src", HR_SRC_DIR), ("norm", "_norm")):
+        candidate = raw_dir / sub / name
+        if candidate.is_file():
+            return candidate, tag
+    return raw_dir / name, "src"
+
+
+def crop_upscaled_fractions(raw_dir: Path, name: str, x: float, y: float,
+                            w: float, h: float) -> dict:
+    """Crop the upscaled source into the final ``_hr`` variant; raw is untouched."""
+    raw_dir = Path(raw_dir)
+    source, variant = crop_source(raw_dir, name)
+    if not source.is_file():
+        raise FileNotFoundError(name)
+    with Image.open(source) as im:
+        width, height = im.width, im.height
+    box = fraction_box(width, height, x, y, w, h)
+    with Image.open(source) as im:
+        im.load()
+        fmt = (im.format or "PNG").upper()
+        img = im.crop(box)
+    final = raw_dir / HR_DIR / name
+    final.parent.mkdir(parents=True, exist_ok=True)
+    _save(img, final, fmt)
+    state = ensure_crop_layout(raw_dir)
+    entry = {
+        "source_variant": variant,
+        "source_size": [width, height],
+        "box": list(box),
+        "size": [img.width, img.height],
+        "cropped": True,
+        "skipped": False,
+        "ts": time.time(),
+    }
+    state.setdefault("files", {})[name] = entry
+    state["done"] = False
+    write_crop_state(raw_dir, state)
+    return {"file": name, **entry}
+
+
+def skip_upscaled_crop(raw_dir: Path, name: str) -> dict:
+    raw_dir = Path(raw_dir)
+    source, variant = crop_source(raw_dir, name)
+    if not source.is_file():
+        raise FileNotFoundError(name)
+    final = raw_dir / HR_DIR / name
+    final.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, final)
+    with Image.open(final) as im:
+        size = [im.width, im.height]
+    state = ensure_crop_layout(raw_dir)
+    state.setdefault("files", {})[name] = {
+        "source_variant": variant, "source_size": size, "size": size,
+        "cropped": False, "skipped": True, "ts": time.time(),
+    }
+    state["done"] = False
+    write_crop_state(raw_dir, state)
+    return {"file": name, "skipped": True, "size": size}
+
+
+def restore_upscaled_crop(raw_dir: Path, name: str) -> dict:
+    raw_dir = Path(raw_dir)
+    source, variant = crop_source(raw_dir, name)
+    if not source.is_file():
+        raise FileNotFoundError(name)
+    final = raw_dir / HR_DIR / name
+    final.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, final)
+    with Image.open(final) as im:
+        size = [im.width, im.height]
+    state = ensure_crop_layout(raw_dir)
+    state.setdefault("files", {})[name] = {
+        "source_variant": variant, "source_size": size, "size": size,
+        "cropped": False, "skipped": True, "ts": time.time(),
+    }
+    state["done"] = False
+    write_crop_state(raw_dir, state)
+    return {"file": name, "restored": True, "size": size}
+
+
+def mark_upscaled_crop_done(raw_dir: Path) -> dict:
+    raw_dir = Path(raw_dir)
+    state = ensure_crop_layout(raw_dir)
+    for name in sorted(p.name for p in raw_dir.iterdir()
+                       if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES):
+        if (raw_dir / HR_DIR / name).is_file():
+            continue
+        skip_upscaled_crop(raw_dir, name)
+        state = read_crop_state(raw_dir)
+    state["done"] = True
+    state["updated"] = time.time()
+    write_crop_state(raw_dir, state)
+    return state
+
+
+def crop_status(raw_dir: Path) -> dict:
+    raw_dir = Path(raw_dir)
+    state = ensure_crop_layout(raw_dir)
+    names = sorted(p.name for p in raw_dir.iterdir()
+                   if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+    files = state.get("files") or {}
+    items = []
+    for name in names:
+        source, variant = crop_source(raw_dir, name)
+        with Image.open(source) as im:
+            source_size = [im.width, im.height]
+        entry = files.get(name) or {}
+        final = raw_dir / HR_DIR / name
+        items.append({
+            "file": name,
+            "source_variant": variant,
+            "source_size": source_size,
+            "width": entry.get("size", source_size)[0] if entry.get("size") else source_size[0],
+            "height": entry.get("size", source_size)[1] if entry.get("size") else source_size[1],
+            "cropped": bool(entry.get("cropped")),
+            "skipped": bool(entry.get("skipped")),
+            "has_final": final.is_file(),
+            "cropV": int(final.stat().st_mtime) if final.is_file() else 0,
+        })
+    return {"done": bool(state.get("done")), "total": len(items),
+            "cropped": sum(1 for i in items if i["cropped"]),
+            "skipped": sum(1 for i in items if i["skipped"]),
+            "items": items}

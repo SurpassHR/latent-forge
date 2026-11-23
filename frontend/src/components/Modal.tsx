@@ -20,12 +20,14 @@ export function Modal({
   wide?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') closeRef.current();
       if (event.key !== 'Tab' || !boxRef.current) return;
       const focusable = [...boxRef.current.querySelectorAll<HTMLElement>(
         'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
@@ -42,12 +44,13 @@ export function Modal({
       }
     };
     document.addEventListener('keydown', keydown);
-    window.setTimeout(() => boxRef.current?.focus(), 0);
+    const focusTimer = window.setTimeout(() => boxRef.current?.focus(), 0);
     return () => {
+      window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', keydown);
       previous?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return createPortal(

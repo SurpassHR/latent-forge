@@ -12,6 +12,10 @@ function dataset(overrides: Partial<DatasetSummary> = {}): DatasetSummary {
     built: true,
     has_raw: true,
     mtime: 0,
+    reviewed: true,
+    hr_src: 20,
+    hr: 20,
+    crop_done: true,
     ...overrides,
   };
 }
@@ -36,7 +40,7 @@ describe('nextProjectStage', () => {
   });
 
   it('opens an unassembled raw collection at curation for review', () => {
-    expect(nextProjectStage(dataset({ built: false }))).toBe('curate');
+    expect(nextProjectStage(dataset({ built: false, reviewed: false, hr_src: 0, crop_done: false }))).toBe('curate');
   });
 });
 

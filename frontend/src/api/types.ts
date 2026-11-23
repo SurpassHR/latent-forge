@@ -1,8 +1,8 @@
 export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'canceled';
 export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'upscale';
-export type JobStage = 'fetch' | 'caption' | 'upscale' | 'build';
-export type ProjectStage = 'curate' | 'caption' | 'upscale' | 'package' | 'train';
-export type WorkspaceStage = 'library' | 'collect' | 'queue' | ProjectStage;
+export type JobStage = 'fetch' | 'upscale' | 'crop' | 'caption' | 'build';
+export type ProjectStage = 'curate' | 'upscale' | 'crop' | 'caption' | 'package' | 'train';
+export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'workflows' | 'settings' | ProjectStage;
 
 export interface DatasetSummary {
   name: string;
@@ -22,6 +22,10 @@ export interface DatasetSummary {
   parked?: boolean;
   orphan?: boolean;
   note?: string;
+  hr_src?: number;
+  hr?: number;
+  crop_done?: boolean;
+  reviewed?: boolean;
 }
 
 export interface DatasetItem {
@@ -50,6 +54,10 @@ export interface DatasetDetail {
   stage?: JobStage;
   progress?: number;
   mtime?: number;
+  hr_src?: number;
+  hr?: number;
+  crop_done?: boolean;
+  reviewed?: boolean;
 }
 
 export interface SourceSpec {
@@ -160,11 +168,49 @@ export interface UpscaleStatus {
   preset: string;
   summary?: Record<string, unknown>;
   hr_files: number;
+  hr_src_files?: number;
+  crop_done?: boolean;
   total: number;
   needed: number;
   pending: number;
   files: string[];
   failures: Array<{ file: string; error: string }>;
+}
+
+export interface CropItem {
+  file: string;
+  source_url: string;
+  url: string;
+  final_url: string;
+  source_variant: 'hr_src' | 'norm' | 'src' | 'legacy_hr';
+  source_size: [number, number];
+  width: number;
+  height: number;
+  cropped: boolean;
+  skipped: boolean;
+  has_final: boolean;
+  cropV: number;
+}
+
+export interface CropStatus {
+  name: string;
+  done: boolean;
+  total: number;
+  cropped: number;
+  skipped: number;
+  preset: string;
+  preset_label: string;
+  upscale_needed: number;
+  items: CropItem[];
+}
+
+export interface ComfyUIConfig {
+  url: string;
+  workflow: string;
+  color_correction: string;
+  max_short_edge: number;
+  max_resolution: number;
+  has_proxy_token: boolean;
 }
 
 export interface FizgigConnection {
@@ -314,6 +360,7 @@ export interface TrainingSample {
   time?: number;
   prompt?: string;
   url?: string;
+  local?: string;
 }
 
 export interface TrainingQueueJob {
@@ -335,11 +382,13 @@ export interface TrainingQueueJob {
   started?: number | null;
   ended?: number | null;
   error?: string;
+  waiting_for_runtime?: boolean;
   warnings?: string[];
   problems?: string[];
   progress?: FizgigRunProgress | null;
   run?: FizgigRun;
   samples?: TrainingSample[];
+  samples_error?: string;
   parent_test?: string | null;
   approved_job?: string | null;
 }
@@ -370,6 +419,140 @@ export interface TrainingEnqueueInput {
 export interface TrainingApproveInput {
   epochs?: number;
   megapixels?: string;
+}
+
+export type ModalRuntimePhase =
+  | 'unconfigured' | 'stopped' | 'preparing' | 'deploying'
+  | 'starting_fizgig' | 'ready' | 'stopping' | 'error';
+
+export interface ModalRuntimeConfig {
+  project_dir: string;
+  app_file: string;
+  cli_path: string;
+  app_name: string;
+  profile: string;
+  environment: string;
+  gpu: string;
+  min_containers: number;
+  scaledown_seconds: number;
+  prefetch_models: boolean;
+  auto_proxy_token: boolean;
+  auto_stop: boolean;
+  stop_grace_seconds: number;
+  startup_timeout_seconds: number;
+}
+
+export interface ModalRuntimeInput extends Partial<ModalRuntimeConfig> {
+  fizgig_url?: string;
+  proxy_token?: string;
+}
+
+export interface ModalRuntimeStatus extends ModalRuntimeConfig {
+  app_file_resolved: string;
+  cli_resolved: string;
+  cli_found: boolean;
+  project_exists: boolean;
+  app_file_exists: boolean;
+  configured: boolean;
+  phase: ModalRuntimePhase;
+  detail: string;
+  error: string;
+  owned: boolean;
+  logs: string[];
+  started_at?: number | null;
+  ready_at?: number | null;
+  stopped_at?: number | null;
+  auto_stopped: boolean;
+  auto_stop_wait?: number | null;
+  fizgig_url: string;
+  has_proxy_token: boolean;
+  queue: {
+    jobs: number;
+    busy: boolean;
+    pending_approval: number;
+    queued: number;
+  };
+}
+
+export type WorkflowMode = 'existing' | 'collect';
+export type WorkflowStatus =
+  | 'running' | 'waiting_review' | 'waiting_spend' | 'waiting_test_approval'
+  | 'waiting_release' | 'completed' | 'failed' | 'canceled';
+export type WorkflowStepKey =
+  | 'collect' | 'review' | 'dataset' | 'modal' | 'test_train'
+  | 'test_approval' | 'formal_train' | 'artifacts' | 'release';
+export type WorkflowStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'skipped' | 'failed';
+
+export interface WorkflowStep {
+  key: WorkflowStepKey;
+  label: string;
+  status: WorkflowStepStatus;
+  detail: string;
+  action: string;
+  started?: number | null;
+  ended?: number | null;
+}
+
+export interface WorkflowEvent {
+  ts: number;
+  level: string;
+  message: string;
+  step: string;
+}
+
+export interface WorkflowArtifact {
+  name: string;
+  path: string;
+  size: number;
+  url: string;
+}
+
+export interface Workflow {
+  id: string;
+  name: string;
+  mode: WorkflowMode;
+  status: WorkflowStatus;
+  current_step: WorkflowStepKey | 'done';
+  steps: WorkflowStep[];
+  config: Record<string, unknown>;
+  created: number;
+  updated: number;
+  error: string;
+  job_id?: string | null;
+  dataset_job_id?: string | null;
+  queue: { test?: string | null; formal?: string | null };
+  runtime_held?: boolean;
+  started_modal?: boolean;
+  artifacts: WorkflowArtifact[];
+  events: WorkflowEvent[];
+  links: Record<string, string>;
+}
+
+export interface WorkflowStartInput {
+  name: string;
+  mode?: WorkflowMode;
+  sources?: Array<{ name: string; tags: string }>;
+  limit?: number;
+  ratings?: string;
+  min_size?: number;
+  caption_mode?: string;
+  trigger?: string;
+  preset?: string;
+  normalize?: boolean;
+  upscale?: boolean;
+  family?: string;
+  lora_name?: string;
+  sample_prompt?: string;
+  test_epochs?: number;
+  test_megapixels?: string;
+  formal_epochs?: number;
+  formal_megapixels?: string;
+  repeats?: number;
+  batch_size?: number;
+  tag_dropout?: number;
+  no_shuffle?: boolean;
+  download_artifacts?: boolean;
+  confirm_spend?: boolean;
 }
 
 export interface StageStartResponse {
@@ -467,6 +650,68 @@ export interface AgentStatus {
   codex_path: string | null;
   error: string | null;
   running: number;
+  model_selection?: AgentModelSelection;
+}
+
+export interface AgentModelSelection {
+  provider_id: string;
+  model_id: string;
+}
+
+export interface AgentProvider {
+  id: string;
+  name: string;
+  base_url: string;
+  wire_api: string;
+  source: 'codex' | 'studio';
+  editable: boolean;
+  has_token: boolean;
+  auth_kind: 'config' | 'env' | 'studio' | 'none';
+  manual_models: string[];
+  allow_unverified: boolean;
+  is_codex_default: boolean;
+  compatible: boolean;
+}
+
+export interface AgentModel {
+  id: string;
+  display_name: string;
+  provider_id: string;
+  source: 'discovered' | 'manual';
+  available: boolean;
+  verification: 'valid' | 'unverified';
+  owned_by?: string;
+  description?: string;
+  context_window?: number | null;
+  default_reasoning_level?: string | null;
+  reasoning_levels?: string[];
+}
+
+export interface AgentModelValidation {
+  status: 'valid' | 'invalid' | 'unknown';
+  detail: string;
+  checked_at: number;
+  suggestions: string[];
+}
+
+export interface AgentModelSettings {
+  providers: AgentProvider[];
+  provider: AgentProvider | null;
+  models: AgentModel[];
+  models_status: 'ok' | 'error' | 'stale';
+  models_detail: string;
+  models_cached: boolean;
+  selection: AgentModelSelection;
+  validation: AgentModelValidation;
+  codex_home: string;
+}
+
+export interface AgentProviderInput {
+  name?: string;
+  base_url?: string;
+  api_key?: string | null;
+  manual_models?: string[];
+  allow_unverified?: boolean;
 }
 
 export interface AgentMessageBase {
@@ -487,6 +732,11 @@ export interface AgentAssistantMessage extends AgentMessageBase {
 export interface AgentErrorMessage extends AgentMessageBase {
   role: 'error';
   text: string;
+  code?: string;
+  provider_id?: string;
+  model_id?: string;
+  suggestions?: string[];
+  settings_route?: string;
 }
 
 export interface AgentToolMessage extends AgentMessageBase {
@@ -510,12 +760,18 @@ export interface AgentCommandMessage extends AgentMessageBase {
   exit_code?: number;
 }
 
+export interface AgentNoticeMessage extends AgentMessageBase {
+  role: 'notice';
+  text: string;
+}
+
 export type AgentMessage =
   | AgentUserMessage
   | AgentAssistantMessage
   | AgentErrorMessage
   | AgentToolMessage
-  | AgentCommandMessage;
+  | AgentCommandMessage
+  | AgentNoticeMessage;
 
 export interface AgentSession {
   id: string;
@@ -525,6 +781,7 @@ export interface AgentSession {
   status: 'idle' | 'running' | 'error';
   thread_id: string | null;
   context: AgentContext | null;
+  model_selection?: AgentModelSelection | null;
   messages: AgentMessage[];
 }
 

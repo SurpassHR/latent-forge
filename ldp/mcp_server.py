@@ -62,7 +62,8 @@ START_STUDIO_HINT = (".venv/bin/python -m uvicorn server:app --host 127.0.0.1 "
 INSTRUCTIONS = (
     "本地 LoRA 训练集工具链。两种用法：\n"
     "1) 全自动（无需 web 服务）：ldp_fetch 采集 → ldp_caption 本地打标 → "
-    "ldp_normalize 几何整理 → ldp_upscale 放大 → ldp_build 组装 → ldp_pack 生成 kohya 配置。"
+    "ldp_normalize 几何整理 → ldp_upscale 放大到 _hr_src → 用户在 Crop 页裁剪到 _hr → "
+    "ldp_build 组装 → ldp_pack 生成 kohya 配置。"
     "每个工具都返回受影响数据集的当前状态（stage/images/captioned）。\n"
     "1b) 本地视频路线（动画截图）：ldp_frames 抽帧 → ldp_label 逐张审核标注 → "
     "ldp_curate 按配额挑选 → ldp_normalize → ldp_caption → ldp_build → ldp_pack；"
@@ -83,8 +84,22 @@ INSTRUCTIONS = (
     "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
     "开始训练会产生 GPU 费用；连接地址和 Modal 代理令牌只在 Web 连接弹窗里填，不要向用户索要密码；"
     "Fizgig 没有单独的登录密码，认证由 Modal 代理完成。\n"
+    "4) 全流程：studio_workflow_start 可从新采集或已有数据集创建持久工作流；"
+    "studio_modal_start 和 workflow 的 Modal 启动节点必须传 confirm_spend=true，"
+    "因为会启动付费 GPU。人工审核、裁剪仍必须由用户在 Web 完成；测试训练完成后的"
+    "人工确认也不可跳过，只有用户明确同意后才能 studio_workflow_approve_test 或 "
+    "studio_train_approve。\n"
     "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
 )
+
+
+def _comfy_config() -> dict:
+    data_dir = Path(os.environ.get("LDP_DATA_DIR") or (ROOT / "data"))
+    try:
+        data = json.loads((data_dir / "comfyui.json").read_text())
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
 
 
 # --------------------------------------------------------------- settings
@@ -210,7 +225,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
     # -- workspace views -------------------------------------------------
     @tool("列出 data/ 下的采集与数据集：名称、阶段（已采集/待审核/已打标/已组装）、"
-                             "张数、已打标数、_norm/_hr 衍生图数、记录的训练底座与触发词。只读，不需要 Studio。")
+                             "张数、已打标数、_norm/_hr_src/_hr 衍生图数、记录的训练底座与触发词。只读，不需要 Studio。")
     def ldp_list_datasets() -> dict:
         return {"data_dir": str(data_root), "datasets": workspace.overview_all(data_root)}
 
@@ -350,7 +365,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "warnings": report["warnings"], "dataset": card(name)}
 
     @tool("等比放大：把短边低于训练分辨率的图提交给 ComfyUI（SeedVR2）放大，产物落 "
-                             "raw/<name>/_hr/，组装时自动优先选用。需要一台可达的 ComfyUI（comfy_url 为空时用 "
+                             "raw/<name>/_hr_src/，等待人工裁剪到 _hr/；组装时使用 _hr。需要一台可达的 ComfyUI（comfy_url 为空时用 "
                              "$COMFYUI_BASE_URL 或 http://127.0.0.1:8188）；workflow 可以是一条 API 格式的 "
                              "ComfyUI 工作流 .json（导出的自定义图谱，只有 LoadImage 会被替换成待处理的图，"
                              "其余原样提交，用于内置图跑不动/要换放大器的场景）；plan_only=True 只报告哪些图"
@@ -366,14 +381,23 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     "target_short_edge": base.upscale_short_edge,
                     "planned": plan["needed"], "plan": plan}
         template = WorkflowTemplate.load(workflow) if workflow else None
-        comfy = ComfyUIClient(comfy_url or DEFAULT_COMFYUI_URL)
+        config = _comfy_config()
+        comfy = ComfyUIClient(comfy_url or config.get("url") or DEFAULT_COMFYUI_URL,
+                              proxy_token=str(config.get("proxy_token") or ""))
         ok, detail = comfy.reachable()
         if not ok:
             raise ValueError(
                 f"ComfyUI 不可达（{comfy.base_url}）：{detail}。启动 ComfyUI，或用 comfy_url / "
                 "$COMFYUI_BASE_URL 指向运行中的实例（需要在 ComfyUI 里装好 SeedVR2 节点与模型）")
-        summary = upscale_dir(raw, base, client=comfy, force=force,
-                              options=UpscaleOptions(), workflow=template, progress=_log)
+        summary = upscale_dir(
+            raw, base, client=comfy, force=force,
+            options=UpscaleOptions(
+                color_correction=str(config.get("color_correction") or "wavelet"),
+                max_short_edge=int(config.get("max_short_edge") or 1280),
+                max_resolution=int(config.get("max_resolution") or 2048),
+            ),
+            workflow=template, progress=_log,
+        )
         failures = [e for e in summary.get("entries", []) if e.get("status") == "failed"]
         return {"ok": True, "name": name, "preset": base.id,
                 "target_short_edge": base.upscale_short_edge,
@@ -627,6 +651,21 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         def studio_fizgig_outputs() -> dict:
             return client.fizgig_outputs()
 
+        @tool("查看 Modal/Fizgig 运行时：配置是否完整、部署阶段、Fizgig 就绪状态、自动释放与 workflow hold。")
+        def studio_modal_status() -> dict:
+            return client.modal_status()
+
+        @tool("启动 Modal 部署并唤醒 Fizgig。会占用付费 GPU，必须由用户明确要求且 "
+              "confirm_spend=true；缺少确认时拒绝启动。")
+        def studio_modal_start(confirm_spend: bool = False) -> dict:
+            if not confirm_spend:
+                raise ValueError("启动 Modal 会产生 GPU 费用；用户明确同意后传 confirm_spend=true")
+            return client.start_modal()
+
+        @tool("停止 Modal 应用并释放 GPU；Modal Volume 中的模型、数据集和输出保留。")
+        def studio_modal_stop() -> dict:
+            return client.stop_modal()
+
         @tool("查看全局训练队列：所有数据集共享一个队列，一次只跑一个 GPU run。"
                                  "测试 run 完成后停在 waiting_approval，需用户看样例后确认。")
         def studio_train_queue() -> dict:
@@ -655,9 +694,13 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             return client.enqueue_training(body)
 
         @tool("通过一个 waiting_approval 的测试 run，安排正式高分辨率训练。"
-                                 "只有用户看过测试生成结果并明确同意后才能调用。")
+                                 "只有用户看过测试生成结果并明确同意后，传 "
+                                 "confirm_user_approval=true 才能调用。")
         def studio_train_approve(job_id: str, epochs: int = 0,
-                                 megapixels: str = "") -> dict:
+                                 megapixels: str = "",
+                                 confirm_user_approval: bool = False) -> dict:
+            if not confirm_user_approval:
+                raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
             body = {"megapixels": megapixels}
             if epochs:
                 body["epochs"] = epochs
@@ -674,6 +717,86 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("读取测试/正式 run 的生成样例（Fizgig sample 图片 URL）。")
         def studio_train_samples(job_id: str) -> dict:
             return client.training_samples(job_id)
+
+        @tool("把已完成正式训练的 .safetensors 下载到本机 data/train_outputs/<job_id>/，"
+              "返回本地路径和下载 URL。")
+        def studio_train_download_outputs(job_id: str) -> dict:
+            return client.download_training_outputs(job_id)
+
+        @tool("重建已组装数据集的图片与 caption 配对（从记录的 raw 目录重新组装）。")
+        def studio_dataset_rebuild(name: str, trigger: str = "") -> dict:
+            return client.rebuild(name, {"trigger": trigger})
+
+        @tool("把已组装数据集导出为 zip 到本机 data/exports/，返回路径。")
+        def studio_dataset_export(name: str, trigger: str = "") -> dict:
+            filename = f"{workspace.safe_name(name)}.zip"
+            destination = data_root / "exports" / filename
+            path = client.download_dataset_export(name, trigger, destination)
+            return {"ok": True, "name": name, "path": str(path),
+                    "url": f"/data/exports/{filename}"}
+
+        @tool("列出 Agent 工作流：全局、跨数据集的状态、当前步骤、人工等待点和训练队列关联。")
+        def studio_workflow_list() -> list[dict]:
+            return client.list_workflows()
+
+        @tool("启动端到端工作流。mode=collect 从采集开始并停在人工审核；mode=existing "
+              "使用已有数据集。confirm_spend=true 才允许在需要时启动 Modal GPU。")
+        def studio_workflow_start(
+            name: str, mode: str = "existing",
+            sources: list[str] | None = None, tags: str = "",
+            tags_by_source: dict[str, str] | None = None,
+            limit: int = 30, ratings: str = "g,s", min_size: int = 512,
+            caption_mode: str = "long", trigger: str = "", preset: str = "",
+            normalize: bool = False, upscale: bool = False,
+            family: str = "krea2", lora_name: str = "", sample_prompt: str = "",
+            test_epochs: int = 2, test_megapixels: str = "0.25",
+            formal_epochs: int = 12, formal_megapixels: str = "1.0",
+            repeats: int = 10, batch_size: int = 1, tag_dropout: float = 0.0,
+            no_shuffle: bool = False, download_artifacts: bool = True,
+            confirm_spend: bool = False,
+        ) -> dict:
+            specs = [{"name": item, "tags": (tags_by_source or {}).get(item) or tags}
+                     for item in (sources or [])]
+            return client.create_workflow({
+                "name": name, "mode": mode, "sources": specs, "limit": limit,
+                "ratings": ratings, "min_size": min_size, "caption_mode": caption_mode,
+                "trigger": trigger, "preset": preset, "normalize": normalize,
+                "upscale": upscale, "family": family, "lora_name": lora_name,
+                "sample_prompt": sample_prompt, "test_epochs": test_epochs,
+                "test_megapixels": test_megapixels, "formal_epochs": formal_epochs,
+                "formal_megapixels": formal_megapixels, "repeats": repeats,
+                "batch_size": batch_size, "tag_dropout": tag_dropout,
+                "no_shuffle": no_shuffle, "download_artifacts": download_artifacts,
+                "confirm_spend": confirm_spend,
+            })
+
+        @tool("读取单个工作流的完整步骤、事件、队列关联、人工等待原因和产物。")
+        def studio_workflow_status(workflow_id: str) -> dict:
+            return client.workflow(workflow_id)
+
+        @tool("立即推进并恢复工作流；卡在 Modal 费用门时可传 confirm_spend=true（仅用户明确同意后）。")
+        def studio_workflow_resume(workflow_id: str, confirm_spend: bool = False) -> dict:
+            return client.resume_workflow(workflow_id, confirm_spend=confirm_spend)
+
+        @tool("用户查看测试样例并明确同意后，通过工作流测试并安排正式训练。"
+              "必须由用户当轮明确确认并传 confirm_user_approval=true，不得自动调用。")
+        def studio_workflow_approve_test(workflow_id: str, epochs: int = 0,
+                                         megapixels: str = "",
+                                         confirm_user_approval: bool = False) -> dict:
+            if not confirm_user_approval:
+                raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
+            body = {"megapixels": megapixels}
+            if epochs:
+                body["epochs"] = epochs
+            return client.approve_workflow_test(workflow_id, body)
+
+        @tool("停止工作流：停止其活动训练、释放 workflow hold，并在由流程启动时停止 Modal。")
+        def studio_workflow_cancel(workflow_id: str) -> dict:
+            return client.cancel_workflow(workflow_id)
+
+        @tool("重试工作流失败步骤；训练失败项走队列 retry，不会重复入队。")
+        def studio_workflow_retry(workflow_id: str) -> dict:
+            return client.retry_workflow(workflow_id)
 
         @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
                                  "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "

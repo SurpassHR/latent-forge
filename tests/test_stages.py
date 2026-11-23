@@ -771,7 +771,7 @@ class TestStageGuards:
         write_raw(tmp_path / "raw" / "raw_only", ["danbooru_1.png"])
         r = client.post("/api/datasets/raw_only/stages/caption", json={})
         assert r.status_code == 409
-        assert "还没有组装" in r.json()["error"]
+        assert "裁剪" in r.json()["error"]
 
     def test_second_job_with_same_name_blocked(self, client, stub_fetch, stub_caption,
                                                stub_llama):

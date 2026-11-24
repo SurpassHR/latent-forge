@@ -6,16 +6,16 @@ separate from application routers, APIs, and domain state.
 
 GitHub mirror and releases: <https://github.com/SurpassHR/studio-ui>.
 
-```bash
-npm install https://github.com/SurpassHR/studio-ui/releases/download/v0.1.0/xmsthc-studio-ui-0.1.0.tgz
-```
-
-For a private GitHub repository on a machine already authenticated with `gh`:
+The GitHub repository is currently private. On a machine already authenticated
+with `gh`:
 
 ```bash
 gh release download v0.1.0 -R SurpassHR/studio-ui -p '*.tgz' -D /tmp
 npm install /tmp/xmsthc-studio-ui-0.1.0.tgz
 ```
+
+Once the repository is public, its release tarball can be installed directly
+from the GitHub release URL.
 
 ## Install
 

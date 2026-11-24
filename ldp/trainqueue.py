@@ -4,8 +4,10 @@ Training is no longer owned by one project page: jobs from every dataset share
 one FIFO queue, one GPU run at a time.  A job can be a low-resolution test run
 (``strategy="test"``) or a full-resolution formal run.  A test that finishes
 parks at ``waiting_approval`` with its generated samples; approving it creates
-the formal job.  The queue is persisted under ``data/train_queue.json`` so a
-Studio restart does not lose the plan.
+the formal job.  A formal run can also be continued from its newest Fizgig
+checkpoint (``strategy="continue"``) without editing the running job.  The
+queue is persisted under ``data/train_queue.json`` so a Studio restart does not
+lose the plan.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .fizgig import FizgigError, build_train_values
-from .sample_prompts import normalise_prompts
+from .sample_prompts import normalise_prompts, retarget_trigger
 
 
 ACTIVE = {"uploading", "starting", "running"}
@@ -149,6 +151,8 @@ class TrainingQueue:
             if active is not None:
                 self._poll_locked(active)
                 return
+            if self._adopt_live_run_locked():
+                return
             queued = next((job for job in self._jobs if job.get("status") == "queued"), None)
             if queued is None:
                 return
@@ -179,17 +183,54 @@ class TrainingQueue:
             self._save_locked()
             return
         job["run"] = run
+        if run.get("history_id"):
+            job["fizgig_run_id"] = str(run["history_id"])
         job["progress"] = run.get("progress")
         state = str(run.get("state") or "idle")
         if state in {"starting", "running"}:
             job["status"] = "running"
             job["error"] = ""
             job["started"] = job.get("started") or _now()
+            if state == "running" and job.get("pending_sample_override"):
+                try:
+                    values = (run.get("values") or {})
+                    options = {
+                        "seed": values.get("SAMPLE_SEED"),
+                        "width": values.get("SAMPLE_WIDTH"),
+                        "height": values.get("SAMPLE_HEIGHT"),
+                        "steps": values.get("SAMPLE_STEPS"),
+                        "cfg": values.get("SAMPLE_CFG_SCALE"),
+                    }
+                    if str(values.get("FAMILY_TURBO_ON") or "").lower() in {"1", "true"}:
+                        options["turbo"] = values.get("FAMILY_TURBO_STRENGTH")
+                    result = self._client().set_sample_override(
+                        job["pending_sample_override"],
+                        **{key: value for key, value in options.items() if value not in (None, "")},
+                    )
+                    job["sample_override"] = result
+                    job["pending_sample_override"] = None
+                    job.pop("sample_override_error", None)
+                except FizgigError as exc:
+                    job["sample_override_error"] = str(exc)
+            if state == "running":
+                epoch = (run.get("progress") or {}).get("epoch")
+                last_checked = float(job.get("samples_checked") or 0)
+                due = (job.get("samples_epoch") != epoch
+                       or (not job.get("samples") and _now() - last_checked >= 20))
+                if due:
+                    try:
+                        job["samples"] = self._samples_locked(job)
+                        job["samples_epoch"] = epoch
+                    except Exception as exc:  # noqa: BLE001 - preview is best-effort
+                        job["samples_error"] = str(exc)
+                    job["samples_checked"] = _now()
         elif state == "completed":
             job["status"] = "waiting_approval" if job.get("strategy") == "test" else "completed"
             job["ended"] = _now()
             job["error"] = ""
             job["samples"] = self._samples_locked(job)
+            job["samples_epoch"] = (run.get("progress") or {}).get("epoch")
+            job["samples_checked"] = _now()
         elif state == "paused":
             job["status"] = "paused"
         elif state == "failed":
@@ -228,7 +269,26 @@ class TrainingQueue:
                     "time": item.get("time"),
                     "prompt": item.get("prompt") or "",
                 })
-        return self._cache_samples_locked(job, items[:32])
+        scoped = [item for item in items if self._sample_in_scope(job, item)]
+        return self._cache_samples_locked(job, scoped[:32])
+
+    @staticmethod
+    def _sample_in_scope(job: dict, sample: dict) -> bool:
+        """Reject samples from a later continuation of the same Fizgig run.
+
+        Fizgig keeps one run id while a run is continued.  An older queue job
+        therefore shares ``history_id`` and output directory with its child,
+        but must not start showing the child's newer samples.
+        """
+        try:
+            target = int(job.get("epochs") or 0)
+        except (TypeError, ValueError):
+            target = 0
+        try:
+            epoch = int(sample.get("epoch"))
+        except (TypeError, ValueError):
+            return True
+        return not target or epoch <= target
 
     def _samples_root(self) -> Path:
         if self._samples_dir is not None:
@@ -334,6 +394,9 @@ class TrainingQueue:
         self._save_locked()
         try:
             client = self._client()
+            if job.get("strategy") == "continue":
+                self._start_continue_locked(job, client)
+                return
             current = client.run()
             if str(current.get("state") or "idle") in {"starting", "running", "paused"}:
                 job["status"] = "queued"
@@ -388,10 +451,172 @@ class TrainingQueue:
             job["status"] = "running"
             job["started"] = _now()
             job["error"] = ""
+            try:
+                run = client.run()
+                job["run"] = run
+                if run.get("history_id"):
+                    job["fizgig_run_id"] = str(run["history_id"])
+            except FizgigError:
+                pass
         except Exception as exc:  # noqa: BLE001 - surfaced on the queue card
             job["status"] = "failed"
             job["error"] = str(exc)
             job["ended"] = _now()
+        self._save_locked()
+
+    def _fizgig_run_id(self, job: dict, client, current: dict | None = None) -> str:
+        """Find the Fizgig history id for a continue job's parent."""
+        parent = self._find(str(job.get("parent_job") or "")) if job.get("parent_job") else None
+        for source in (job, parent):
+            if not source:
+                continue
+            run_id = source.get("fizgig_run_id") or (source.get("run") or {}).get("history_id")
+            if run_id:
+                return str(run_id)
+        current = current or {}
+        if current.get("history_id") and str(current.get("state") or "") != "idle":
+            return str(current["history_id"])
+        # Older queue records may not have captured history_id.  Resolve it
+        # from Fizgig's history by the parent's LoRA name/output folder.
+        parent = parent or job
+        lora = str(parent.get("lora_name") or parent.get("target_lora") or "")
+        output_dir = str((parent.get("run") or {}).get("output_dir") or "")
+        try:
+            runs = client.runs().get("runs") or []
+        except FizgigError:
+            runs = []
+        candidates = [item for item in runs
+                      if isinstance(item, dict) and item.get("id")
+                      and (not lora or str(item.get("lora") or "") == lora)]
+        exact = [item for item in candidates
+                 if output_dir and str(item.get("output_dir") or "") == output_dir]
+        for item in exact or candidates:
+            if item.get("continue") or item.get("result") in {"finished", "stopped", "paused"}:
+                return str(item["id"])
+        return ""
+
+    @staticmethod
+    def _run_matches(job: dict, run: dict | None) -> bool:
+        """Does this Fizgig run belong to the queue job?"""
+        if not run:
+            return False
+        run_id = job.get("fizgig_run_id") or (job.get("run") or {}).get("history_id") or ""
+        if run_id and run.get("history_id"):
+            return str(run_id) == str(run["history_id"])
+        lora = str(job.get("lora_name") or job.get("target_lora") or "")
+        return bool(lora and str(run.get("lora") or "") == lora)
+
+    def _adopt_live_run_locked(self) -> bool:
+        """Reattach a queue job after a Studio restart while Fizgig kept training."""
+        candidates = [job for job in self._jobs
+                      if job.get("status") in {"interrupted", "starting", "uploading"}]
+        if not candidates:
+            return False
+        try:
+            run = self._client().run()
+        except FizgigError:
+            return False
+        state = str(run.get("state") or "idle")
+        if state not in {"starting", "running", "paused", "completed", "failed", "stopped"}:
+            return False
+        match = next((job for job in reversed(candidates) if self._run_matches(job, run)), None)
+        if match is None:
+            return False
+        match["run"] = run
+        if state == "completed":
+            match["status"] = "waiting_approval" if match.get("strategy") == "test" else "completed"
+            match["ended"] = match.get("ended") or _now()
+            match["samples"] = self._samples_locked(match)
+        elif state == "failed":
+            match["status"] = "failed"
+            match["ended"] = match.get("ended") or _now()
+            match["error"] = str(run.get("error") or "Fizgig 训练失败")
+        elif state == "stopped":
+            match["status"] = "stopped"
+            match["ended"] = match.get("ended") or _now()
+        elif state == "paused":
+            match["status"] = "paused"
+        else:
+            match["status"] = "running"
+        match["progress"] = run.get("progress")
+        match["fizgig_run_id"] = str(run.get("history_id") or match.get("fizgig_run_id") or "")
+        if state in {"starting", "running", "paused", "completed"}:
+            match["error"] = ""
+        match["waiting_for_runtime"] = False
+        if state in {"starting", "running", "paused"}:
+            match["ended"] = None
+        match["started"] = match.get("started") or _now()
+        self._save_locked()
+        return True
+
+    def _start_continue_locked(self, job: dict, client) -> None:
+        """Continue a finished/stopped run through Fizgig's own Continue API."""
+        try:
+            current = client.run()
+            if str(current.get("state") or "idle") in {"starting", "running"}:
+                job["status"] = "queued"
+                job["error"] = "Fizgig 当前有 run 占用 GPU，续训会自动等待"
+                self._save_locked()
+                return
+            run_id = self._fizgig_run_id(job, client, current)
+            if not run_id:
+                job["status"] = "blocked"
+                job["error"] = "找不到原训练的 Fizgig run；无法从 checkpoint 续训"
+                self._save_locked()
+                return
+            try:
+                records = client.runs().get("runs") or []
+            except FizgigError:
+                records = []
+            record = next((item for item in records
+                           if isinstance(item, dict) and str(item.get("id") or "") == run_id), None)
+            if record is not None and not record.get("continue"):
+                result_state = str(record.get("result") or "")
+                if result_state in {"finished", "stopped", "failed", "paused"}:
+                    job["status"] = "blocked"
+                    job["error"] = "Fizgig 没有找到可续训的 checkpoint（可能已关闭 Save state）"
+                    self._save_locked()
+                    return
+                # A stop request just landed: the trainer still has to exit
+                # and write its final state.  Keep the job queued and retry.
+                if not job.get("continue_wait_since"):
+                    job["continue_wait_since"] = _now()
+                elif _now() - float(job["continue_wait_since"]) > 180:
+                    job["status"] = "blocked"
+                    job["error"] = "等待 Fizgig 写出 checkpoint 超时；请稍后重试续训"
+                    self._save_locked()
+                    return
+                job["status"] = "queued"
+                job["error"] = "等待 Fizgig 完成当前 run 并写出最新 checkpoint…"
+                self._save_locked()
+                return
+            target = int(job.get("target_epochs") or job.get("epochs") or 0)
+            result = client.continue_run(run_id, more_epochs=target)
+            if result.get("error") or result.get("problems"):
+                job["status"] = "blocked"
+                job["error"] = str(result.get("error") or "; ".join(result.get("problems") or []))
+                self._save_locked()
+                return
+            job["continue_result"] = result
+            job["continue_wait_since"] = None
+            job["fizgig_run_id"] = run_id
+            job["started"] = _now()
+            job["status"] = "running"
+            job["error"] = str(result.get("note") or "")
+            prompts = normalise_prompts(job.get("sample_prompts") or job.get("sample_prompt") or "")
+            if prompts:
+                job["pending_sample_override"] = prompts
+            try:
+                run = client.run()
+                job["run"] = run
+                job["progress"] = run.get("progress")
+                if run.get("history_id"):
+                    job["fizgig_run_id"] = str(run["history_id"])
+            except FizgigError:
+                pass
+        except FizgigError as exc:
+            job["status"] = "blocked"
+            job["error"] = str(exc)
         self._save_locked()
 
     # -- public mutations -------------------------------------------------
@@ -443,6 +668,98 @@ class TrainingQueue:
         }
         with self._lock:
             self._ensure_loaded()
+            self._jobs.append(job)
+            self._save_locked()
+            self.ensure_worker()
+            return copy.deepcopy(job)
+
+    def continue_job(self, job_id: str, *, target_epochs: int,
+                     mode: str = "after_current",
+                     confirm_stop: bool = False) -> dict:
+        """Queue a continuation from a run's newest checkpoint.
+
+        ``target_epochs`` is the new total, never an increment.  The source
+        job is not edited: a new ``continue`` job waits for it (or stops it
+        first with explicit confirmation) and resumes through Fizgig's own
+        ``/api/runs/continue`` endpoint.
+        """
+        with self._lock:
+            self._ensure_loaded()
+            parent = self._find(job_id)
+            if parent is None:
+                raise KeyError(job_id)
+            if parent.get("strategy") == "test":
+                raise ValueError("测试任务不能续训；请先通过测试并排正式训练")
+            mode = str(mode or "after_current")
+            if mode not in {"after_current", "now"}:
+                raise ValueError("mode 只能是 after_current 或 now")
+            target = int(target_epochs)
+            if target < 1:
+                raise ValueError("target_epochs 必须大于 0")
+            base = int(parent.get("epochs") or 0)
+            status = str(parent.get("status") or "queued")
+            if target < base:
+                raise ValueError(f"续训目标是总 epochs，不能小于当前计划 {base}")
+            if target == base and status not in {
+                "stopped", "failed", "paused", "interrupted", "blocked",
+            }:
+                raise ValueError(f"当前任务已经按 {base} epochs 安排；续训目标必须更大")
+            if mode == "now":
+                live_active = False
+                try:
+                    live = self._client().run()
+                except FizgigError:
+                    live = {}
+                if str(live.get("state") or "") in ACTIVE and self._run_matches(parent, live):
+                    live_active = True
+                    if live.get("history_id"):
+                        parent["fizgig_run_id"] = str(live["history_id"])
+                if status in {"queued", "uploading", "starting"} and not live_active:
+                    raise ValueError("任务还没有产生可续训的 checkpoint；等第一个 epoch 保存后再试")
+                if status in ACTIVE or live_active:
+                    if not confirm_stop:
+                        raise ValueError("立即续训会停止当前 run；用户明确确认后传 confirm_stop=true")
+                    try:
+                        self._client().stop()
+                    except FizgigError:
+                        pass
+                    parent["status"] = "stopped"
+                    parent["ended"] = _now()
+            prompts = copy.deepcopy(parent.get("sample_prompts") or [])
+            job = {
+                "id": f"tq_{uuid.uuid4().hex[:10]}",
+                "name": parent.get("name") or "",
+                "strategy": "continue",
+                "status": "queued",
+                "family": parent.get("family") or "krea2",
+                "target_lora": parent.get("target_lora") or parent.get("lora_name") or "",
+                "lora_name": parent.get("lora_name") or parent.get("name") or "",
+                "epochs": target,
+                "megapixels": parent.get("megapixels") or "1.0",
+                "formal_epochs": target,
+                "formal_megapixels": parent.get("formal_megapixels") or "1.0",
+                "preset": parent.get("preset") or "",
+                "sample_prompt": parent.get("sample_prompt") or "",
+                "sample_prompts": prompts,
+                "parent_job": parent.get("id"),
+                "parent_test": None,
+                "target_epochs": target,
+                "continue_mode": mode,
+                "fizgig_run_id": parent.get("fizgig_run_id")
+                or (parent.get("run") or {}).get("history_id") or "",
+                "force": False,
+                "overrides": {},
+                "created": _now(),
+                "started": None,
+                "ended": None,
+                "error": "",
+                "waiting_for_runtime": False,
+                "warnings": [],
+                "problems": [],
+                "progress": None,
+                "run": {},
+                "samples": [],
+            }
             self._jobs.append(job)
             self._save_locked()
             self.ensure_worker()
@@ -553,8 +870,15 @@ class TrainingQueue:
             job = self._find(job_id)
             if job is None:
                 raise KeyError(job_id)
-            samples = self._samples_locked(job) if job.get("status") in {
-                "waiting_approval", "completed", "approved"} else job.get("samples") or []
+            samples = copy.deepcopy(job.get("samples") or [])
+            terminal = job.get("status") in {"waiting_approval", "completed", "approved"}
+            # A completed continuation may share its run with a newer child.
+            # Repair a list that was polluted before the scope check existed by
+            # refreshing this job once through its epoch boundary.
+            stale = terminal and any(not self._sample_in_scope(job, item) for item in samples)
+            if terminal and (not samples or stale):
+                samples = [item for item in self._samples_locked(job)
+                           if self._sample_in_scope(job, item)]
             if samples != job.get("samples"):
                 job["samples"] = samples
                 self._save_locked()
@@ -563,6 +887,47 @@ class TrainingQueue:
                 "items": copy.deepcopy(samples),
                 "error": job.get("samples_error") or "",
             }
+
+    def apply_recovery(self, job_id: str, *, samples: list[dict] | None = None,
+                       artifacts: list[dict] | None = None) -> dict:
+        """Persist artifacts recovered from the Modal volume after stop."""
+        with self._lock:
+            self._ensure_loaded()
+            job = self._find(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            if samples is not None:
+                job["samples"] = copy.deepcopy(samples)
+            if artifacts is not None:
+                job["artifacts"] = copy.deepcopy(artifacts)
+            self._save_locked()
+            return copy.deepcopy(job)
+
+    def rename_dataset(self, old: str, new: str, *, old_trigger: str = "",
+                       new_trigger: str = "") -> int:
+        """Keep queue history attached after a dataset rename/trigger change."""
+        changed = 0
+        with self._lock:
+            self._ensure_loaded()
+            for job in self._jobs:
+                touched = False
+                if job.get("name") == old:
+                    job["name"] = new
+                    touched = True
+                raw = job.get("sample_prompts")
+                if raw is None:
+                    raw = job.get("sample_prompt") or ""
+                prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
+                           for prompt in normalise_prompts(raw)]
+                if prompts and prompts != (job.get("sample_prompts") or []):
+                    job["sample_prompts"] = prompts
+                    job["sample_prompt"] = "\n".join(prompts)
+                    touched = True
+                if touched:
+                    changed += 1
+            if changed:
+                self._save_locked()
+        return changed
 
     def sample_response(self, job_id: str, path: str):
         with self._lock:

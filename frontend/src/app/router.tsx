@@ -12,6 +12,7 @@ import { WorkflowsPage } from '../features/workflows/WorkflowsPage';
 import { WorkflowDetailPage } from '../features/workflows/WorkflowDetailPage';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { PreviewPage } from '../preview/PreviewPage';
+import { ApiLayout } from './ApiLayout';
 import { useDatasets, useJobs } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
 import { Loading } from '@xmsthc/studio-ui';
@@ -60,20 +61,32 @@ function PreviewReviewRedirect() {
 }
 
 export const router = createHashRouter([
-  { path: '/', element: <Navigate replace to="/library" /> },
-  { path: '/library', element: <LibraryPage /> },
-  { path: '/collect', element: <CollectPage /> },
-  { path: '/train', element: <TrainingQueuePage /> },
-  { path: '/workflows', element: <WorkflowsPage /> },
-  { path: '/workflows/:id', element: <WorkflowDetailPage /> },
-  { path: '/settings', element: <SettingsPage /> },
-  { path: '/project/:name', element: <ProjectRedirect /> },
-  { path: '/project/:name/curate', element: <CuratePage /> },
-  { path: '/project/:name/caption', element: <CaptionPage /> },
-  { path: '/project/:name/upscale', element: <UpscalePage /> },
-  { path: '/project/:name/crop', element: <CropPage /> },
-  { path: '/project/:name/package', element: <PackagePage /> },
-  { path: '/project/:name/train', element: <TrainPage /> },
+  {
+    path: '/',
+    element: <ApiLayout />,
+    children: [
+      { index: true, element: <Navigate replace to="/library" /> },
+      { path: 'library', element: <LibraryPage /> },
+      { path: 'collect', element: <CollectPage /> },
+      { path: 'train', element: <TrainingQueuePage /> },
+      { path: 'workflows', element: <WorkflowsPage /> },
+      { path: 'workflows/:id', element: <WorkflowDetailPage /> },
+      { path: 'settings', element: <SettingsPage /> },
+      { path: 'project/:name', element: <ProjectRedirect /> },
+      { path: 'project/:name/curate', element: <CuratePage /> },
+      { path: 'project/:name/caption', element: <CaptionPage /> },
+      { path: 'project/:name/upscale', element: <UpscalePage /> },
+      { path: 'project/:name/crop', element: <CropPage /> },
+      { path: 'project/:name/package', element: <PackagePage /> },
+      { path: 'project/:name/train', element: <TrainPage /> },
+      { path: 'gallery', element: <Navigate replace to="/library" /> },
+      { path: 'gallery/:name', element: <ProjectRedirect /> },
+      { path: 'review', element: <LegacyStageRedirect stage="review" /> },
+      { path: 'crop', element: <LegacyStageRedirect stage="crop" /> },
+      { path: 'caption', element: <LegacyStageRedirect stage="caption" /> },
+      { path: 'upscale', element: <LegacyStageRedirect stage="upscale" /> },
+    ],
+  },
   {
     path: '/preview',
     element: <PreviewPage />,
@@ -96,11 +109,5 @@ export const router = createHashRouter([
       { path: 'crop', element: <PreviewReviewRedirect /> },
     ],
   },
-  { path: '/gallery', element: <Navigate replace to="/library" /> },
-  { path: '/gallery/:name', element: <ProjectRedirect /> },
-  { path: '/review', element: <LegacyStageRedirect stage="review" /> },
-  { path: '/crop', element: <LegacyStageRedirect stage="crop" /> },
-  { path: '/caption', element: <LegacyStageRedirect stage="caption" /> },
-  { path: '/upscale', element: <LegacyStageRedirect stage="upscale" /> },
   { path: '*', element: <Navigate replace to="/library" /> },
 ]);

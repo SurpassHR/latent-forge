@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Agent 交互改为页面底部悬浮胶囊：hover 从胶囊带动画展开为临时会话输入框，不再加载历史；运行时的
+  思考、工具调用和命令折叠在输入框内刷新，最终总结从输入框上方展开。顶栏 Agent 入口移除，
+  `⌘J` 仍可展开；`+` 随时开始新的临时会话；输入框 focus 使用中性描边，不再显示绿色边框。
+  Agent dock 挂载在应用布局层而非页面内，切换数据集/阶段不会卸载，临时会话、运行中的
+  turn 和总结会跨页面保留；只有开始新会话或刷新页面才重新开始。
+- 修复 Agent dock 动画在 macOS「减少动态效果」开启时被整体禁用的问题：reduced-motion
+  下改为纯透明度淡入淡出，普通模式保留胶囊拉伸；同时补上此前缺失的折叠动画。
+- 新增训练续训能力：`POST /api/train/queue/{id}/continue` 与 MCP
+  `studio_train_continue` 从 Fizgig 最新保存的 state 继续到更大的总 epochs；不修改运行中
+  任务本身，默认等当前 run 完成后续训，`mode=now` 需明确确认后才停止当前 run。
+- 修复 Studio 重启/错过完成轮询后，已完成训练没有样例图和 LoRA 文件的问题：队列会校正
+  在 Studio 关闭期间完成的 run，并从 Modal Volume 直接恢复预览图和最终 `.safetensors`；
+  队列卡片新增「恢复产物」和 LoRA 下载链接，MCP 的 samples/download 工具也会走 Volume 回退。
+- 采样 prompt 入队时自动读取数据集触发词并移到每条 prompt 开头；原本只出现在末尾或缺失的
+  prompt 不会再漏掉 trigger。训练页会提示当前数据集的触发词。
+- 续训启动后会为运行中的 Fizgig run 应用 live sample override，把当前队列里的采样 prompt
+  （含已校正到开头的 trigger）用于后续 epoch；历史已生成样例不重绘。
+- 训练运行中会持续拉取 Fizgig 每个 epoch 的样例并显示在队列卡片缩略图中（「实时查看」）；
+  第一批样例尚未生成时显示等待提示，不再需要等训练结束才能看到预览。
+- 训练队列任务卡现在可点击打开详情：Modal 最近启动耗时/就绪时间、排队等待、Fizgig run
+  开始、训练开始与结束时间、训练/总耗时、s/it 与换算后的 it/s、epoch/step/loss/LR/ETA、
+  run ID、输出目录和样例/LoRA 产物。
+- 训练样例支持点击查看图片详情：队列缩略图、任务详情和样例总览中的图片都能打开大图，
+  并显示实际分辨率、epoch、文件名、任务/LoRA、采样 prompt、缓存路径和下载入口。
+- 修复续训共用 Fizgig run 时，旧队列任务重新打开样例会把后续 epoch 的新图混入旧任务的
+  问题；完成任务现在保留自己的样例快照，Modal Volume 恢复也按任务目标 epoch 截断。
+- LoRA 归档文件名现在包含 rank 和 epoch/checkpoint：最终文件如
+  `<lora>_r16_e24.safetensors`，epoch checkpoint 如 `<lora>-000024_r16.safetensors`；
+  已有旧文件会在启动时自动迁移，下载链接同步更新。
+- 新增数据集配置：项目流水线右上角和数据集卡片提供「数据集配置」，可同时修改数据集名称和
+  触发词；重命名会移动 dataset/raw 目录并更新引用，触发词会重写已完成数据集的 caption、
+  后续采样 prompt、训练队列和工作流配置。运行中的任务会阻止修改。
 - 训练页的采样 prompt 从单输入改为多行编辑器：每行一条，Fizgig 会为每条 prompt
   生成预览图；批量入队时按换行传给 `SAMPLE_PROMPT`，旧单条字段仍兼容。
 - 新增「AI 生成 4 条」：服务端用设置里选定的 Provider/模型读取数据集 caption、触发词

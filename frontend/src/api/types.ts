@@ -65,6 +65,22 @@ export interface DatasetDetail {
   reviewed?: boolean;
 }
 
+export interface DatasetConfigInput {
+  name?: string;
+  trigger?: string;
+}
+
+export interface DatasetConfigResult {
+  ok: boolean;
+  old_name: string;
+  name: string;
+  trigger: string;
+  renamed: boolean;
+  trigger_changed: boolean;
+  captions_updated: number;
+  queue_jobs_updated: number;
+}
+
 export interface SourceSpec {
   name: string;
   tags: string;
@@ -289,6 +305,11 @@ export interface FizgigRun {
   running?: boolean;
   progress?: FizgigRunProgress | null;
   error?: string;
+  history_id?: string;
+  started_at?: number | null;
+  training_at?: number | null;
+  ended_at?: number | null;
+  values?: Record<string, unknown>;
 }
 
 export interface FizgigOutputFile {
@@ -359,6 +380,7 @@ export interface FizgigTrainResult {
 }
 
 export type TrainingStrategy = 'test' | 'formal';
+export type TrainingJobStrategy = TrainingStrategy | 'continue';
 export type TrainingQueueStatus =
   | 'queued' | 'uploading' | 'starting' | 'running' | 'waiting_approval'
   | 'completed' | 'approved' | 'failed' | 'blocked' | 'stopped'
@@ -374,10 +396,17 @@ export interface TrainingSample {
   local?: string;
 }
 
+export interface TrainingArtifact {
+  name: string;
+  path: string;
+  size: number;
+  url: string;
+}
+
 export interface TrainingQueueJob {
   id: string;
   name: string;
-  strategy: TrainingStrategy;
+  strategy: TrainingJobStrategy;
   status: TrainingQueueStatus;
   family: string;
   target_lora: string;
@@ -400,9 +429,17 @@ export interface TrainingQueueJob {
   progress?: FizgigRunProgress | null;
   run?: FizgigRun;
   samples?: TrainingSample[];
+  artifacts?: TrainingArtifact[];
   samples_error?: string;
   parent_test?: string | null;
   approved_job?: string | null;
+  parent_job?: string | null;
+  target_epochs?: number;
+  continue_mode?: 'after_current' | 'now';
+  fizgig_run_id?: string;
+  continue_result?: Record<string, unknown>;
+  values?: Record<string, unknown>;
+  plan?: Record<string, unknown>;
 }
 
 export interface TrainingQueueSummary {
@@ -450,6 +487,23 @@ export interface SamplePromptResult {
 export interface TrainingApproveInput {
   epochs?: number;
   megapixels?: string;
+}
+
+export interface TrainingContinueInput {
+  target_epochs: number;
+  mode?: 'after_current' | 'now';
+  confirm_stop?: boolean;
+}
+
+export interface TrainingRecoverInput {
+  include_checkpoints?: boolean;
+}
+
+export interface TrainingRecoverResult {
+  ok: boolean;
+  job: TrainingQueueJob;
+  samples: TrainingSample[];
+  artifacts: TrainingArtifact[];
 }
 
 export type ModalRuntimePhase =

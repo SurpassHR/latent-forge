@@ -5,7 +5,7 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { Badge, Button, EmptyState, Field, Icon, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
@@ -16,6 +16,8 @@ import type {
   ModalRuntimeInput, TrainingQueueJob, TrainingQueueStatus, TrainingSample,
 } from '../../api/types';
 import styles from './TrainingQueuePage.module.css';
+import { TrainingJobDetailModal } from './TrainingJobDetailModal';
+import { SampleImageModal } from './SampleImageModal';
 
 const STATUS_LABEL: Record<TrainingQueueStatus, string> = {
   queued: '排队中', uploading: '上传中', starting: '启动中', running: '训练中',
@@ -38,8 +40,21 @@ function toneFor(status: TrainingQueueStatus) {
   return 'default' as const;
 }
 
+function strategyLabel(strategy: TrainingQueueJob['strategy']) {
+  if (strategy === 'test') return '测试';
+  if (strategy === 'continue') return '续训';
+  return '正式';
+}
+
 function percent(job: TrainingQueueJob) {
   return Math.min(1, Math.max(0, (job.progress?.percent ?? 0) / 100));
+}
+
+function formatBytes(value: number) {
+  if (!value) return '—';
+  if (value > 1 << 30) return `${(value / (1 << 30)).toFixed(1)} GB`;
+  if (value > 1 << 20) return `${(value / (1 << 20)).toFixed(0)} MB`;
+  return `${Math.round(value / 1024)} KB`;
 }
 
 export function TrainingQueuePage() {
@@ -63,11 +78,17 @@ export function TrainingQueuePage() {
   const [stopRuntimeOpen, setStopRuntimeOpen] = useState(false);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [sampleJob, setSampleJob] = useState<TrainingQueueJob | null>(null);
+  const [sampleDetail, setSampleDetail] = useState<{ sample: TrainingSample; job: TrainingQueueJob } | null>(null);
+  const [detailJobId, setDetailJobId] = useState<string | null>(null);
   const [approveJob, setApproveJob] = useState<TrainingQueueJob | null>(null);
+  const [continueJob, setContinueJob] = useState<TrainingQueueJob | null>(null);
+  const [continueEpochs, setContinueEpochs] = useState(18);
+  const [continueMode, setContinueMode] = useState<'after_current' | 'now'>('after_current');
   const [removeJob, setRemoveJob] = useState<TrainingQueueJob | null>(null);
   const [approveEpochs, setApproveEpochs] = useState(12);
   const [approveMegapixels, setApproveMegapixels] = useState('1.0');
   const [busy, setBusy] = useState('');
+  const detailJob = jobs.find((job) => job.id === detailJobId) ?? null;
   const lastRuntimePhase = useRef(runtime?.phase);
 
   useEffect(() => {
@@ -75,6 +96,12 @@ export function TrainingQueuePage() {
     setApproveEpochs(approveJob.formal_epochs || 12);
     setApproveMegapixels(approveJob.formal_megapixels || '1.0');
   }, [approveJob]);
+
+  useEffect(() => {
+    if (!continueJob) return;
+    setContinueEpochs(continueJob.epochs + 6);
+    setContinueMode('after_current');
+  }, [continueJob]);
 
   useEffect(() => {
     if (!runtime?.phase) return;
@@ -167,6 +194,14 @@ export function TrainingQueuePage() {
     pushToast({ message: `${job.name} 已重新排队`, tone: 'success' });
   });
 
+  const recover = (job: TrainingQueueJob) => run('recover', job, async () => {
+    const result = await source.recoverTraining(job.id);
+    pushToast({
+      message: `已恢复 ${result.samples.length} 张样例、${result.artifacts.length} 个 LoRA 文件`,
+      tone: 'success',
+    });
+  });
+
   const approve = async () => {
     if (!approveJob) return;
     setBusy(`approve:${approveJob.id}`);
@@ -179,6 +214,30 @@ export function TrainingQueuePage() {
       await refresh();
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '无法安排正式训练', tone: 'danger' });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const scheduleContinue = async () => {
+    if (!continueJob) return;
+    setBusy(`continue:${continueJob.id}`);
+    try {
+      await source.continueTraining(continueJob.id, {
+        target_epochs: continueEpochs,
+        mode: continueMode,
+        confirm_stop: continueMode === 'now',
+      });
+      pushToast({
+        message: continueMode === 'now'
+          ? `已停止当前 run，并排队从最新 checkpoint 续训到 ${continueEpochs} epochs`
+          : `已排队：当前任务完成后从最新 checkpoint 续训到 ${continueEpochs} epochs`,
+        tone: 'success',
+      });
+      setContinueJob(null);
+      await refresh();
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '无法安排续训', tone: 'danger' });
     } finally {
       setBusy('');
     }
@@ -324,10 +383,14 @@ export function TrainingQueuePage() {
                   busy={busy}
                   sampleUrl={(path) => source.trainingSampleUrl(job.id, path)}
                   onSamples={() => void openSamples(job)}
+                  onSample={(sample) => setSampleDetail({ sample, job })}
                   onStop={() => void stop(job)}
                   onRetry={() => void retry(job)}
                   onRemove={() => setRemoveJob(job)}
                   onApprove={() => setApproveJob(job)}
+                  onContinue={() => setContinueJob(job)}
+                  onRecover={() => void recover(job)}
+                  onDetails={() => setDetailJobId(job.id)}
                 />
               ))}
             </div>
@@ -354,7 +417,34 @@ export function TrainingQueuePage() {
         onConfirm={() => void stopRuntime()}
       />
 
-      <SamplesModal job={sampleJob} onClose={() => setSampleJob(null)} onApprove={(job) => { setSampleJob(null); setApproveJob(job); }} sampleUrl={(path) => sampleJob ? source.trainingSampleUrl(sampleJob.id, path) : ''} />
+      <SamplesModal
+        job={sampleJob}
+        onClose={() => setSampleJob(null)}
+        onApprove={(job) => { setSampleJob(null); setApproveJob(job); }}
+        onSample={(sample) => sampleJob && setSampleDetail({ sample, job: sampleJob })}
+        sampleUrl={(path) => sampleJob ? source.trainingSampleUrl(sampleJob.id, path) : ''}
+      />
+
+      <TrainingJobDetailModal
+        job={detailJob}
+        runtime={runtime}
+        sampleUrl={(path) => detailJob ? source.trainingSampleUrl(detailJob.id, path) : ''}
+        onClose={() => setDetailJobId(null)}
+        onSamples={() => {
+          if (!detailJob) return;
+          const current = detailJob;
+          setDetailJobId(null);
+          void openSamples(current);
+        }}
+        onSample={(sample) => detailJob && setSampleDetail({ sample, job: detailJob })}
+      />
+
+      <SampleImageModal
+        sample={sampleDetail?.sample ?? null}
+        job={sampleDetail?.job ?? null}
+        url={sampleDetail ? source.trainingSampleUrl(sampleDetail.job.id, sampleDetail.sample.path) : ''}
+        onClose={() => setSampleDetail(null)}
+      />
 
       <Modal
         open={Boolean(approveJob)}
@@ -374,6 +464,62 @@ export function TrainingQueuePage() {
               </Select>
             </Field>
             <p className={styles.hint}>正式训练会排在当前队列末尾；GPU 计费从实际启动时开始。</p>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(continueJob)}
+        title="从 checkpoint 续训"
+        onClose={() => setContinueJob(null)}
+        footer={(
+          <>
+            <Button onClick={() => setContinueJob(null)}>取消</Button>
+            <Button
+              variant={continueMode === 'now' ? 'danger' : 'primary'}
+              icon="refresh"
+              onClick={() => void scheduleContinue()}
+              disabled={Boolean(busy) || !continueJob
+                || continueEpochs < continueJob.epochs
+                || (continueEpochs === continueJob.epochs
+                  && !['stopped', 'failed', 'paused', 'interrupted', 'blocked'].includes(continueJob.status))}
+            >
+              {continueMode === 'now' ? '停止并续训' : '加入续训队列'}
+            </Button>
+          </>
+        )}
+      >
+        {continueJob && (
+          <div className={styles.approveForm}>
+            <p className={styles.hint}>
+              <strong>{continueJob.lora_name}</strong> 当前计划 {continueJob.epochs} epochs。
+              续训不会改动这个任务本身，而是新增一个队列项，从 Fizgig 最新保存的 state 继续。
+            </p>
+            <Field label="续训后的总 Epochs" hint="填写总轮次，不是新增轮次；默认在当前基础上增加 6。">
+              <Input
+                type="number"
+                min={continueJob.epochs}
+                max={500}
+                value={continueEpochs}
+                onChange={(event) => setContinueEpochs(Math.max(1, Number(event.target.value) || 1))}
+              />
+            </Field>
+            {ACTIVE_STATUS.includes(continueJob.status) && (
+              <Field label="执行方式">
+                <Select
+                  value={continueMode}
+                  onChange={(event) => setContinueMode(event.target.value as 'after_current' | 'now')}
+                >
+                  <option value="after_current">等当前 run 完成后自动续训</option>
+                  <option value="now">立即停止当前 run 并续训</option>
+                </Select>
+              </Field>
+            )}
+            {continueMode === 'now' && ACTIVE_STATUS.includes(continueJob.status) && (
+              <p className={styles.dangerLine}>
+                会中止当前 run；已保存到 Volume 的 epoch/checkpoint 保留，续训从最新 state 继续。
+              </p>
+            )}
           </div>
         )}
       </Modal>
@@ -399,27 +545,50 @@ export function TrainingQueuePage() {
 }
 
 function QueueCard({
-  job, busy, sampleUrl, onSamples, onStop, onRetry, onRemove, onApprove,
+  job, busy, sampleUrl, onSamples, onSample, onStop, onRetry, onRemove, onApprove, onContinue, onRecover, onDetails,
 }: {
   job: TrainingQueueJob;
   busy: string;
   sampleUrl: (path: string) => string;
   onSamples: () => void;
+  onSample: (sample: TrainingSample) => void;
   onStop: () => void;
   onRetry: () => void;
   onRemove: () => void;
   onApprove: () => void;
+  onContinue: () => void;
+  onRecover: () => void;
+  onDetails: () => void;
 }) {
   const active = ACTIVE_STATUS.includes(job.status);
   const waiting = job.status === 'waiting_approval';
   const samples = job.samples ?? [];
+  const artifacts = job.artifacts ?? [];
+  const recoverable = ['completed', 'stopped', 'failed', 'interrupted'].includes(job.status);
   const promptCount = job.sample_prompts?.length
     ?? job.sample_prompt.split('\n').filter((line) => line.trim()).length;
   return (
-    <article className={`${styles.job} ${active ? styles.jobActive : ''} ${waiting ? styles.jobWaiting : ''}`}>
+    <article
+      className={`${styles.job} ${active ? styles.jobActive : ''} ${waiting ? styles.jobWaiting : ''}`}
+      tabIndex={0}
+      aria-label={`查看 ${job.name} 训练任务详情`}
+      onClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.closest('button,a,input,select,textarea,label')) return;
+        onDetails();
+      }}
+      onKeyDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.closest('button,a,input,select,textarea,label')) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onDetails();
+        }
+      }}
+    >
       <div className={styles.jobHead}>
         <div className={styles.jobTitle}>
-          <Badge tone={job.strategy === 'test' ? 'warn' : 'accent'}>{job.strategy === 'test' ? '测试' : '正式'}</Badge>
+          <Badge tone={job.strategy === 'test' ? 'warn' : 'accent'}>{strategyLabel(job.strategy)}</Badge>
           <strong>{job.name}</strong>
           <span>{job.lora_name}</span>
         </div>
@@ -432,6 +601,7 @@ function QueueCard({
         {promptCount ? <><span title={job.sample_prompts?.join('\n') || job.sample_prompt}>{promptCount} prompts</span><i /></> : null}
         <span>{formatDate(job.created)}</span>
         {job.parent_test && <><i /><span>测试通过后的正式训练</span></>}
+        {job.strategy === 'continue' && <><i /><span>从上一 run 续训到 {job.epochs} epochs</span></>}
       </div>
       {(active || waiting) && <Progress value={waiting ? 1 : percent(job)} />}
       {job.progress && (active || waiting) && (
@@ -439,6 +609,11 @@ function QueueCard({
           {job.progress.epoch != null && <span>epoch {job.progress.epoch}/{job.progress.total_epochs ?? '—'}</span>}
           {job.progress.eta && <span>ETA {job.progress.eta}</span>}
           {job.progress.loss && <span>loss {job.progress.loss}</span>}
+        </div>
+      )}
+      {active && samples.length === 0 && (
+        <div className={styles.liveSamples}>
+          <span className={styles.liveDot} /> 样例图会在每个 epoch 结束后自动出现在这里
         </div>
       )}
       {Boolean(job.error || job.warnings?.length || job.problems?.length || job.samples_error) && (
@@ -450,20 +625,58 @@ function QueueCard({
         </div>
       )}
       {samples.length > 0 && (
-        <button type="button" className={styles.samples} onClick={onSamples}>
+        <div className={styles.samples}>
           {samples.slice(0, 5).map((sample) => (
-            <img key={`${sample.path}:${sample.local ?? ''}`} src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+            <button
+              key={`${sample.path}:${sample.local ?? ''}`}
+              type="button"
+              className={styles.sampleThumb}
+              aria-label={`查看 ${sample.name} 图片详情`}
+              onClick={() => onSample(sample)}
+            >
+              <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+            </button>
           ))}
-          <span>{samples.length} 张样例 · 查看</span>
-        </button>
+          <button type="button" className={styles.samplesMore} onClick={onSamples}>
+            {samples.length} 张样例 · {active ? '实时查看' : '查看'}
+          </button>
+        </div>
+      )}
+      {artifacts.length > 0 && (
+        <div className={styles.artifacts}>
+          <span className={styles.label}>
+            {job.strategy === 'test' ? '测试 LoRA' : job.strategy === 'continue' ? '续训 LoRA' : '正式训练 LoRA'}
+          </span>
+          {artifacts.map((artifact) => (
+            <a
+              key={artifact.path}
+              href={artifact.url}
+              download={artifact.name}
+              title={`${job.strategy === 'test' ? '测试' : '正式'}训练产物 · ${job.epochs} epochs`}
+            >
+              <Icon name="download" size={12} />
+              <span>{artifact.name}</span>
+              <small>{formatBytes(artifact.size)}</small>
+            </a>
+          ))}
+        </div>
       )}
       <div className={styles.jobActions}>
         {waiting && <Button size="sm" variant="accent" icon="check" onClick={onApprove}>通过测试，排正式训练</Button>}
         {active && <Button size="sm" variant="danger" icon="close" onClick={onStop} disabled={busy === `stop:${job.id}`}>停止</Button>}
+        {job.strategy !== 'test' && job.status !== 'canceled' && (
+          <Button size="sm" icon="refresh" onClick={onContinue} disabled={busy === `continue:${job.id}`}>续训</Button>
+        )}
         {['failed', 'blocked', 'stopped', 'interrupted', 'paused'].includes(job.status) && (
           <Button size="sm" icon="refresh" onClick={onRetry} disabled={busy === `retry:${job.id}`}>重试</Button>
         )}
         {samples.length > 0 && <Button size="sm" icon="zoom" onClick={onSamples}>查看样例</Button>}
+        <Button size="sm" icon="list" onClick={onDetails}>详情</Button>
+        {recoverable && (samples.length === 0 || artifacts.length === 0) && (
+          <Button size="sm" icon="download" onClick={onRecover} disabled={busy === `recover:${job.id}`}>
+            {busy === `recover:${job.id}` ? '恢复中…' : '恢复产物'}
+          </Button>
+        )}
         {!active && <Button size="sm" variant="quiet" icon="trash" onClick={onRemove}>移除</Button>}
       </div>
     </article>
@@ -471,11 +684,12 @@ function QueueCard({
 }
 
 function SamplesModal({
-  job, onClose, onApprove, sampleUrl,
+  job, onClose, onApprove, onSample, sampleUrl,
 }: {
   job: TrainingQueueJob | null;
   onClose: () => void;
   onApprove: (job: TrainingQueueJob) => void;
+  onSample: (sample: TrainingSample) => void;
   sampleUrl: (path: string) => string;
 }) {
   const samples: TrainingSample[] = job?.samples ?? [];
@@ -483,7 +697,7 @@ function SamplesModal({
     <Modal
       open={Boolean(job)}
       wide
-      title={job ? `${job.name} · ${job.strategy === 'test' ? '测试样例' : '训练样例'}` : '训练样例'}
+      title={job ? `${job.name} · ${job.strategy === 'continue' ? '续训样例' : job.strategy === 'test' ? '测试样例' : '训练样例'}` : '训练样例'}
       onClose={onClose}
       footer={<><Button onClick={onClose}>关闭</Button>{job?.status === 'waiting_approval' && <Button variant="accent" icon="check" onClick={() => onApprove(job)}>通过测试，安排正式训练</Button>}</>}
     >
@@ -491,7 +705,19 @@ function SamplesModal({
       {samples.length ? (
         <div className={styles.sampleGrid}>
           {samples.map((sample) => (
-            <figure key={`${sample.path}:${sample.local ?? ''}`}>
+            <figure
+              key={`${sample.path}:${sample.local ?? ''}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`查看 ${sample.name} 图片详情`}
+              onClick={() => onSample(sample)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSample(sample);
+                }
+              }}
+            >
               <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
               <figcaption>epoch {sample.epoch ?? '—'} · {sample.prompt || sample.name}</figcaption>
             </figure>

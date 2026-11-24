@@ -26,30 +26,6 @@
 .serverDot { width: 6px; height: 6px; border-radius: 50%; background: var(--studio-danger); }
 .serverOn { background: var(--studio-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--studio-accent) 55%, transparent); }
 
-.agentTrigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid color-mix(in srgb, var(--studio-accent) 25%, transparent);
-  border-radius: var(--studio-radius-sm);
-  background: var(--studio-accent-soft);
-  color: var(--studio-accent);
-  font-family: var(--studio-font-ui);
-  font-size: var(--studio-font-size-meta);
-  font-weight: 580;
-  cursor: pointer;
-}
-
-.agentTrigger:hover,
-.agentTriggerActive {
-  border-color: color-mix(in srgb, var(--studio-accent) 55%, transparent);
-  background: color-mix(in srgb, var(--studio-accent) 18%, transparent);
-}
-
-.agentTrigger kbd { color: color-mix(in srgb, var(--studio-accent) 64%, transparent); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
-
 .modelTrigger {
   display: inline-flex;
   align-items: center;
@@ -94,9 +70,6 @@
   .projectSub,
   .serverStatus,
   .previewExit { display: none; }
-  .agentTrigger span,
-  .agentTrigger kbd { display: none; }
-  .agentTrigger { width: 32px; justify-content: center; padding: 0; }
   .modelTrigger { max-width: 34px; padding: 0 9px; }
   .modelProvider,
   .modelName { display: none; }

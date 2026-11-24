@@ -9,6 +9,7 @@ export function SamplePromptEditor({
   generating = false,
   error = '',
   onOpenSettings,
+  trigger = '',
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -16,6 +17,7 @@ export function SamplePromptEditor({
   generating?: boolean;
   error?: string;
   onOpenSettings?: () => void;
+  trigger?: string;
 }) {
   const count = parsePrompts(value).length;
   return (
@@ -40,7 +42,10 @@ export function SamplePromptEditor({
           清空
         </Button>
       </div>
-      <p className={styles.hint}>每行一条（最多 12 条）；Fizgig 每个 epoch 会为每条 prompt 生成样例。AI 生成会追加不重复的行。</p>
+      <p className={styles.hint}>
+        每行一条（最多 12 条）；Fizgig 每个 epoch 会为每条 prompt 生成样例。AI 生成会追加不重复的行。
+        {trigger && <> 数据集触发词 <code>{trigger}</code> 会在入队时自动放到每条 prompt 开头。</>}
+      </p>
       {error && (
         <div className={styles.promptError} role="alert">
           <span>{error}</span>

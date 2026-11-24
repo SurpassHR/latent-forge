@@ -88,6 +88,42 @@ class TestRead:
         assert client.get("/api/datasets/..%2Fetc").status_code in (404, 422)
 
 
+class TestDatasetConfig:
+    def test_changes_trigger_and_rewrites_captions(self, client, dataset):
+        response = client.patch("/api/datasets/demo/config", json={"trigger": "scream"})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["trigger"] == "scream" and body["trigger_changed"] is True
+        assert body["captions_updated"] == 2
+        assert (dataset / "0000.txt").read_text().startswith("scream, 1girl")
+        assert (dataset / "0001.txt").read_text().startswith("scream, ")
+        info = json.loads((dataset / "dataset_info.json").read_text())
+        assert info["trigger"] == "scream" and info["cfg"]["trigger"] == "scream"
+        detail = client.get("/api/datasets/demo").json()
+        assert detail["trigger"] == "scream"
+
+    def test_renames_the_dataset_directory(self, client, dataset, tmp_path):
+        response = client.patch("/api/datasets/demo/config", json={"name": "renamed"})
+        assert response.status_code == 200, response.text
+        assert response.json()["renamed"] is True
+        assert not dataset.exists()
+        renamed = tmp_path / "dataset" / "renamed"
+        assert (renamed / "items.json").is_file()
+        info = json.loads((renamed / "dataset_info.json").read_text())
+        assert info["cfg"]["name"] == "renamed"
+        assert client.get("/api/datasets/demo").status_code == 404
+        assert client.get("/api/datasets/renamed").json()["trigger"] == "miku"
+
+    def test_rejects_a_name_in_use(self, client, dataset, tmp_path):
+        (tmp_path / "dataset" / "other").mkdir()
+        response = client.patch("/api/datasets/demo/config", json={"name": "other"})
+        assert response.status_code == 409
+
+    def test_rejects_commas_in_the_trigger(self, client, dataset):
+        response = client.patch("/api/datasets/demo/config", json={"trigger": "one, two"})
+        assert response.status_code == 400
+
+
 class TestUpdate:
     def test_patch_caption_rewrites_txt_and_manifest(self, client, dataset):
         r = client.patch("/api/datasets/demo/items/0001.png",

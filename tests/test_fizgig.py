@@ -53,6 +53,13 @@ class FakeFizgig:
         self.uploaded_bytes = 0
         self.run_state = "idle"
         self.run_lora = "miku_test"
+        self.run_id = "fr_demo"
+        self.continue_calls: list[dict] = []
+        self.sample_overrides: list[dict] = []
+        self.continue_available = True
+        self.run_result = ""
+        self.sample_name = "demo_e000001_01.jpg"
+        self.sample_epoch = 1
 
         outer = self
 
@@ -102,7 +109,21 @@ class FakeFizgig:
                 elif path == "/api/run":
                     self._json({"state": outer.run_state, "progress": {"percent": 12},
                                 "output_dir": "/out", "lora": outer.run_lora,
+                                "history_id": outer.run_id,
                                 "image_folder": "/uploads/demo"})
+                elif path == "/api/runs":
+                    self._json({"runs": [{
+                        "id": outer.run_id, "lora": outer.run_lora, "output_dir": "/out",
+                        "family": "krea2",
+                        "result": outer.run_result or (
+                            "running" if outer.run_state in {"starting", "running"} else "finished"
+                        ),
+                        "values": {"MAX_TRAIN_EPOCHS": "12"},
+                        "continue": ({
+                            "kind": "state", "path": "/out/demo-000003-state",
+                            "done": 3, "of": 12, "key": "MAX_TRAIN_EPOCHS", "unit": "epoch",
+                        } if outer.continue_available else None),
+                    }]})
                 elif path == "/api/outputs":
                     self._json({"runs": [{"name": "miku", "folder": "/out", "files": [
                         {"name": "miku.safetensors", "path": "/out/miku.safetensors", "size": 123}
@@ -113,8 +134,9 @@ class FakeFizgig:
                     self._send(200, b"preview-image", "image/png")
                 elif path == "/api/samples":
                     self._json({"items": [
-                        {"name": "demo_e000001_01.jpg", "path": "/out/sample/demo_e000001_01.jpg",
-                         "epoch": 1, "time": 123, "prompt": "demo, portrait"},
+                        {"name": outer.sample_name,
+                         "path": f"/out/sample/{outer.sample_name}",
+                         "epoch": outer.sample_epoch, "time": 123, "prompt": "demo, portrait"},
                     ]})
                 elif path == "/api/log":
                     self._send(200, b"id: 1\ndata: \"hello\"\n\n", "text/event-stream")
@@ -143,6 +165,16 @@ class FakeFizgig:
                     outer.stopped = True
                     outer.started = False
                     outer.run_state = "stopped"
+                    self._json({"ok": True})
+                elif path == "/api/runs/continue":
+                    payload = json.loads(body or b"{}")
+                    outer.continue_calls.append(payload)
+                    outer.run_state = "running"
+                    outer.started = True
+                    self._json({"ok": True})
+                elif path == "/api/run/sample_override":
+                    payload = json.loads(body or b"{}")
+                    outer.sample_overrides.append(payload)
                     self._json({"ok": True})
                 else:
                     self._json({"error": "not found"}, 404)
@@ -177,6 +209,16 @@ def test_client_handshake_schema_and_auth_errors(fake):
     no_proxy = FizgigClient(fake.url, "", timeout=5)
     with pytest.raises(FizgigError, match="Modal 代理认证失败"):
         no_proxy.schema()
+
+
+def test_client_lists_runs_and_continues_from_the_newest_checkpoint(fake):
+    client = client_for(fake)
+    runs = client.runs()["runs"]
+    assert runs[0]["id"] == fake.run_id
+    assert runs[0]["continue"]["done"] == 3
+    result = client.continue_run(fake.run_id, more_epochs=18)
+    assert result["ok"] is True
+    assert fake.continue_calls == [{"id": fake.run_id, "more": "18"}]
 
 
 def test_dataset_zip_and_upload(fake, tmp_path):
@@ -307,7 +349,7 @@ def test_fizgig_train_endpoint_accepts_multiple_prompts(api_client):
     result = client.post("/api/fizgig/train", json={
         "name": "demo", "family": "krea2", "epochs": 2,
         "lora_name": "demo_lora", "upload": False, "force": True,
-        "sample_prompts": ["miku, portrait", "miku, night street"],
+        "sample_prompts": ["portrait", "night street"],
     }).json()
     assert result["ok"] is True
     start = next(body for method, path, body in fake.requests
@@ -412,6 +454,149 @@ def test_training_queue_sends_multiple_sample_prompts(fake, tmp_path):
     assert values["SAMPLE_PROMPT"] == "miku, portrait\nmiku, night street"
 
 
+def test_training_queue_collects_previews_while_running(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                   "lora_name": "demo", "epochs": 4})
+    queue.tick()
+    queue.tick()
+    running = queue.list()[0]
+    assert running["status"] == "running"
+    assert running["samples"][0]["name"] == "demo_e000001_01.jpg"
+    assert running["samples"][0]["local"]
+
+
+def test_training_queue_continues_from_checkpoint_after_current_run(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    parent = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                            "lora_name": "demo", "epochs": 12, "megapixels": "1.0",
+                            "sample_prompt": "miku, portrait"})
+    queue.tick()
+    assert queue.list()[0]["status"] == "running"
+    assert queue.list()[0]["epochs"] == 12
+
+    child = queue.continue_job(parent["id"], target_epochs=18)
+    assert child["strategy"] == "continue"
+    assert child["epochs"] == 18 and child["target_epochs"] == 18
+    assert child["parent_job"] == parent["id"]
+    # The running job is untouched; no continue request is sent yet.
+    assert queue.list()[0]["epochs"] == 12
+    assert fake.continue_calls == []
+
+    fake.run_state = "completed"
+    queue.tick()
+    assert queue.list()[0]["status"] == "completed"
+    queue.tick()
+    assert fake.continue_calls == [{"id": "fr_demo", "more": "18"}]
+    assert queue.list()[-1]["status"] == "running"
+    queue.tick()
+    assert fake.sample_overrides[-1]["prompts"] == "miku, portrait"
+
+    fake.run_state = "completed"
+    queue.tick()
+    assert queue.list()[-1]["status"] == "completed"
+
+
+def test_training_queue_continue_now_requires_confirmation_then_stops_parent(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    parent = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                            "lora_name": "demo", "epochs": 12})
+    queue.tick()
+    with pytest.raises(ValueError, match="confirm_stop"):
+        queue.continue_job(parent["id"], target_epochs=18, mode="now")
+    assert fake.stopped is False
+
+    child = queue.continue_job(parent["id"], target_epochs=18, mode="now", confirm_stop=True)
+    assert fake.stopped is True
+    assert queue.list()[0]["status"] == "stopped"
+    assert queue.list()[0]["epochs"] == 12
+    assert child["status"] == "queued"
+
+    queue.tick()
+    assert fake.continue_calls == [{"id": "fr_demo", "more": "18"}]
+    assert queue.list()[-1]["status"] == "running"
+
+
+def test_training_queue_waits_for_the_checkpoint_after_stopping(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    parent = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                            "lora_name": "demo", "epochs": 12})
+    queue.tick()
+    fake.continue_available = False
+    fake.run_result = "running"
+    queue.continue_job(parent["id"], target_epochs=18, mode="now", confirm_stop=True)
+    queue.tick()
+    child = queue.list()[-1]
+    assert child["status"] == "queued"
+    assert "checkpoint" in child["error"]
+    assert fake.continue_calls == []
+
+    fake.continue_available = True
+    fake.run_result = "stopped"
+    queue.tick()
+    assert fake.continue_calls == [{"id": "fr_demo", "more": "18"}]
+    assert queue.list()[-1]["status"] == "running"
+
+
+def test_training_queue_reattaches_a_live_run_after_studio_restart(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                         "lora_name": "demo", "epochs": 12})
+    queue._jobs[0]["status"] = "interrupted"
+    fake.run_state = "running"
+    fake.run_lora = "demo"
+    fake.run_id = "fr_live"
+    queue.tick()
+    adopted = queue.list()[0]
+    assert adopted["id"] == job["id"]
+    assert adopted["status"] == "running"
+    assert adopted["fizgig_run_id"] == "fr_live"
+
+
+def test_training_queue_reconciles_a_run_that_finished_while_studio_was_down(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                         "lora_name": "demo", "epochs": 12})
+    queue._jobs[0]["status"] = "interrupted"
+    fake.run_state = "completed"
+    fake.run_lora = "demo"
+    fake.run_id = "fr_live"
+    queue.tick()
+    done = queue.list()[0]
+    assert done["id"] == job["id"]
+    assert done["status"] == "completed"
+    assert done["fizgig_run_id"] == "fr_live"
+    assert done["progress"]["percent"] == 12
+
+
+def test_training_queue_continue_now_stops_an_adopted_live_run(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    parent = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                            "lora_name": "demo", "epochs": 12})
+    queue._jobs[0]["status"] = "interrupted"
+    fake.run_state = "running"
+    fake.run_lora = "demo"
+    with pytest.raises(ValueError, match="confirm_stop"):
+        queue.continue_job(parent["id"], target_epochs=18, mode="now")
+    queue.continue_job(parent["id"], target_epochs=18, mode="now", confirm_stop=True)
+    assert fake.stopped is True
+    assert queue.list()[0]["status"] == "stopped"
+
+
+def test_training_queue_continues_a_paused_run(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    parent = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                            "lora_name": "demo", "epochs": 12})
+    queue.tick()
+    fake.run_state = "paused"
+    queue.tick()
+    assert queue.list()[0]["status"] == "paused"
+    queue.continue_job(parent["id"], target_epochs=18)
+    queue.tick()
+    assert fake.continue_calls == [{"id": "fr_demo", "more": "18"}]
+    assert queue.list()[-1]["status"] == "running"
+
+
 def test_training_queue_stop_and_sample_proxy(fake, tmp_path):
     queue = _queue(tmp_path, fake)
     job = queue.enqueue({"name": "demo", "strategy": "test"})
@@ -436,6 +621,23 @@ def test_training_queue_stop_and_sample_proxy(fake, tmp_path):
         response.close()
     with pytest.raises(ValueError):
         queue.sample_response(job["id"], "/etc/passwd")
+
+
+def test_completed_job_keeps_its_sample_snapshot(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                         "lora_name": "demo", "epochs": 12})
+    queue.tick()
+    fake.run_state = "completed"
+    queue.tick()
+    original = queue.samples(job["id"])["items"]
+    assert [item["name"] for item in original] == ["demo_e000001_01.jpg"]
+
+    # Fizgig keeps the same run id after a continuation.  Asking the parent
+    # job for its samples must not pull the child's newer epochs into it.
+    fake.sample_name = "demo_e000009_01.jpg"
+    fake.sample_epoch = 9
+    assert queue.samples(job["id"])["items"] == original
 
 
 def test_sample_volume_fallback_recovers_when_fizgig_is_stopped(fake, tmp_path):
@@ -566,5 +768,47 @@ def test_training_queue_api_test_approve_and_samples(queue_api):
     assert formal["status"] == "queued"
     assert formal["epochs"] == 8 and formal["megapixels"] == "1.5"
 
+
+def test_training_queue_api_continue_creates_a_new_job(queue_api):
+    client, queue, fake = queue_api
+    parent = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 12,
+    }).json()["job"]
     queue.tick()
-    assert fake.started is True
+    fake.run_state = "completed"
+    queue.tick()
+
+    response = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 18, "mode": "after_current",
+    })
+    assert response.status_code == 200, response.text
+    child = response.json()["job"]
+    assert child["strategy"] == "continue"
+    assert child["epochs"] == 18 and child["parent_job"] == parent["id"]
+    assert next(item for item in response.json()["jobs"] if item["id"] == parent["id"])["epochs"] == 12
+
+    queue.tick()
+    assert fake.continue_calls == [{"id": "fr_demo", "more": "18"}]
+
+
+def test_training_queue_api_prefixes_the_dataset_trigger(queue_api):
+    client, _queue, _fake = queue_api
+    created = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 4,
+        "sample_prompt": "portrait, soft light",
+    }).json()
+    job = created["job"]
+    assert job["sample_prompt"] == "miku, portrait, soft light"
+    assert job["sample_prompts"] == ["miku, portrait, soft light"]
+
+
+def test_training_queue_rename_updates_names_and_prompts(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    queue.enqueue({"name": "demo", "strategy": "formal", "lora_name": "demo",
+                   "sample_prompt": "miku, portrait"})
+    changed = queue.rename_dataset("demo", "renamed", old_trigger="miku", new_trigger="scream")
+    assert changed == 1
+    job = queue.list()[0]
+    assert job["name"] == "renamed"
+    assert job["sample_prompt"] == "scream, portrait"

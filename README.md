@@ -20,6 +20,8 @@
   覆盖空状态、运行中、审核、裁剪、打标、放大和打包；不写真实数据。
 - **数据集库**：项目卡展示封面、阶段、打标覆盖率、更新时间和下一步；支持搜索、状态筛选、
   导入 kohya 成对目录或 `.zip`、继续审核、恢复组装与删除。
+  每个项目和数据集卡片都有「数据集配置」，可修改名称与触发词；重命名会同步移动原始/组装目录，
+  修改触发词会重写训练 caption，并更新训练队列与工作流里的采样 prompt。
 - **采集**：按“采集什么 / 质量与数量 / 产出方式”组织表单，支持多源独立关键词、跨源去重、
   本地打标模式、触发词和自动放大。开始后同页切换为实时工作台，显示阶段轨道、进度和日志；
   素材到位时只提示，不会未经点击强行换页。
@@ -38,7 +40,14 @@
   Fizgig 唤醒；项目页把数据集加入
   全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
   采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
-  Fizgig 会为每条 prompt 生成预览图。
+  Fizgig 会为每条 prompt 生成预览图。入队时会把数据集触发词自动移到每条 prompt 开头。
+  训练过程中每个 epoch 的预览图会实时出现在队列卡片里，可随时打开查看。
+  点击队列任务可查看详情：Modal 启动耗时、排队/训练开始/结束时间、训练速度（s/it 与 it/s）、
+  loss、LR、ETA、Fizgig run ID、输出目录和产物。
+  训练步数不足时可在队列卡片「续训」或调用 MCP `studio_train_continue`，从最新 checkpoint
+  继续到更大的总 epochs；不会原地修改正在运行的任务。
+  完成后的样例图和最终 `.safetensors` 会缓存到 `data/train_samples/`、`data/train_outputs/`；
+  若 Modal 已停止，可从 Volume 用队列卡片的「恢复产物」重新取回。
   `#/train` 可跨数据集查看/停止/重试所有队列项并下载 LoRA。
   队列没有运行中、排队中或待确认的测试后，自动执行 `modal app stop` 释放 GPU；
   Volume 中的模型、数据和 LoRA 保留。
@@ -53,8 +62,10 @@
   打标 / 组装与导出 / 训练），阶段状态和待处理数量直接标在流水线标签上。
 - **大图集性能**：网格使用 `/api/thumb` 生成的缓存 WebP 缩略图，配合懒加载、异步解码和
   `content-visibility`；原图只在预览/编辑器/裁剪画布中加载。
-- **Agent 任务助手**：顶栏 `Agent`（`⌘J`）打开对话面板。任务交给本机 Codex CLI，执行过程以
-  MCP 工具卡、命令和消息流实时显示；可停止当前 turn、查看历史会话、新建任务。
+- **Agent 任务助手**：页面底部悬浮 sparkle 胶囊，hover 即展开输入框（`⌘J` 也可展开）。
+  每次从胶囊进入都是临时会话，不显示或恢复历史；思考、工具调用和命令折叠在输入框内
+  实时刷新，最终总结从输入框上方向上展开。Agent dock 在应用布局层常驻，切换数据集或
+  阶段不会丢失当前临时会话；运行中的 turn 可以停止，`+` 直接开始新会话。
 - **Provider & Models**：顶栏模型胶囊显示当前 Provider/Model 与健康状态，`#/settings` 可读取
   `~/.codex/config.toml` 的 Provider、自动发现 `/v1/models`、添加 Studio 本地 OpenAI Responses
   Provider，并为全局默认和当前会话切换模型。无效模型会在发送前被阻止，旧会话可保留 thread
@@ -105,9 +116,9 @@ npm --prefix frontend run test:ui:visual
 
 ## Agent 任务助手
 
-界面右上角的 `Agent` 入口不是营销占位：它会在本机启动 `codex exec`，并为本次会话显式注入
+页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 `codex exec`，并为本次临时会话显式注入
 项目自带的 `lora-dataset-studio` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
-放大、组装和打包，对话与工具结果持久化在 `data/agent/`。
+放大、组装和打包。UI 不加载历史会话；运行记录仍写入 `data/agent/` 便于诊断。
 
 - 需要本机安装并登录 Codex CLI。默认自动查找 `codex`，macOS 也会尝试 ChatGPT App 内置路径；
   可用 `LDS_CODEX_CLI=/path/to/codex` 指定。
@@ -329,6 +340,7 @@ lora-dataset-studio/
   · `GET /api/fizgig/run?since=` run 状态与增量日志 · `POST /api/fizgig/stop` 停止
   · `GET /api/fizgig/outputs` 输出 LoRA/checkpoint · `GET /api/fizgig/download?path=` 代理下载
   · **全局队列**：`GET/POST /api/train/queue` · `POST /api/train/queue/{id}/approve|stop|retry`
+  · `POST /api/train/queue/{id}/continue` 从最新 checkpoint 续训到更大的总 epochs
   · `POST /api/train/sample-prompts` 用已配置模型生成多条采样 prompt
   · `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`
   · `POST /api/train/queue/{id}/download-outputs` 归档正式训练 safetensors

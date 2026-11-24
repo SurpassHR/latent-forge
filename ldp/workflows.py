@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from .sample_prompts import normalise_prompts
+from .sample_prompts import normalise_prompts, retarget_trigger
 
 
 ACTIVE_STATUSES = {
@@ -221,6 +221,38 @@ class WorkflowManager:
             if flow is None:
                 raise KeyError(workflow_id)
             return _copy(flow)
+
+    def dataset_active(self, name: str) -> bool:
+        with self._lock:
+            self._ensure_loaded()
+            return any(flow.get("name") == name and flow.get("status") in ACTIVE_STATUSES
+                       for flow in self._workflows)
+
+    def rename_dataset(self, old: str, new: str, *, old_trigger: str = "",
+                       new_trigger: str = "") -> bool:
+        with self._lock:
+            self._ensure_loaded()
+            changed = False
+            for flow in self._workflows:
+                if flow.get("name") != old:
+                    continue
+                flow["name"] = new
+                config = flow.get("config")
+                if isinstance(config, dict) and config.get("name") == old:
+                    config["name"] = new
+                if isinstance(config, dict) and (old_trigger or new_trigger):
+                    raw = config.get("sample_prompts")
+                    if raw is None:
+                        raw = config.get("sample_prompt") or ""
+                    prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
+                               for prompt in normalise_prompts(raw)]
+                    if prompts:
+                        config["sample_prompts"] = prompts
+                        config["sample_prompt"] = "\n".join(prompts)
+                changed = True
+            if changed:
+                self._save_locked()
+            return changed
 
     # -- mutations ------------------------------------------------------
     def create(self, body: dict) -> dict:

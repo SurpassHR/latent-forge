@@ -67,6 +67,40 @@ def normalise_prompts(value: str | Iterable[str] | None, *,
     return prompts
 
 
+def ensure_trigger(prompt: str, trigger: str) -> str:
+    """Put the dataset trigger at the start of a preview prompt.
+
+    A trigger at the end still conditions the image, but LoRA previews are
+    much more reliable when it is the first token.  Existing occurrences are
+    moved rather than duplicated.
+    """
+    prompt = str(prompt or "").strip()
+    trigger = str(trigger or "").strip()
+    if not prompt or not trigger or prompt.casefold().startswith(trigger.casefold()):
+        return prompt
+    pattern = re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)", re.I)
+    rest = pattern.sub("", prompt, count=1)
+    rest = re.sub(r"^[\s,\uff0c]+|[\s,\uff0c]+$", "", rest).strip()
+    return f"{trigger}, {rest}" if rest else trigger
+
+
+def prompts_for_trigger(value: str | Iterable[str] | None, trigger: str) -> list[str]:
+    """Normalise a prompt list and ensure every line starts with the trigger."""
+    return [ensure_trigger(prompt, trigger) for prompt in normalise_prompts(value)]
+
+
+def retarget_trigger(prompt: str, old_trigger: str, new_trigger: str) -> str:
+    """Move an existing prompt from one dataset trigger to another."""
+    prompt = str(prompt or "").strip()
+    old_trigger = str(old_trigger or "").strip()
+    new_trigger = str(new_trigger or "").strip()
+    if old_trigger and old_trigger.casefold() != new_trigger.casefold():
+        pattern = re.compile(rf"(?<!\w){re.escape(old_trigger)}(?!\w)", re.I)
+        prompt = pattern.sub("", prompt, count=1)
+        prompt = re.sub(r"^[\s,\uff0c]+|[\s,\uff0c]+$", "", prompt).strip()
+    return ensure_trigger(prompt, new_trigger)
+
+
 def _read_json(path: Path, fallback: Any) -> Any:
     try:
         return json.loads(path.read_text())

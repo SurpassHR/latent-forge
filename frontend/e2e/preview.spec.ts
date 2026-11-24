@@ -120,8 +120,9 @@ test('switches an invalid Agent model from Provider settings', async ({ page }) 
 
 test('switches the current Agent model from the conversation panel', async ({ page }) => {
   await page.goto('/#/preview/library');
-  await page.getByRole('button', { name: /Agent/ }).click();
-  const picker = page.getByLabel('当前对话模型');
+  await page.getByRole('button', { name: '打开 Agent 助手' }).click();
+  await page.getByRole('button', { name: '更多 Agent 选项' }).click();
+  const picker = page.getByLabel('临时会话模型');
   await expect(picker).toBeVisible();
   await expect(picker).toHaveValue('google-antigravity/gemini-4-argon');
   await picker.selectOption('gpt-5.6-terra');
@@ -165,6 +166,19 @@ test('does not start captioning while the batch is still at review', async ({ pa
   await expect(page.getByText('这批素材正在等待人工审核')).toBeVisible();
   await expect(page.getByRole('button', { name: '去审核', exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: '开始打标' })).toHaveCount(0);
+});
+
+test('renames a dataset and updates its trigger from the config modal', async ({ page }) => {
+  await page.goto('/#/preview/project/ayaka_portrait/package');
+  await expect(page.getByRole('heading', { name: '组装与导出' })).toBeVisible();
+  await page.getByRole('button', { name: '数据集配置' }).click();
+  const modal = page.getByRole('dialog', { name: '数据集配置' });
+  await expect(modal).toBeVisible();
+  await modal.getByLabel('数据集名称').fill('ayaka_renamed');
+  await modal.getByLabel('触发词').fill('ayaka_trigger');
+  await modal.getByRole('button', { name: '保存配置' }).click();
+  await expect(page).toHaveURL(/#\/preview\/project\/ayaka_renamed\/package$/);
+  await expect(page.getByText('ayaka_trigger').first()).toBeVisible();
 });
 
 test('queues a preview training run from the project train page', async ({ page }) => {
@@ -223,16 +237,112 @@ test('reviews a test run and queues the formal training', async ({ page }) => {
   await expect(page.getByText('测试已通过')).toBeVisible();
 });
 
-test('runs a tool-backed agent conversation from the header entry', async ({ page }) => {
+test('queues a checkpoint continuation without changing the running job', async ({ page }) => {
+  await page.goto('/#/preview/train');
+  const card = page.locator('article').filter({ hasText: 'moonlit_anime' }).first();
+  await expect(card).toContainText('12 epochs');
+  await card.getByRole('button', { name: '续训', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '从 checkpoint 续训' })).toBeVisible();
+  await expect(page.getByLabel('续训后的总 Epochs')).toHaveValue('18');
+  await page.getByRole('button', { name: '加入续训队列' }).click();
+  await expect(page.getByText('从上一 run 续训到 18 epochs')).toBeVisible();
+  await expect(card).toContainText('12 epochs');
+});
+
+test('recovers samples and LoRA files for a finished run', async ({ page }) => {
+  await page.goto('/#/preview/train');
+  const card = page.locator('article').filter({ hasText: 'chibi_sprite_sheet' }).first();
+  await expect(card).toContainText('已完成');
+  await card.getByRole('button', { name: '恢复产物' }).click();
+  await expect(card.getByText('正式训练 LoRA')).toBeVisible();
+  await expect(card.getByText('chibi_sprite_sheet.safetensors')).toBeVisible();
+  await expect(card.getByText('3 张样例 · 查看')).toBeVisible();
+});
+
+test('opens a training job detail with timings and speed', async ({ page }) => {
+  await page.goto('/#/preview/train');
+  const card = page.locator('article').filter({ hasText: 'chibi_sprite_sheet' }).first();
+  await card.click({ position: { x: 420, y: 30 } });
+  const modal = page.getByRole('dialog', { name: '训练任务详情' });
+  await expect(modal).toBeVisible();
+  await expect(modal.getByText('Modal 最近启动耗时')).toBeVisible();
+  await expect(modal.getByText('训练耗时')).toBeVisible();
+  await expect(modal.getByText('3.2 s/it · 0.31 it/s')).toBeVisible();
+  await expect(modal.getByText('fr_chibi')).toBeVisible();
+});
+
+test('opens a sample image detail from a training job', async ({ page }) => {
+  await page.goto('/#/preview/train');
+  const card = page.locator('article').filter({ hasText: 'miku_stage_02' }).first();
+  await card.getByRole('button', { name: '详情', exact: true }).click();
+  const jobModal = page.getByRole('dialog', { name: '训练任务详情' });
+  await jobModal.getByRole('button', { name: /图片详情/ }).first().click();
+  const sampleModal = page.getByRole('dialog', { name: /样例图/ });
+  await expect(sampleModal).toBeVisible();
+  await expect(sampleModal.getByText('1200 × 1500 px', { exact: true }).first()).toBeVisible();
+  await expect(sampleModal.getByText('miku_stage, portrait')).toBeVisible();
+  await expect(sampleModal.getByText(/miku_stage_02_test_e000001/)).toBeVisible();
+});
+
+test('opens a sample image detail directly from queue thumbnails', async ({ page }) => {
+  await page.goto('/#/preview/train');
+  const card = page.locator('article').filter({ hasText: 'miku_stage_02' }).first();
+  await card.getByRole('button', { name: /图片详情/ }).first().click();
+  const sampleModal = page.getByRole('dialog', { name: /样例图/ });
+  await expect(sampleModal).toBeVisible();
+  await expect(sampleModal.getByText(/miku_stage_02_test_e000/)).toBeVisible();
+});
+
+test('expands the agent composer on hover', async ({ page }) => {
   await page.goto('/#/preview/library');
-  await page.getByRole('button', { name: /Agent/ }).click();
-  await expect(page.getByRole('heading', { name: '任务助手' })).toBeVisible();
-  await expect(page.getByText('把数据集任务交给 agent')).toBeVisible();
-  await page.getByRole('button', { name: '列出本地数据集并说明缺什么' }).click();
-  await expect(page.getByText('ldp_list_datasets')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '工作区检查' })).toBeVisible({ timeout: 4_000 });
+  await page.getByRole('button', { name: '打开 Agent 助手' }).hover();
+  await expect(page.getByLabel('Agent 指令')).toBeVisible();
+  await page.mouse.move(10, 10);
+  await expect(page.getByLabel('Agent 指令')).toHaveCount(0, { timeout: 2_000 });
+});
+
+test('uses a fade animation when reduced motion is enabled', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '打开 Agent 助手' }).hover();
+  const composer = page.getByRole('region', { name: 'Agent 临时会话' });
+  await expect(composer).toBeVisible();
+  const animation = await composer.evaluate((element) => ({
+    name: getComputedStyle(element).animationName,
+    transform: getComputedStyle(element).transform,
+  }));
+  expect(animation.name).toContain('dock-fade-in');
+  expect(animation.transform).toBe('none');
+});
+
+test('runs a temporary tool-backed agent conversation from the bottom dock', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '打开 Agent 助手' }).click();
+  await expect(page.getByLabel('Agent 指令')).toBeVisible();
+  await expect(page.getByText('临时会话', { exact: true })).toBeVisible();
+  await page.getByLabel('Agent 指令').fill('列出本地数据集并说明缺什么');
+  await page.getByRole('button', { name: '发送 Agent 请求' }).click();
+  await expect(page.getByText(/正在调用|Agent 正在思考/)).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Agent 输出' })).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole('heading', { name: '工作区检查' })).toBeVisible();
   await expect(page.getByRole('listitem').filter({ hasText: '待审核' })).toBeVisible();
-  await expect(page.getByPlaceholder('描述你想让 agent 完成的数据集任务…')).toBeEnabled();
+  await page.getByRole('button', { name: /执行过程/ }).click();
+  await expect(page.getByText('ldp_list_datasets')).toBeVisible();
+  await expect(page.getByLabel('Agent 指令')).toBeEnabled();
+});
+
+test('keeps the temporary agent conversation across page switches', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '打开 Agent 助手' }).click();
+  await page.getByLabel('Agent 指令').fill('列出本地数据集并说明缺什么');
+  await page.getByRole('button', { name: '发送 Agent 请求' }).click();
+  await expect(page.getByRole('region', { name: 'Agent 输出' })).toBeVisible({ timeout: 5_000 });
+
+  await page.getByRole('button', { name: '采集', exact: true }).click();
+  await expect(page).toHaveURL(/#\/preview\/collect$/);
+  await page.getByRole('button', { name: '打开 Agent 助手' }).hover();
+  await expect(page.getByRole('region', { name: 'Agent 输出' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '工作区检查' })).toBeVisible();
 });
 
 for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 }]) {
@@ -254,9 +364,10 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toBeVisible();
     await page.getByRole('dialog', { name: '训练包控制台' }).getByRole('button', { name: '收起检查器' }).click();
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toHaveCount(0);
-    await page.getByRole('button', { name: /Agent/ }).click();
-    await expect(page.getByRole('heading', { name: '任务助手' })).toBeVisible();
-    await page.getByRole('button', { name: '收起任务助手' }).click();
+    await page.getByRole('button', { name: '打开 Agent 助手' }).click();
+    await expect(page.getByRole('region', { name: 'Agent 临时会话' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: 'Agent 临时会话' })).toHaveCount(0);
 
     await page.goto('/#/preview/train');
     await expect(page.getByRole('heading', { level: 1, name: '训练队列' })).toBeVisible();

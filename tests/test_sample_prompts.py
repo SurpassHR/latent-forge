@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 
 import server as server_mod
 from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
-                                generate_sample_prompts, normalise_prompts)
+                                ensure_trigger, generate_sample_prompts,
+                                normalise_prompts, prompts_for_trigger)
 
 
 class PromptStub:
@@ -78,6 +79,15 @@ def test_normalise_prompts_strips_bullets_and_deduplicates():
         "1. miku, portrait\n- miku, portrait\n\n  miku, night street  \n"
     ) == ["miku, portrait", "miku, night street"]
     assert normalise_prompts(["ayaka, garden", "", "ayaka, garden"]) == ["ayaka, garden"]
+
+
+def test_trigger_is_moved_to_the_front_not_duplicated():
+    assert ensure_trigger("portrait, soft light", "miku") == "miku, portrait, soft light"
+    assert ensure_trigger("A scream, aq_scream", "aq_scream") == "aq_scream, A scream"
+    assert ensure_trigger("aq_scream, portrait", "aq_scream") == "aq_scream, portrait"
+    assert prompts_for_trigger(["portrait", "night street"], "miku") == [
+        "miku, portrait", "miku, night street",
+    ]
 
 
 def test_dataset_context_reads_legacy_txt_captions(tmp_path):

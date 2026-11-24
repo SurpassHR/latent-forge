@@ -13,6 +13,8 @@ import type {
   CropStatus,
   CropSaveResult,
   DatasetDetail,
+  DatasetConfigInput,
+  DatasetConfigResult,
   DatasetSummary,
   FizgigConnectionInput,
   FizgigOutputRun,
@@ -34,7 +36,10 @@ import type {
   SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
+  TrainingContinueInput,
   TrainingEnqueueInput,
+  TrainingRecoverInput,
+  TrainingRecoverResult,
   TrainingQueueSummary,
   TrainingSample,
   UiSettings,
@@ -71,6 +76,7 @@ export interface StudioDataSource {
   readonly mode: 'api' | 'preview';
   listDatasets(): Promise<DatasetSummary[]>;
   getDataset(name: string): Promise<DatasetDetail>;
+  updateDatasetConfig(name: string, input: DatasetConfigInput): Promise<DatasetConfigResult>;
   thumbUrl(url: string, version?: number | string, width?: number): string;
   listJobs(): Promise<JobSummary[]>;
   getJob(jobId: string): Promise<JobSnapshot>;
@@ -153,11 +159,13 @@ export interface StudioDataSource {
   enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary>;
   generateSamplePrompts(input: SamplePromptsInput): Promise<SamplePromptResult>;
   approveTraining(jobId: string, input?: TrainingApproveInput): Promise<TrainingQueueSummary>;
+  continueTraining(jobId: string, input: TrainingContinueInput): Promise<TrainingQueueSummary>;
   stopTraining(jobId: string): Promise<TrainingQueueSummary>;
   retryTraining(jobId: string): Promise<TrainingQueueSummary>;
   removeTraining(jobId: string): Promise<TrainingQueueSummary>;
   getTrainingSamples(jobId: string): Promise<{ job_id: string; items: TrainingSample[]; error?: string }>;
   trainingSampleUrl(jobId: string, path: string): string;
+  recoverTraining(jobId: string, input?: TrainingRecoverInput): Promise<TrainingRecoverResult>;
 
   listWorkflows(): Promise<Workflow[]>;
   getWorkflow(workflowId: string): Promise<Workflow>;

@@ -13,6 +13,8 @@ import type {
   CropStatus,
   CropSaveResult,
   DatasetDetail,
+  DatasetConfigInput,
+  DatasetConfigResult,
   DatasetSummary,
   FizgigConnectionInput,
   FizgigOutputRun,
@@ -34,7 +36,10 @@ import type {
   SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
+  TrainingContinueInput,
   TrainingEnqueueInput,
+  TrainingRecoverInput,
+  TrainingRecoverResult,
   TrainingQueueSummary,
   TrainingSample,
   UiSettings,
@@ -98,6 +103,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getDataset(name: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}`);
+  }
+  updateDatasetConfig(name: string, input: DatasetConfigInput) {
+    return json<DatasetConfigResult>(`/api/datasets/${pathPart(name)}/config`, 'PATCH', input);
   }
   thumbUrl(url: string, version?: number | string, width = 360) {
     if (!url.startsWith('/data/')) return url;
@@ -360,6 +368,11 @@ class ApiStudioDataSource implements StudioDataSource {
       `/api/train/queue/${pathPart(jobId)}/approve`, 'POST', input,
     );
   }
+  continueTraining(jobId: string, input: TrainingContinueInput) {
+    return json<TrainingQueueSummary>(
+      `/api/train/queue/${pathPart(jobId)}/continue`, 'POST', input,
+    );
+  }
   stopTraining(jobId: string) {
     return json<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}/stop`, 'POST', {});
   }
@@ -376,6 +389,11 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   trainingSampleUrl(jobId: string, path: string) {
     return `/api/train/queue/${pathPart(jobId)}/sample?path=${encodeURIComponent(path)}`;
+  }
+  recoverTraining(jobId: string, input: TrainingRecoverInput = {}) {
+    return json<TrainingRecoverResult>(
+      `/api/train/queue/${pathPart(jobId)}/recover`, 'POST', input,
+    );
   }
   listWorkflows() {
     return request<Workflow[]>('/api/workflows');

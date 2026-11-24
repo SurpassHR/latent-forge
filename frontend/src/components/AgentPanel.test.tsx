@@ -9,36 +9,61 @@ import { PreviewProvider } from '../app/PreviewContext';
 import { createPreviewDataSource } from '../preview/previewSource';
 import { useAgentStore } from '../store/agent';
 
+function renderPanel() {
+  const source = createPreviewDataSource();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
+  return render(
+    <DataSourceProvider source={source}>
+      <QueryClientProvider client={client}>
+        <PreviewProvider value>
+          <MemoryRouter initialEntries={['/project/miku/curate']}>
+            <AgentPanel projectName="miku" stage="curate" />
+          </MemoryRouter>
+        </PreviewProvider>
+      </QueryClientProvider>
+    </DataSourceProvider>,
+  );
+}
+
 describe('AgentPanel', () => {
   beforeEach(() => {
     localStorage.clear();
-    useAgentStore.setState({ open: true, historyOpen: false });
+    useAgentStore.setState({ open: false });
   });
 
-  it('runs a tool-backed conversation in the preview source', async () => {
+  it('expands on hover, folds tool activity, and reveals the final answer above the composer', async () => {
     const user = userEvent.setup();
-    const source = createPreviewDataSource();
-    const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
-    render(
-      <DataSourceProvider source={source}>
-        <QueryClientProvider client={client}>
-          <PreviewProvider value>
-            <MemoryRouter initialEntries={['/project/miku/curate']}>
-              <AgentPanel projectName="miku" stage="curate" />
-            </MemoryRouter>
-          </PreviewProvider>
-        </QueryClientProvider>
-      </DataSourceProvider>,
-    );
+    renderPanel();
 
-    await user.click(await screen.findByRole('button', { name: '检查这个项目下一步该做什么' }));
+    const launch = screen.getByRole('button', { name: '打开 Agent 助手' });
+    expect(screen.queryByLabelText('Agent 指令')).not.toBeInTheDocument();
+    await user.hover(launch);
+
+    const input = await screen.findByLabelText('Agent 指令');
+    await user.type(input, '检查这个项目下一步该做什么{enter}');
+
+    expect(await screen.findByText(/正在调用|Agent 正在思考/)).toBeInTheDocument();
+    const summary = await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 4_000 });
+    expect(await screen.findByRole('heading', { name: '工作区检查' })).toBeInTheDocument();
+    expect(summary).toHaveTextContent('待审核');
+
+    expect(screen.queryByText('ldp_list_datasets')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /执行过程/ }));
     expect(await screen.findByText('ldp_list_datasets')).toBeInTheDocument();
+    expect(screen.getByLabelText('Agent 指令')).toBeEnabled();
+  });
+
+  it('starts a fresh temporary conversation from the plus action', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.hover(screen.getByRole('button', { name: '打开 Agent 助手' }));
+    await user.type(await screen.findByLabelText('Agent 指令'), '检查这个项目下一步该做什么{enter}');
+    await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 4_000 });
+
+    await user.click(screen.getByRole('button', { name: '开始新的临时对话' }));
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: '工作区检查' })).toBeInTheDocument();
-    }, { timeout: 3_000 });
-    const items = screen.getAllByRole('listitem');
-    expect(items[0]).toHaveTextContent('待审核');
-    expect(items[0]).toHaveTextContent('1 个项目');
-    expect(screen.getByText('caption').tagName).toBe('CODE');
+      expect(screen.queryByRole('region', { name: 'Agent 输出' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Agent 指令')).toHaveValue('');
   });
 });

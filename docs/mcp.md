@@ -154,6 +154,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集 caption 生成多条采样 prompt |
 | `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
+| `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务 |
 | `studio_train_stop` | 停止队列中的某个 run |
 | `studio_train_retry` | 重试失败/中断/停止的队列项 |
 | `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL（优先本地缓存，容器停止后仍可查看） |
@@ -231,6 +232,10 @@ Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 
 `studio_train_stop` / `studio_train_retry` 控制单项，`studio_fizgig_outputs` 读取 LoRA 输出。
 需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集 caption 生成），
 把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
+如果训练中途发现步数不足，不要修改正在运行任务的 epochs：调用
+`studio_train_continue(job_id, target_epochs=18)` 会新增一个续训队列项，默认等当前 run
+完成后从 Fizgig 最新保存的 state 继续；`mode="now"` 会先停止当前 run，必须由用户确认并
+传 `confirm_stop=true`。
 训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意；不要自动 approve。
 
 **6) Agent 全流程工作流**

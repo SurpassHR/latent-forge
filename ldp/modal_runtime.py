@@ -857,6 +857,54 @@ class ModalRuntime:
             return False
         return True
 
+    def list_volume_dir(self, remote_path: str) -> list[dict]:
+        """List a Modal volume directory while the app is stopped."""
+        config = self._config()
+        cli = str(config.get("cli_resolved") or "")
+        volume = str(config.get("workspace_volume") or "").strip()
+        if not cli or not volume:
+            return []
+        remote = str(remote_path or "").strip()
+        if remote.startswith("/mnt/fizgig/"):
+            remote = remote[len("/mnt/fizgig/"):]
+        elif remote.startswith("/"):
+            remote = remote[1:]
+        if ".." in Path(remote).parts:
+            return []
+        command = [cli, "volume", "ls", volume, remote, "--json", *_flag_args(config)]
+        try:
+            result = subprocess.run(
+                command,
+                cwd=Path(config["project_dir"]) if config.get("project_dir") else None,
+                env=_modal_env(),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if result.returncode != 0:
+            return []
+        try:
+            rows = json.loads(result.stdout)
+        except ValueError:
+            return []
+        entries = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            filename = str(row.get("filename") or "").strip()
+            if not filename:
+                continue
+            entries.append({
+                "name": Path(filename).name,
+                "path": "/mnt/fizgig/" + filename.lstrip("/"),
+                "type": str(row.get("type") or "file"),
+                "size": int(row.get("size") or 0),
+                "modified": str(row.get("created_modified") or ""),
+            })
+        return entries
+
     def _probe_fizgig(self, url: str, token: str) -> tuple[bool, str]:
         from .fizgig import FizgigClient, FizgigError
 

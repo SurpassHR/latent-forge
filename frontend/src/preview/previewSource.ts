@@ -39,9 +39,13 @@ import type {
   SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
+  TrainingArtifact,
+  TrainingContinueInput,
   TrainingEnqueueInput,
   TrainingQueueJob,
   TrainingQueueSummary,
+  TrainingRecoverInput,
+  TrainingRecoverResult,
   TrainingSample,
   UiSettings,
   UpscaleStatus,
@@ -261,6 +265,8 @@ class PreviewDataSource implements StudioDataSource {
   ];
   private recentEvents = new Map<string, JobEvent[]>();
   private builtProjects = new Set(['ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet']);
+  private projectOrder = ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3'];
+  private triggerOverrides = new Map<string, string>();
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
   private agentSessions = new Map<string, AgentSession>();
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
@@ -389,8 +395,9 @@ class PreviewDataSource implements StudioDataSource {
       preset: 'Krea 2 · 1024', sample_prompt: 'miku_stage, portrait, soft light',
       sample_prompts: ['miku_stage, portrait, soft light', 'miku_stage, close up'],
       force: false, created: nowSeconds() - 900, started: nowSeconds() - 840, ended: nowSeconds() - 360,
-      error: '', warnings: [], problems: [], progress: { epoch: 2, total_epochs: 2, percent: 100 },
-      run: { state: 'completed', lora: 'miku_stage_02_test' },
+      error: '', warnings: [], problems: [], progress: { epoch: 2, total_epochs: 2, percent: 100, speed: '5.1 s/it' },
+      run: { state: 'completed', lora: 'miku_stage_02_test', history_id: 'fr_miku_test',
+        started_at: nowSeconds() - 840, training_at: nowSeconds() - 810, ended_at: nowSeconds() - 360 },
       samples: [
         { name: 'miku_stage_02_test_e000001_01.jpg', path: '/out/sample/test-01.jpg', epoch: 1, time: nowSeconds() - 500, prompt: 'miku_stage, portrait' },
         { name: 'miku_stage_02_test_e000002_01.jpg', path: '/out/sample/test-02.jpg', epoch: 2, time: nowSeconds() - 380, prompt: 'miku_stage, portrait' },
@@ -405,8 +412,9 @@ class PreviewDataSource implements StudioDataSource {
       sample_prompts: ['moonlit, anime key visual', 'moonlit, cinematic wide shot'],
       force: false, created: nowSeconds() - 1600, started: nowSeconds() - 1500, ended: null,
       error: '', warnings: [], problems: [],
-      progress: { epoch: 3, total_epochs: 12, step: 240, total_steps: 960, percent: 25, eta: '2h 40m', loss: '0.47' },
-      run: { state: 'running', lora: 'moonlit_anime' }, samples: [],
+      progress: { epoch: 3, total_epochs: 12, step: 240, total_steps: 960, percent: 25, eta: '2h 40m', loss: '0.47', speed: '2.4 s/it' },
+      run: { state: 'running', lora: 'moonlit_anime', history_id: 'fr_moonlit',
+        started_at: nowSeconds() - 1500, training_at: nowSeconds() - 1470, ended_at: null }, samples: [],
     },
     {
       id: 'tq_ayaka_test', name: 'ayaka_portrait', strategy: 'test', status: 'queued',
@@ -417,16 +425,33 @@ class PreviewDataSource implements StudioDataSource {
       force: false, created: nowSeconds() - 120, started: null, ended: null,
       error: '', warnings: [], problems: [], progress: null, run: { state: 'idle' }, samples: [],
     },
+    {
+      id: 'tq_chibi_done', name: 'chibi_sprite_sheet', strategy: 'formal', status: 'completed',
+      family: 'krea2', target_lora: 'chibi_sprite_sheet', lora_name: 'chibi_sprite_sheet',
+      epochs: 8, megapixels: '1.0', formal_epochs: 8, formal_megapixels: '1.0',
+      preset: 'Krea 2 · 1024', sample_prompt: 'chibi, sprite sheet, soft light',
+      force: false, created: nowSeconds() - 7200, started: nowSeconds() - 6800, ended: nowSeconds() - 3600,
+      error: '', warnings: [], problems: [],
+      progress: { epoch: 8, total_epochs: 8, step: 120, total_steps: 120, percent: 100, speed: '3.2 s/it' },
+      run: { state: 'completed', lora: 'chibi_sprite_sheet', output_dir: '/out', history_id: 'fr_chibi',
+        started_at: nowSeconds() - 6800, training_at: nowSeconds() - 6750, ended_at: nowSeconds() - 3600 },
+      samples: [], artifacts: [],
+    },
   ];
 
   private summary(name: string): DatasetSummary {
     const items = this.itemsByProject[name] ?? [];
+    const defaultTrigger = name === 'miku_stage_02' ? 'miku_stage'
+      : name === 'kaede_v3' ? 'kaede'
+        : name === 'ayaka_portrait' ? 'ayaka'
+          : name === 'moonlit_anime' ? 'moonlit' : 'chibi';
+    const trigger = this.triggerOverrides.get(name) ?? defaultTrigger;
     const liveJob = this.jobs.find((job) => job.name === name
       && ['queued', 'running', 'review'].includes(job.status));
     if (liveJob) {
       return {
         name, images: items.length, captioned: items.filter((item) => item.captioned).length,
-        trigger: name === 'miku_stage_02' ? 'miku_stage' : '', cover: items[0]?.url || '',
+        trigger, cover: items[0]?.url || '',
         built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180,
         live: true, kind: liveJob.kind, stage: liveJob.stage,
         stage_status: liveJob.status === 'review' ? 'review' : 'running',
@@ -436,14 +461,14 @@ class PreviewDataSource implements StudioDataSource {
     }
     if (name === 'kaede_v3') {
       return {
-        name, images: 9, captioned: 0, trigger: 'kaede', cover: items[0]?.url || '',
+        name, images: 9, captioned: 0, trigger, cover: items[0]?.url || '',
         built: false, has_raw: true, mtime: nowSeconds() - 86400 * 3, orphan: true, note: '已放弃',
         hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     const captioned = items.filter((item) => item.captioned).length;
     return {
-      name, images: items.length, captioned, trigger: name === 'ayaka_portrait' ? 'ayaka' : name === 'moonlit_anime' ? 'moonlit' : 'chibi',
+      name, images: items.length, captioned, trigger,
       cover: items[0]?.url || '', built: this.builtProjects.has(name), has_raw: true,
       mtime: nowSeconds() - ({ ayaka_portrait: 3600, moonlit_anime: 86400 * 2, chibi_sprite_sheet: 86400 * 8 }[name] ?? 0),
       hr_src: items.length, hr: items.length, crop_done: true, reviewed: true,
@@ -451,8 +476,42 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async listDatasets() {
-    return ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3']
+    return this.projectOrder
       .map((name) => this.summary(name));
+  }
+
+  async updateDatasetConfig(name: string, input: { name?: string; trigger?: string }) {
+    const old = name;
+    const oldSummary = this.summary(old);
+    const next = (input.name ?? old).trim();
+    if (!next) throw new Error('数据集名不能为空');
+    if (next !== old) {
+      if (this.itemsByProject[next]) throw new Error(`名称「${next}」已被占用`);
+      this.itemsByProject[next] = this.itemsByProject[old] || [];
+      delete this.itemsByProject[old];
+      if (this.builtProjects.delete(old)) this.builtProjects.add(next);
+      this.projectOrder = this.projectOrder.map((item) => item === old ? next : item);
+      this.jobs = this.jobs.map((job) => job.name === old ? { ...job, name: next } : job);
+      this.trainingQueue = this.trainingQueue.map((job) => job.name === old ? { ...job, name: next } : job);
+      this.workflows = this.workflows.map((flow) => flow.name === old ? { ...flow, name: next } : flow);
+      if (this.triggerOverrides.has(old)) {
+        this.triggerOverrides.set(next, this.triggerOverrides.get(old) || '');
+        this.triggerOverrides.delete(old);
+      }
+    }
+    const newTrigger = (input.trigger ?? oldSummary.trigger).trim();
+    this.triggerOverrides.set(next, newTrigger);
+    return {
+      ok: true,
+      old_name: old,
+      name: next,
+      trigger: newTrigger,
+      renamed: next !== old,
+      trigger_changed: newTrigger !== oldSummary.trigger,
+      captions_updated: newTrigger !== oldSummary.trigger
+        ? (this.itemsByProject[next] || []).filter((item) => item.captioned).length : 0,
+      queue_jobs_updated: next !== old ? 1 : 0,
+    };
   }
 
   async getDataset(name: string): Promise<DatasetDetail> {
@@ -464,7 +523,7 @@ class PreviewDataSource implements StudioDataSource {
       trigger: summary.trigger,
       built: summary.built,
       has_raw: summary.has_raw,
-      recoverable: name === 'kaede_v3',
+      recoverable: Boolean(summary.orphan),
       preset: name === 'moonlit_anime' ? 'krea2' : name === 'ayaka_portrait' ? 'sdxl' : '',
       cfg: { mode: 'long', preset: name === 'moonlit_anime' ? 'krea2' : 'sdxl' },
       live: summary.live,
@@ -1323,6 +1382,43 @@ class PreviewDataSource implements StudioDataSource {
     return this.queueSummary();
   }
 
+  async continueTraining(jobId: string, input: TrainingContinueInput): Promise<TrainingQueueSummary> {
+    const parent = this.trainingQueue.find((job) => job.id === jobId);
+    if (!parent) throw new Error('训练队列项不存在');
+    if (parent.strategy === 'test') throw new Error('测试任务不能续训');
+    const target = Math.max(1, Number(input.target_epochs) || 0);
+    if (target < parent.epochs) throw new Error(`续训目标不能小于当前 ${parent.epochs} epochs`);
+    if (input.mode === 'now' && ['uploading', 'starting', 'running'].includes(parent.status)) {
+      if (!input.confirm_stop) throw new Error('立即续训需要确认停止当前任务');
+      parent.status = 'stopped';
+      parent.ended = nowSeconds();
+    }
+    const child: TrainingQueueJob = {
+      ...parent,
+      id: `tq_preview_${Date.now()}`,
+      strategy: 'continue',
+      status: 'queued',
+      epochs: target,
+      formal_epochs: target,
+      target_epochs: target,
+      continue_mode: input.mode || 'after_current',
+      parent_job: parent.id,
+      parent_test: null,
+      created: nowSeconds(),
+      started: null,
+      ended: null,
+      error: '',
+      waiting_for_runtime: false,
+      warnings: [],
+      problems: [],
+      progress: null,
+      run: { state: 'idle' },
+      samples: [],
+    };
+    this.trainingQueue.push(child);
+    return this.queueSummary();
+  }
+
   async stopTraining(jobId: string): Promise<TrainingQueueSummary> {
     const job = this.trainingQueue.find((entry) => entry.id === jobId);
     if (job) {
@@ -1357,6 +1453,35 @@ class PreviewDataSource implements StudioDataSource {
         ...sample,
         url: this.trainingSampleUrl(jobId, sample.path),
       })),
+    };
+  }
+
+  async recoverTraining(jobId: string, _input: TrainingRecoverInput = {}): Promise<TrainingRecoverResult> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    if (!job) throw new Error('训练队列项不存在');
+    if (['uploading', 'starting', 'running'].includes(job.status)) {
+      throw new Error('训练还在进行；完成后再恢复产物');
+    }
+    const samples: TrainingSample[] = job.samples?.length ? job.samples : [0, 1, 2].map((index) => ({
+      name: `${job.lora_name}_e000012_0${index + 1}.png`,
+      path: `/out/sample/recovered-${jobId}-${index}.png`,
+      epoch: job.progress?.epoch ?? job.epochs,
+      time: nowSeconds() - index * 30,
+      prompt: job.sample_prompt,
+    }));
+    const artifacts: TrainingArtifact[] = job.artifacts?.length ? job.artifacts : [{
+      name: `${job.lora_name}.safetensors`,
+      path: `train_outputs/${jobId}/${job.lora_name}.safetensors`,
+      size: 74_486_248,
+      url: `data:text/plain;charset=utf-8,${encodeURIComponent(`preview LoRA: ${job.lora_name}`)}`,
+    }];
+    job.samples = samples;
+    job.artifacts = artifacts;
+    return {
+      ok: true,
+      job: structuredClone(job),
+      samples: structuredClone(samples),
+      artifacts: structuredClone(artifacts),
     };
   }
 

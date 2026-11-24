@@ -263,6 +263,31 @@ class FizgigClient:
         return self.json("GET", "/api/samples",
                          params={"dir": folder, "run": run})
 
+    def runs(self) -> dict:
+        """Fizgig's run history, including each run's Continue point."""
+        return self.json("GET", "/api/runs")
+
+    def continue_run(self, run_id: str, *, more_epochs: int) -> dict:
+        """Continue a run from its newest saved state to ``more_epochs`` total.
+
+        Fizgig's Continue endpoint keeps the current run untouched until it
+        finishes and then resumes from its newest ``-state`` directory; the
+        target is the total epoch count, not an increment.
+        """
+        return self.json("POST", "/api/runs/continue", json_body={
+            "id": str(run_id),
+            "more": str(max(1, int(more_epochs))),
+        })
+
+    def set_sample_override(self, prompts: list[str], **options) -> dict:
+        """Set the live preview prompts for the run that is training now."""
+        body = {
+            "on": True,
+            "prompts": "\n".join(str(prompt).strip() for prompt in prompts if str(prompt).strip()),
+        }
+        body.update({key: value for key, value in options.items() if value is not None})
+        return self.json("POST", "/api/run/sample_override", json_body=body)
+
     # -- writes ----------------------------------------------------------
     def plan(self, family: str, values: dict, image_folder: str) -> dict:
         return self.json("POST", "/api/plan", json_body={

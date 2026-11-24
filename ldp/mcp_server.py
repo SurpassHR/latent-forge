@@ -718,6 +718,23 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 body["epochs"] = epochs
             return client.approve_training(job_id, body)
 
+        @tool("续训一个正式训练 run：target_epochs 是续训后的总 epochs（不是新增量），"
+              "从 Fizgig 最新保存的 checkpoint 继续。mode=after_current 等当前 run 完成后再开始；"
+              "mode=now 会先停止当前 run，必须由用户明确确认并传 confirm_stop=true。"
+              "不会原地修改正在运行任务的 epochs，而是新增一个 continue 队列项。")
+        def studio_train_continue(job_id: str, target_epochs: int,
+                                  mode: str = "after_current",
+                                  confirm_stop: bool = False) -> dict:
+            if mode not in ("after_current", "now"):
+                raise ValueError("mode 只能是 after_current 或 now")
+            if mode == "now" and not confirm_stop:
+                raise ValueError("立即续训会中止当前 run；用户明确确认后传 confirm_stop=true")
+            return client.continue_training(job_id, {
+                "target_epochs": target_epochs,
+                "mode": mode,
+                "confirm_stop": confirm_stop,
+            })
+
         @tool("停止全局队列中的某个训练 run（已保存的 epoch/state 保留）。")
         def studio_train_stop(job_id: str) -> dict:
             return client.stop_training(job_id)

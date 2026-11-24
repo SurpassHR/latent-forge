@@ -12,6 +12,7 @@ import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabel } from '../../lib/project';
 import type { DatasetSummary } from '../../api/types';
+import { DatasetConfigModal } from '../../components/DatasetConfigModal';
 import styles from './LibraryPage.module.css';
 
 type LibraryFilter = 'all' | 'active' | 'review' | 'ready' | 'orphan';
@@ -40,6 +41,7 @@ export function LibraryPage() {
   const [importFiles, setImportFiles] = useState<File[]>([]);
   const [importing, setImporting] = useState(false);
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
+  const [configProject, setConfigProject] = useState<DatasetSummary | null>(null);
   const [deleteRaw, setDeleteRaw] = useState(false);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -196,6 +198,7 @@ export function LibraryPage() {
                   onOpen={() => openProject(dataset)}
                   onContinueReview={() => navigate(`/project/${encodeURIComponent(dataset.name)}/curate`)}
                   onDelete={() => { setDeleteRaw(false); setPendingProject(dataset); }}
+                  onConfigure={() => setConfigProject(dataset)}
                 />
               ))}
             </div>
@@ -269,6 +272,12 @@ export function LibraryPage() {
           className={styles.deleteOption}
         />
       </ConfirmDialog>
+
+      <DatasetConfigModal
+        dataset={configProject ? { name: configProject.name, trigger: configProject.trigger } : null}
+        open={Boolean(configProject)}
+        onClose={() => setConfigProject(null)}
+      />
     </>
   );
 }
@@ -288,12 +297,14 @@ function DatasetCard({
   onOpen,
   onContinueReview,
   onDelete,
+  onConfigure,
 }: {
   dataset: DatasetSummary;
   index: number;
   onOpen: () => void;
   onContinueReview: () => void;
   onDelete: () => void;
+  onConfigure: () => void;
 }) {
   const source = useStudioSource();
   const progress = projectProgress(dataset);
@@ -343,6 +354,7 @@ function DatasetCard({
             {!dataset.live && dataset.built && (
               <Button size="sm" onClick={onOpen}>打开</Button>
             )}
+            <IconButton icon="settings" label="数据集配置" onClick={onConfigure} />
             {dataset.built && (
               <IconButton icon="trash" label="删除数据集" onClick={onDelete} />
             )}

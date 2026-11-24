@@ -16,6 +16,7 @@ import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,9 @@ from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models, models_dir
 from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
-                                generate_sample_prompts)
+                                ensure_trigger, generate_sample_prompts,
+                                normalise_prompts, prompts_for_trigger,
+                                retarget_trigger)
 from ldp.trainpack import bucket_fit, write_pack
 from ldp.trainqueue import TrainingQueue
 from ldp.workflows import WorkflowManager
@@ -1841,6 +1844,60 @@ def _load_items(d: Path) -> list[dict]:
     return items
 
 
+def _dataset_trigger(name: str) -> str:
+    """The dataset's trigger word, including legacy datasets without info."""
+    d = _dataset_dir(name)
+    if d is not None:
+        try:
+            info = json.loads((d / "dataset_info.json").read_text())
+        except (OSError, ValueError):
+            info = {}
+        if isinstance(info, dict):
+            cfg = info.get("cfg") if isinstance(info.get("cfg"), dict) else {}
+            trigger = str(info.get("trigger") or cfg.get("trigger") or "").strip()
+            if trigger:
+                return trigger
+        for item in _load_items(d):
+            caption = str(item.get("caption") or "")
+            first = re.split(r"[,，\n]", caption, maxsplit=1)[0].strip()
+            if first:
+                return first
+    raw = DATA_DIR / "raw" / name
+    try:
+        job = json.loads((raw / "job.json").read_text())
+    except (OSError, ValueError):
+        job = {}
+    cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+    trigger = str(cfg.get("trigger") or "").strip()
+    if trigger:
+        return trigger
+    try:
+        raw_info = json.loads((raw / "dataset_info.json").read_text())
+    except (OSError, ValueError):
+        raw_info = {}
+    if isinstance(raw_info, dict):
+        raw_cfg = raw_info.get("cfg") if isinstance(raw_info.get("cfg"), dict) else {}
+        trigger = str(raw_info.get("trigger") or raw_cfg.get("trigger") or "").strip()
+        if trigger:
+            return trigger
+    return ""
+
+
+def _with_dataset_trigger(body: dict) -> dict:
+    """Make every training preview prompt start with the dataset trigger."""
+    name = str(body.get("name") or body.get("dataset") or "")
+    trigger = _dataset_trigger(name)
+    if not trigger:
+        return body
+    raw = body.get("sample_prompts")
+    if raw is None:
+        raw = body.get("sample_prompt")
+    prompts = prompts_for_trigger(raw, trigger)
+    if not prompts:
+        return body
+    return {**body, "sample_prompt": "\n".join(prompts), "sample_prompts": prompts}
+
+
 def _save_items(d: Path, items: list[dict]):
     (d / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
 
@@ -2465,6 +2522,11 @@ def start_fizgig_training(body: FizgigTrainBody):
         preset = body.preset if body.preset else cfg["preset"]
         sample_prompts = (body.sample_prompts if body.sample_prompts is not None
                           else (body.sample_prompt or cfg["sample_prompts"]))
+        trigger = _dataset_trigger(name)
+        if trigger:
+            triggered = prompts_for_trigger(sample_prompts, trigger)
+            if triggered:
+                sample_prompts = triggered
         schema = _fizgig_client().schema()
         family, values = build_train_values(
             schema, family_key, lora_name=lora_name, epochs=epochs,
@@ -2653,6 +2715,16 @@ class TrainingApproveBody(BaseModel):
     megapixels: str = ""
 
 
+class TrainingContinueBody(BaseModel):
+    target_epochs: int = Field(ge=1, le=500)
+    mode: str = "after_current"
+    confirm_stop: bool = False
+
+
+class TrainingRecoverBody(BaseModel):
+    include_checkpoints: bool = False
+
+
 class SamplePromptsBody(BaseModel):
     dataset: str = Field(min_length=1, max_length=64)
     count: int = Field(default=4, ge=1, le=8)
@@ -2734,11 +2806,12 @@ def generate_train_sample_prompts(body: SamplePromptsBody):
 @app.post("/api/train/queue")
 def enqueue_training(body: TrainingQueueBody):
     try:
-        job = training_queue.enqueue(body.model_dump(exclude_none=True))
-        if body.sample_prompts is not None or body.sample_prompt:
+        payload = _with_dataset_trigger(body.model_dump(exclude_none=True))
+        job = training_queue.enqueue(payload)
+        if payload.get("sample_prompts") is not None or payload.get("sample_prompt"):
             save_config(DATA_DIR, {"sample_prompts": (
-                body.sample_prompts if body.sample_prompts is not None
-                else body.sample_prompt)})
+                payload.get("sample_prompts") if payload.get("sample_prompts") is not None
+                else payload.get("sample_prompt"))})
         return {"ok": True, "job": job, **training_queue.summary()}
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
@@ -2754,6 +2827,42 @@ def approve_training(job_id: str, body: TrainingApproveBody):
         return {"ok": True, "job": job, **training_queue.summary()}
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/continue")
+def continue_training(job_id: str, body: TrainingContinueBody):
+    try:
+        job = training_queue.continue_job(
+            job_id,
+            target_epochs=body.target_epochs,
+            mode=body.mode,
+            confirm_stop=body.confirm_stop,
+        )
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/recover")
+def recover_training_artifacts(job_id: str, body: TrainingRecoverBody):
+    """Recover previews/LoRA files from the Modal Volume while Fizgig is stopped."""
+    job = next((item for item in training_queue.summary().get("jobs", [])
+                if item.get("id") == job_id), None)
+    if job is None:
+        return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+    if job.get("status") in {"queued", "uploading", "starting", "running"}:
+        return JSONResponse({"error": "训练还在进行；完成后再恢复产物"}, status_code=400)
+    try:
+        samples, artifacts = _recover_job_from_volume(
+            job, include_samples=True, include_artifacts=True,
+            include_checkpoints=body.include_checkpoints,
+        )
+        if not (samples or artifacts):
+            raise ValueError("Modal Volume 里没有找到这次训练的样例或 .safetensors 文件")
+        updated = training_queue.apply_recovery(job_id, samples=samples, artifacts=artifacts)
+        return {"ok": True, "job": updated, "samples": samples or [], "artifacts": artifacts or []}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 @app.post("/api/train/queue/{job_id}/stop")
@@ -2787,6 +2896,19 @@ def remove_training(job_id: str):
 def training_samples(job_id: str):
     try:
         payload = training_queue.samples(job_id)
+        if not payload.get("items"):
+            job = next((item for item in training_queue.summary().get("jobs", [])
+                        if item.get("id") == job_id), None)
+            if job and job.get("status") not in {"queued", "uploading", "starting", "running"}:
+                try:
+                    samples, _artifacts = _recover_job_from_volume(
+                        job, include_samples=True, include_artifacts=False,
+                    )
+                    if samples:
+                        training_queue.apply_recovery(job_id, samples=samples)
+                        payload = training_queue.samples(job_id)
+                except (ValueError, OSError):
+                    pass
         for item in payload.get("items", []):
             item["url"] = (f"/api/train/queue/{quote(job_id, safe='')}/sample?path="
                            + quote(str(item.get("path") or ""), safe=""))
@@ -2840,7 +2962,19 @@ def download_training_outputs(job_id: str):
             return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
         if job.get("status") != "completed":
             return JSONResponse({"error": "训练尚未完成，不能下载产物"}, status_code=400)
-        artifacts = _archive_job_outputs(job, DATA_DIR / "train_outputs" / job_id)
+        samples = None
+        try:
+            artifacts = _archive_job_outputs(job, DATA_DIR / "train_outputs" / job_id)
+        except (FizgigError, ValueError) as live_error:
+            try:
+                samples, artifacts = _recover_job_from_volume(
+                    job, include_samples=False, include_artifacts=True,
+                )
+            except ValueError:
+                raise live_error
+            if not artifacts:
+                raise ValueError("Fizgig 已停止，Modal Volume 里也没有找到 .safetensors 文件")
+        training_queue.apply_recovery(job_id, samples=samples, artifacts=artifacts)
         return {"ok": True, "job_id": job_id, "artifacts": artifacts}
     except FizgigError as exc:
         return _fizgig_error(exc)
@@ -2983,7 +3117,8 @@ def list_datasets():
                 if caps_path.exists() else 0
             out.append({
                 "name": d.name, "images": len(imgs), "captioned": captioned,
-                "trigger": "", "cover": f"/data/raw/{d.name}/{imgs[0]}",
+                "trigger": str((jp.get("cfg") or {}).get("trigger") or ""),
+                "cover": f"/data/raw/{d.name}/{imgs[0]}",
                 "built": False,
                 "mtime": d.stat().st_mtime,
                 "orphan": True, "note": note,
@@ -3059,6 +3194,137 @@ def _live_info(job: Job) -> dict:
             "progress": job.progress}
 
 
+def _dataset_busy_reason(name: str) -> str:
+    job = next((item for item in manager.jobs.values()
+                if _job_name(item) == name and item.status in ACTIVE_STATUSES), None)
+    if job is not None:
+        return f"这个数据集还有 {job.status} 中的采集/打标任务"
+    busy = next((item for item in training_queue.summary().get("jobs", [])
+                 if item.get("name") == name
+                 and item.get("status") in {"queued", "uploading", "starting", "running"}), None)
+    if busy is not None:
+        return f"训练队列里还有这个数据集的 {busy.get('status')} 任务"
+    if workflow_manager.dataset_active(name):
+        return "还有运行中的工作流引用这个数据集"
+    return ""
+
+
+class DatasetConfigBody(BaseModel):
+    name: str | None = Field(default=None, max_length=64)
+    trigger: str | None = Field(default=None, max_length=160)
+
+
+@app.patch("/api/datasets/{name}/config")
+def update_dataset_config(name: str, body: DatasetConfigBody):
+    """Rename a dataset and/or replace its trigger word in captions."""
+    old = name.strip()
+    if not _NAME_RE.fullmatch(old):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    dataset_dir = _dataset_dir(old)
+    raw_dir = DATA_DIR / "raw" / old
+    if dataset_dir is None and not raw_dir.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    reason = _dataset_busy_reason(old)
+    if reason:
+        return JSONResponse({"error": reason + "；完成或停止后再修改配置"}, status_code=409)
+    old_trigger = _dataset_trigger(old)
+    new_name = old if body.name is None else body.name.strip()
+    if not new_name or not _NAME_RE.fullmatch(new_name) or len(new_name) > 64:
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"}, status_code=400)
+    new_trigger = old_trigger if body.trigger is None else " ".join(body.trigger.split()).strip()
+    if "," in new_trigger or "，" in new_trigger:
+        return JSONResponse({"error": "触发词不能包含逗号"}, status_code=400)
+    renamed = new_name != old
+    if renamed:
+        if (DATA_DIR / "dataset" / new_name).exists() or (DATA_DIR / "raw" / new_name).exists():
+            return JSONResponse({"error": f"名称「{new_name}」已被占用"}, status_code=409)
+        try:
+            if dataset_dir is not None:
+                dataset_dir.rename(DATA_DIR / "dataset" / new_name)
+            if raw_dir.is_dir():
+                raw_dir.rename(DATA_DIR / "raw" / new_name)
+        except OSError as exc:
+            return JSONResponse({"error": f"重命名失败：{exc}"}, status_code=400)
+        dataset_dir = DATA_DIR / "dataset" / new_name if (DATA_DIR / "dataset" / new_name).is_dir() else None
+        raw_dir = DATA_DIR / "raw" / new_name
+    trigger_changed = new_trigger != old_trigger
+    if dataset_dir is not None:
+        info_path = dataset_dir / "dataset_info.json"
+        try:
+            info = json.loads(info_path.read_text())
+        except (OSError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        cfg = info.get("cfg") if isinstance(info.get("cfg"), dict) else {}
+        cfg["name"] = new_name
+        if trigger_changed:
+            cfg["trigger"] = new_trigger
+            info["trigger"] = new_trigger
+        info["cfg"] = cfg
+        if raw_dir.is_dir():
+            info["from"] = str(raw_dir)
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    if raw_dir.is_dir():
+        job_path = raw_dir / "job.json"
+        if job_path.is_file():
+            try:
+                job = json.loads(job_path.read_text())
+            except (OSError, ValueError):
+                job = {}
+            if isinstance(job, dict):
+                job["name"] = new_name
+                cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+                cfg["name"] = new_name
+                if trigger_changed:
+                    cfg["trigger"] = new_trigger
+                job["cfg"] = cfg
+                job_path.write_text(json.dumps(job, ensure_ascii=False, indent=1) + "\n")
+        elif trigger_changed:
+            (raw_dir / "dataset_info.json").write_text(json.dumps({
+                "trigger": new_trigger,
+                "cfg": {"name": new_name, "trigger": new_trigger},
+            }, ensure_ascii=False, indent=2) + "\n")
+    for job in manager.jobs.values():
+        if _job_name(job) != old:
+            continue
+        if job.cfg is not None:
+            job.cfg.name = new_name
+            if trigger_changed:
+                job.cfg.trigger = new_trigger
+        if job.params.get("name") == old:
+            job.params["name"] = new_name
+        job.save()
+    queue_changed = training_queue.rename_dataset(
+        old, new_name, old_trigger=old_trigger, new_trigger=new_trigger,
+    )
+    workflow_manager.rename_dataset(
+        old, new_name, old_trigger=old_trigger, new_trigger=new_trigger,
+    )
+    captions_updated = 0
+    if trigger_changed:
+        for txt in dataset_dir.glob("*.txt") if dataset_dir is not None else []:
+            try:
+                text = txt.read_text(errors="replace")
+            except OSError:
+                continue
+            rest, _ = strip_trigger(text, old_trigger)
+            updated = compose_txt(new_trigger, rest)
+            if updated.strip() != text.strip():
+                txt.write_text(updated.rstrip() + "\n")
+                captions_updated += 1
+        cfg = load_config(DATA_DIR)
+        prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
+                   for prompt in (cfg.get("sample_prompts") or [])]
+        if prompts and prompts != cfg.get("sample_prompts"):
+            save_config(DATA_DIR, {"sample_prompts": prompts})
+    return {
+        "ok": True, "old_name": old, "name": new_name, "trigger": new_trigger,
+        "renamed": renamed, "trigger_changed": trigger_changed,
+        "captions_updated": captions_updated, "queue_jobs_updated": queue_changed,
+    }
+
+
 @app.get("/api/datasets/{name}")
 def dataset_detail(name: str):
     d = _dataset_dir(name)
@@ -3122,7 +3388,7 @@ def dataset_detail(name: str):
             "caption": cap, "captioned": bool(cap), "built": False,
             "url": f"/data/raw/{name}/{fname}",
         })
-    return {"name": name, "trigger": "", "built": False,
+    return {"name": name, "trigger": _dataset_trigger(name), "built": False,
             "has_raw": raw_dir.is_dir(),
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
@@ -4058,7 +4324,7 @@ def _workflow_queue_summary() -> dict:
 
 
 def _workflow_enqueue(body: dict) -> dict:
-    return training_queue.enqueue(body)
+    return training_queue.enqueue(_with_dataset_trigger(body))
 
 
 def _workflow_approve_training(job_id: str, body: dict) -> dict:
@@ -4074,6 +4340,183 @@ def _workflow_retry_training(job_id: str) -> dict:
 
 def _workflow_stop_training(job_id: str) -> None:
     training_queue.stop(job_id)
+
+
+_SAMPLE_MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
+
+
+def _recover_job_from_volume(queue_job: dict, *, include_samples: bool = True,
+                             include_artifacts: bool = True,
+                             include_checkpoints: bool = False
+                             ) -> tuple[list[dict] | None, list[dict] | None]:
+    """Recover previews and safetensors from the Modal volume without the app."""
+    job_id = str(queue_job.get("id") or "").strip()
+    if not job_id:
+        raise ValueError("训练队列项没有 ID")
+    run = queue_job.get("run") or {}
+    output_dir = str(run.get("output_dir") or "/mnt/fizgig/output_loras").rstrip("/")
+    lora = str(run.get("lora") or queue_job.get("lora_name") or "").strip()
+    if not lora:
+        raise ValueError("这个训练队列项没有记录 LoRA 名称，无法恢复产物")
+    entries = modal_runtime.list_volume_dir(output_dir)
+    if not entries:
+        raise ValueError("Modal Volume 里读不到训练输出目录；请确认启动配置中的 Volume 名称")
+    artifacts = None
+    samples = None
+    if include_artifacts:
+        pattern = re.compile(rf"^{re.escape(lora)}(?:-(?:\d{{6}}|step\d{{7}}))?\.safetensors$", re.I)
+        files = [entry for entry in entries
+                 if entry.get("type") == "file" and pattern.fullmatch(str(entry.get("name") or ""))]
+        final = next((entry for entry in files
+                      if str(entry.get("name") or "").lower() == f"{lora.lower()}.safetensors"), None)
+        checkpoints = sorted(
+            (entry for entry in files if entry is not final),
+            key=lambda entry: str(entry.get("modified") or ""), reverse=True,
+        )
+        selected = ([final] if final else []) + (checkpoints if include_checkpoints else [])
+        if not selected and checkpoints:
+            selected = checkpoints[:1]
+        destination = DATA_DIR / "train_outputs" / job_id
+        artifacts = []
+        for entry in selected:
+            name = Path(str(entry.get("name") or "")).name
+            if not name.lower().endswith(".safetensors"):
+                continue
+            target = destination / name
+            if not target.is_file() or target.stat().st_size <= 0:
+                modal_runtime.fetch_volume_file(str(entry.get("path") or ""), target)
+            if not target.is_file() or target.stat().st_size <= 0:
+                continue
+            target = _finalize_artifact(destination, target, queue_job)
+            relative = target.relative_to(DATA_DIR).as_posix()
+            artifacts.append({
+                "name": target.name,
+                "path": relative,
+                "size": target.stat().st_size,
+                "url": "/data/" + quote(relative, safe="/"),
+            })
+    if include_samples:
+        sample_dir = output_dir + "/sample"
+        sample_entries = modal_runtime.list_volume_dir(sample_dir)
+        marker = re.compile(rf"^{re.escape(lora)}_e(\d+)_", re.I)
+        try:
+            epoch_limit = int(queue_job.get("epochs") or 0)
+        except (TypeError, ValueError):
+            epoch_limit = 0
+        candidates = []
+        for entry in sample_entries:
+            name = str(entry.get("name") or "")
+            if entry.get("type") != "file" or Path(name).suffix.lower() not in _SAMPLE_MEDIA_EXT:
+                continue
+            match = marker.match(name)
+            if match:
+                epoch = int(match.group(1))
+                # A continued Fizgig run keeps the same output directory.  An
+                # older job must not recover previews from later epochs.
+                if epoch_limit and epoch > epoch_limit:
+                    continue
+                candidates.append({**entry, "epoch": epoch})
+        candidates.sort(key=lambda entry: (entry["epoch"], str(entry.get("modified") or "")), reverse=True)
+        prompt = next((line.strip() for line in str(queue_job.get("sample_prompt") or "").splitlines()
+                       if line.strip()), "")
+        destination = DATA_DIR / "train_samples" / job_id
+        samples = []
+        for index, entry in enumerate(candidates[:32]):
+            name = Path(str(entry.get("name") or "")).name
+            clean = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "sample.png"
+            target = destination / f"{index:02d}_{clean[:150]}"
+            if not target.is_file() or target.stat().st_size <= 0:
+                modal_runtime.fetch_volume_file(str(entry.get("path") or ""), target)
+            if not target.is_file() or target.stat().st_size <= 0:
+                continue
+            samples.append({
+                "name": name,
+                "path": str(entry.get("path") or ""),
+                "epoch": entry["epoch"],
+                "time": 0,
+                "prompt": prompt,
+                "local": target.name,
+            })
+    return samples, artifacts
+
+
+def _safetensors_metadata(path: Path) -> dict:
+    try:
+        with path.open("rb") as handle:
+            length = struct.unpack("<Q", handle.read(8))[0]
+            if not 0 < length < (64 << 20):
+                return {}
+            return json.loads(handle.read(length)).get("__metadata__") or {}
+    except (OSError, ValueError, struct.error):
+        return {}
+
+
+def _artifact_filename(original: str, path: Path, job: dict) -> str:
+    """Name an archived LoRA with its rank and epoch/checkpoint number."""
+    stem = Path(original).stem
+    if re.search(r"_r\d+(?:_e\d+)?$", stem, re.I):
+        return Path(original).name
+    meta = _safetensors_metadata(path)
+    run = job.get("run") or {}
+    values = run.get("values") if isinstance(run.get("values"), dict) else {}
+    if not values and isinstance(job.get("values"), dict):
+        values = job["values"]
+    try:
+        rank = int(meta.get("ss_network_dim") or values.get("NETWORK_DIM") or 0)
+    except (TypeError, ValueError):
+        rank = 0
+    try:
+        epoch = int(meta.get("ss_epoch") or 0)
+    except (TypeError, ValueError):
+        epoch = 0
+    if not epoch:
+        match = re.search(r"-(\d{6})(?:-state)?$", stem)
+        if match:
+            epoch = int(match.group(1))
+    if not epoch:
+        try:
+            epoch = int((job.get("progress") or {}).get("epoch") or job.get("epochs") or 0)
+        except (TypeError, ValueError):
+            epoch = 0
+    if not rank:
+        return Path(original).name
+    lora = str(run.get("lora") or job.get("lora_name") or "")
+    if epoch and (not lora or stem == lora):
+        return f"{stem}_r{rank}_e{epoch}.safetensors"
+    return f"{stem}_r{rank}.safetensors"
+
+
+def _finalize_artifact(destination: Path, target: Path, job: dict) -> Path:
+    name = _artifact_filename(target.name, target, job)
+    if name == target.name:
+        return target
+    renamed = destination / name
+    target.replace(renamed)
+    return renamed
+
+
+def _migrate_job_artifacts(job: dict) -> bool:
+    """Rename artifacts archived before rank/epoch naming existed."""
+    changed = False
+    for artifact in job.get("artifacts") or []:
+        relative = str(artifact.get("path") or "")
+        path = DATA_DIR / relative
+        if not relative or not path.is_file():
+            continue
+        new_name = _artifact_filename(path.name, path, job)
+        if new_name == path.name:
+            continue
+        target = path.with_name(new_name)
+        path.replace(target)
+        new_relative = target.relative_to(DATA_DIR).as_posix()
+        artifact.update({
+            "name": target.name,
+            "path": new_relative,
+            "size": target.stat().st_size,
+            "url": "/data/" + quote(new_relative, safe="/"),
+        })
+        changed = True
+    return changed
 
 
 def _archive_job_outputs(queue_job: dict, destination: Path) -> list[dict]:
@@ -4117,9 +4560,10 @@ def _archive_job_outputs(queue_job: dict, destination: Path) -> list[dict]:
             finally:
                 upstream.close()
                 part.unlink(missing_ok=True)
+        target = _finalize_artifact(destination, target, queue_job)
         relative = target.relative_to(DATA_DIR).as_posix()
         archived.append({
-            "name": filename,
+            "name": target.name,
             "path": relative,
             "size": target.stat().st_size,
             "url": "/data/" + quote(relative, safe="/"),
@@ -4232,6 +4676,12 @@ def retry_workflow(workflow_id: str):
 def _load_interrupted_jobs():
     manager.load_orphans()  # revive jobs interrupted by a restart (parked at review)
     training_queue.ensure_worker()  # resume the global queue after a restart
+    try:
+        for job in training_queue.summary().get("jobs", []):
+            if _migrate_job_artifacts(job):
+                training_queue.apply_recovery(job["id"], artifacts=job.get("artifacts") or [])
+    except Exception:  # noqa: BLE001 - old artifacts must never block startup
+        pass
     workflow_manager.restore_holds()
     workflow_manager.ensure_worker()
     modal_runtime.ensure_monitor()  # release Modal once training work has drained

@@ -240,6 +240,10 @@ class StudioClient:
         return self.request("POST", f"/api/train/queue/{job_id}/approve",
                             json_body=body or {})
 
+    def continue_training(self, job_id: str, body: dict) -> dict:
+        return self.request("POST", f"/api/train/queue/{job_id}/continue",
+                            json_body=body, timeout=1800)
+
     def stop_training(self, job_id: str) -> dict:
         return self.request("POST", f"/api/train/queue/{job_id}/stop",
                             json_body={})

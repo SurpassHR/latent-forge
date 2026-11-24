@@ -1,12 +1,13 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useWorkspaceNavigate } from './useWorkspaceNavigate';
 import { AppShell, type StageNavState } from '../components/AppShell';
-import { Button, EmptyState, Loading } from '@xmsthc/studio-ui';
+import { Button, EmptyState, IconButton, Loading } from '@xmsthc/studio-ui';
 import { useDataset, useDatasets, useJobs, useServerStatus } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
 import type { ProjectStage, WorkspaceStage } from '../api/types';
 import styles from './ProjectWorkspace.module.css';
 import { Icon, type IconName } from '@xmsthc/studio-ui';
+import { DatasetConfigModal } from '../components/DatasetConfigModal';
 
 const PIPELINE: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
   { stage: 'curate', label: '审核', icon: 'curate' },
@@ -44,6 +45,7 @@ export function ProjectWorkspace({
   const datasets = datasetsQuery.data ?? [];
   const dataset = datasetQuery.data;
   const jobs = jobsQuery.data ?? [];
+  const [configOpen, setConfigOpen] = useState(false);
 
   const reviewJob = jobs.find((job) => job.name === name && job.status === 'review');
   const runningJob = jobs.find((job) => job.name === name && ['queued', 'running', 'review'].includes(job.status));
@@ -74,6 +76,7 @@ export function ProjectWorkspace({
   const title = dataset ? `${dataset.items.length} 张 · ${dataset.items.filter((item) => item.captioned).length} 已打标` : undefined;
 
   return (
+    <>
     <AppShell
       activeStage="library"
       projectName={name}
@@ -124,6 +127,13 @@ export function ProjectWorkspace({
             );
           })}
         </div>
+        <IconButton
+          icon="settings"
+          label="数据集配置"
+          className={styles.pipelineConfig}
+          onClick={() => setConfigOpen(true)}
+          disabled={!dataset}
+        />
       </div>
       {datasetQuery.isLoading ? (
         <Loading label="正在读取项目…" />
@@ -135,5 +145,14 @@ export function ProjectWorkspace({
         children
       )}
     </AppShell>
+    <DatasetConfigModal
+      dataset={dataset ? { name, trigger: dataset.trigger } : null}
+      open={configOpen}
+      onClose={() => setConfigOpen(false)}
+      onSaved={(result) => {
+        if (result.renamed) navigate(`/project/${encodeURIComponent(result.name)}/${stage}`);
+      }}
+    />
+    </>
   );
 }

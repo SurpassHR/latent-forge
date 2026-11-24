@@ -305,6 +305,7 @@ export function TrainPage() {
           generating={generatingPrompts}
           error={promptError}
           onOpenSettings={() => navigate('/settings')}
+          trigger={dataset?.trigger}
         />
         <p className={styles.hint}>{strategy === 'test'
           ? '测试阶段固定 2 epochs / 0.25 MP；通过后队列会按上面的正式参数安排高分辨率训练。'

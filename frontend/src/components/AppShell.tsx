@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, type ReactNode } from 'react';
 import {
   Badge,
   StudioIcon,
@@ -56,8 +56,6 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'crop', label: '裁剪当前项目', keywords: 'crop 裁剪 放大图', projectOnly: true },
   { stage: 'package', label: '组装与导出当前项目', keywords: 'package export 打包 导出', projectOnly: true },
 ];
-
-const AgentPanel = lazy(() => import('./AgentPanel').then((module) => ({ default: module.AgentPanel })));
 
 export function AppShell({
   activeStage,
@@ -179,16 +177,6 @@ export function AppShell({
         <>
           <button
             type="button"
-            className={`${styles.agentTrigger} ${agentOpen ? styles.agentTriggerActive : ''}`}
-            onClick={toggleAgent}
-            title="Agent 任务助手（⌘J）"
-          >
-            <StudioIcon name="sparkles" size={15} />
-            <span>Agent</span>
-            <kbd>⌘J</kbd>
-          </button>
-          <button
-            type="button"
             className={`${styles.modelTrigger} ${modelHealth === 'invalid' ? styles.modelInvalid : ''}`}
             onClick={() => { window.location.hash = showPreview ? '#/preview/settings' : '#/settings'; }}
             title="Provider / Models 设置"
@@ -213,11 +201,6 @@ export function AppShell({
       commandBar={commandBar}
       commands={commands}
       railFooter={<><span>LOCAL</span><span>v0.16</span></>}
-      assistant={agentOpen ? (
-        <Suspense fallback={null}>
-          <AgentPanel projectName={projectName} stage={activeStage} />
-        </Suspense>
-      ) : undefined}
     >
       {children}
     </WorkbenchShell>

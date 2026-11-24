@@ -1,19 +1,29 @@
 {
   "name": "lora-dataset-studio-ui",
   "private": true,
-  "version": "0.15.0",
+  "version": "0.16.0",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc -b && vite build",
+    "build:ui": "npm run build --workspace @xmsthc/studio-ui",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "test": "vitest run",
+    "test:ui": "npm run typecheck --workspace @xmsthc/studio-ui && npm run test --workspace @xmsthc/studio-ui",
+    "test:all": "npm run test:ui && vitest run",
+    "test:ui:full": "npm run test:ui && npm run test:ui:visual && npm run test:pack --workspace @xmsthc/studio-ui && npm run test:react18 --workspace @xmsthc/studio-ui",
+    "test:full": "npm run test:all && npm run test:ui:visual && npm run test:pack --workspace @xmsthc/studio-ui && npm run test:react18 --workspace @xmsthc/studio-ui && npm run test:e2e",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:ui:visual": "npm run test:gallery --workspace @xmsthc/studio-ui"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@xmsthc/studio-ui": "0.1.0",
     "@tanstack/react-query": "^5.90.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

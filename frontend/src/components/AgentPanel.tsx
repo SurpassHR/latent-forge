@@ -11,8 +11,7 @@ import { queryKeys } from '../app/query';
 import { usePreviewMode } from '../app/PreviewContext';
 import { useWorkspaceNavigate } from '../app/useWorkspaceNavigate';
 import { useAgentStore } from '../store/agent';
-import { Badge, Button, IconButton, Loading } from './ui';
-import { Icon } from './Icon';
+import { Badge, Button, Icon, IconButton, Loading, Select, Textarea } from '@xmsthc/studio-ui';
 import styles from './AgentPanel.module.css';
 
 const ACTIVE_SESSION_KEY = 'lora-studio-agent-session';
@@ -270,7 +269,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
           <span>{preview ? '设计预览 · ' : ''}{projectName || '工作区'}{stage ? ` / ${stage}` : ''}</span>
           <label className={styles.modelPicker}>
             <span data-state={modelHealth} />
-            <select
+            <Select
               value={effectiveModel}
               onChange={(event) => void switchModel({ provider_id: effectiveProvider, model_id: event.target.value })}
               aria-label="当前对话模型"
@@ -279,7 +278,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                 <option value={effectiveModel}>{effectiveModel} · 不可用</option>
               )}
               {availableModels.map((model) => <option key={model.id} value={model.id}>{model.display_name || model.id}</option>)}
-            </select>
+            </Select>
           </label>
           <span className={styles.contextRoute}>{context.route}</span>
         </div>
@@ -365,7 +364,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
         )}
 
         <div className={styles.composer}>
-          <textarea
+          <Textarea
             ref={inputRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}

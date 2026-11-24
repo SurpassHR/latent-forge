@@ -6,15 +6,17 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
-import { CommandBar } from '../../components/CommandBar';
+import { Badge, Button, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
 import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
-import { ConfirmDialog } from '../../components/Modal';
-import { Icon } from '../../components/Icon';
-import { useStudioStore } from '../../store/studio';
+import { ConfirmDialog } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { trainingFamilyOptions } from '../../lib/training';
 import type { FizgigRun, ModalRuntimeInput, TrainingStrategy } from '../../api/types';
+import { SamplePromptEditor } from './SamplePromptEditor';
+import { appendPrompts, parsePrompts } from './samplePromptText';
 import styles from './TrainPage.module.css';
 
 function isRunning(run?: FizgigRun | null) {
@@ -35,7 +37,7 @@ export function TrainPage() {
   const datasetQuery = useDataset(name);
   const fizgigQuery = useFizgig();
   const runtimeQuery = useModalRuntime();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const dataset = datasetQuery.data;
   const fizgig = fizgigQuery.data;
   const runtime = runtimeQuery.data;
@@ -61,7 +63,9 @@ export function TrainPage() {
   const [loraName, setLoraName] = useState('');
   const [epochs, setEpochs] = useState(12);
   const [megapixels, setMegapixels] = useState('1.0');
-  const [samplePrompt, setSamplePrompt] = useState('');
+  const [samplePromptText, setSamplePromptText] = useState('');
+  const [generatingPrompts, setGeneratingPrompts] = useState(false);
+  const [promptError, setPromptError] = useState('');
   const [strategy, setStrategy] = useState<TrainingStrategy>('test');
   const [connectOpen, setConnectOpen] = useState(false);
   const [stopRuntimeOpen, setStopRuntimeOpen] = useState(false);
@@ -80,7 +84,9 @@ export function TrainPage() {
     // The saved Fizgig value is the formal-run target; test runs always use
     // the queue's low-resolution defaults (0.25 MP / 2 epochs).
     setMegapixels((current) => current || '1.0');
-    setSamplePrompt((current) => current || fizgig.sample_prompt || '');
+    setSamplePromptText((current) => current || (
+      fizgig.sample_prompts?.length ? fizgig.sample_prompts.join('\n') : fizgig.sample_prompt || ''
+    ));
   }, [families, fizgig, name]);
 
   const family = families.find((entry) => entry.key === familyKey) ?? families[0];
@@ -185,6 +191,32 @@ export function TrainPage() {
     }
   };
 
+  const generatePrompts = async () => {
+    setGeneratingPrompts(true);
+    setPromptError('');
+    try {
+      const result = await source.generateSamplePrompts({
+        dataset: name,
+        count: 4,
+        trigger: dataset?.trigger || loraName || name,
+        mode: strategy,
+      });
+      setSamplePromptText((current) => appendPrompts(current, result.prompts));
+      pushToast({ message: `AI 已生成 ${result.prompts.length} 条采样 prompt`, tone: 'success' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'AI 生成采样 prompt 失败';
+      setPromptError(message);
+      pushToast({ message, tone: 'danger' });
+    } finally {
+      setGeneratingPrompts(false);
+    }
+  };
+
+  const updatePromptText = (value: string) => {
+    setSamplePromptText(value);
+    if (promptError) setPromptError('');
+  };
+
   const start = async () => {
     if (!selectedFamily) {
       pushToast({ message: '先选择一个 Fizgig 训练系列', tone: 'danger' });
@@ -192,9 +224,11 @@ export function TrainPage() {
     }
     setStarting(true);
     try {
+      const prompts = parsePrompts(samplePromptText);
       await source.enqueueTraining({
         name, strategy, family: selectedFamily, lora_name: loraName || name,
-        epochs, megapixels, preset, sample_prompt: samplePrompt,
+        epochs, megapixels, preset,
+        sample_prompt: prompts.join('\n'), sample_prompts: prompts,
         formal_epochs: epochs, formal_megapixels: megapixels,
       });
       pushToast({ message: strategy === 'test' ? '测试训练已加入全局队列' : '正式训练已加入全局队列', tone: 'success' });
@@ -252,11 +286,11 @@ export function TrainPage() {
           </Field>
         )}
         <Field label="LoRA 名称">
-          <input className={styles.input} value={loraName} onChange={(event) => setLoraName(event.target.value)} placeholder={name} />
+          <Input value={loraName} onChange={(event) => setLoraName(event.target.value)} placeholder={name} />
         </Field>
         <div className={styles.pair}>
           <Field label="正式 Epochs">
-            <input className={styles.input} type="number" min={1} max={100} value={epochs} onChange={(event) => setEpochs(Math.max(1, Number(event.target.value) || 1))} />
+            <Input type="number" min={1} max={100} value={epochs} onChange={(event) => setEpochs(Math.max(1, Number(event.target.value) || 1))} />
           </Field>
           <Field label="正式 MP">
             <Select value={megapixels} onChange={(event) => setMegapixels(event.target.value)}>
@@ -264,9 +298,14 @@ export function TrainPage() {
             </Select>
           </Field>
         </div>
-        <Field label="预览 prompt" hint="Fizgig 每个 epoch 的样例图">
-          <input className={styles.input} value={samplePrompt} onChange={(event) => setSamplePrompt(event.target.value)} placeholder="A high quality photo" />
-        </Field>
+        <SamplePromptEditor
+          value={samplePromptText}
+          onChange={updatePromptText}
+          onGenerate={generatePrompts}
+          generating={generatingPrompts}
+          error={promptError}
+          onOpenSettings={() => navigate('/settings')}
+        />
         <p className={styles.hint}>{strategy === 'test'
           ? '测试阶段固定 2 epochs / 0.25 MP；通过后队列会按上面的正式参数安排高分辨率训练。'
           : '直接正式训练会按上面的 Epochs / MP 排队；开始训练会占用 Modal GPU 并按分钟计费。'}</p>
@@ -274,12 +313,15 @@ export function TrainPage() {
 
       <section className={styles.section}>
         <span className={styles.label}>本地数据集</span>
-        <div className={styles.facts}>
-          <div><span>图片</span><strong>{items.length}</strong></div>
-          <div><span>已打标</span><strong>{captioned}</strong></div>
-          <div><span>远端</span><strong>{remoteDataset ? '已上传' : '未上传'}</strong></div>
-          <div><span>组装</span><strong>{dataset?.built ? '完成' : '未完成'}</strong></div>
-        </div>
+        <MetricGrid
+          columns={2}
+          items={[
+            { label: '图片', value: items.length },
+            { label: '已打标', value: captioned, tone: captioned === items.length ? 'accent' : 'warn' },
+            { label: '远端', value: remoteDataset ? '已上传' : '未上传' },
+            { label: '组装', value: dataset?.built ? '完成' : '未完成' },
+          ]}
+        />
         <Button size="sm" icon="upload" onClick={upload} disabled={!connected || !dataset?.built || uploading}>
           {uploading ? '上传中…' : '只上传，不训练'}
         </Button>
@@ -312,20 +354,20 @@ export function TrainPage() {
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>MODAL FIZGIG / TRAINING</span>
-              <h1>训练</h1>
-              <p>把已经审核、打标、组装好的数据集交给 Modal 上的 Fizgig。训练是可选阶段；连接和费用都由你控制。</p>
-            </div>
-            <div className={styles.headerStatus}>
+        <Page>
+          <PageHeader
+            kicker="MODAL FIZGIG / TRAINING"
+            title="训练"
+            description="把已经审核、打标、组装好的数据集交给 Modal 上的 Fizgig。训练是可选阶段；连接和费用都由你控制。"
+            actions={
+              <div className={styles.headerStatus}>
               <Badge tone={connected ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
                 {connected ? 'Fizgig 在线' : runtime?.phase === 'ready' ? 'Fizgig 唤醒中' : 'Modal 未就绪'}
               </Badge>
               {fizgig?.stats?.device_name && <span className={styles.device}>{fizgig.stats.device_name}</span>}
-            </div>
-          </div>
+              </div>
+            }
+          />
 
           {!connected ? (
             <div className={styles.connectEmpty}>
@@ -415,7 +457,7 @@ export function TrainPage() {
               </div>
             </div>
           )}
-        </div>
+        </Page>
       </ProjectWorkspace>
 
       <ModalRuntimeModal

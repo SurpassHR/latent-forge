@@ -7,11 +7,11 @@ import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
 import { WorkflowGraph } from '../../components/WorkflowGraph';
-import { Icon } from '../../components/Icon';
-import { Badge, Button, EmptyState } from '../../components/ui';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
-import { useStudioStore } from '../../store/studio';
+import { Icon } from '@xmsthc/studio-ui';
+import { Badge, Button, EmptyState, Page, PageHeader } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import type { WorkflowStep, WorkflowStepKey, TrainingSample } from '../../api/types';
 import {
   WORKFLOW_STATUS_LABEL, WORKFLOW_STEP_STATUS_LABEL,
@@ -33,7 +33,7 @@ export function WorkflowDetailPage() {
   const serverQuery = useServerStatus();
   const workflow = workflowQuery.data;
   const datasetsQuery = useDatasets();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [selectedKey, setSelectedKey] = useState<WorkflowStepKey | undefined>();
   const [stopOpen, setStopOpen] = useState(false);
   const [spendOpen, setSpendOpen] = useState(false);
@@ -123,11 +123,11 @@ export function WorkflowDetailPage() {
   if (workflowQuery.isError || !workflow) {
     return (
       <AppShell activeStage="workflows" serverOnline={Boolean(serverQuery.data?.running)} onNavigate={() => undefined} inspectorTitle="工作流" inspector={<div />}>
-        <div className={styles.page}>
+        <Page>
           <EmptyState icon="warning" title="无法读取工作流" action={<Button onClick={() => workflowQuery.refetch()}>重试</Button>}>
             {workflowQuery.error instanceof Error ? workflowQuery.error.message : '工作流可能已被删除。'}
           </EmptyState>
-        </div>
+        </Page>
       </AppShell>
     );
   }
@@ -222,18 +222,18 @@ export function WorkflowDetailPage() {
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.detailHeader}>
-            <div>
-              <span className={styles.kicker}>AGENT WORKFLOW · {workflow.id}</span>
-              <h1>{workflow.name}</h1>
-              <p>{current?.detail || '流程已完成，可以在检查器中查看产物与事件。'}</p>
-            </div>
-            <div className={styles.detailStatus}>
+        <Page>
+          <PageHeader
+            kicker={`AGENT WORKFLOW · ${workflow.id}`}
+            title={workflow.name}
+            description={current?.detail || '流程已完成，可以在检查器中查看产物与事件。'}
+            actions={
+              <div className={styles.detailStatus}>
               <Badge tone={workflowTone(workflow.status)} dot>{WORKFLOW_STATUS_LABEL[workflow.status]}</Badge>
               <span>{formatDate(workflow.updated)}</span>
-            </div>
-          </div>
+              </div>
+            }
+          />
           {workflow.error && <p className={styles.errorBanner}>{workflow.error}</p>}
           <div className={styles.graphPanel}>
             <div className={styles.graphHead}><span className={styles.label}>END-TO-END FLOW</span><span>{Math.round(workflowProgress(workflow) * 100)}%</span></div>
@@ -243,7 +243,7 @@ export function WorkflowDetailPage() {
             <Icon name="warning" size={14} />
             <span><strong>人工门禁：</strong>审核/裁剪和测试样例确认只能由你完成；Agent 不能 approve 审核或自动跳过确认。</span>
           </div>
-        </div>
+        </Page>
       </AppShell>
 
       <ConfirmDialog

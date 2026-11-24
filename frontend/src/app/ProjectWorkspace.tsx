@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import { useWorkspaceNavigate } from './useWorkspaceNavigate';
 import { AppShell, type StageNavState } from '../components/AppShell';
-import { Button, EmptyState, Loading } from '../components/ui';
+import { Button, EmptyState, Loading } from '@xmsthc/studio-ui';
 import { useDataset, useDatasets, useJobs, useServerStatus } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
 import type { ProjectStage, WorkspaceStage } from '../api/types';
 import styles from './ProjectWorkspace.module.css';
-import { Icon, type IconName } from '../components/Icon';
+import { Icon, type IconName } from '@xmsthc/studio-ui';
 
 const PIPELINE: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
   { stage: 'curate', label: '审核', icon: 'curate' },

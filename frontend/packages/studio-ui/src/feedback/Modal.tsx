@@ -1,7 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Icon } from './Icon';
-import { Button } from './ui';
+import { useStudioLabels } from '../provider/StudioProvider';
+import { StudioIcon } from '../icons/StudioIcon';
+import { Button } from '../primitives';
 import styles from './Modal.module.css';
 
 export function Modal({
@@ -11,31 +12,43 @@ export function Modal({
   footer,
   onClose,
   wide = false,
+  className,
 }: {
   open: boolean;
-  title: string;
+  title: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  className?: string;
 }) {
+  const labels = useStudioLabels();
+  const titleId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+
+  useEffect(() => setMounted(true), []);
 
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const keydown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') closeRef.current();
       if (event.key !== 'Tab' || !boxRef.current) return;
       const focusable = [...boxRef.current.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
       )];
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (document.activeElement === boxRef.current) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -44,29 +57,40 @@ export function Modal({
       }
     };
     document.addEventListener('keydown', keydown);
-    const focusTimer = window.setTimeout(() => boxRef.current?.focus(), 0);
+    const focusTimer = window.setTimeout(() => {
+      const box = boxRef.current;
+      if (!box) return;
+      const first = box.querySelector<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      );
+      (first ?? box).focus();
+    }, 0);
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', keydown);
+      document.body.style.overflow = previousOverflow;
       previous?.focus();
     };
   }, [open]);
 
-  if (!open) return null;
+  if (!open || !mounted || typeof document === 'undefined') return null;
   return createPortal(
-    <div className={styles.overlay} onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div
+      className={`${styles.overlay} studio-portal`}
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+    >
       <div
         ref={boxRef}
-        className={`${styles.box} ${wide ? styles.wide : ''}`}
+        className={`${styles.box} ${wide ? styles.wide : ''} ${className ?? ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
         tabIndex={-1}
       >
         <div className={styles.header}>
-          <h2>{title}</h2>
-          <button type="button" className={styles.close} onClick={onClose} aria-label="关闭">
-            <Icon name="close" size={16} />
+          <h2 id={titleId}>{title}</h2>
+          <button type="button" className={styles.close} onClick={onClose} aria-label={labels.close}>
+            <StudioIcon name="close" size={16} />
           </button>
         </div>
         <div className={styles.body}>{children}</div>
@@ -81,21 +105,22 @@ export function ConfirmDialog({
   open,
   title,
   message,
-  confirmLabel = '确定',
+  confirmLabel,
   dangerous = false,
   onConfirm,
   onClose,
   children,
 }: {
   open: boolean;
-  title: string;
+  title: ReactNode;
   message: ReactNode;
-  confirmLabel?: string;
+  confirmLabel?: ReactNode;
   dangerous?: boolean;
   onConfirm: () => void;
   onClose: () => void;
   children?: ReactNode;
 }) {
+  const labels = useStudioLabels();
   return (
     <Modal
       open={open}
@@ -103,8 +128,8 @@ export function ConfirmDialog({
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant={dangerous ? 'danger' : 'primary'} onClick={onConfirm}>{confirmLabel}</Button>
+          <Button onClick={onClose}>{labels.cancel}</Button>
+          <Button variant={dangerous ? 'danger' : 'primary'} onClick={onConfirm}>{confirmLabel ?? labels.confirm}</Button>
         </>
       }
     >

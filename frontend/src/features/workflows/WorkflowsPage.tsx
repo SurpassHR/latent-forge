@@ -4,8 +4,8 @@ import { useDatasets, useServerStatus, useWorkflows } from '../../api/hooks';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, EmptyState, Progress } from '../../components/ui';
-import { CommandBar } from '../../components/CommandBar';
+import { Badge, Button, EmptyState, MetricGrid, Page, PageHeader, Progress } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useAgentStore } from '../../store/agent';
 import { formatDate, nextProjectStage } from '../../lib/project';
 import {
@@ -41,12 +41,15 @@ export function WorkflowsPage() {
       </section>
       <section className={styles.section}>
         <span className={styles.label}>流程概览</span>
-        <div className={styles.facts}>
-          <div><span>运行中</span><strong>{counts.running}</strong></div>
-          <div><span>等待人工</span><strong>{counts.waiting}</strong></div>
-          <div><span>失败</span><strong>{counts.failed}</strong></div>
-          <div><span>完成</span><strong>{counts.completed}</strong></div>
-        </div>
+        <MetricGrid
+          columns={2}
+          items={[
+            { label: '运行中', value: counts.running },
+            { label: '等待人工', value: counts.waiting, tone: 'warn' },
+            { label: '失败', value: counts.failed, tone: 'danger' },
+            { label: '完成', value: counts.completed, tone: 'accent' },
+          ]}
+        />
       </section>
       <section className={styles.section}>
         <span className={styles.label}>如何开始</span>
@@ -88,20 +91,23 @@ export function WorkflowsPage() {
         />
       }
     >
-      <div className={styles.page}>
-        <div className={styles.pageHeader}>
-          <div>
-            <span className={styles.kicker}>AGENT WORKFLOWS</span>
-            <h1>工作流</h1>
-            <p>从采集到正式训练与产物归档的持久流程。等待人工的节点会明确标出，不会在后台自动通过。</p>
-          </div>
-          <div className={styles.metrics}>
-            <div><span>运行</span><strong>{counts.running}</strong></div>
-            <div><span>待人工</span><strong>{counts.waiting}</strong></div>
-            <div><span>失败</span><strong>{counts.failed}</strong></div>
-            <div><span>完成</span><strong>{counts.completed}</strong></div>
-          </div>
-        </div>
+      <Page>
+        <PageHeader
+          kicker="AGENT WORKFLOWS"
+          title="工作流"
+          description="从采集到正式训练与产物归档的持久流程。等待人工的节点会明确标出，不会在后台自动通过。"
+          actions={(
+            <MetricGrid
+              columns={4}
+              items={[
+                { label: '运行', value: counts.running },
+                { label: '待人工', value: counts.waiting, tone: 'warn' },
+                { label: '失败', value: counts.failed, tone: 'danger' },
+                { label: '完成', value: counts.completed, tone: 'accent' },
+              ]}
+            />
+          )}
+        />
 
         {workflowsQuery.isLoading ? (
           <div className={styles.loading}>正在读取 Agent 工作流…</div>
@@ -148,7 +154,7 @@ export function WorkflowsPage() {
             })}
           </div>
         )}
-      </div>
+      </Page>
     </AppShell>
   );
 }

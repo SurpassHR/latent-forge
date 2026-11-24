@@ -6,11 +6,21 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, Field, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { useStudioStore } from '../../store/studio';
+import { Badge, Button, Checkbox, Field, Input, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { InspectorSection } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import styles from './UpscalePage.module.css';
+
+interface UpscaleResult {
+  file: string;
+  url: string;
+  status: 'ok' | 'cached' | 'failed';
+  size?: [number, number] | null;
+  seconds?: number;
+  v?: number;
+}
 
 export function UpscalePage() {
   const { name = '' } = useParams();
@@ -25,7 +35,7 @@ export function UpscalePage() {
     retry: 0,
   });
   const jobsQuery = useJobs();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [preset, setPreset] = useState('');
   const [comfyUrl, setComfyUrl] = useState('');
   const [workflow, setWorkflow] = useState('');
@@ -38,6 +48,7 @@ export function UpscalePage() {
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
+  const [results, setResults] = useState<UpscaleResult[]>([]);
   const [starting, setStarting] = useState(false);
   const dataset = datasetQuery.data;
   const statusQuery = useQuery({
@@ -70,6 +81,21 @@ export function UpscalePage() {
   }, [activeJob?.id, activeJob?.progress]);
 
   useJobStream(currentRunId, (event) => {
+    if (event.type === 'upscale_start') setResults([]);
+    if (event.type === 'upscale_image' && event.file) {
+      const size = Array.isArray(event.size) && event.size.length === 2
+        ? [Number(event.size[0]), Number(event.size[1])] as [number, number]
+        : null;
+      const result: UpscaleResult = {
+        file: String(event.file),
+        url: String(event.url || ''),
+        status: event.status === 'failed' ? 'failed' : event.status === 'cached' ? 'cached' : 'ok',
+        size,
+        seconds: typeof event.seconds === 'number' ? event.seconds : undefined,
+        v: typeof event.v === 'number' ? event.v : undefined,
+      };
+      setResults((current) => [...current.filter((item) => item.file !== result.file), result]);
+    }
     if (event.type === 'log' && event.message) setLogs((current) => [...current.slice(-80), event.message as string]);
     if (event.type === 'progress') setProgress(Number(event.progress ?? event.value ?? 0));
     if (event.type === 'done' || event.type === 'upscale_done') {
@@ -125,6 +151,7 @@ export function UpscalePage() {
       });
       setRunId(result.job_id);
       setProgress(0);
+      setResults([]);
       setLogs(['已提交等比放大批次…']);
       await saveNetworkSettings();
       await client.invalidateQueries({ queryKey: queryKeys.jobs });
@@ -140,6 +167,13 @@ export function UpscalePage() {
   const needed = status?.needed ?? 0;
   const pending = status?.pending ?? 0;
   const coverage = total ? done / total : 0;
+  const displayResults: UpscaleResult[] = results.length
+    ? results
+    : (status?.files ?? []).map((file) => ({
+      file,
+      url: `/data/raw/${encodeURIComponent(name)}/_hr_src/${encodeURIComponent(file)}`,
+      status: 'cached' as const,
+    }));
 
   return (
     <ProjectWorkspace
@@ -149,21 +183,21 @@ export function UpscalePage() {
       inspectorEyebrow="COMFYUI"
       inspector={
         <div className={styles.inspector}>
-          <section className={styles.inspectorSection}>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>训练底座</span>
             <Select value={preset} onChange={(event) => setPreset(event.target.value)}>
               <option value="">沿用数据集记录</option>
               {presetsQuery.data?.presets.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
             </Select>
             <p>门控只在短边低于目标时提交，不放大已经足够大的图。</p>
-          </section>
-          <section className={styles.inspectorSection}>
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>ComfyUI 地址</span>
             <Field label="HTTP endpoint">
-              <input className={styles.input} value={comfyUrl} onChange={(event) => setComfyUrl(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="http://127.0.0.1:8188" />
+              <Input value={comfyUrl} onChange={(event) => setComfyUrl(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="http://127.0.0.1:8188" />
             </Field>
             <Field label="Modal 代理令牌" hint={configQuery.data?.has_proxy_token ? '已保存；留空保持不变' : 'Modal App 使用 requires_proxy_auth 时填写'}>
-              <input className={styles.input} type="password" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder={configQuery.data?.has_proxy_token ? 'wk-…ws-… 已保存' : 'wk-…ws-…'} />
+              <Input type="password" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder={configQuery.data?.has_proxy_token ? 'wk-…ws-… 已保存' : 'wk-…ws-…'} />
             </Field>
             <Field label="T4 短边上限" hint="1280 默认；1536 可能 OOM">
               <Select value={String(maxShortEdge)} onChange={(event) => { const value = Number(event.target.value); setMaxShortEdge(value); void saveNetworkSettings(comfyUrl, workflow, value); }}>
@@ -180,21 +214,18 @@ export function UpscalePage() {
                 <div><strong>{reachable ? 'ComfyUI 可达' : 'ComfyUI 不可达'}</strong><small>{comfyDetail || '没有更多细节'}</small></div>
               </div>
             )}
-          </section>
-          <section className={styles.inspectorSection}>
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>自定义工作流</span>
             <Field label="API 格式 .json" hint="留空使用内置 SeedVR2">
-              <input className={styles.input} value={workflow} onChange={(event) => setWorkflow(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="/path/to/workflow.json" />
+              <Input value={workflow} onChange={(event) => setWorkflow(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="/path/to/workflow.json" />
             </Field>
-            <label className={styles.checkRow}>
-              <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
-              <span>强制处理已放大的图</span>
-            </label>
-          </section>
-          <section className={styles.inspectorSection}>
+            <Checkbox label="强制处理已放大的图" checked={force} onChange={(event) => setForce(event.target.checked)} />
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>注意</span>
             <p>产物写入 `_hr/`，不会覆盖原图。完成后回到“组装与导出”重建，训练集才会使用新像素。</p>
-          </section>
+          </InspectorSection>
         </div>
       }
       commandBar={
@@ -216,15 +247,13 @@ export function UpscalePage() {
         />
       }
     >
-      <div className={styles.page}>
-        <div className={styles.pageHeader}>
-          <div>
-            <span className={styles.kicker}>UPSCALE / SEEDVR2</span>
-            <h1>等比放大</h1>
-            <p>只处理短边不足训练底座的图片。Studio 把图片交给 Modal T4 上的 headless SeedVR2，输出写入 _hr_src，等待裁剪。</p>
-          </div>
-          <Badge tone={needed ? 'warn' : 'accent'} dot>{needed ? `${needed} 张待处理` : '无需放大'}</Badge>
-        </div>
+      <Page>
+        <PageHeader
+          kicker="UPSCALE / SEEDVR2"
+          title="等比放大"
+          description="只处理短边不足训练底座的图片。Studio 把图片交给 Modal T4 上的 headless SeedVR2，输出写入 _hr_src，等待裁剪。"
+          actions={<Badge tone={needed ? 'warn' : 'accent'} dot>{needed ? `${needed} 张待处理` : '无需放大'}</Badge>}
+        />
 
         <div className={styles.summaryGrid}>
           <SummaryCard label="图片总数" value={total} />
@@ -250,6 +279,9 @@ export function UpscalePage() {
               {status.failures.map((failure) => (
                 <div key={failure.file}><strong>{failure.file}</strong><span>{failure.error}</span></div>
               ))}
+              {status.failures.some((failure) => failure.error.includes('missing_node_type')) && (
+                <p>这些失败来自旧的自定义工作流。清空「自定义工作流」后重跑；内置 SeedVR2 不需要 TTP/rgthree 节点。</p>
+              )}
             </div>
           ) : (
             <div className={styles.emptyState}>
@@ -259,13 +291,49 @@ export function UpscalePage() {
           )}
         </div>
 
+        {(currentRunId || displayResults.length > 0) && (
+          <section className={styles.resultsPanel}>
+            <div className={styles.resultsHead}>
+              <div>
+                <span className={styles.inspectorLabel}>实时结果</span>
+                <strong>{displayResults.length} 张已产出</strong>
+              </div>
+              {currentRunId && <span className={styles.runningDot}>持续接收中</span>}
+            </div>
+            {displayResults.length ? (
+              <div className={styles.resultGrid}>
+                {displayResults.map((result) => (
+                  <figure key={result.file} className={styles.resultCard}>
+                    {result.status === 'failed' || !result.url ? (
+                      <div className={styles.resultFailed}><Icon name="warning" size={16} /><span>放大失败</span></div>
+                    ) : (
+                      <a href={result.url} target="_blank" rel="noreferrer">
+                        <img src={source.thumbUrl(result.url, result.v, 480)} alt={result.file} loading="lazy" />
+                      </a>
+                    )}
+                    <figcaption>
+                      <strong>{result.file}</strong>
+                      <span>
+                        {result.size ? `${result.size[0]} × ${result.size[1]}` : result.status === 'cached' ? '已有结果' : '等待尺寸'}
+                        {result.seconds != null ? ` · ${result.seconds.toFixed(1)}s` : ''}
+                      </span>
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            ) : (
+              <div className={styles.emptyState}><span>等待第一张放大结果…</span></div>
+            )}
+          </section>
+        )}
+
         {logs.length > 0 && (
           <div className={styles.logPanel}>
             <div className={styles.logHead}><span>运行日志</span><span>{logs.length} 条</span></div>
             <div className={styles.logLines}>{logs.map((line, index) => <div key={`${index}-${line}`}>{line}</div>)}</div>
           </div>
         )}
-      </div>
+      </Page>
     </ProjectWorkspace>
   );
 }

@@ -35,6 +35,8 @@ import type {
   RawListing,
   ReviewItem,
   ReviewSession,
+  SamplePromptResult,
+  SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
   TrainingEnqueueInput,
@@ -274,6 +276,11 @@ class PreviewDataSource implements StudioDataSource {
     megapixels: '0.25',
     lora_name: 'miku_stage_02',
     sample_prompt: 'miku_stage, a portrait in soft light',
+    sample_prompts: [
+      'miku_stage, a portrait in soft light',
+      'miku_stage, full body on a rooftop at dusk',
+      'miku_stage, close-up, laughing in the rain',
+    ],
     stats: { device_name: 'NVIDIA L4 · 24 GB', vram: [8.4, 24], ram: [18, 64] },
     schema: {
       order: ['krea2', 'sdxl'],
@@ -380,6 +387,7 @@ class PreviewDataSource implements StudioDataSource {
       family: 'krea2', target_lora: 'miku_stage_02', lora_name: 'miku_stage_02_test',
       epochs: 2, megapixels: '0.25', formal_epochs: 12, formal_megapixels: '1.0',
       preset: 'Krea 2 · 1024', sample_prompt: 'miku_stage, portrait, soft light',
+      sample_prompts: ['miku_stage, portrait, soft light', 'miku_stage, close up'],
       force: false, created: nowSeconds() - 900, started: nowSeconds() - 840, ended: nowSeconds() - 360,
       error: '', warnings: [], problems: [], progress: { epoch: 2, total_epochs: 2, percent: 100 },
       run: { state: 'completed', lora: 'miku_stage_02_test' },
@@ -394,6 +402,7 @@ class PreviewDataSource implements StudioDataSource {
       family: 'krea2', target_lora: 'moonlit_anime', lora_name: 'moonlit_anime',
       epochs: 12, megapixels: '1.0', formal_epochs: 12, formal_megapixels: '1.0',
       preset: 'Krea 2 · 1024', sample_prompt: 'moonlit, anime key visual',
+      sample_prompts: ['moonlit, anime key visual', 'moonlit, cinematic wide shot'],
       force: false, created: nowSeconds() - 1600, started: nowSeconds() - 1500, ended: null,
       error: '', warnings: [], problems: [],
       progress: { epoch: 3, total_epochs: 12, step: 240, total_steps: 960, percent: 25, eta: '2h 40m', loss: '0.47' },
@@ -404,6 +413,7 @@ class PreviewDataSource implements StudioDataSource {
       family: 'sdxl', target_lora: 'ayaka_portrait', lora_name: 'ayaka_portrait_test',
       epochs: 2, megapixels: '0.25', formal_epochs: 12, formal_megapixels: '1.0',
       preset: 'SDXL · 1024', sample_prompt: 'ayaka, portrait',
+      sample_prompts: ['ayaka, portrait', 'ayaka, full body in a garden'],
       force: false, created: nowSeconds() - 120, started: null, ended: null,
       error: '', warnings: [], problems: [], progress: null, run: { state: 'idle' }, samples: [],
     },
@@ -700,6 +710,7 @@ class PreviewDataSource implements StudioDataSource {
   async restoreUpscaledCrop(name: string, file: string) {
     return this.restoreRawCrop(name, file);
   }
+  async skipUpscaledCrop(_name: string, _file: string) {}
   async finishCrop(_name: string) {
     const job = this.jobs.find((entry) => entry.name === _name && entry.stage === 'crop');
     if (job) {
@@ -987,6 +998,10 @@ class PreviewDataSource implements StudioDataSource {
     if (input.megapixels !== undefined) this.fizgig.megapixels = input.megapixels;
     if (input.lora_name !== undefined) this.fizgig.lora_name = input.lora_name;
     if (input.sample_prompt !== undefined) this.fizgig.sample_prompt = input.sample_prompt;
+    if (input.sample_prompts !== undefined) {
+      this.fizgig.sample_prompts = [...input.sample_prompts];
+      this.fizgig.sample_prompt = input.sample_prompts.join('\n');
+    }
     this.fizgig.connected = true;
     this.fizgig.detail = 'Fizgig 已连接 · NVIDIA L4';
     return structuredClone(this.fizgig);
@@ -1208,6 +1223,36 @@ class PreviewDataSource implements StudioDataSource {
     return this.queueSummary();
   }
 
+  async generateSamplePrompts(input: SamplePromptsInput): Promise<SamplePromptResult> {
+    await new Promise((resolve) => window.setTimeout(resolve, 450));
+    const summary = this.summary(input.dataset);
+    const trigger = input.trigger?.trim() || summary.trigger || input.dataset;
+    const scenes = [
+      'portrait in soft window light',
+      'full body on a rooftop at dusk',
+      'close-up, laughing in the rain',
+      'sitting in a sunlit cafe, candid',
+      'dramatic rim light against a dark studio backdrop',
+      'wide shot in a neon-lit street at night',
+      'three-quarter view, gentle breeze, cherry blossoms',
+      'cinematic still, shallow depth of field',
+    ];
+    const count = Math.max(1, Math.min(8, input.count || 4));
+    const prompts = Array.from({ length: count }, (_, index) => {
+      const scene = index === 0 && input.direction?.trim()
+        ? input.direction.trim()
+        : scenes[index % scenes.length];
+      return `${trigger}, ${scene}`;
+    });
+    return {
+      prompts,
+      dataset: input.dataset,
+      trigger,
+      provider_id: 'preview',
+      model_id: 'design-preview',
+    };
+  }
+
   async enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary> {
     const strategy = input.strategy || 'test';
     const target = input.lora_name || input.name;
@@ -1215,6 +1260,10 @@ class PreviewDataSource implements StudioDataSource {
     const formalEpochs = input.epochs || 12;
     const formalMegapixels = input.megapixels || '1.0';
     const id = `tq_preview_${Date.now()}`;
+    const prompts = input.sample_prompts?.length
+      ? [...input.sample_prompts]
+      : (input.sample_prompt || this.fizgig.sample_prompt)
+        .split('\n').map((line) => line.trim()).filter(Boolean);
     const job: TrainingQueueJob = {
       id, name: input.name, strategy, status: test ? 'running' : 'queued',
       family: input.family || this.fizgig.family,
@@ -1225,7 +1274,8 @@ class PreviewDataSource implements StudioDataSource {
       formal_epochs: input.formal_epochs || formalEpochs,
       formal_megapixels: input.formal_megapixels || formalMegapixels,
       preset: input.preset || this.fizgig.preset,
-      sample_prompt: input.sample_prompt || this.fizgig.sample_prompt,
+      sample_prompt: prompts.join('\n'),
+      sample_prompts: prompts,
       force: Boolean(input.force), created: nowSeconds(), started: nowSeconds(), ended: null,
       error: '', warnings: [], problems: [], progress: { epoch: 1, total_epochs: test ? 2 : formalEpochs, percent: 8 },
       run: { state: 'running', lora: test ? `${target}_test` : target }, samples: [],
@@ -1243,7 +1293,7 @@ class PreviewDataSource implements StudioDataSource {
           name: `${current.lora_name}_e000002_0${index + 1}.jpg`,
           path: `/out/sample/${current.lora_name}-${index + 1}.jpg`,
           epoch: 2, time: nowSeconds() - index * 10,
-          prompt: current.sample_prompt,
+          prompt: current.sample_prompts?.[0] || current.sample_prompt,
         }));
       }, 1200);
     }
@@ -1261,7 +1311,9 @@ class PreviewDataSource implements StudioDataSource {
         epochs: input.epochs || test.formal_epochs,
         megapixels: input.megapixels || test.formal_megapixels,
         formal_epochs: test.formal_epochs, formal_megapixels: test.formal_megapixels,
-        preset: test.preset, sample_prompt: test.sample_prompt, force: false,
+        preset: test.preset, sample_prompt: test.sample_prompt,
+        sample_prompts: test.sample_prompts ? [...test.sample_prompts] : undefined,
+        force: false,
         created: nowSeconds(), started: null, ended: null, error: '', warnings: [], problems: [],
         progress: null, run: { state: 'idle' }, samples: [], parent_test: test.id,
       };
@@ -1354,8 +1406,17 @@ class PreviewDataSource implements StudioDataSource {
       [0.22, 0.48, 0.74].forEach((progress, index) => timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'caption', progress }), 500 + index * 550)));
       timers.push(window.setTimeout(() => { job.status = 'done'; job.progress = 1; emit({ type: 'done', message: '打标完成（预览）' }); }, 2300));
     } else if (job.kind === 'upscale') {
-      timers.push(window.setTimeout(() => emit({ type: 'log', message: 'ComfyUI 已接受 12 张图片…' }), 180));
+      const items = this.itemsByProject[job.name] ?? [];
+      timers.push(window.setTimeout(() => emit({
+        type: 'upscale_start', total: Math.min(6, items.length), dataset: job.name,
+        message: 'ComfyUI 已接受放大批次…',
+      }), 180));
       [0.3, 0.62, 0.9].forEach((progress, index) => timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'upscale', progress }), 500 + index * 500)));
+      items.slice(0, 3).forEach((item, index) => timers.push(window.setTimeout(() => emit({
+        type: 'upscale_image', done: index + 1, total: Math.min(6, items.length),
+        file: item.file, status: 'ok', url: item.url, size: [1536, 1536],
+        seconds: 12.4 + index, v: Date.now(),
+      }), 700 + index * 420)));
       timers.push(window.setTimeout(() => { job.status = 'done'; job.progress = 1; emit({ type: 'done', message: '放大完成（预览）' }); }, 2100));
     }
     return { close() { timers.forEach((timer) => window.clearTimeout(timer)); handlers.onState?.('closed'); } };

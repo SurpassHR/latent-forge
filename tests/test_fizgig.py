@@ -213,6 +213,24 @@ def test_train_values_merge_preset_and_overrides():
     assert "NOTE" not in values
 
 
+def test_train_values_join_multiple_prompts_for_fizgig():
+    _family, values = build_train_values(
+        SCHEMA, "krea2", lora_name="miku_v1", epochs=4,
+        sample_prompt=["miku, portrait", "miku, night street", "miku, portrait"],
+    )
+    assert values["SAMPLE_PROMPT"] == "miku, portrait\nmiku, night street"
+
+
+def test_config_roundtrips_prompt_lists(tmp_path):
+    save_config(tmp_path, {"sample_prompts": ["miku, portrait", "miku, night"]})
+    config = load_config(tmp_path)
+    assert config["sample_prompts"] == ["miku, portrait", "miku, night"]
+    assert config["sample_prompt"] == "miku, portrait\nmiku, night"
+    # The legacy string field still updates the list representation.
+    save_config(tmp_path, {"sample_prompt": "ayaka, garden\nayaka, rain"})
+    assert load_config(tmp_path)["sample_prompts"] == ["ayaka, garden", "ayaka, rain"]
+
+
 def test_plan_warnings_are_returned_and_start_can_be_forced(fake):
     client = client_for(fake)
     fake.plan_warnings = ["2 pictures have no caption"]
@@ -282,6 +300,21 @@ def test_fizgig_upload_and_train_endpoint(api_client):
         "lora_name": "demo_lora", "upload": False, "force": True,
     }).json()
     assert forced["ok"] is True and fake.started is True
+
+
+def test_fizgig_train_endpoint_accepts_multiple_prompts(api_client):
+    client, fake = api_client
+    result = client.post("/api/fizgig/train", json={
+        "name": "demo", "family": "krea2", "epochs": 2,
+        "lora_name": "demo_lora", "upload": False, "force": True,
+        "sample_prompts": ["miku, portrait", "miku, night street"],
+    }).json()
+    assert result["ok"] is True
+    start = next(body for method, path, body in fake.requests
+                 if method == "POST" and path == "/api/start")
+    assert json.loads(start)["values"]["SAMPLE_PROMPT"] == (
+        "miku, portrait\nmiku, night street"
+    )
 
 
 def test_fizgig_outputs_and_download_are_proxied(api_client):
@@ -362,6 +395,21 @@ def test_training_queue_blocks_on_warnings_and_retries_with_force(fake, tmp_path
     queue.tick()
     assert queue.list()[0]["status"] == "running"
     assert fake.started is True
+
+
+def test_training_queue_sends_multiple_sample_prompts(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({
+        "name": "demo", "strategy": "test", "family": "krea2",
+        "sample_prompts": ["miku, portrait", "miku, night street", "miku, portrait"],
+    })
+    assert job["sample_prompts"] == ["miku, portrait", "miku, night street"]
+    assert job["sample_prompt"] == "miku, portrait\nmiku, night street"
+    queue.tick()
+    start = next(body for method, path, body in fake.requests
+                 if method == "POST" and path == "/api/start")
+    values = json.loads(start)["values"]
+    assert values["SAMPLE_PROMPT"] == "miku, portrait\nmiku, night street"
 
 
 def test_training_queue_stop_and_sample_proxy(fake, tmp_path):

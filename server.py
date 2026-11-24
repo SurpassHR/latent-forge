@@ -52,10 +52,12 @@ from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
 from ldp.ingest import import_dataset as import_dataset_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
 from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
-from ldp.normalize import normalize_dir, variant_counts
+from ldp.normalize import normalize_dir, variant_counts, variant_for
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models, models_dir
+from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
+                                generate_sample_prompts)
 from ldp.trainpack import bucket_fit, write_pack
 from ldp.trainqueue import TrainingQueue
 from ldp.workflows import WorkflowManager
@@ -2001,7 +2003,10 @@ def _load_comfyui_config() -> dict:
             old = {}
         data = {
             "url": str(old.get("comfyuiUrl") or ""),
-            "workflow": str(old.get("upscaleWorkflow") or ""),
+            # The v0.15 built-in graph intentionally replaced the old tiled
+            # TTP/rgthree workflow; do not migrate a stale custom path that
+            # the dedicated Modal App cannot execute.
+            "workflow": "",
         }
     return {
         "url": str(data.get("url") or ""),
@@ -2301,6 +2306,7 @@ class FizgigConnectionBody(BaseModel):
     megapixels: str | None = None
     lora_name: str | None = None
     sample_prompt: str | None = None
+    sample_prompts: list[str] | None = None
 
 
 class FizgigUploadBody(BaseModel):
@@ -2317,6 +2323,7 @@ class FizgigTrainBody(BaseModel):
     test_megapixels: str = ""
     preset: str = ""
     sample_prompt: str = ""
+    sample_prompts: list[str] | None = None
     upload: bool = True
     force: bool = False
     overrides: dict = Field(default_factory=dict)
@@ -2456,12 +2463,13 @@ def start_fizgig_training(body: FizgigTrainBody):
         epochs = body.epochs or cfg["epochs"]
         megapixels = body.megapixels or cfg["megapixels"]
         preset = body.preset if body.preset else cfg["preset"]
-        sample_prompt = body.sample_prompt or cfg["sample_prompt"]
+        sample_prompts = (body.sample_prompts if body.sample_prompts is not None
+                          else (body.sample_prompt or cfg["sample_prompts"]))
         schema = _fizgig_client().schema()
         family, values = build_train_values(
             schema, family_key, lora_name=lora_name, epochs=epochs,
             megapixels=megapixels, preset=preset,
-            sample_prompt=sample_prompt, overrides=body.overrides,
+            sample_prompt=sample_prompts, overrides=body.overrides,
         )
         image_folder = str(dataset["path"])
         plan = _fizgig_client().plan(family_key, values, image_folder)
@@ -2488,7 +2496,7 @@ def start_fizgig_training(body: FizgigTrainBody):
         save_config(DATA_DIR, {"family": family_key, "preset": preset,
                               "epochs": epochs, "megapixels": megapixels,
                               "lora_name": lora_name,
-                              "sample_prompt": sample_prompt})
+                              "sample_prompts": sample_prompts})
         return {"ok": True, "uploaded": uploaded, "dataset": dataset,
                 "family": family_key, "values": values, "plan": plan,
                 "warnings": warnings, "start": result,
@@ -2633,6 +2641,7 @@ class TrainingQueueBody(BaseModel):
     megapixels: str = ""
     preset: str = ""
     sample_prompt: str = ""
+    sample_prompts: list[str] | None = None
     formal_epochs: int | None = Field(default=None, ge=1, le=500)
     formal_megapixels: str = ""
     force: bool = False
@@ -2642,6 +2651,16 @@ class TrainingQueueBody(BaseModel):
 class TrainingApproveBody(BaseModel):
     epochs: int | None = Field(default=None, ge=1, le=500)
     megapixels: str = ""
+
+
+class SamplePromptsBody(BaseModel):
+    dataset: str = Field(min_length=1, max_length=64)
+    count: int = Field(default=4, ge=1, le=8)
+    trigger: str = Field(default="", max_length=160)
+    mode: str = "test"
+    direction: str = Field(default="", max_length=500)
+    provider_id: str = Field(default="", max_length=64)
+    model_id: str = Field(default="", max_length=240)
 
 
 def _queue_error(exc: Exception):
@@ -2662,10 +2681,64 @@ def training_queue_state():
         return _queue_error(exc)
 
 
+@app.post("/api/train/sample-prompts")
+def generate_train_sample_prompts(body: SamplePromptsBody):
+    """Use the configured agent provider/model to draft preview prompts."""
+    dataset_dir = _dataset_dir(body.dataset.strip())
+    if dataset_dir is None:
+        return JSONResponse({"error": "数据集不存在"}, status_code=404)
+    mode = body.mode if body.mode in {"test", "formal"} else "test"
+    selection = agent_model_registry.default_selection()
+    provider_id = body.provider_id.strip() or str(selection.get("provider_id") or "")
+    model_id = body.model_id.strip() or str(selection.get("model_id") or "")
+    if not provider_id or not model_id:
+        return JSONResponse({
+            "error": "还没有选择生成用的 Provider / 模型；先在设置里选择",
+            "settings_route": "#/settings",
+        }, status_code=400)
+    context = dataset_prompt_context(dataset_dir)
+    trigger = body.trigger.strip() or str(context.get("trigger") or "")
+    if not context["captions"] and not context["tags"] and not trigger:
+        return JSONResponse({
+            "error": "这个数据集还没有 caption 或标签，无法推断采样提示词",
+        }, status_code=400)
+    try:
+        agent_model_registry.require_available(provider_id, model_id)
+        provider = agent_model_registry.provider_connection(provider_id)
+        prompts = generate_sample_prompts(
+            base_url=str(provider.get("base_url") or ""),
+            token=str(provider.get("token") or ""),
+            model_id=model_id,
+            trigger=trigger,
+            captions=context["captions"],
+            tags=context["tags"],
+            count=body.count,
+            mode=mode,
+            direction=body.direction,
+        )
+        return {
+            "prompts": prompts,
+            "dataset": body.dataset.strip(),
+            "trigger": trigger,
+            "provider_id": provider_id,
+            "model_id": model_id,
+        }
+    except ModelUnavailableError as exc:
+        return JSONResponse(exc.as_payload(), status_code=409)
+    except AgentModelError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except SamplePromptError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
 @app.post("/api/train/queue")
 def enqueue_training(body: TrainingQueueBody):
     try:
         job = training_queue.enqueue(body.model_dump(exclude_none=True))
+        if body.sample_prompts is not None or body.sample_prompt:
+            save_config(DATA_DIR, {"sample_prompts": (
+                body.sample_prompts if body.sample_prompts is not None
+                else body.sample_prompt)})
         return {"ok": True, "job": job, **training_queue.summary()}
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
@@ -2997,9 +3070,30 @@ def dataset_detail(name: str):
         if info_path.exists():
             info = json.loads(info_path.read_text())
         items = _load_items(d)
+        raw_dir = DATA_DIR / "raw" / name
         for item in items:
             item["url"] = f"/data/dataset/{name}/{item['file']}"
             item["built"] = True
+            source_name = item.get("src") or item.get("file")
+            if raw_dir.is_dir() and source_name:
+                source_path, source_variant = variant_for(raw_dir, source_name)
+                if source_path.is_file():
+                    try:
+                        with Image.open(source_path) as im:
+                            effective = [im.width, im.height]
+                    except Exception:  # noqa: BLE001
+                        effective = None
+                    if effective:
+                        item["effective_variant"] = source_variant
+                        item["effective_width"] = effective[0]
+                        item["effective_height"] = effective[1]
+                        item["effective_url"] = (
+                            "/data/" + quote(source_path.relative_to(DATA_DIR).as_posix(), safe="/")
+                        )
+                        item["stale"] = (
+                            source_variant != item.get("variant")
+                            or effective != [item.get("width"), item.get("height")]
+                        )
         return {
             "name": name,
             "trigger": info.get("trigger", ""),
@@ -3480,7 +3574,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
             return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
         preset = resolve_preset(body.preset or _recorded_preset(info))
         plan = plan_upscale(raw_dir, preset)
-        workflow_path = (body.workflow or _saved_setting("upscaleWorkflow")).strip()
+        workflow_path = (body.workflow or _load_comfyui_config()["workflow"]).strip()
         if workflow_path:
             try:  # fail before queueing a job that would only find out later
                 WorkflowTemplate.load(workflow_path)
@@ -3658,9 +3752,17 @@ def crop_stage(name: str):
     preset_id = _recorded_preset(info)
     preset = resolve_preset(preset_id)
     plan = plan_upscale(raw, preset) if preset_id else {"needed": 0}
+    plan_by_file = {entry["file"]: entry for entry in plan.get("entries", [])}
     src = raw / "_hr_src"
     ready = sum(1 for p in src.iterdir()
                 if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+    for item in status["items"]:
+        entry = plan_by_file.get(item["file"], {})
+        item["upscale_pending"] = bool(
+            entry.get("needed") and not (src / item["file"]).is_file()
+        )
+        item["upscale_target"] = entry.get("target_short_edge")
+        item["cropable"] = not item["upscale_pending"]
     return {"name": name, **status, "preset": preset.id,
             "preset_label": preset.label,
             "upscale_needed": max(0, plan["needed"] - ready)}
@@ -3689,6 +3791,32 @@ def restore_crop_stage_item(name: str, file: str):
     raw = DATA_DIR / "raw" / name
     try:
         entry = restore_upscaled_crop(raw, file)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **entry}
+
+
+@app.post("/api/datasets/{name}/{file}/crop-skip")
+def skip_crop_stage_item(name: str, file: str):
+    """Keep this image uncropped but mark it reviewed for the crop pass."""
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    preset_id = _raw_preset(name)
+    if preset_id:
+        plan = plan_upscale(raw, resolve_preset(preset_id))
+        entry = next((item for item in plan["entries"] if item["file"] == file), None)
+        if entry and entry.get("needed") and not (raw / "_hr_src" / file).is_file():
+            return JSONResponse(
+                {"error": "这张图还在等待 SeedVR2 放大，完成后才能跳过裁剪",
+                 "code": "upscale_required",
+                 "route": f"#/project/{quote(name, safe='')}/upscale"},
+                status_code=409,
+            )
+    try:
+        entry = skip_upscaled_crop(raw, file)
     except FileNotFoundError:
         return JSONResponse({"error": "not found"}, status_code=404)
     return {"ok": True, **entry}
@@ -3860,6 +3988,7 @@ class WorkflowBody(BaseModel):
     family: str = "krea2"
     lora_name: str = ""
     sample_prompt: str = ""
+    sample_prompts: list[str] | None = None
     test_epochs: int = Field(default=2, ge=1, le=50)
     test_megapixels: str = "0.25"
     formal_epochs: int = Field(default=12, ge=1, le=500)

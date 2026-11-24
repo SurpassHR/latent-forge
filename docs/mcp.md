@@ -151,6 +151,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_fizgig_stop` | 停止当前训练（已保存的 epoch/state 保留） |
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
+| `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集 caption 生成多条采样 prompt |
 | `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
 | `studio_train_stop` | 停止队列中的某个 run |
@@ -228,6 +229,8 @@ Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 
 `waiting_approval`，先调 `studio_train_samples` 把样例给用户看，用户明确确认后再调
 `studio_train_approve` 排正式高分辨率训练。`studio_train_queue` 查看所有数据集的队列，
 `studio_train_stop` / `studio_train_retry` 控制单项，`studio_fizgig_outputs` 读取 LoRA 输出。
+需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集 caption 生成），
+把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
 训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意；不要自动 approve。
 
 **6) Agent 全流程工作流**

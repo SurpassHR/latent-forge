@@ -168,6 +168,18 @@ def test_existing_dataset_waits_for_spend_confirmation(manager, deps):
     assert any(call[0] == "modal_start" for call in deps.calls)
 
 
+def test_workflow_persists_multiple_sample_prompts(manager):
+    flow = manager.create(existing_body(sample_prompts=[
+        "demo_lora, portrait", "demo_lora, night street", "demo_lora, portrait",
+    ]))
+    assert flow["config"]["sample_prompts"] == [
+        "demo_lora, portrait", "demo_lora, night street",
+    ]
+    assert flow["config"]["sample_prompt"] == (
+        "demo_lora, portrait\ndemo_lora, night street"
+    )
+
+
 def test_full_existing_dataset_flow_preserves_test_approval(manager, deps):
     flow = manager.create(existing_body(confirm_spend=True))
     manager.tick()

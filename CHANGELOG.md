@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- 训练页的采样 prompt 从单输入改为多行编辑器：每行一条，Fizgig 会为每条 prompt
+  生成预览图；批量入队时按换行传给 `SAMPLE_PROMPT`，旧单条字段仍兼容。
+- 新增「AI 生成 4 条」：服务端用设置里选定的 Provider/模型读取数据集 caption、触发词
+  与标签，生成多样化预览 prompt；模型不可用时返回 409 和候选模型，凭据不出服务端。
+- 训练队列显示每个任务的 prompt 数量；MCP 新增 `studio_train_sample_prompts`，
+  `studio_train_enqueue` / `studio_workflow_start` 接受 `sample_prompts` 列表。
+
+## v0.16.0 (2026-11-23)
+
+- 新增 `@xmsthc/studio-ui` 本地 workspace 包：命名空间主题令牌、Provider、基础表单控件、
+  Badge/Progress/MetricGrid、Modal/ConfirmDialog/Toast/CommandPalette 和通用 `WorkbenchShell`。
+- 当前工作台全量迁移到组件库；页面头、筛选、输入、统计块、检查器分区和命令栏不再保留重复实现。
+- 保留暗房结构并完成可读性升级：主题变量统一加 `--studio-` 前缀，正文/控件字号提升，
+  弱文字对比度提高，危险/警告/强调色改为语义令牌或 `color-mix()`。
+- 新增组件展厅、明暗主题与 1440/390 截图基线、SSR 导入测试、`npm pack` 安装冒烟和
+  React 18.3 兼容冒烟；组件库保持无 Router/Zustand/React Query 依赖。
+- 前端与流水线版本更新到 v0.16.0。
+- 修正打标完成后的下一步入口（进入组装而不是放大）、窄屏顶栏命令入口文字换行、打标检查器
+  批量补打按钮与复选框重叠，以及命令面板搜索框的原生 focus ring 溢出。
+- 组装页按 `_hr` > `_norm` > 原图显示实际生效的预览尺寸；高清图尚未重建时显示
+  「高清待重建」并暂时禁用训练/导出，避免训练包继续使用旧像素。
+
 ## v0.15.0 (2026-11-23)
 
 - 流水线改为「审核 → SeedVR2 放大 → 裁剪 → 打标 → 组装 → 训练」。Curate 只负责保留/排除；
@@ -8,10 +32,14 @@
   proxy auth、5 分钟空闲缩容；部署和连接说明见 `docs/seedvr2-modal.md`。
 - 内置 SeedVR2 工作流精简为 5 个节点，移除 TTP 分块、SimpleMath、ResizeImageMask、
   FastFilmGrain 和 rgthree 节点。
+- 旧 `ui_settings.upscaleWorkflow` 不再自动迁移到新连接器；避免旧 TTP 工作流在
+  专用 App 中报 `missing_node_type`。内置工作流不需要额外 node pack。
 - Studio 新增 `data/comfyui.json`（0600）保存 ComfyUI URL/代理令牌；`ComfyUIClient` 支持
   Bearer auth、401/404/冷启动可读错误。
 - `_hr_src` / `_hr` / `crop_state.json` 新数据模型；旧 `_hr` 懒迁移为 `_hr_src` 并保留
   已完成状态，不删除旧图。Caption 改为描述最终 `_hr` 像素，Caption 启动前检查裁剪门禁。
+- 打标输入按 `LDS_CAPTION_MAX_EDGE`（默认 768px）等比降采样后再交给 JoyCaption；训练图仍是
+  完整 `_hr`，避免放大图增加本地 8B 模型的显存和耗时。
 - 测试样例、Modal 代理绕过、Agent 停止/thread writer 修复一并保留。
 
 ## v0.14.0 (2026-11-23)

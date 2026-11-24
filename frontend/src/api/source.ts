@@ -30,6 +30,8 @@ import type {
   PresetResponse,
   RawListing,
   ReviewSession,
+  SamplePromptResult,
+  SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
   TrainingEnqueueInput,
@@ -122,6 +124,7 @@ export interface StudioDataSource {
   getCropStatus(name: string): Promise<CropStatus>;
   cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }): Promise<CropSaveResult>;
   restoreUpscaledCrop(name: string, file: string): Promise<void>;
+  skipUpscaledCrop(name: string, file: string): Promise<void>;
   finishCrop(name: string): Promise<{ ok: boolean; done: boolean; files: number }>;
   normalizeDataset(name: string, preset: string): Promise<NormalizeResponse>;
   createPack(name: string, preset: string): Promise<PackResponse>;
@@ -148,6 +151,7 @@ export interface StudioDataSource {
 
   getTrainingQueue(): Promise<TrainingQueueSummary>;
   enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary>;
+  generateSamplePrompts(input: SamplePromptsInput): Promise<SamplePromptResult>;
   approveTraining(jobId: string, input?: TrainingApproveInput): Promise<TrainingQueueSummary>;
   stopTraining(jobId: string): Promise<TrainingQueueSummary>;
   retryTraining(jobId: string): Promise<TrainingQueueSummary>;

@@ -671,6 +671,16 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         def studio_train_queue() -> dict:
             return client.train_queue()
 
+        @tool("用 Studio 设置里选择的 Provider/模型，根据数据集 caption 生成多条 Fizgig 采样 prompt。"
+              "返回 prompts 列表；不会启动 GPU 训练。")
+        def studio_train_sample_prompts(dataset: str, count: int = 4,
+                                        trigger: str = "", mode: str = "test",
+                                        direction: str = "") -> dict:
+            return client.generate_sample_prompts({
+                "dataset": dataset, "count": count, "trigger": trigger,
+                "mode": mode, "direction": direction,
+            })
+
         @tool("把数据集加入全局训练队列。默认 strategy=test（低分辨率 0.25MP / 2 epochs，"
                                  "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。")
         def studio_train_enqueue(name: str, strategy: str = "test",
@@ -678,12 +688,14 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  epochs: int = 0, megapixels: str = "",
                                  test_epochs: int = 0, test_megapixels: str = "",
                                  preset: str = "", sample_prompt: str = "",
+                                 sample_prompts: list[str] | None = None,
                                  formal_epochs: int = 0,
                                  formal_megapixels: str = "") -> dict:
             body = {"name": name, "strategy": strategy, "family": family,
                     "lora_name": lora_name, "megapixels": megapixels,
                     "test_megapixels": test_megapixels,
                     "preset": preset, "sample_prompt": sample_prompt,
+                    "sample_prompts": sample_prompts,
                     "formal_megapixels": formal_megapixels}
             if epochs:
                 body["epochs"] = epochs
@@ -749,6 +761,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             caption_mode: str = "long", trigger: str = "", preset: str = "",
             normalize: bool = False, upscale: bool = False,
             family: str = "krea2", lora_name: str = "", sample_prompt: str = "",
+            sample_prompts: list[str] | None = None,
             test_epochs: int = 2, test_megapixels: str = "0.25",
             formal_epochs: int = 12, formal_megapixels: str = "1.0",
             repeats: int = 10, batch_size: int = 1, tag_dropout: float = 0.0,
@@ -762,7 +775,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "ratings": ratings, "min_size": min_size, "caption_mode": caption_mode,
                 "trigger": trigger, "preset": preset, "normalize": normalize,
                 "upscale": upscale, "family": family, "lora_name": lora_name,
-                "sample_prompt": sample_prompt, "test_epochs": test_epochs,
+                "sample_prompt": sample_prompt, "sample_prompts": sample_prompts,
+                "test_epochs": test_epochs,
                 "test_megapixels": test_megapixels, "formal_epochs": formal_epochs,
                 "formal_megapixels": formal_megapixels, "repeats": repeats,
                 "batch_size": batch_size, "tag_dropout": tag_dropout,

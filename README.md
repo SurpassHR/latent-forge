@@ -7,6 +7,9 @@
 
 前端是 **React 19 + TypeScript + Vite** 的暗色“数字暗房”工作台：左侧流水线轨道、中央联系表/
 裁剪画布、右侧检查器、底部上下文命令栏。图像是主视觉，技术参数和危险操作收进对应阶段。
+可复用 UI 已提取到 `@xmsthc/studio-ui`（`frontend/packages/studio-ui`）：主题令牌、基础控件、
+弹层与提示、页面结构和工作台外壳独立于数据集业务，其他 React 18.3+/19 项目可以直接复用；
+使用方式与兼容性见 [docs/studio-ui.md](docs/studio-ui.md)。
 
 - **导航与项目页**：左轨为 `#/library` 数据集库 · `#/collect` 采集 · `#/train` 训练队列 ·
   `#/workflows` Agent 工作流。
@@ -22,9 +25,10 @@
   素材到位时只提示，不会未经点击强行换页。
 - **审核 / 放大 / 裁剪分离**：Curate 只做保留与排除；Upscale 调用 Modal T4 上的 headless
   SeedVR2；Crop 只裁剪 `_hr_src` 放大图并写 `_hr`，raw 原图永远保留。裁剪遍完成前服务端
-  拒绝开始打标。
+  拒绝开始打标。每张可显式「跳过裁剪」（原样复制到 `_hr`）；完成裁剪遍时未裁项也按跳过处理。
 - **打标**：点选图片在检查器中自动保存 caption，可单图重打标或批量补打；运行日志折叠在底部，
-  不占用主视觉。
+  不占用主视觉。打标只把最终 `_hr` 像素缩小到 768px 再交给 JoyCaption（`LDS_CAPTION_MAX_EDGE`
+  可调），训练图本身保持原始放大尺寸，避免大图拖慢本地 8B 模型。
 - **放大**：显示门控数量、已有 `_hr_src/` 产物、失败项和 Modal ComfyUI 连接状态；
   支持代理令牌、冷启动提示、T4 1280 短边上限和内置 SeedVR2 工作流。产物不覆盖原图。
 - **组装与导出**：集中几何整理、kohya `train_network.toml`、`preflight.md`、重建、上传、
@@ -33,6 +37,8 @@
   `modal-fizgig` 项目、Modal CLI、profile 和 GPU，一次完成 `modal deploy`、代理令牌准备和
   Fizgig 唤醒；项目页把数据集加入
   全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
+  采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
+  Fizgig 会为每条 prompt 生成预览图。
   `#/train` 可跨数据集查看/停止/重试所有队列项并下载 LoRA。
   队列没有运行中、排队中或待确认的测试后，自动执行 `modal app stop` 释放 GPU；
   Volume 中的模型、数据和 LoRA 保留。
@@ -64,7 +70,8 @@
 ## 测试
 
 ```bash
-./start.sh test          # 后端 pytest + 前端 Vitest
+./start.sh test          # 后端 pytest + 前端/UI 组件 Vitest
+./start.sh test-full     # 再跑视觉回归、打包/React 18 冒烟和 Playwright E2E
 ```
 
 后端测试覆盖去重/校验/并行抓取/组装/数据集 API/阶段生命周期/审核裁剪/裁剪门禁/批量排除撤销/
@@ -73,6 +80,13 @@
 `#/preview` 的完整点击流程（含工作流确认与 Modal 停止/重启）。
 需要浏览器时先运行
 `npm --prefix frontend exec playwright install chromium`。
+
+组件库展厅：
+
+```bash
+npm --prefix frontend run dev:gallery --workspace @xmsthc/studio-ui
+npm --prefix frontend run test:ui:visual
+```
 
 ## 启动
 
@@ -228,6 +242,7 @@ CLI 另有 `--api-key` / `--cx`。
 lora-dataset-studio/
 ├── server.py            # FastAPI 后端（任务/进度/数据集 API）
 ├── frontend/            # React 19 + TS + Vite 前端（CSS Modules，构建到 dist/）
+│   └── packages/studio-ui/  # 可复用主题、控件、弹层与工作台外壳
 ├── ldp/                 # 流水线引擎（fetch/caption/build/serve）
 │   ├── agent.py         # Web Agent 的 Codex CLI 会话桥
 │   ├── cli.py           # 命令行入口
@@ -314,6 +329,7 @@ lora-dataset-studio/
   · `GET /api/fizgig/run?since=` run 状态与增量日志 · `POST /api/fizgig/stop` 停止
   · `GET /api/fizgig/outputs` 输出 LoRA/checkpoint · `GET /api/fizgig/download?path=` 代理下载
   · **全局队列**：`GET/POST /api/train/queue` · `POST /api/train/queue/{id}/approve|stop|retry`
+  · `POST /api/train/sample-prompts` 用已配置模型生成多条采样 prompt
   · `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`
   · `POST /api/train/queue/{id}/download-outputs` 归档正式训练 safetensors
 - **Agent 工作流**：`GET/POST /api/workflows` · `GET /api/workflows/{id}`

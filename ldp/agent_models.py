@@ -397,6 +397,14 @@ class CodexModelRegistry:
                 }
         raise AgentModelError(f"未知 Provider：{provider_id}")
 
+    def provider_connection(self, provider_id: str) -> dict:
+        """Resolved provider endpoint/credential for server-side model calls.
+
+        The token is intentionally never part of a public payload; callers
+        must keep it in the server process.
+        """
+        return self._provider(provider_id)
+
     # -- model discovery -------------------------------------------------
     @staticmethod
     def _auth_header(token: str) -> dict[str, str]:

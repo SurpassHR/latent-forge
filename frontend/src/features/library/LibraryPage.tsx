@@ -1,16 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, EmptyState, Field, IconButton, Loading, Progress } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
+import { Badge, Button, Checkbox, EmptyState, Field, FilterTabs, IconButton, Input, Loading, Page, PageHeader, Progress } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { useDatasets, useJobs, useServerStatus } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabel } from '../../lib/project';
-import { useStudioStore } from '../../store/studio';
 import type { DatasetSummary } from '../../api/types';
 import styles from './LibraryPage.module.css';
 
@@ -31,7 +31,7 @@ export function LibraryPage() {
   const serverQuery = useServerStatus();
   const source = useStudioSource();
   const client = useQueryClient();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [importOpen, setImportOpen] = useState(false);
@@ -145,35 +145,32 @@ export function LibraryPage() {
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>LOCAL DATASET WORKSPACE</span>
-              <h1>数据集库</h1>
-              <p>所有采集、审核中的批次和已完成数据集都在同一张桌面。</p>
-            </div>
-            <div className={styles.headerActions}>
+        <Page>
+          <PageHeader
+            kicker="LOCAL DATASET WORKSPACE"
+            title="数据集库"
+            description="所有采集、审核中的批次和已完成数据集都在同一张桌面。"
+            actions={
+              <div className={styles.headerActions}>
               <label className={styles.searchBox}>
                 <Icon name="search" size={14} />
                 <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名" />
               </label>
               <Button variant="primary" icon="plus" onClick={() => navigate('/collect')}>新建采集</Button>
-            </div>
-          </div>
+              </div>
+            }
+          />
 
-          <div className={styles.filters}>
-            {FILTERS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                className={`${styles.filter} ${filter === option.id ? styles.filterActive : ''}`}
-                onClick={() => setFilter(option.id)}
-              >
-                {option.label}
-                <span>{option.id === 'all' ? datasets.length : option.id === 'active' ? activeCount : option.id === 'ready' ? readyCount : option.id === 'review' ? datasets.filter((item) => item.stage_status === 'review').length : datasets.filter((item) => item.orphan).length}</span>
-              </button>
-            ))}
-          </div>
+          <FilterTabs
+            value={filter}
+            label="数据集筛选"
+            onChange={setFilter}
+            options={FILTERS.map((option) => ({
+              value: option.id,
+              label: option.label,
+              count: option.id === 'all' ? datasets.length : option.id === 'active' ? activeCount : option.id === 'ready' ? readyCount : option.id === 'review' ? datasets.filter((item) => item.stage_status === 'review').length : datasets.filter((item) => item.orphan).length,
+            }))}
+          />
 
           {datasetsQuery.isLoading ? (
             <Loading label="正在扫描本地数据集…" />
@@ -203,7 +200,7 @@ export function LibraryPage() {
               ))}
             </div>
           )}
-        </div>
+        </Page>
       </AppShell>
 
       <Modal
@@ -237,10 +234,10 @@ export function LibraryPage() {
             <span>{importFiles.length ? `已选择 ${importFiles.length} 个文件` : '尚未选择'}</span>
           </div>
           <Field label="数据集名" hint="留空则使用文件夹名">
-            <input className={styles.input} value={importName} onChange={(event) => setImportName(event.target.value)} placeholder="例如 miku_v1" />
+            <Input value={importName} onChange={(event) => setImportName(event.target.value)} placeholder="例如 miku_v1" />
           </Field>
           <Field label="触发词" hint="可选">
-            <input className={styles.input} value={importTrigger} onChange={(event) => setImportTrigger(event.target.value)} placeholder="例如 miku" />
+            <Input value={importTrigger} onChange={(event) => setImportTrigger(event.target.value)} placeholder="例如 miku" />
           </Field>
         </div>
       </Modal>
@@ -265,10 +262,12 @@ export function LibraryPage() {
           }
         }}
       >
-        <label className={styles.deleteOption}>
-          <input type="checkbox" checked={deleteRaw} onChange={(event) => setDeleteRaw(event.target.checked)} />
-          <span>同时删除原始采集目录（已抓取图片，不可恢复）</span>
-        </label>
+        <Checkbox
+          label="同时删除原始采集目录（已抓取图片，不可恢复）"
+          checked={deleteRaw}
+          onChange={(event) => setDeleteRaw(event.target.checked)}
+          className={styles.deleteOption}
+        />
       </ConfirmDialog>
     </>
   );

@@ -14,7 +14,7 @@ import { SettingsPage } from '../features/settings/SettingsPage';
 import { PreviewPage } from '../preview/PreviewPage';
 import { useDatasets, useJobs } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
-import { Loading } from '../components/ui';
+import { Loading } from '@xmsthc/studio-ui';
 
 function ProjectRedirect() {
   const { name = '' } = useParams();

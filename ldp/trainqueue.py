@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .fizgig import FizgigError, build_train_values
+from .sample_prompts import normalise_prompts
 
 
 ACTIVE = {"uploading", "starting", "running"}
@@ -352,7 +353,8 @@ class TrainingQueue:
                 epochs=int(job.get("epochs") or 1),
                 megapixels=str(job.get("megapixels") or ""),
                 preset=str(job.get("preset") or ""),
-                sample_prompt=str(job.get("sample_prompt") or ""),
+                sample_prompt=(job.get("sample_prompts")
+                               or job.get("sample_prompt") or ""),
                 overrides=job.get("overrides") or {},
             )
             plan = client.plan(job["family"], values, str(remote["path"]))
@@ -406,6 +408,10 @@ class TrainingQueue:
         formal_megapixels = str(body.get("formal_megapixels") or body.get("megapixels") or "1.0")
         epochs = int(body.get("test_epochs") or (2 if test else body.get("epochs") or 12))
         megapixels = str(body.get("test_megapixels") or ("0.25" if test else body.get("megapixels") or "1.0"))
+        raw_prompts = body.get("sample_prompts")
+        if raw_prompts is None:
+            raw_prompts = body.get("sample_prompt")
+        prompts = normalise_prompts(raw_prompts)
         job = {
             "id": f"tq_{uuid.uuid4().hex[:10]}",
             "name": name,
@@ -419,7 +425,8 @@ class TrainingQueue:
             "formal_epochs": formal_epochs,
             "formal_megapixels": formal_megapixels,
             "preset": str(body.get("preset") or ""),
-            "sample_prompt": str(body.get("sample_prompt") or ""),
+            "sample_prompt": "\n".join(prompts),
+            "sample_prompts": prompts,
             "force": bool(body.get("force")),
             "overrides": body.get("overrides") if isinstance(body.get("overrides"), dict) else {},
             "created": _now(),
@@ -455,6 +462,7 @@ class TrainingQueue:
             formal = {
                 **{key: test.get(key) for key in (
                     "name", "family", "target_lora", "preset", "sample_prompt",
+                    "sample_prompts",
                     "force", "overrides")},
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "strategy": "formal",

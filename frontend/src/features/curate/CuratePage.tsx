@@ -7,10 +7,13 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, IconButton, Loading, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
+import { Badge, Button, EmptyState, Field, IconButton, Input, Loading, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { InspectorSection } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
+import { useStudioPreferences } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
 import { useStudioStore } from '../../store/studio';
 import {
@@ -51,8 +54,8 @@ export function CuratePage() {
   const clearSelection = useStudioStore((state) => state.clearSelection);
   const cropAspect = useStudioStore((state) => state.cropAspect);
   const setCropAspect = useStudioStore((state) => state.setCropAspect);
-  const density = useStudioStore((state) => state.density);
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { density } = useStudioPreferences();
+  const { pushToast } = useToast();
   const [mode, setMode] = useState<'grid' | 'crop'>('grid');
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<CropBox>({ x: 0, y: 0, w: 1, h: 1 });
@@ -463,18 +466,17 @@ export function CuratePage() {
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>CURATE / REVIEW</span>
-              <h1>审核</h1>
-              <p>{rawMode
+        <Page>
+          <PageHeader
+            kicker="CURATE / REVIEW"
+            title="审核"
+            description={rawMode
                 ? canReview
                   ? '这批采集还没有经过人工审核。先在联系表里排除不要的图，再提交人工审核。'
                   : '在联系表里检查数据集原图；裁剪与放大在后续阶段完成。'
-                : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}</p>
-            </div>
-            <div className={styles.headerStatus}>
+                : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}
+            actions={
+              <div className={styles.headerStatus}>
               {review && (
                 <>
                   <Badge tone="accent" dot>人工审核</Badge>
@@ -491,8 +493,9 @@ export function CuratePage() {
               <div className={styles.viewToggle}>
                 <button type="button" className={mode === 'grid' ? styles.viewActive : ''} onClick={() => setMode('grid')}><Icon name="grid" size={14} />联系表</button>
               </div>
-            </div>
-          </div>
+              </div>
+            }
+          />
 
           {reviewQuery.isLoading && job ? (
             <Loading label="正在加载审核批次…" />
@@ -560,7 +563,7 @@ export function CuratePage() {
               )}
             </div>
           )}
-        </div>
+        </Page>
       </ProjectWorkspace>
 
       <Modal
@@ -586,9 +589,9 @@ export function CuratePage() {
               <div className={styles.previewTags}>{previewItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
               {previewItem.media === 'video' && (
                 <div className={styles.frameExtract}>
-                  <Field label="服务器匀速取帧" hint="浏览器无法播放时可用">
+                  <Field label="服务器匀速取帧" hint="浏览器无法播放时可用" htmlFor="review-frame-count">
                     <div className={styles.frameRow}>
-                      <input type="number" min={1} max={16} value={frameCount} onChange={(event) => setFrameCount(Number(event.target.value) || 1)} />
+                      <Input id="review-frame-count" type="number" min={1} max={16} value={frameCount} onChange={(event) => setFrameCount(Number(event.target.value) || 1)} />
                       <Button variant="accent" onClick={extractFrames} disabled={extracting}>{extracting ? '取帧中…' : '提取帧'}</Button>
                     </div>
                   </Field>
@@ -715,7 +718,7 @@ function CurateInspector({
   return (
     <div className={styles.inspector}>
       {activeItem ? (
-        <section className={styles.inspectorSection}>
+        <InspectorSection>
           <span className={styles.inspectorLabel}>当前素材</span>
           <div className={styles.currentItem}>
             <div className={styles.currentImage}>
@@ -738,15 +741,15 @@ function CurateInspector({
           {activeItem.tags.length > 0 && (
             <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
           )}
-        </section>
+        </InspectorSection>
       ) : (
-        <section className={styles.inspectorSection}>
+        <InspectorSection>
           <span className={styles.inspectorLabel}>当前素材</span>
           <p className={styles.muted}>在联系表里选择一张图片。</p>
-        </section>
+        </InspectorSection>
       )}
 
-      <section className={styles.inspectorSection}>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>训练底座</span>
         {rawMode ? (
           <div className={styles.rawPreset}>{presets.find((entry) => entry.id === presetId)?.label || '不启用'}</div>
@@ -757,9 +760,9 @@ function CurateInspector({
           </Select>
         )}
         <p className={styles.inspectorHint}>决定裁剪进桶估算、几何整理和 kohya 桶参数。补抓后仍沿用这里的选择。</p>
-      </section>
+      </InspectorSection>
 
-      {!rawMode && <section className={styles.inspectorSection}>
+      {!rawMode && <InspectorSection>
         <span className={styles.inspectorLabel}>批次控制</span>
         <div className={styles.stackButtons}>
           {rejected.length > 0 && <Button size="sm" icon="restore" onClick={onRestoreAll}>恢复全部已排除 ({rejected.length})</Button>}
@@ -767,18 +770,21 @@ function CurateInspector({
           <Button size="sm" onClick={onPark}>暂存，稍后处理</Button>
           <Button size="sm" variant="danger" icon="trash" onClick={onCancel}>放弃任务</Button>
         </div>
-      </section>}
+      </InspectorSection>}
 
       {review && !rawMode && (
-        <section className={styles.inspectorSection}>
+        <InspectorSection>
           <span className={styles.inspectorLabel}>本批状态</span>
-          <div className={styles.facts}>
-            <div><span>轮次</span><strong>{review.round + 1}</strong></div>
-            <div><span>待审核</span><strong>{review.items.length}</strong></div>
-            <div><span>已排除</span><strong>{rejected.length}</strong></div>
-            <div><span>裁剪遍</span><strong>{review.crop_done ? '完成' : '待完成'}</strong></div>
-          </div>
-        </section>
+          <MetricGrid
+            columns={2}
+            items={[
+              { label: '轮次', value: review.round + 1 },
+              { label: '待审核', value: review.items.length },
+              { label: '已排除', value: rejected.length, tone: rejected.length ? 'warn' : 'default' },
+              { label: '裁剪遍', value: review.crop_done ? '完成' : '待完成', tone: review.crop_done ? 'accent' : 'default' },
+            ]}
+          />
+        </InspectorSection>
       )}
 
       <div className={styles.shortcuts}>
@@ -820,7 +826,7 @@ function CropInspector({
   const preset = presets.find((entry) => entry.id === presetId);
   return (
     <div className={styles.inspector}>
-      <section className={styles.inspectorSection}>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>当前图片</span>
         <div className={styles.currentItem}>
           <div className={styles.currentImage}><img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" /></div>
@@ -830,8 +836,8 @@ function CropInspector({
             {item.src_size && <span>原图 {item.src_size[0]} × {item.src_size[1]}</span>}
           </div>
         </div>
-      </section>
-      <section className={styles.inspectorSection}>
+      </InspectorSection>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>裁剪比例</span>
         <Select value={String(cropAspect)} onChange={(event) => onAspect(Number(event.target.value))}>
           {ASPECTS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
@@ -845,14 +851,14 @@ function CropInspector({
           {bucket?.upscaled && <div className={styles.cropWarning}><span>注</span><strong>该桶会先放大</strong></div>}
         </div>
         {!preset && <p className={styles.inspectorHint}>未选择训练底座，只显示像素尺寸，不计算训练桶。</p>}
-      </section>
-      <section className={styles.inspectorSection}>
+      </InspectorSection>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>操作</span>
         <div className={styles.stackButtons}>
           {onRestore && <Button size="sm" icon="restore" onClick={onRestore}>恢复原图</Button>}
           <span className={styles.muted}>拖动框体移动，拖四角缩放。原图保存在 `_original/`，随时可恢复。</span>
         </div>
-      </section>
+      </InspectorSection>
     </div>
   );
 }

@@ -5,12 +5,12 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
+import { Badge, Button, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
 import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
-import { useStudioStore } from '../../store/studio';
 import { formatDate, nextProjectStage } from '../../lib/project';
 import type {
   ModalRuntimeInput, TrainingQueueJob, TrainingQueueStatus, TrainingSample,
@@ -51,7 +51,7 @@ export function TrainingQueuePage() {
   const runtimeQuery = useModalRuntime();
   const datasetsQuery = useDatasets();
   const serverQuery = useServerStatus();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const queue = queueQuery.data;
   const fizgig = fizgigQuery.data;
   const runtime = runtimeQuery.data;
@@ -214,12 +214,15 @@ export function TrainingQueuePage() {
 
       <section className={styles.section}>
         <span className={styles.label}>队列概览</span>
-        <div className={styles.facts}>
-          <div><span>运行中</span><strong>{ACTIVE_STATUS.reduce((sum, status) => sum + (counts[status as TrainingQueueStatus] ?? 0), 0)}</strong></div>
-          <div><span>待确认</span><strong>{counts.waiting_approval ?? 0}</strong></div>
-          <div><span>排队</span><strong>{counts.queued ?? 0}</strong></div>
-          <div><span>已结束</span><strong>{finished}</strong></div>
-        </div>
+        <MetricGrid
+          columns={2}
+          items={[
+            { label: '运行中', value: ACTIVE_STATUS.reduce((sum, status) => sum + (counts[status as TrainingQueueStatus] ?? 0), 0) },
+            { label: '待确认', value: counts.waiting_approval ?? 0, tone: 'warn' },
+            { label: '排队', value: counts.queued ?? 0 },
+            { label: '已结束', value: finished, tone: 'accent' },
+          ]}
+        />
       </section>
     </div>
   );
@@ -260,27 +263,30 @@ export function TrainingQueuePage() {
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>GLOBAL TRAINING QUEUE</span>
-              <h1>训练队列</h1>
-              <p>所有数据集的测试与正式训练共享一个 GPU 队列。先低分辨率看样例，确认后再排正式训练。</p>
-            </div>
-            <div className={styles.headerStatus}>
+        <Page>
+          <PageHeader
+            kicker="GLOBAL TRAINING QUEUE"
+            title="训练队列"
+            description="所有数据集的测试与正式训练共享一个 GPU 队列。先低分辨率看样例，确认后再排正式训练。"
+            actions={
+              <div className={styles.headerStatus}>
               <Badge tone={runtime?.phase === 'ready' ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
                 {runtime?.phase === 'ready' ? 'Modal · Fizgig 就绪' : active ? 'GPU 训练中' : 'Modal 未就绪'}
               </Badge>
               {fizgig?.stats?.device_name && <span className={styles.device}>{fizgig.stats.device_name}</span>}
-            </div>
-          </div>
+              </div>
+            }
+          />
 
-          <div className={styles.metrics}>
-            <div><span>运行中</span><strong>{ACTIVE_STATUS.reduce((sum, status) => sum + (counts[status as TrainingQueueStatus] ?? 0), 0)}</strong></div>
-            <div><span>待确认</span><strong>{counts.waiting_approval ?? 0}</strong></div>
-            <div><span>排队中</span><strong>{counts.queued ?? 0}</strong></div>
-            <div><span>已结束</span><strong>{finished}</strong></div>
-          </div>
+          <MetricGrid
+            columns={4}
+            items={[
+              { label: '运行中', value: ACTIVE_STATUS.reduce((sum, status) => sum + (counts[status as TrainingQueueStatus] ?? 0), 0) },
+              { label: '待确认', value: counts.waiting_approval ?? 0, tone: 'warn' },
+              { label: '排队中', value: counts.queued ?? 0 },
+              { label: '已结束', value: finished, tone: 'accent' },
+            ]}
+          />
 
           {runtime && runtime.phase !== 'ready' && (
             <div className={styles.runtimeNotice}>
@@ -326,7 +332,7 @@ export function TrainingQueuePage() {
               ))}
             </div>
           )}
-        </div>
+        </Page>
       </AppShell>
 
       <ModalRuntimeModal
@@ -360,7 +366,7 @@ export function TrainingQueuePage() {
           <div className={styles.approveForm}>
             <p className={styles.hint}>测试通过的是 <strong>{approveJob.name}</strong>；正式训练会使用同一个数据集和 LoRA 名称，但队列里使用新的输出名。</p>
             <Field label="正式 Epochs">
-              <input className={styles.input} type="number" min={1} max={100} value={approveEpochs} onChange={(event) => setApproveEpochs(Math.max(1, Number(event.target.value) || 1))} />
+              <Input type="number" min={1} max={100} value={approveEpochs} onChange={(event) => setApproveEpochs(Math.max(1, Number(event.target.value) || 1))} />
             </Field>
             <Field label="正式 MP">
               <Select value={approveMegapixels} onChange={(event) => setApproveMegapixels(event.target.value)}>
@@ -407,6 +413,8 @@ function QueueCard({
   const active = ACTIVE_STATUS.includes(job.status);
   const waiting = job.status === 'waiting_approval';
   const samples = job.samples ?? [];
+  const promptCount = job.sample_prompts?.length
+    ?? job.sample_prompt.split('\n').filter((line) => line.trim()).length;
   return (
     <article className={`${styles.job} ${active ? styles.jobActive : ''} ${waiting ? styles.jobWaiting : ''}`}>
       <div className={styles.jobHead}>
@@ -421,6 +429,7 @@ function QueueCard({
         <span>{job.family}</span><i />
         <span>{job.epochs} epochs</span><i />
         <span>{job.megapixels} MP</span><i />
+        {promptCount ? <><span title={job.sample_prompts?.join('\n') || job.sample_prompt}>{promptCount} prompts</span><i /></> : null}
         <span>{formatDate(job.created)}</span>
         {job.parent_test && <><i /><span>测试通过后的正式训练</span></>}
       </div>

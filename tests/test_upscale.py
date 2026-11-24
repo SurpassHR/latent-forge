@@ -180,8 +180,10 @@ class TestWorker:
         url, state = stub_comfy
         raw = tmp_path / "raw"
         _img(raw / "small.jpg", (400, 300))
+        events: list[dict] = []
         summary = up_mod.upscale_dir(raw, preset_mod.resolve("sdxl"),
-                                     client=up_mod.ComfyUIClient(url))
+                                     client=up_mod.ComfyUIClient(url),
+                                     progress=events.append)
         assert summary["upscaled"] == 1 and summary["failed"] == 0
         out = raw / "_hr" / "small.jpg"
         assert out.is_file()
@@ -190,6 +192,9 @@ class TestWorker:
         assert state["uploads"] == ["small.jpg"]
         assert state["resolution"] == 1280
         assert state["prefix"].startswith("lds_small")
+        image_event = next(e for e in events if e.get("type") == "upscale_image")
+        assert image_event["url"] == "/data/raw/raw/_hr_src/small.jpg"
+        assert image_event["size"] == [1280, 1280]
         manifest = json.loads((raw / "_hr" / "manifest.json").read_text())
         assert manifest["files"]["small.jpg"]["status"] == "ok"
         assert manifest["files"]["small.jpg"]["prompt_id"] == "p1"
@@ -441,7 +446,7 @@ class TestUpscaleApi:
         (tmp_path / "dataset" / "demo5").mkdir(parents=True)
         wf = tmp_path / "from-settings.json"
         wf.write_text(json.dumps(_tiled_workflow()))
-        client.put("/api/settings", json={"upscaleWorkflow": str(wf)})
+        client.put("/api/comfyui", json={"url": url, "workflow": str(wf)})
 
         r = client.post("/api/datasets/demo5/stages/upscale",
                         json={"preset": "sdxl", "base_url": url})

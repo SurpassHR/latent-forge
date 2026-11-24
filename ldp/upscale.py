@@ -460,17 +460,27 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                "planned": plan["needed"], "entries": []}
     if progress:
         progress({"type": "upscale_start", "total": len(targets),
-                  "preset": preset.id, "target_short_edge": preset.upscale_short_edge})
+                  "dataset": raw_dir.name, "preset": preset.id,
+                  "target_short_edge": preset.upscale_short_edge})
     for idx, entry in enumerate(targets, 1):
         name = entry["file"]
         dest = out_dir / name
         source, src_variant = upscale_source(raw_dir, name)
         if dest.is_file() and not force:
             summary["skipped"] += 1
-            summary["entries"].append({**entry, "status": "cached"})
+            cached_size = None
+            try:
+                with Image.open(dest) as im:
+                    cached_size = [im.width, im.height]
+            except Exception:  # noqa: BLE001
+                pass
+            cached_url = f"/data/raw/{raw_dir.name}/_hr_src/{name}"
+            summary["entries"].append({**entry, "status": "cached",
+                                       "url": cached_url, "size": cached_size})
             if progress:
                 progress({"type": "upscale_image", "done": idx, "total": len(targets),
-                          "file": name, "status": "cached"})
+                          "file": name, "status": "cached", "url": cached_url,
+                          "size": cached_size, "v": int(dest.stat().st_mtime)})
             continue
         started = time.time()
         record = {"src_size": entry.get("size"), "src_variant": src_variant,
@@ -508,11 +518,13 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
             record.update({"status": "ok", "prompt_id": prompt_id,
                            "seconds": round(time.time() - started, 1)})
             summary["upscaled"] += 1
+            result_url = f"/data/raw/{raw_dir.name}/_hr_src/{name}"
             manifest["files"][name] = record
             if progress:
                 progress({"type": "upscale_image", "done": idx, "total": len(targets),
                           "file": name, "status": "ok",
-                          "size": record.get("size"), "seconds": record["seconds"]})
+                          "url": result_url, "size": record.get("size"),
+                          "v": int(dest.stat().st_mtime), "seconds": record["seconds"]})
         except ComfyUIError as exc:
             record.update({"status": "failed", "error": str(exc),
                            "seconds": round(time.time() - started, 1)})
@@ -523,7 +535,7 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                 progress({"type": "upscale_image", "done": idx, "total": len(targets),
                           "file": name, "status": "failed", "error": str(exc)})
             continue
-        summary["entries"].append({**entry, "status": "ok"})
+        summary["entries"].append({**entry, "status": "ok", "url": result_url})
 
     manifest["finished"] = time.time()
     manifest["summary"] = {k: summary[k] for k in ("total", "upscaled", "skipped", "failed")}

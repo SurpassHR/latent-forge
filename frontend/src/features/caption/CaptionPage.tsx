@@ -7,12 +7,12 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
+import { Badge, Button, Checkbox, EmptyState, Field, InspectorSection, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { canReopenReview } from '../../lib/project';
 import { formatResolution, useImageSize } from '../../lib/image';
-import { useStudioStore } from '../../store/studio';
 import styles from './CaptionPage.module.css';
 
 type CaptionMode = 'long' | 'casual' | 'booru' | 'sd';
@@ -24,7 +24,7 @@ export function CaptionPage() {
   const client = useQueryClient();
   const datasetQuery = useDataset(name);
   const jobsQuery = useJobs();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -195,21 +195,21 @@ export function CaptionPage() {
                 <img src={activeItem.url} alt={activeItem.file} onLoad={activeSize.onLoad} />
                 <span className={styles.imageResolution}>{formatResolution(activeSize.size)}</span>
               </div>
-              <section className={styles.inspectorSection}>
+              <InspectorSection>
                 <div className={styles.itemHead}>
                   <div><strong>{activeItem.file}</strong><span>{activeItem.tags.length} 个来源标签</span></div>
                   <Badge tone={activeItem.captioned ? 'accent' : 'warn'}>{activeItem.captioned ? '已打标' : '未打标'}</Badge>
                 </div>
                 {activeItem.tags.length > 0 && <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
-              </section>
-              <section className={styles.inspectorSection}>
+              </InspectorSection>
+              <InspectorSection>
                 <div className={styles.captionHead}>
                   <span>自然语言标注</span>
                   <span className={`${styles.saveState} ${styles[saveState]}`}>
                     {saveState === 'saving' ? '保存中…' : saveState === 'saved' ? '已保存' : saveState === 'error' ? '保存失败' : '自动保存'}
                   </span>
                 </div>
-                <textarea
+                <Textarea
                   className={styles.captionEditor}
                   value={caption}
                   onChange={(event) => setCaption(event.target.value)}
@@ -228,12 +228,12 @@ export function CaptionPage() {
                     await client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
                   }}>立即保存</Button>
                 </div>
-              </section>
+              </InspectorSection>
             </>
           ) : (
             <EmptyState icon="caption" title="选择一张图片">在联系表里点选卡片，编辑它的描述。</EmptyState>
           )}
-          <section className={styles.inspectorSection}>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>批量运行</span>
             <Field label="打标模式">
               <Select value={mode} onChange={(event) => setMode(event.target.value as CaptionMode)}>
@@ -243,14 +243,13 @@ export function CaptionPage() {
                 <option value="sd">短 SD Prompt</option>
               </Select>
             </Field>
-            <label className={styles.checkRow}>
-              <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
-              <span>全部重跑，覆盖已有描述</span>
-            </label>
-            <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={needsReview || Boolean(currentRunId) || (!force && missing === 0)}>
-              {currentRunId ? '打标运行中' : force ? '重跑全部打标' : `补打 ${missing} 张`}
-            </Button>
-          </section>
+            <Checkbox label="全部重跑，覆盖已有描述" checked={force} onChange={(event) => setForce(event.target.checked)} />
+            <div className={styles.batchAction}>
+              <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={needsReview || Boolean(currentRunId) || (!force && missing === 0)}>
+                {currentRunId ? '打标运行中' : force ? '重跑全部打标' : `补打 ${missing} 张`}
+              </Button>
+            </div>
+          </InspectorSection>
         </div>
       }
       commandBar={
@@ -274,25 +273,25 @@ export function CaptionPage() {
               ) : currentRunId ? (
                 <Button variant="primary" disabled>本地模型运行中</Button>
               ) : (
-                <Button variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>进入放大</Button>
+                <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>进入组装</Button>
               )}
             </>
           }
         />
       }
     >
-      <div className={styles.page}>
-        <div className={styles.pageHeader}>
-          <div>
-            <span className={styles.kicker}>LOCAL CAPTIONING</span>
-            <h1>打标</h1>
-            <p>打标读取裁剪后的 _hr 像素；每张图约 10 秒。点选图片后可直接修改描述。</p>
-          </div>
-          <div className={styles.coverage}>
+      <Page>
+        <PageHeader
+          kicker="LOCAL CAPTIONING"
+          title="打标"
+          description="打标读取裁剪后的 _hr 像素；每张图约 10 秒。点选图片后可直接修改描述。"
+          actions={
+            <div className={styles.coverage}>
             <span className={styles.coverageValue}>{Math.round(captionCoverage * 100)}<small>%</small></span>
             <span>{items.length - missing} / {items.length} 已打标</span>
-          </div>
-        </div>
+            </div>
+          }
+        />
 
         {needsReview && (
           <div className={styles.reviewNotice}>
@@ -355,7 +354,7 @@ export function CaptionPage() {
             </div>
           </div>
         )}
-      </div>
+      </Page>
     </ProjectWorkspace>
   );
 }

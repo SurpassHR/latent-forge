@@ -1,5 +1,5 @@
 import type { ModalRuntimeStatus } from '../api/types';
-import { Badge, Button } from './ui';
+import { Badge, Button } from '@xmsthc/studio-ui';
 import styles from './ModalRuntimeCard.module.css';
 
 const ACTIVE = ['preparing', 'deploying', 'starting_fizgig', 'stopping'];

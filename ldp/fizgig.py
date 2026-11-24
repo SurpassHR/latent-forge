@@ -24,6 +24,8 @@ from typing import Any
 
 import requests
 
+from .sample_prompts import normalise_prompts
+
 
 CONFIG_FILE = "fizgig.json"
 DEFAULT_TIMEOUT = 30.0
@@ -47,6 +49,10 @@ def load_config(data_dir: Path) -> dict[str, Any]:
         data = {}
     if not isinstance(data, dict):
         data = {}
+    raw_prompts = data.get("sample_prompts")
+    if not isinstance(raw_prompts, list):
+        raw_prompts = data.get("sample_prompt")
+    prompts = normalise_prompts(raw_prompts) or ["A high quality photo"]
     return {
         "url": str(data.get("url") or "").rstrip("/"),
         "proxy_token": str(data.get("proxy_token") or ""),
@@ -55,7 +61,8 @@ def load_config(data_dir: Path) -> dict[str, Any]:
         "epochs": int(data.get("epochs") or 12),
         "megapixels": str(data.get("megapixels") or "0.25"),
         "lora_name": str(data.get("lora_name") or ""),
-        "sample_prompt": str(data.get("sample_prompt") or "A high quality photo"),
+        "sample_prompt": "\n".join(prompts),
+        "sample_prompts": prompts,
     }
 
 
@@ -66,12 +73,24 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
     connection modal can leave it untouched.  An empty string clears it.
     """
     config = load_config(data_dir)
+    # The list form wins when both are present; keep the legacy string field
+    # in sync so older clients and existing fizgig.json files still work.
+    if patch.get("sample_prompts") is not None:
+        prompts = normalise_prompts(patch.get("sample_prompts"))
+        config["sample_prompts"] = prompts
+        config["sample_prompt"] = "\n".join(prompts)
+    elif patch.get("sample_prompt") is not None:
+        prompts = normalise_prompts(patch.get("sample_prompt"))
+        config["sample_prompts"] = prompts
+        config["sample_prompt"] = "\n".join(prompts)
     for key, value in patch.items():
         if key not in config or value is None:
             continue
+        if key in {"sample_prompt", "sample_prompts"}:
+            continue
         if key == "url":
             config[key] = str(value).strip().rstrip("/")
-        elif key in {"proxy_token", "preset", "megapixels", "lora_name", "sample_prompt"}:
+        elif key in {"proxy_token", "preset", "megapixels", "lora_name"}:
             config[key] = str(value).strip()
         elif key == "epochs":
             try:
@@ -92,6 +111,10 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
 
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
     """The safe half of the config for the browser and MCP tools."""
+    prompts = normalise_prompts(config.get("sample_prompts")
+                                or config.get("sample_prompt"))
+    if not prompts:
+        prompts = ["A high quality photo"]
     return {
         "url": config.get("url", ""),
         "has_proxy_token": bool(config.get("proxy_token")),
@@ -100,7 +123,8 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
         "epochs": config.get("epochs", 12),
         "megapixels": config.get("megapixels", "0.25"),
         "lora_name": config.get("lora_name", ""),
-        "sample_prompt": config.get("sample_prompt", "A high quality photo"),
+        "sample_prompt": "\n".join(prompts),
+        "sample_prompts": prompts,
     }
 
 
@@ -369,7 +393,7 @@ def default_values(family: dict) -> dict:
 
 def build_train_values(schema: dict, family_key: str, *, lora_name: str,
                        epochs: int, megapixels: str = "", preset: str = "",
-                       sample_prompt: str = "",
+                       sample_prompt: str | list[str] = "",
                        overrides: dict[str, Any] | None = None) -> tuple[dict, dict]:
     family = family_by_key(schema, family_key)
     if family is None:
@@ -393,8 +417,9 @@ def build_train_values(schema: dict, family_key: str, *, lora_name: str,
     })
     if megapixels:
         values["DATASET_MEGAPIXELS"] = str(megapixels)
-    if sample_prompt.strip():
-        values["SAMPLE_PROMPT"] = sample_prompt.strip()
+    prompts = normalise_prompts(sample_prompt)
+    if prompts:
+        values["SAMPLE_PROMPT"] = "\n".join(prompts)
     for key, value in (overrides or {}).items():
         if value is not None and key in values:
             values[key] = value

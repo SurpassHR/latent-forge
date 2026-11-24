@@ -1,137 +1,3 @@
-:root {
-  color-scheme: dark;
-  --bg: #0c0d0f;
-  --surface: #131417;
-  --surface-raised: #1a1b1f;
-  --surface-hover: #202126;
-  --line: rgba(255, 255, 255, 0.08);
-  --line-strong: rgba(255, 255, 255, 0.16);
-  --text: #f5f5f2;
-  --text-secondary: #b7b7b2;
-  --muted: #7d7e83;
-  --accent: #42e8b4;
-  --accent-ink: #09271e;
-  --accent-soft: rgba(66, 232, 180, 0.12);
-  --accent-hover: #6cf0c4;
-  --crop: #f5b74b;
-  --crop-soft: rgba(245, 183, 75, 0.12);
-  --crop-ink: #1f1607;
-  --on-crop: #1f1607;
-  --danger: #ff6b6b;
-  --danger-soft: rgba(255, 107, 107, 0.12);
-  --ok: #42e8b4;
-  --warning: #f5b74b;
-  --primary-bg: #f5f5f2;
-  --primary-ink: #111214;
-  --primary-hover: #ffffff;
-  --inverse-bg: #f5f5f2;
-  --inverse-ink: #111214;
-  --inverse-hover: #ffffff;
-  --media-bg: #0e0f11;
-  --media-bg-deep: #0a0b0d;
-  --tile-bg: #0f1012;
-  --panel-sunken: #111216;
-  --panel-sunken-2: #0e0f11;
-  --code-bg: #0d0e10;
-  --code-text: #b9bbc0;
-  --log-text: #909297;
-  --faint: #5d5e63;
-  --faint-2: #4e5055;
-  --placeholder: #5f6065;
-  --hover-bg: #17181b;
-  --track: rgba(255, 255, 255, 0.08);
-  --scrollbar: rgba(255, 255, 255, 0.16);
-  --selection-bg: rgba(66, 232, 180, 0.28);
-  --selection-ink: #ffffff;
-  --brand-fill: rgba(12, 13, 15, 0.55);
-  --toast-bg: rgba(26, 27, 31, 0.96);
-  --scrim: rgba(5, 6, 8, 0.72);
-  --scrim-soft: rgba(4, 5, 7, 0.28);
-  --dot-grid: rgba(255, 255, 255, 0.035);
-  --canvas-grid: rgba(255, 255, 255, 0.022);
-  --input-focus-bg: #1d1e22;
-  --card-hover: #16171a;
-  --cover-bg: #101114;
-  --cover-empty: #4e5055;
-  --meta-dot: #5e5f64;
-  --legend: #58595e;
-  --media-overlay: rgba(10, 11, 13, 0.74);
-  --media-overlay-soft: rgba(10, 11, 13, 0.42);
-  --subtle-bg: rgba(255, 255, 255, 0.018);
-  --subtle-bg-2: rgba(255, 255, 255, 0.025);
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --font-ui: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
-  --shadow-float: 0 18px 44px rgba(0, 0, 0, 0.34);
-  --ease: cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-:root[data-theme='light'] {
-  color-scheme: light;
-  --bg: #f2f2ee;
-  --surface: #fbfbf8;
-  --surface-raised: #efefea;
-  --surface-hover: #e7e7e1;
-  --line: rgba(24, 26, 28, 0.1);
-  --line-strong: rgba(24, 26, 28, 0.18);
-  --text: #1b1c1e;
-  --text-secondary: #55575b;
-  --muted: #77797e;
-  --accent: #0b7f60;
-  --accent-ink: #f7fffc;
-  --accent-soft: rgba(11, 127, 96, 0.12);
-  --accent-hover: #096b50;
-  --crop: #9a6408;
-  --crop-soft: rgba(154, 100, 8, 0.12);
-  --crop-ink: #2a1d05;
-  --on-crop: #fff8ea;
-  --danger: #c53b40;
-  --danger-soft: rgba(197, 59, 64, 0.1);
-  --ok: #0b7f60;
-  --warning: #9a6408;
-  --primary-bg: #1b1c1e;
-  --primary-ink: #f7f7f4;
-  --primary-hover: #2a2b2e;
-  --inverse-bg: #1b1c1e;
-  --inverse-ink: #f7f7f4;
-  --inverse-hover: #2a2b2e;
-  --media-bg: #e8e8e3;
-  --media-bg-deep: #deded8;
-  --tile-bg: #e9e9e4;
-  --panel-sunken: #f0f0eb;
-  --panel-sunken-2: #e8e8e2;
-  --code-bg: #f1f1ec;
-  --code-text: #4b4d52;
-  --log-text: #5d5f64;
-  --faint: #8a8c91;
-  --faint-2: #8a8c91;
-  --placeholder: #8a8c91;
-  --hover-bg: #e9e9e4;
-  --track: rgba(24, 26, 28, 0.1);
-  --scrollbar: rgba(24, 26, 28, 0.22);
-  --selection-bg: rgba(11, 127, 96, 0.22);
-  --selection-ink: #17221c;
-  --brand-fill: rgba(24, 26, 28, 0.08);
-  --toast-bg: rgba(251, 251, 248, 0.96);
-  --scrim: rgba(24, 26, 28, 0.35);
-  --scrim-soft: rgba(24, 26, 28, 0.18);
-  --dot-grid: rgba(24, 26, 28, 0.05);
-  --canvas-grid: rgba(24, 26, 28, 0.05);
-  --input-focus-bg: #ffffff;
-  --card-hover: #f5f5f0;
-  --cover-bg: #e6e6e0;
-  --cover-empty: #9a9c9f;
-  --meta-dot: #b0b2b5;
-  --legend: #8a8c91;
-  --media-overlay: rgba(250, 250, 247, 0.9);
-  --media-overlay-soft: rgba(250, 250, 247, 0.62);
-  --subtle-bg: rgba(24, 26, 28, 0.025);
-  --subtle-bg-2: rgba(24, 26, 28, 0.04);
-  --shadow-float: 0 18px 44px rgba(20, 22, 24, 0.14);
-}
-
 *,
 *::before,
 *::after {
@@ -147,18 +13,18 @@ body,
 }
 
 html {
-  background: var(--bg);
+  background: var(--studio-bg);
   scrollbar-gutter: stable;
 }
 
 body {
   overflow: hidden;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 13px;
+  background: var(--studio-bg);
+  color: var(--studio-text);
+  font-family: var(--studio-font-ui);
+  font-size: var(--studio-font-size-body);
   font-variation-settings: 'wght' 450;
-  line-height: 1.5;
+  line-height: var(--studio-line-height-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -193,12 +59,12 @@ img {
 }
 
 ::selection {
-  background: var(--selection-bg);
-  color: var(--selection-ink);
+  background: var(--studio-selection-bg);
+  color: var(--studio-selection-ink);
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--studio-focus-ring);
   outline-offset: 2px;
 }
 
@@ -210,7 +76,7 @@ img {
 *::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 99px;
-  background: var(--scrollbar);
+  background: var(--studio-scrollbar);
   background-clip: content-box;
 }
 
@@ -218,12 +84,9 @@ img {
   background: transparent;
 }
 
-input[type='range'] {
-  accent-color: var(--accent);
-}
-
+input[type='range'],
 input[type='checkbox'] {
-  accent-color: var(--accent);
+  accent-color: var(--studio-accent);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -237,19 +100,7 @@ input[type='checkbox'] {
   }
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 .mono {
-  font-family: var(--font-mono);
+  font-family: var(--studio-font-mono);
   font-variant-numeric: tabular-nums;
 }

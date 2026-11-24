@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ModalRuntimeInput, ModalRuntimeStatus } from '../api/types';
-import { Button, Field, Select } from './ui';
-import { Modal } from './Modal';
+import { Button, Checkbox, Field, Input, Modal, Select } from '@xmsthc/studio-ui';
 import styles from './ModalRuntimeModal.module.css';
 
 export function ModalRuntimeModal({
@@ -109,25 +108,25 @@ export function ModalRuntimeModal({
             <span className={styles.note}>Studio 在你的本机运行 Modal CLI</span>
           </div>
           <Field label="modal-fizgig 目录" hint="包含 app.py 和 deployment_config.py">
-            <input className={styles.input} aria-label="modal-fizgig 目录" value={projectDir} onChange={(event) => setProjectDir(event.target.value)} placeholder="~/Projects/…/modal-fizgig" />
+            <Input aria-label="modal-fizgig 目录" value={projectDir} onChange={(event) => setProjectDir(event.target.value)} placeholder="~/Projects/…/modal-fizgig" />
           </Field>
           <div className={styles.pair}>
             <Field label="app.py" hint="相对项目目录">
-              <input className={styles.input} aria-label="Modal app 文件" value={appFile} onChange={(event) => setAppFile(event.target.value)} />
+              <Input aria-label="Modal app 文件" value={appFile} onChange={(event) => setAppFile(event.target.value)} />
             </Field>
             <Field label="App 名" hint="Modal 部署名">
-              <input className={styles.input} aria-label="Modal App 名" value={appName} onChange={(event) => setAppName(event.target.value)} />
+              <Input aria-label="Modal App 名" value={appName} onChange={(event) => setAppName(event.target.value)} />
             </Field>
           </div>
           <Field label="Modal CLI" hint="留空时优先使用项目 .venv/bin/modal">
-            <input className={styles.input} aria-label="Modal CLI 路径" value={cliPath} onChange={(event) => setCliPath(event.target.value)} placeholder="自动查找" />
+            <Input aria-label="Modal CLI 路径" value={cliPath} onChange={(event) => setCliPath(event.target.value)} placeholder="自动查找" />
           </Field>
           <div className={styles.pair}>
             <Field label="profile" hint="留空使用 Modal 当前 profile">
-              <input className={styles.input} aria-label="Modal profile" value={profile} onChange={(event) => setProfile(event.target.value)} placeholder="当前 profile" />
+              <Input aria-label="Modal profile" value={profile} onChange={(event) => setProfile(event.target.value)} placeholder="当前 profile" />
             </Field>
             <Field label="environment" hint="留空使用默认环境">
-              <input className={styles.input} aria-label="Modal environment" value={environment} onChange={(event) => setEnvironment(event.target.value)} placeholder="default" />
+              <Input aria-label="Modal environment" value={environment} onChange={(event) => setEnvironment(event.target.value)} placeholder="default" />
             </Field>
           </div>
           {initial && !initial.configured && (
@@ -142,7 +141,7 @@ export function ModalRuntimeModal({
           </div>
           <div className={styles.pair}>
             <Field label="GPU" hint="映射到 MODAL_GPU">
-              <input className={styles.input} aria-label="Modal GPU" value={gpu} onChange={(event) => setGpu(event.target.value)} placeholder="L4->A10G" />
+              <Input aria-label="Modal GPU" value={gpu} onChange={(event) => setGpu(event.target.value)} placeholder="L4->A10G" />
             </Field>
             <Field label="保活容器" hint="训练期间建议 1">
               <Select className={styles.select} aria-label="Modal 保活容器" value={minContainers} onChange={(event) => setMinContainers(Number(event.target.value))}>
@@ -151,22 +150,26 @@ export function ModalRuntimeModal({
               </Select>
             </Field>
           </div>
-          <label className={styles.check}>
-            <input type="checkbox" checked={autoStop} onChange={(event) => setAutoStop(event.target.checked)} />
-            <span><strong>训练完成后自动释放 Modal</strong><small>全局队列没有运行中、排队中或待确认的测试后，执行 `modal app stop`；Volume 中的模型、数据和 LoRA 不受影响。</small></span>
-          </label>
+          <Checkbox
+            label={<strong>训练完成后自动释放 Modal</strong>}
+            hint="全局队列没有运行中、排队中或待确认的测试后，执行 modal app stop；Volume 中的模型、数据和 LoRA 不受影响。"
+            checked={autoStop}
+            onChange={(event) => setAutoStop(event.target.checked)}
+          />
           <div className={styles.pair}>
             <Field label="排空后等待（秒）" hint="给 Volume 最终提交留时间">
-              <input className={styles.input} type="number" min={0} max={3600} value={stopGrace} onChange={(event) => setStopGrace(Math.max(0, Number(event.target.value) || 0))} />
+              <Input type="number" min={0} max={3600} value={stopGrace} onChange={(event) => setStopGrace(Math.max(0, Number(event.target.value) || 0))} />
             </Field>
             <Field label="Fizgig 启动超时（秒）" hint="首次唤醒 GPU 可更久">
-              <input className={styles.input} type="number" min={60} max={7200} value={startupTimeout} onChange={(event) => setStartupTimeout(Math.max(60, Number(event.target.value) || 60))} />
+              <Input type="number" min={60} max={7200} value={startupTimeout} onChange={(event) => setStartupTimeout(Math.max(60, Number(event.target.value) || 60))} />
             </Field>
           </div>
-          <label className={styles.check}>
-            <input type="checkbox" checked={prefetch} onChange={(event) => setPrefetch(event.target.checked)} />
-            <span><strong>部署时预取模型</strong><small>首次准备约 140 GB，会显著拉长部署；模型已缓存在 Volume 时保持关闭。</small></span>
-          </label>
+          <Checkbox
+            label={<strong>部署时预取模型</strong>}
+            hint="首次准备约 140 GB，会显著拉长部署；模型已缓存在 Volume 时保持关闭。"
+            checked={prefetch}
+            onChange={(event) => setPrefetch(event.target.checked)}
+          />
         </section>
 
         <section className={styles.section}>
@@ -175,15 +178,17 @@ export function ModalRuntimeModal({
             <span className={styles.note}>令牌只保存在本机 data/fizgig.json</span>
           </div>
           <Field label="Fizgig Web URL" hint="同一 app 重新部署通常保持不变；启动时会尝试从 deploy 输出更新">
-            <input className={styles.input} aria-label="Fizgig Web URL" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://…modal.run" />
+            <Input aria-label="Fizgig Web URL" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://…modal.run" />
           </Field>
           <Field label="Modal 代理令牌" hint={initial?.has_proxy_token ? '已保存；留空保持不变' : '留空且启用自动生成时，启动会创建新令牌'}>
-            <input className={styles.input} type="password" aria-label="Modal 代理令牌" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} placeholder={initial?.has_proxy_token ? '已保存' : 'wk-…ws-…'} />
+            <Input type="password" aria-label="Modal 代理令牌" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} placeholder={initial?.has_proxy_token ? '已保存' : 'wk-…ws-…'} />
           </Field>
-          <label className={styles.check}>
-            <input type="checkbox" checked={autoToken} onChange={(event) => setAutoToken(event.target.checked)} />
-            <span><strong>缺少令牌时自动生成</strong><small>运行 `modal workspace proxy-tokens create --json`，只保存 Authorization，不显示在日志或 agent 结果里。</small></span>
-          </label>
+          <Checkbox
+            label={<strong>缺少令牌时自动生成</strong>}
+            hint="运行 modal workspace proxy-tokens create --json，只保存 Authorization，不显示在日志或 agent 结果里。"
+            checked={autoToken}
+            onChange={(event) => setAutoToken(event.target.checked)}
+          />
           <p className={styles.hint}>Fizgig 使用 Modal 的 <code>requires_proxy_auth</code>。启动会部署应用并主动请求 Fizgig，直到 schema 返回就绪；之后训练队列才可以开始上传和训练。</p>
         </section>
         {error && <p className={styles.error}>{error}</p>}

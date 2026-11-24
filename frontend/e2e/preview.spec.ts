@@ -15,6 +15,9 @@ test('walks the full interactive design preview', async ({ page }) => {
 
   await page.getByRole('button', { name: '完成审核，去放大' }).click();
   await expect(page.getByRole('heading', { name: '等比放大' })).toBeVisible();
+  await page.getByRole('button', { name: '开始等比放大' }).click();
+  await expect(page.getByText('实时结果')).toBeVisible();
+  await expect(page.getByText('3 张已产出')).toBeVisible({ timeout: 5_000 });
   await page.getByRole('button', { name: '去裁剪' }).click();
   await expect(page.getByRole('heading', { name: '裁剪放大图' })).toBeVisible();
   await page.getByRole('button', { name: '完成裁剪遍' }).click();
@@ -49,19 +52,19 @@ test('shows the image resolution below a review preview', async ({ page }) => {
 
 test('toggles and remembers the light theme', async ({ page }) => {
   await page.goto('/#/library');
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('html')).toHaveAttribute('data-studio-theme', 'dark');
   await page.getByRole('button', { name: '切换为亮色主题' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-studio-theme', 'light');
   await page.reload();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-studio-theme', 'light');
   await expect(page.getByRole('button', { name: '切换为暗色主题' })).toBeVisible();
   await page.getByRole('button', { name: '切换为暗色主题' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('html')).toHaveAttribute('data-studio-theme', 'dark');
 });
 
 test('opens a dataset from the library and uses its internal pipeline', async ({ page }) => {
   await page.goto('/#/preview/library');
-  const rail = page.getByRole('complementary', { name: '流水线导航' });
+  const rail = page.getByRole('navigation', { name: '流水线导航' });
   await expect(rail.getByRole('button')).toHaveCount(4);
   await expect(rail.getByRole('button', { name: /审核/ })).toHaveCount(0);
 
@@ -173,11 +176,19 @@ test('queues a preview training run from the project train page', async ({ page 
   await expect(page.getByRole('dialog', { name: 'Modal 启动配置' })).toBeVisible();
   await page.getByRole('button', { name: '取消' }).click();
 
+  await page.getByRole('button', { name: '清空' }).click();
+  await page.getByRole('button', { name: 'AI 生成 4 条' }).click();
+  await expect(page.getByText('4 条', { exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '采样 prompts' })).toHaveValue(
+    /moonlit, portrait in soft window light/,
+  );
+
   await page.getByRole('button', { name: '加入测试队列' }).click();
   await expect(page).toHaveURL(/#\/preview\/train$/);
   await expect(page.getByRole('heading', { level: 1, name: '训练队列' })).toBeVisible();
   await expect(page.getByText('miku_stage_02').first()).toBeVisible();
   await expect(page.getByText('测试完成 · 待确认')).toBeVisible();
+  await expect(page.getByText('4 prompts')).toBeVisible();
 });
 
 test('stops and restarts the Modal runtime from the queue', async ({ page }) => {
@@ -241,7 +252,7 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 
     }
     await page.getByRole('button', { name: '显示设置' }).click();
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toBeVisible();
-    await page.getByRole('button', { name: '收起检查器' }).click();
+    await page.getByRole('dialog', { name: '训练包控制台' }).getByRole('button', { name: '收起检查器' }).click();
     await expect(page.getByRole('heading', { name: '训练包控制台' })).toHaveCount(0);
     await page.getByRole('button', { name: /Agent/ }).click();
     await expect(page.getByRole('heading', { name: '任务助手' })).toBeVisible();

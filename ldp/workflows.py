@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
+from .sample_prompts import normalise_prompts
+
 
 ACTIVE_STATUSES = {
     "running", "waiting_review", "waiting_spend", "waiting_test_approval",
@@ -289,6 +291,10 @@ class WorkflowManager:
                 normalised_sources.append({"name": source_name, "tags": tags})
         if mode == "collect" and not normalised_sources:
             raise ValueError("采集工作流至少需要一个数据源与标签")
+        raw_prompts = body.get("sample_prompts")
+        if raw_prompts is None:
+            raw_prompts = body.get("sample_prompt")
+        prompts = normalise_prompts(raw_prompts)
         return {
             "name": name,
             "mode": mode,
@@ -303,7 +309,8 @@ class WorkflowManager:
             "upscale": bool(body.get("upscale")),
             "family": str(body.get("family") or "krea2"),
             "lora_name": str(body.get("lora_name") or name),
-            "sample_prompt": str(body.get("sample_prompt") or ""),
+            "sample_prompt": "\n".join(prompts),
+            "sample_prompts": prompts,
             "test_epochs": max(1, int(body.get("test_epochs") or 2)),
             "test_megapixels": str(body.get("test_megapixels") or "0.25"),
             "formal_epochs": max(1, int(body.get("formal_epochs") or 12)),
@@ -672,7 +679,9 @@ class WorkflowManager:
                 "megapixels": config["formal_megapixels"],
                 "formal_epochs": config["formal_epochs"],
                 "formal_megapixels": config["formal_megapixels"],
-                "preset": config["preset"], "sample_prompt": config["sample_prompt"],
+                "preset": config["preset"],
+                "sample_prompt": config["sample_prompt"],
+                "sample_prompts": config.get("sample_prompts") or [],
             })
             flow["queue"]["test"] = job.get("id")
             self._event(flow, f"测试训练已入队：{flow['queue']['test']}", step="test_train")

@@ -4,11 +4,11 @@ import { useAgentSettings, useServerStatus } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, EmptyState, Field } from '../../components/ui';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
-import { Icon } from '../../components/Icon';
-import { useStudioStore } from '../../store/studio';
+import { Badge, Button, Checkbox, EmptyState, Field, Input, Page, PageHeader, Textarea } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import type { AgentProvider, AgentProviderInput } from '../../api/types';
 import styles from './SettingsPage.module.css';
@@ -36,7 +36,7 @@ export function SettingsPage() {
   const [deleteProvider, setDeleteProvider] = useState<AgentProvider | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const activeSettings = useAgentSettings(providerId).data ?? settingsQuery.data;
   const settings = activeSettings;
   const providers = settings?.providers ?? [];
@@ -219,17 +219,17 @@ export function SettingsPage() {
         inspector={inspector}
         commandBar={<CommandBar left={<span className={styles.barMeta}>{providers.length} 个 Provider · {settings?.models.length ?? 0} 个模型</span>} center={<span>选择默认 Agent 模型</span>} actions={<><Button icon="refresh" onClick={() => void refreshModels()} disabled={busy || !activeProviderId}>刷新模型</Button><Button variant="primary" icon="plus" onClick={openCreate}>新增 Provider</Button></>} />}
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>AGENT / PROVIDERS / MODELS</span>
-              <h1>Provider & Models</h1>
-              <p>管理 Codex Agent 的 Provider 与模型。选择仅作用于 Studio，不修改全局 `~/.codex/config.toml`。</p>
-            </div>
-            <Badge tone={currentValidation?.status === 'invalid' ? 'danger' : 'accent'} dot>
+        <Page>
+          <PageHeader
+            kicker="AGENT / PROVIDERS / MODELS"
+            title="Provider & Models"
+            description="管理 Codex Agent 的 Provider 与模型。选择仅作用于 Studio，不修改全局 ~/.codex/config.toml。"
+            actions={
+              <Badge tone={currentValidation?.status === 'invalid' ? 'danger' : 'accent'} dot>
               {settings?.selection.model_id || '未选择模型'}
-            </Badge>
-          </div>
+              </Badge>
+            }
+          />
           {currentValidation?.status === 'invalid' && (
             <div className={styles.warning}>
               <Icon name="warning" size={15} />
@@ -257,7 +257,7 @@ export function SettingsPage() {
               <section className={styles.modelColumn}>
                 <div className={styles.sectionHead}>
                   <div><span className={styles.label}>MODELS</span><h2>{selectedProvider?.name || 'Provider'}</h2></div>
-                  <input className={styles.search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索模型 ID 或名称…" />
+                  <Input className={styles.search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索模型 ID 或名称…" />
                 </div>
                 {settings?.models_status === 'error' && <p className={styles.warningLine}>模型发现失败：{settings.models_detail || '沿用缓存或手工模型'}</p>}
                 <div className={styles.modelList}>
@@ -274,7 +274,7 @@ export function SettingsPage() {
               </section>
             </div>
           )}
-        </div>
+        </Page>
       </AppShell>
 
       <Modal
@@ -285,11 +285,11 @@ export function SettingsPage() {
         footer={<><Button onClick={() => setProviderOpen(false)} disabled={busy}>取消</Button><Button variant="primary" icon="server" onClick={() => void saveProvider()} disabled={busy || !draft.name.trim() || !draft.base_url.trim()}>{busy ? '保存中…' : '保存 Provider'}</Button></>}
       >
         <div className={styles.form}>
-          <Field label="名称"><input className={styles.input} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Local Responses" /></Field>
-          <Field label="Base URL" hint="支持 /v1/models 的 OpenAI Responses Provider"><input className={styles.input} value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="http://127.0.0.1:1234/v1" /></Field>
-          <Field label="API Key" hint={editingProvider?.has_token ? '已保存；留空保持不变' : '保存在本机 data/codex_providers.json（0600）'}><input className={styles.input} type="password" value={draft.api_key} onChange={(event) => setDraft({ ...draft, api_key: event.target.value })} placeholder={editingProvider?.has_token ? '已保存' : 'sk-…'} /></Field>
-          <Field label="手工模型" hint="每行或逗号分隔；发现接口不完整时使用"><textarea className={styles.textarea} value={draft.manual_models.join('\n')} onChange={(event) => setDraft({ ...draft, manual_models: event.target.value.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean) })} /></Field>
-          <label className={styles.check}><input type="checkbox" checked={draft.allow_unverified} onChange={(event) => setDraft({ ...draft, allow_unverified: event.target.checked })} /><span>允许使用未在 Provider 模型列表中出现的模型</span></label>
+          <Field label="名称"><Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Local Responses" /></Field>
+          <Field label="Base URL" hint="支持 /v1/models 的 OpenAI Responses Provider"><Input value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="http://127.0.0.1:1234/v1" /></Field>
+          <Field label="API Key" hint={editingProvider?.has_token ? '已保存；留空保持不变' : '保存在本机 data/codex_providers.json（0600）'}><Input type="password" value={draft.api_key} onChange={(event) => setDraft({ ...draft, api_key: event.target.value })} placeholder={editingProvider?.has_token ? '已保存' : 'sk-…'} /></Field>
+          <Field label="手工模型" hint="每行或逗号分隔；发现接口不完整时使用"><Textarea value={draft.manual_models.join('\n')} onChange={(event) => setDraft({ ...draft, manual_models: event.target.value.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean) })} /></Field>
+          <Checkbox label="允许使用未在 Provider 模型列表中出现的模型" checked={draft.allow_unverified} onChange={(event) => setDraft({ ...draft, allow_unverified: event.target.checked })} />
           <p className={styles.hint}>Studio 不修改全局 Codex 配置；密钥只注入 Codex 子进程环境，不进入命令行或日志。</p>
           {error && <p className={styles.error}>{error}</p>}
         </div>

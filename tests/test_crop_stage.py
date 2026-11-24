@@ -1,5 +1,7 @@
 """Upscale-first crop: _hr_src -> _hr, raw stays untouched."""
 
+import json
+
 from PIL import Image
 
 from ldp.crop import (crop_upscaled_fractions, ensure_crop_layout,
@@ -68,6 +70,67 @@ def test_fresh_upscale_does_not_count_as_legacy_crop_done(tmp_path):
     state = ensure_crop_layout(raw)
     assert state["done"] is False
     assert state["files"]["a.png"]["source_variant"] == "hr_src"
+
+
+def test_crop_list_keeps_pending_upscale_items_visible(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server as server_mod
+
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    raw = tmp_path / "raw" / "demo"
+    _img(raw / "a.png", (400, 300))
+    info = tmp_path / "dataset" / "demo"
+    info.mkdir(parents=True)
+    (info / "dataset_info.json").write_text('{"preset": "sdxl"}')
+    client = TestClient(server_mod.app)
+    listing = client.get("/api/datasets/demo/crop").json()
+    assert listing["items"][0]["upscale_pending"] is True
+    assert listing["items"][0]["cropable"] is False
+    _img(raw / "_hr_src" / "a.png", (800, 600))
+    listing = client.get("/api/datasets/demo/crop").json()
+    assert listing["items"][0]["upscale_pending"] is False
+    assert listing["items"][0]["cropable"] is True
+
+
+def test_skip_crop_keeps_source_and_marks_reviewed(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server as server_mod
+
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    raw = tmp_path / "raw" / "demo"
+    _img(raw / "a.png", (400, 300))
+    _img(raw / "_hr_src" / "a.png", (800, 600))
+    client = TestClient(server_mod.app)
+    r = client.post("/api/datasets/demo/a.png/crop-skip")
+    assert r.status_code == 200, r.text
+    assert (raw / "_hr" / "a.png").is_file()
+    state = read_crop_state(raw)
+    assert state["files"]["a.png"]["skipped"] is True
+    assert state["done"] is False
+
+
+def test_dataset_detail_exposes_effective_upscaled_size(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server as server_mod
+
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    raw = tmp_path / "raw" / "demo"
+    _img(raw / "a.png", (400, 300))
+    _img(raw / "_hr" / "a.png", (800, 600))
+    dataset = tmp_path / "dataset" / "demo"
+    dataset.mkdir(parents=True)
+    (dataset / "0000.png").write_bytes((raw / "a.png").read_bytes())
+    (dataset / "0000.txt").write_text("demo\n")
+    (dataset / "items.json").write_text(json.dumps([{
+        "file": "0000.png", "src": "a.png", "variant": "src",
+        "width": 400, "height": 300, "caption": "demo", "captioned": True,
+    }]))
+    body = TestClient(server_mod.app).get("/api/datasets/demo").json()
+    item = body["items"][0]
+    assert item["effective_width"] == 800
+    assert item["effective_height"] == 600
+    assert item["effective_variant"] == "hr"
+    assert item["stale"] is True
 
 
 def test_crop_api_exposes_source_and_marks_done(tmp_path, monkeypatch):

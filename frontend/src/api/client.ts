@@ -30,6 +30,8 @@ import type {
   PresetResponse,
   RawListing,
   ReviewSession,
+  SamplePromptResult,
+  SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
   TrainingEnqueueInput,
@@ -258,6 +260,9 @@ class ApiStudioDataSource implements StudioDataSource {
       method: 'DELETE',
     });
   }
+  async skipUpscaledCrop(name: string, file: string) {
+    await json(`/api/datasets/${pathPart(name)}/${pathPart(file)}/crop-skip`, 'POST', {});
+  }
   finishCrop(name: string) {
     return json<{ ok: boolean; done: boolean; files: number }>(
       `/api/datasets/${pathPart(name)}/crop-done`, 'POST', {},
@@ -346,6 +351,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   enqueueTraining(input: TrainingEnqueueInput) {
     return json<TrainingQueueSummary>('/api/train/queue', 'POST', input);
+  }
+  generateSamplePrompts(input: SamplePromptsInput) {
+    return json<SamplePromptResult>('/api/train/sample-prompts', 'POST', input);
   }
   approveTraining(jobId: string, input: TrainingApproveInput = {}) {
     return json<TrainingQueueSummary>(

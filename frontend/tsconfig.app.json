@@ -13,6 +13,12 @@
     "noUnusedParameters": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@xmsthc/studio-ui": ["packages/studio-ui/src/index.ts"],
+      "@xmsthc/studio-ui/styles.css": ["packages/studio-ui/src/styles/index.css"],
+      "@xmsthc/studio-ui/tokens.css": ["packages/studio-ui/src/styles/tokens.css"]
+    },
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,

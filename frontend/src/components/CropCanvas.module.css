@@ -5,9 +5,9 @@
   min-height: 100%;
   padding: 28px;
   background:
-    linear-gradient(var(--canvas-grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--canvas-grid) 1px, transparent 1px),
-    var(--media-bg);
+    linear-gradient(var(--studio-canvas-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--studio-canvas-grid) 1px, transparent 1px),
+    var(--studio-media-bg);
   background-size: 22px 22px;
   overflow: hidden;
 }
@@ -32,8 +32,8 @@
 
 .box {
   position: absolute;
-  border: 1px solid var(--crop);
-  background: rgba(245, 183, 75, 0.04);
+  border: 1px solid var(--studio-crop);
+  background: color-mix(in srgb, var(--studio-crop) 4%, transparent);
   box-shadow: 0 0 0 9999px rgba(4, 5, 6, 0.66);
   cursor: move;
   touch-action: none;
@@ -45,7 +45,7 @@
 .gridLineHorizontal {
   position: absolute;
   pointer-events: none;
-  background: rgba(245, 183, 75, 0.22);
+  background: color-mix(in srgb, var(--studio-crop) 22%, transparent);
 }
 
 .gridLineVertical { left: 33.333%; top: 0; bottom: 0; width: 1px; }
@@ -57,7 +57,7 @@
   content: '';
   position: absolute;
   pointer-events: none;
-  background: rgba(245, 183, 75, 0.22);
+  background: color-mix(in srgb, var(--studio-crop) 22%, transparent);
 }
 
 .box::before { left: 66.666%; top: 0; bottom: 0; width: 1px; }
@@ -68,8 +68,8 @@
   z-index: 2;
   width: 11px;
   height: 11px;
-  border: 1px solid var(--crop-ink);
-  background: var(--crop);
+  border: 1px solid var(--studio-crop-ink);
+  background: var(--studio-crop);
   touch-action: none;
 }
 
@@ -84,10 +84,10 @@
   bottom: 8px;
   padding: 3px 6px;
   border-radius: 3px;
-  background: var(--media-overlay);
-  color: var(--crop);
-  font-family: var(--font-mono);
-  font-size: 8px;
+  background: var(--studio-media-overlay);
+  color: var(--studio-crop);
+  font-family: var(--studio-font-mono);
+  font-size: var(--studio-font-size-micro);
   transform: translateX(-50%);
   pointer-events: none;
 }

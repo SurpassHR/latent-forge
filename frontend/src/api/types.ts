@@ -39,6 +39,11 @@ export interface DatasetItem {
   src?: string | null;
   size?: [number, number] | null;
   built?: boolean;
+  effective_variant?: 'hr' | 'norm' | 'src';
+  effective_width?: number;
+  effective_height?: number;
+  effective_url?: string;
+  stale?: boolean;
 }
 
 export interface DatasetDetail {
@@ -190,6 +195,9 @@ export interface CropItem {
   skipped: boolean;
   has_final: boolean;
   cropV: number;
+  upscale_pending?: boolean;
+  upscale_target?: number | null;
+  cropable?: boolean;
 }
 
 export interface CropStatus {
@@ -222,6 +230,7 @@ export interface FizgigConnection {
   megapixels: string;
   lora_name: string;
   sample_prompt: string;
+  sample_prompts?: string[];
 }
 
 export interface FizgigFormRow {
@@ -318,6 +327,7 @@ export interface FizgigConnectionInput {
   megapixels?: string;
   lora_name?: string;
   sample_prompt?: string;
+  sample_prompts?: string[];
 }
 
 export interface FizgigTrainInput {
@@ -328,6 +338,7 @@ export interface FizgigTrainInput {
   megapixels?: string;
   preset?: string;
   sample_prompt?: string;
+  sample_prompts?: string[];
   upload?: boolean;
   force?: boolean;
   overrides?: Record<string, unknown>;
@@ -377,6 +388,7 @@ export interface TrainingQueueJob {
   formal_megapixels: string;
   preset: string;
   sample_prompt: string;
+  sample_prompts?: string[];
   force: boolean;
   created: number;
   started?: number | null;
@@ -410,10 +422,29 @@ export interface TrainingEnqueueInput {
   test_megapixels?: string;
   preset?: string;
   sample_prompt?: string;
+  sample_prompts?: string[];
   formal_epochs?: number;
   formal_megapixels?: string;
   force?: boolean;
   overrides?: Record<string, unknown>;
+}
+
+export interface SamplePromptsInput {
+  dataset: string;
+  count?: number;
+  trigger?: string;
+  mode?: TrainingStrategy;
+  direction?: string;
+  provider_id?: string;
+  model_id?: string;
+}
+
+export interface SamplePromptResult {
+  prompts: string[];
+  dataset: string;
+  trigger?: string;
+  provider_id?: string;
+  model_id?: string;
 }
 
 export interface TrainingApproveInput {
@@ -543,6 +574,7 @@ export interface WorkflowStartInput {
   family?: string;
   lora_name?: string;
   sample_prompt?: string;
+  sample_prompts?: string[];
   test_epochs?: number;
   test_megapixels?: string;
   formal_epochs?: number;

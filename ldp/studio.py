@@ -232,6 +232,10 @@ class StudioClient:
         return self.request("POST", "/api/train/queue", json_body=body,
                             timeout=1800)
 
+    def generate_sample_prompts(self, body: dict) -> dict:
+        return self.request("POST", "/api/train/sample-prompts",
+                            json_body=body, timeout=90)
+
     def approve_training(self, job_id: str, body: dict | None = None) -> dict:
         return self.request("POST", f"/api/train/queue/{job_id}/approve",
                             json_body=body or {})

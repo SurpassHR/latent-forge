@@ -35,6 +35,9 @@
 | 裁剪 / 待处理 | `#F5B74B` |
 | 危险 | `#FF6B6B` |
 
+这些值由 `@xmsthc/studio-ui` 的 `tokens.css` 统一提供，CSS 变量使用 `--studio-*` 前缀；
+业务页面不再定义自己的主题色。组件展厅和完整 API 见 `frontend/packages/studio-ui/README.md`。
+
 亮色主题使用同一组语义令牌的浅色映射（纸白背景、深青强调、深色主按钮），
 顶栏太阳/月亮按钮与 `⌘K` 命令切换；偏好写入 `lora-studio-ui` 本地状态，刷新后保持。
 

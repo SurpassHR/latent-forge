@@ -77,7 +77,7 @@ const paths: Record<IconName, React.ReactNode> = {
   workflow: <><rect x="3" y="3" width="6" height="6" rx="1" /><rect x="15" y="15" width="6" height="6" rx="1" /><path d="M9 6h5a4 4 0 0 1 4 4v2" /><path d="m6 9 0 5a4 4 0 0 0 4 4h2" /></>,
 };
 
-export function Icon({ name, size = 16, ...props }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {
+export function StudioIcon({ name, size = 16, ...props }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {
   return (
     <svg
       width={size}

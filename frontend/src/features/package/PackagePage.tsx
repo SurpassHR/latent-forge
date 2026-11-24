@@ -7,11 +7,12 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
-import { useStudioStore } from '../../store/studio';
+import { Badge, Button, Checkbox, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Select, Textarea } from '@xmsthc/studio-ui';
+import { InspectorSection } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { formatDate } from '../../lib/project';
 import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './PackagePage.module.css';
@@ -24,12 +25,16 @@ export function PackagePage() {
   const datasetQuery = useDataset(name);
   const presetsQuery = usePresets();
   const settingsQuery = useSettings();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [preset, setPreset] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [report, setReport] = useState<NormReport | PackResponse | null>(null);
   const [editorItem, setEditorItem] = useState<DatasetItem | null>(null);
-  const editorSize = useImageSize(editorItem?.url || '', editorItem?.width, editorItem?.height);
+  const editorSize = useImageSize(
+    editorItem?.effective_url || editorItem?.url || '',
+    editorItem?.effective_width ?? editorItem?.width,
+    editorItem?.effective_height ?? editorItem?.height,
+  );
   const [caption, setCaption] = useState('');
   const [savingCaption, setSavingCaption] = useState(false);
   const [deleteItemOpen, setDeleteItemOpen] = useState(false);
@@ -47,6 +52,8 @@ export function PackagePage() {
   const dataset = datasetQuery.data;
   const items = dataset?.items ?? [];
   const captioned = items.filter((item) => item.captioned).length;
+  const staleItems = items.filter((item) => item.stale);
+  const needsRebuild = staleItems.length > 0;
   const built = Boolean(dataset) && dataset?.built !== false;
   const presetChoices = presetsQuery.data?.presets ?? [];
 
@@ -222,7 +229,7 @@ export function PackagePage() {
         inspectorEyebrow="PACKAGE"
         inspector={
           <div className={styles.inspector}>
-            <section className={styles.inspectorSection}>
+            <InspectorSection>
               <span className={styles.inspectorLabel}>项目摘要</span>
               <div className={styles.projectFacts}>
                 <div><span>名称</span><strong>{name}</strong></div>
@@ -232,25 +239,25 @@ export function PackagePage() {
                 <div><span>更新</span><strong>{dataset ? formatDate(dataset.mtime || Date.now() / 1000) : '—'}</strong></div>
                 <div><span>原始采集</span><strong>{dataset?.has_raw ? '保留' : '无'}</strong></div>
               </div>
-            </section>
-            <section className={styles.inspectorSection}>
+            </InspectorSection>
+            <InspectorSection>
               <span className={styles.inspectorLabel}>训练底座</span>
               <Select value={preset} onChange={(event) => setPreset(event.target.value)}>
                 <option value="">不启用</option>
                 {presetChoices.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
               </Select>
               <p>几何整理与训练包都使用这个预设；它是 kohya 桶参数的来源。</p>
-            </section>
-            <section className={styles.inspectorSection}>
+            </InspectorSection>
+            <InspectorSection>
               <span className={styles.inspectorLabel}>产物</span>
               <div className={styles.artifactList}>
                 <div><Icon name="package" size={14} /><span>train_network.toml</span></div>
                 <div><Icon name="list" size={14} /><span>preflight.md / .json</span></div>
                 <div><Icon name="folder" size={14} /><span>jpg + txt 成对文件</span></div>
               </div>
-              <Button size="sm" icon="download" onClick={() => setExportOpen(true)}>导出 zip</Button>
-            </section>
-            <section className={styles.inspectorSection}>
+              <Button size="sm" icon="download" onClick={() => setExportOpen(true)} disabled={needsRebuild}>导出 zip</Button>
+            </InspectorSection>
+            <InspectorSection>
               <span className={styles.inspectorLabel}>数据集操作</span>
               <div className={styles.stackButtons}>
                 <Button size="sm" icon="refresh" onClick={() => setFetchOpen(true)}>补抓图片</Button>
@@ -258,7 +265,7 @@ export function PackagePage() {
                 <Button size="sm" icon="upload" onClick={() => folderInput.current?.click()}>上传图片</Button>
                 <Button size="sm" variant="danger" icon="trash" onClick={() => setDeleteOpen(true)}>删除数据集</Button>
               </div>
-            </section>
+            </InspectorSection>
           </div>
         }
         commandBar={
@@ -270,25 +277,25 @@ export function PackagePage() {
               <>
                 <Button icon="refresh" onClick={normalize} disabled={!built || Boolean(busy) || !preset}>{busy === 'normalize' ? '整理中…' : '几何整理'}</Button>
                 <Button icon="package" onClick={createPack} disabled={!built || Boolean(busy) || !preset}>{busy === 'pack' ? '生成中…' : '生成训练包'}</Button>
-                <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={!built}>进入训练</Button>
-                <Button variant="primary" icon="download" onClick={() => setExportOpen(true)} disabled={!built}>导出 .zip</Button>
+                <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={!built || needsRebuild}>进入训练</Button>
+                <Button variant="primary" icon="download" onClick={() => setExportOpen(true)} disabled={!built || needsRebuild}>导出 .zip</Button>
               </>
             }
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>PACKAGE / EXPORT</span>
-              <h1>组装与导出</h1>
-              <p>确认标注覆盖和训练桶结果，把成对图片与描述打包带走。危险操作只出现在这一页。</p>
-            </div>
-            <div className={styles.headerMeta}>
-              <Badge tone={built ? 'accent' : 'warn'} dot>{built ? '训练包可用' : '尚未组装'}</Badge>
+        <Page>
+          <PageHeader
+            kicker="PACKAGE / EXPORT"
+            title="组装与导出"
+            description="确认标注覆盖和训练桶结果，把成对图片与描述打包带走。危险操作只出现在这一页。"
+            actions={
+              <div className={styles.headerMeta}>
+              <Badge tone={built && !needsRebuild ? 'accent' : 'warn'} dot>{built ? needsRebuild ? '待重建' : '训练包可用' : '尚未组装'}</Badge>
               <span>{dataset?.trigger || '无触发词'}</span>
-            </div>
-          </div>
+              </div>
+            }
+          />
 
           {!built ? (
             <div className={styles.unbuilt}>
@@ -299,12 +306,25 @@ export function PackagePage() {
             </div>
           ) : (
             <>
-              <div className={styles.metrics}>
-                <Metric label="图片" value={items.length} />
-                <Metric label="已打标" value={captioned} tone={captioned === items.length ? 'accent' : 'warn'} />
-                <Metric label="未打标" value={items.length - captioned} tone={items.length - captioned ? 'warn' : 'default'} />
-                <Metric label="覆盖" value={`${items.length ? Math.round(captioned / items.length * 100) : 0}%`} tone="accent" />
-              </div>
+              <MetricGrid
+                columns={4}
+                items={[
+                  { label: '图片', value: items.length },
+                  { label: '已打标', value: captioned, tone: captioned === items.length ? 'accent' : 'warn' },
+                  { label: '未打标', value: items.length - captioned, tone: items.length - captioned ? 'warn' : 'default' },
+                  { label: '覆盖', value: `${items.length ? Math.round(captioned / items.length * 100) : 0}%`, tone: 'accent' },
+                ]}
+              />
+
+              {staleItems.length > 0 && (
+                <div className={styles.staleNotice}>
+                  <div>
+                    <strong>{staleItems.length} 张高清图尚未写入训练包</strong>
+                    <span>当前数据集文件仍是原图；重建后才会使用 SeedVR2 放大/裁剪后的尺寸和像素。</span>
+                  </div>
+                  <Button size="sm" variant="accent" icon="refresh" onClick={() => setRebuildOpen(true)}>重建数据集</Button>
+                </div>
+              )}
 
               {report && (
                 <div className={styles.reportBox}>
@@ -325,7 +345,7 @@ export function PackagePage() {
                   <Button icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/curate`)} disabled={!dataset?.has_raw}>继续裁剪</Button>
                   <Button icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>继续放大</Button>
                   <Button icon="caption" onClick={() => navigate(`/project/${encodeURIComponent(name)}/caption`)}>补打标</Button>
-                  <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)}>进入训练</Button>
+                  <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={needsRebuild}>进入训练</Button>
                 </div>
               </div>
 
@@ -336,8 +356,12 @@ export function PackagePage() {
                   {items.map((item, index) => (
                     <button type="button" className={styles.item} key={item.file} onClick={() => openItem(item)}>
                       <div className={styles.itemImage}>
-                        <img src={source.thumbUrl(item.url, dataset?.mtime)} alt={item.file} loading="lazy" decoding="async" />
+                        <img src={source.thumbUrl(item.effective_url || item.url, dataset?.mtime)} alt={item.file} loading="lazy" decoding="async" />
                         <span className={styles.itemIndex}>{String(index + 1).padStart(3, '0')}</span>
+                        {item.effective_width && item.effective_height && (
+                          <span className={styles.itemSize}>{item.effective_width} × {item.effective_height}</span>
+                        )}
+                        {item.stale && <span className={styles.itemStale}>高清待重建</span>}
                         {!item.captioned && <span className={styles.itemMissing}>未打标</span>}
                       </div>
                       <div className={styles.itemCaption}>{item.caption || '（空描述）'}</div>
@@ -347,7 +371,7 @@ export function PackagePage() {
               )}
             </>
           )}
-        </div>
+        </Page>
       </ProjectWorkspace>
 
       <input ref={folderInput} type="file" multiple accept=".jpg,.jpeg,.png,.webp" hidden onChange={(event) => void upload([...(event.target.files || [])])} />
@@ -362,13 +386,13 @@ export function PackagePage() {
         {editorItem && (
           <div className={styles.itemEditor}>
             <div className={styles.editorImage}>
-              <img src={editorItem.url} alt={editorItem.file} onLoad={editorSize.onLoad} />
+              <img src={editorItem.effective_url || editorItem.url} alt={editorItem.file} onLoad={editorSize.onLoad} />
               <span className={styles.imageResolution}>{formatResolution(editorSize.size)}</span>
             </div>
             <div className={styles.editorForm}>
-              <div className={styles.editorMeta}><Badge tone={editorItem.captioned ? 'accent' : 'warn'}>{editorItem.captioned ? '已打标' : '未打标'}</Badge><span>{editorItem.file}</span></div>
+              <div className={styles.editorMeta}><Badge tone={editorItem.captioned ? 'accent' : 'warn'}>{editorItem.captioned ? '已打标' : '未打标'}</Badge>{editorItem.stale && <Badge tone="warn">高清图待重建</Badge>}<span>{editorItem.file}</span></div>
               <Field label="自然语言标注">
-                <textarea className={styles.textarea} rows={8} value={caption} onChange={(event) => setCaption(event.target.value)} />
+                <Textarea rows={8} value={caption} onChange={(event) => setCaption(event.target.value)} />
               </Field>
               {editorItem.tags.length > 0 && <div className={styles.tags}>{editorItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
               <Button icon="sparkles" onClick={recaptionItem} disabled={savingCaption}>{savingCaption ? '处理中…' : '重新打标'}</Button>
@@ -378,7 +402,7 @@ export function PackagePage() {
       </Modal>
 
       <ConfirmDialog open={deleteItemOpen} title={`删除 ${editorItem?.file || ''}？`} message="图片和对应 .txt 会从数据集目录删除，无法恢复。" confirmLabel="删除图片" dangerous onClose={() => setDeleteItemOpen(false)} onConfirm={deleteItem} />
-      <ConfirmDialog open={rebuildOpen} title="从原始采集重建？" message="数据集会按当前触发词与原始图片重新生成，手工上传或修改会丢失。" confirmLabel="重建" onClose={() => setRebuildOpen(false)} onConfirm={rebuild} />
+      <ConfirmDialog open={rebuildOpen} title="按最佳衍生图重建？" message="数据集会按当前触发词与最佳像素（_hr > _norm > 原图）重新生成；直接上传到数据集目录或手工修改的文件会丢失。" confirmLabel="重建" onClose={() => setRebuildOpen(false)} onConfirm={rebuild} />
       <ConfirmDialog open={discardOpen} title="丢弃采集记录？" message="原始图片与当前记录都会被删除，此操作不可恢复。" confirmLabel="确认丢弃" dangerous onClose={() => setDiscardOpen(false)} onConfirm={discardRaw} />
       <ConfirmDialog
         open={deleteOpen}
@@ -389,30 +413,27 @@ export function PackagePage() {
         onClose={() => setDeleteOpen(false)}
         onConfirm={deleteDataset}
       >
-        <label className={styles.checkRow}>
-          <input type="checkbox" checked={deleteRaw} onChange={(event) => setDeleteRaw(event.target.checked)} />
-          <span>同时删除原始采集目录（不可恢复）</span>
-        </label>
+        <Checkbox label="同时删除原始采集目录（不可恢复）" checked={deleteRaw} onChange={(event) => setDeleteRaw(event.target.checked)} />
       </ConfirmDialog>
 
       <Modal open={exportOpen} title="导出训练数据" onClose={() => setExportOpen(false)} footer={<><Button onClick={() => setExportOpen(false)}>取消</Button><Button variant="primary" icon="download" onClick={exportZip}>下载 .zip</Button></>}>
         <div className={styles.exportForm}>
           <p>默认按当前 caption 导出。可临时前置一个触发词；只修改 zip 内的副本，不动磁盘上的数据集。</p>
           <Field label="导出触发词" hint="可留空">
-            <input className={styles.input} value={exportTrigger} onChange={(event) => setExportTrigger(event.target.value)} placeholder={dataset?.trigger || '例如 miku'} />
+            <Input value={exportTrigger} onChange={(event) => setExportTrigger(event.target.value)} placeholder={dataset?.trigger || '例如 miku'} />
           </Field>
         </div>
       </Modal>
       <Modal open={fetchOpen} title="补抓图片" onClose={() => setFetchOpen(false)} footer={<><Button onClick={() => setFetchOpen(false)}>取消</Button><Button variant="primary" onClick={refetch}>开始补抓</Button></>}>
         <div className={styles.exportForm}>
           <p>新图片会先进入审核，确认后追加到已有数据集；手工修改不会丢失。</p>
-          <Field label="补抓数量"><input className={styles.input} type="number" min={1} max={500} value={fetchCount} onChange={(event) => setFetchCount(Number(event.target.value) || 1)} /></Field>
+          <Field label="补抓数量"><Input type="number" min={1} max={500} value={fetchCount} onChange={(event) => setFetchCount(Number(event.target.value) || 1)} /></Field>
         </div>
       </Modal>
       <Modal open={recoverOpen} title="恢复采集记录" onClose={() => setRecoverOpen(false)} footer={<><Button onClick={() => setRecoverOpen(false)}>取消</Button><Button variant="primary" onClick={recover}>恢复并审核</Button></>}>
         <div className={styles.exportForm}>
           <p>已有图片会进入审核与打标流程。</p>
-          <Field label="触发词" hint="可留空"><input className={styles.input} value={recoverTrigger} onChange={(event) => setRecoverTrigger(event.target.value)} /></Field>
+          <Field label="触发词" hint="可留空"><Input value={recoverTrigger} onChange={(event) => setRecoverTrigger(event.target.value)} /></Field>
         </div>
       </Modal>
     </>
@@ -440,8 +461,4 @@ function packReportText(report: PackResponse) {
     `caption coverage: ${Math.round((report.report?.captions?.coverage ?? 0) * 100)}%`,
     ...(report.warnings || []).map((warning) => `warning: ${warning}`),
   ].join('\n');
-}
-
-function Metric({ label, value, tone = 'default' }: { label: string; value: number | string; tone?: 'default' | 'warn' | 'accent' }) {
-  return <div className={styles.metric}><span data-tone={tone}>{value}</span><small>{label}</small></div>;
 }

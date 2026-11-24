@@ -4,6 +4,14 @@
   "private": true,
   "type": "module",
   "description": "Reusable darkroom-style React workbench components",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SurpassHR/studio-ui.git"
+  },
+  "homepage": "https://github.com/SurpassHR/studio-ui#readme",
+  "bugs": {
+    "url": "https://github.com/SurpassHR/studio-ui/issues"
+  },
   "license": "UNLICENSED",
   "sideEffects": [
     "**/*.css"

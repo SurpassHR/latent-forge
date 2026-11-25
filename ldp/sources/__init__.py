@@ -7,6 +7,7 @@ from .bing import BingSource
 from .danbooru import DanbooruSource
 from .gelbooru import GelbooruSource, Rule34xxxSource, Rule34WorldSource
 from .google import GoogleSource
+from .x import XSource
 
 SOURCES: dict[str, type[BaseSource]] = {
     "danbooru": DanbooruSource,
@@ -15,6 +16,7 @@ SOURCES: dict[str, type[BaseSource]] = {
     "rule34world": Rule34WorldSource,
     "bing": BingSource,
     "google": GoogleSource,
+    "x": XSource,
 }
 
 

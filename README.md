@@ -223,8 +223,9 @@ Web 界面默认带人工审核。
 | `rule34world` | — | 站点不可用（API 404，中继也取不到结果；界面上没有这个源） |
 | `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
 | `google` | key，或 macOS 本机 Chrome（免 key） | Google 图片搜索；单查询最多取 100 张（CSE 上限） |
+| `x` | 本机 Chrome 的 x.com 登录 cookie（免配置），或公开 syndication 快照 | 按作者采集：`tags` 填 `gonggong_ill` / `@gonggong_ill` / `https://x.com/gonggong_ill`。默认读 Chrome 里已登录的 x.com 会话，纯 HTTP 调 X GraphQL，取**实时时间线**（含 2026 最新作品）；Chrome 只读、不弹窗。没登录时退回公开快照（只到 2025）。也接受 `.../status/<id>` 只取单帖。转推、视频/GIF 跳过 |
 
-### Chrome 中继（`google` / `gelbooru` / `rule34xxx` 的免 key 路线）
+### Chrome 中继（`google` / `gelbooru` / `rule34xxx` 的浏览器路线）
 
 Google 不再给浏览器以外的客户端提供图片搜索，gelbooru 家族的 JSON API 要账号，
 但**在真实浏览器里打开网页是匿名可用的**。这条路线借用你自己正在用的 Chrome
@@ -246,6 +247,18 @@ CLI 另有 `--api-key` / `--cx`。
 （View > Developer > Allow JavaScript from Apple Events）。没开时任务日志会直接提示这一句。
 另外两点要知道：抓取时会**短暂弹出一个 Chrome 窗口**（结束自动关闭，不会动你现有标签页），
 以及 macOS 首次使用会弹「允许控制 Google Chrome」的授权（已授权过一次就不用再点）。
+
+### X 源：借登录会话，但不碰浏览器
+
+X 的实时时间线要登录。`x` 源不打开、不切换、不滚动 Chrome，而是：
+
+1. 从 `~/Library/Application Support/Google/Chrome/*/Cookies` 里读 x.com 的 `auth_token` / `ct0`；
+2. 用 macOS Keychain 里的 `Chrome Safe Storage` 密钥解密（Chrome 127+ 的 32 字节 host 前缀会校验后剥掉）；
+3. 生成 `x-client-transaction-id`，带着 cookie 调 `https://x.com/i/api/graphql/...` 的 `UserByScreenName` + `UserTweets`；
+4. 按 cursor 翻页，过滤转推与视频，取 `pbs.twimg.com` 原图。
+
+这些 cookie 只发给 x.com，不写回 Chrome，也不落盘到本工具。想完全禁用登录会话、只用公开快照：
+启动前 `export LDP_X_NO_SESSION=1`。GraphQL 有独立限流（429 会说明重试时间）。
 
 ## 目录结构
 

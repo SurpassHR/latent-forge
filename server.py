@@ -2003,7 +2003,7 @@ def thumbnail(path: str, w: int = 360):
 
 # ---------------- persisted UI settings (server-side, not localStorage) ----------------
 
-VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing", "google"}
+VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing", "google", "x"}
 
 
 class UiSettings(BaseModel):

@@ -32,6 +32,7 @@ WEB_KEYWORD_SOURCES = {"bing", "google"}
 WEB_REFERERS = {
     "bing": "https://www.bing.com/",
     "google": "https://www.google.com/",
+    "x": "https://x.com/",
     "gelbooru": "https://gelbooru.com/",
     "rule34xxx": "https://rule34.xxx/",
     "rule34world": "https://rule34.world/",

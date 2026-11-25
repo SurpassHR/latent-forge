@@ -280,7 +280,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
     # -- offline pipeline stages -----------------------------------------
     @tool("采集：把数据源的图片下载到 data/raw/<name>。多源并行、数量均分不足互补、"
                              "跨源去重（dhash），断点续抓（已抓过的帖子跳过）。"
-                             "sources 取 danbooru/gelbooru/rule34xxx/bing/google，tags 为搜索标签或关键词"
+                             "sources 取 danbooru/gelbooru/rule34xxx/bing/google/x，tags 为搜索标签或关键词"
                              "（booru 元标签如 rating:general 写在 tags 里即可做 SFW 过滤；搜索词不会进 caption）。"
                              "tags_by_source 可给某个源单独的关键词。返回本轮新增张数与目录现状。")
     def ldp_fetch(sources: list[str], tags: str, name: str, limit: int = 30,

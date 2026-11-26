@@ -1,11 +1,12 @@
 export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'canceled';
-export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'upscale';
+export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'i2i_caption' | 'upscale';
 export type JobStage = 'fetch' | 'upscale' | 'crop' | 'caption' | 'build';
-export type ProjectStage = 'curate' | 'upscale' | 'crop' | 'caption' | 'package' | 'train';
+export type ProjectStage = 'start' | 'pairs' | 'curate' | 'upscale' | 'crop' | 'caption' | 'package' | 'train';
 export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'workflows' | 'settings' | ProjectStage;
 
 export interface DatasetSummary {
   name: string;
+  type?: 't2i' | 'i2i';
   images: number;
   captioned: number;
   trigger: string;
@@ -26,6 +27,62 @@ export interface DatasetSummary {
   hr?: number;
   crop_done?: boolean;
   reviewed?: boolean;
+  empty?: boolean;
+  i2i?: I2iState | null;
+  edit_instruction?: string;
+}
+
+export interface I2iSideImage {
+  file: string;
+  width: number;
+  height: number;
+}
+
+export interface I2iPair {
+  id: string;
+  start: string;
+  end: string;
+  start_width: number;
+  start_height: number;
+  end_width: number;
+  end_height: number;
+  created?: number;
+}
+
+export interface I2iSideState {
+  total: number;
+  available: I2iSideImage[];
+  paired: number;
+  finalized: number;
+  captioned: number;
+}
+
+export interface I2iState {
+  type: 'i2i';
+  trigger: string;
+  edit_instruction: string;
+  caption_mode: string;
+  sides: { start: I2iSideState; end: I2iSideState };
+  pairs: I2iPair[];
+  finalized: boolean;
+}
+
+export interface I2iImportResult {
+  ok: boolean;
+  side: 'start' | 'end';
+  imported: string[];
+  skipped: Record<string, number>;
+  errors: Array<{ file: string; error: string }>;
+  i2i: I2iState;
+}
+
+export interface I2iFromCollectionsInput {
+  name: string;
+  start: string;
+  end: string;
+  trigger?: string;
+  edit_instruction?: string;
+  caption_mode?: string;
 }
 
 export interface DatasetItem {
@@ -48,6 +105,7 @@ export interface DatasetItem {
 
 export interface DatasetDetail {
   name: string;
+  type?: 't2i' | 'i2i';
   items: DatasetItem[];
   trigger: string;
   built?: boolean;
@@ -63,11 +121,18 @@ export interface DatasetDetail {
   hr?: number;
   crop_done?: boolean;
   reviewed?: boolean;
+  i2i?: I2iState | null;
+  edit_instruction?: string;
+  caption_mode?: string;
+  info?: Record<string, unknown>;
+  empty?: boolean;
 }
 
 export interface DatasetConfigInput {
   name?: string;
   trigger?: string;
+  edit_instruction?: string;
+  caption_mode?: string;
 }
 
 export interface DatasetConfigResult {
@@ -262,6 +327,7 @@ export interface FizgigSchemaFamily {
   gui_label?: string;
   media?: string[];
   is_refmod?: boolean;
+  edit_training?: boolean;
   presets?: Array<{ name: string; values: Record<string, unknown> }>;
   form?: { sections?: Array<{ title?: string; rows?: FizgigFormRow[] }> };
 }
@@ -440,6 +506,9 @@ export interface TrainingQueueJob {
   continue_result?: Record<string, unknown>;
   values?: Record<string, unknown>;
   plan?: Record<string, unknown>;
+  train_mode?: 't2i' | 'i2i';
+  edit_instruction?: string;
+  control_dataset?: string;
 }
 
 export interface TrainingQueueSummary {
@@ -464,6 +533,8 @@ export interface TrainingEnqueueInput {
   formal_megapixels?: string;
   force?: boolean;
   overrides?: Record<string, unknown>;
+  train_mode?: 't2i' | 'i2i';
+  edit_instruction?: string;
 }
 
 export interface SamplePromptsInput {

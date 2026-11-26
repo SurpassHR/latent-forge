@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type { JobEvent, JobStatus, JobStage } from '../../api/types';
 import { SOURCE_DEFINITIONS } from '../../api/sources';
@@ -28,6 +29,10 @@ interface LiveRun {
 }
 
 export function CollectPage() {
+  const [searchParams] = useSearchParams();
+  const presetName = searchParams.get('name') || '';
+  const presetTrigger = searchParams.get('trigger') || '';
+  const presetMode = (searchParams.get('mode') || '') as CollectMode | '';
   const navigate = useWorkspaceNavigate();
   const source = useStudioSource();
   const client = useQueryClient();
@@ -57,12 +62,21 @@ export function CollectPage() {
       if (saved.sourceTags) setSourceTags(saved.sourceTags);
       if (saved.limit) setLimit(saved.limit);
       if (saved.ratings !== undefined) setRatings(saved.ratings);
-      if (saved.mode) setMode(saved.mode);
-      if (saved.trigger !== undefined) setTrigger(saved.trigger);
-      if (saved.name !== undefined) setName(saved.name);
+      if (saved.mode && !presetMode) setMode(saved.mode);
+      if (saved.trigger !== undefined && !presetTrigger) setTrigger(saved.trigger);
+      if (saved.name !== undefined && !presetName) setName(saved.name);
       if (typeof saved.upscale === 'boolean') setUpscale(saved.upscale);
     }
-  }, [settingsQuery.data]);
+  }, [settingsQuery.data, presetName, presetTrigger, presetMode]);
+
+  useEffect(() => {
+    if (presetName) setName(presetName);
+  }, [presetName]);
+
+  useEffect(() => {
+    if (presetTrigger) setTrigger(presetTrigger);
+    if (presetMode) setMode(presetMode);
+  }, [presetTrigger, presetMode]);
 
   useEffect(() => {
     if (!live) return;

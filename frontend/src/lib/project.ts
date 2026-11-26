@@ -1,6 +1,14 @@
 import type { DatasetDetail, DatasetSummary, JobStage, JobSummary, ProjectStage } from '../api/types';
 
 export function nextProjectStage(dataset: DatasetSummary): ProjectStage {
+  if (dataset.type === 'i2i') {
+    if (dataset.built) return 'train';
+    const state = dataset.i2i;
+    if (!state || !state.pairs.length || !state.finalized) return 'pairs';
+    if (state.sides.end.captioned < state.pairs.length) return 'caption';
+    return 'package';
+  }
+  if (dataset.empty) return 'start';
   if (dataset.live) {
     if (dataset.stage === 'crop') return 'crop';
     if (dataset.stage_status === 'review') return 'curate';
@@ -44,6 +52,15 @@ export function canReopenReview(
 }
 
 export function projectProgress(dataset: DatasetSummary): number {
+  if (dataset.type === 'i2i') {
+    const state = dataset.i2i;
+    if (!state) return 0;
+    if (dataset.built) return 1;
+    const pairs = state.pairs.length;
+    if (!pairs) return 0;
+    if (!state.finalized) return 0.25;
+    return 0.25 + 0.5 * Math.min(1, state.sides.end.captioned / pairs);
+  }
   if (dataset.live && typeof dataset.progress === 'number') {
     return Math.max(0, Math.min(1, dataset.progress));
   }
@@ -65,6 +82,8 @@ export function stageLabel(stage: JobStage | undefined): string {
 
 export function projectStageLabel(stage: ProjectStage): string {
   return {
+    pairs: '配对',
+    start: '开始',
     curate: '审核',
     crop: '裁剪',
     caption: '打标',

@@ -24,6 +24,7 @@ import type {
   FizgigTrainInput,
   FizgigTrainResult,
   ImportResult,
+  I2iImportResult,
   JobEvent,
   JobSnapshot,
   JobSummary,
@@ -534,6 +535,42 @@ class PreviewDataSource implements StudioDataSource {
       crop_done: summary.crop_done,
       reviewed: summary.reviewed,
     };
+  }
+  async createI2iDataset(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持新建 i2i 数据集');
+  }
+  async createT2iDataset(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持新建 t2i 数据集');
+  }
+  async createI2iFromCollections(): Promise<DatasetDetail & { warnings?: string[] }> {
+    throw new Error('预览模式不支持新建 i2i 数据集');
+  }
+  async addI2iCollections(): Promise<DatasetDetail & { warnings?: string[] }> {
+    throw new Error('预览模式不支持 i2i 采集');
+  }
+  async importIntoDataset(): Promise<ImportResult> {
+    throw new Error('预览模式不支持导入到数据集');
+  }
+  async importI2iSide(): Promise<I2iImportResult> {
+    throw new Error('预览模式不支持 i2i 导入');
+  }
+  async removeI2iInbox(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 导入');
+  }
+  async addI2iPair(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 配对');
+  }
+  async removeI2iPair(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 配对');
+  }
+  async finalizeI2i(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 配对');
+  }
+  async startI2iCaption(): Promise<StageStartResponse> {
+    throw new Error('预览模式不支持 i2i 打标');
+  }
+  async buildI2i(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 组装');
   }
   thumbUrl(url: string) {
     return url;

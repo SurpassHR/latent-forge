@@ -6,7 +6,7 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { Badge, Button, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
 import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
@@ -39,6 +39,7 @@ export function TrainPage() {
   const runtimeQuery = useModalRuntime();
   const { pushToast } = useToast();
   const dataset = datasetQuery.data;
+  const isI2i = dataset?.type === 'i2i';
   const fizgig = fizgigQuery.data;
   const runtime = runtimeQuery.data;
   const connected = Boolean(fizgig?.connected);
@@ -49,10 +50,12 @@ export function TrainPage() {
   const paused = run?.state === 'paused';
   const items = dataset?.items ?? [];
   const captioned = items.filter((item) => item.captioned).length;
+  const i2i = dataset?.i2i;
 
   const families = useMemo(
-    () => (fizgig?.schema?.families ?? []).filter((family) => !family.is_refmod),
-    [fizgig?.schema?.families],
+    () => (fizgig?.schema?.families ?? []).filter((family) => !family.is_refmod
+      && (!isI2i || family.edit_training)),
+    [fizgig?.schema?.families, isI2i],
   );
   const familyChoices = useMemo(
     () => trainingFamilyOptions(families, fizgig?.family || 'krea2'),
@@ -64,6 +67,7 @@ export function TrainPage() {
   const [epochs, setEpochs] = useState(12);
   const [megapixels, setMegapixels] = useState('1.0');
   const [samplePromptText, setSamplePromptText] = useState('');
+  const [editInstruction, setEditInstruction] = useState('');
   const [generatingPrompts, setGeneratingPrompts] = useState(false);
   const [promptError, setPromptError] = useState('');
   const [strategy, setStrategy] = useState<TrainingStrategy>('test');
@@ -77,7 +81,12 @@ export function TrainPage() {
 
   useEffect(() => {
     if (!fizgig) return;
-    setFamilyKey((current) => current || fizgig.family || families[0]?.key || 'krea2');
+    setFamilyKey((current) => {
+      const wanted = current || fizgig.family || families[0]?.key || 'krea2';
+      return families.some((entry) => entry.key === wanted)
+        ? wanted
+        : (families[0]?.key || wanted);
+    });
     setPreset((current) => current || fizgig.preset || '');
     setLoraName((current) => current || name);
     setEpochs((current) => current || fizgig.epochs || 12);
@@ -87,7 +96,8 @@ export function TrainPage() {
     setSamplePromptText((current) => current || (
       fizgig.sample_prompts?.length ? fizgig.sample_prompts.join('\n') : fizgig.sample_prompt || ''
     ));
-  }, [families, fizgig, name]);
+    setEditInstruction((current) => current || dataset?.edit_instruction || '');
+  }, [families, fizgig, name, dataset?.edit_instruction]);
 
   const family = families.find((entry) => entry.key === familyKey) ?? families[0];
   const selectedFamily = familyKey || familyChoices[0]?.value || 'krea2';
@@ -95,8 +105,13 @@ export function TrainPage() {
 
   useEffect(() => {
     if (!family) return;
-    if (!presets.some((entry) => entry.name === preset)) setPreset(presets[0]?.name || '');
-  }, [family, preset, presets]);
+    if (!presets.some((entry) => entry.name === preset)) {
+      const preferred = isI2i
+        ? presets.find((entry) => /edit/i.test(entry.name))?.name
+        : '';
+      setPreset(preferred || presets[0]?.name || '');
+    }
+  }, [family, preset, presets, isI2i]);
 
   useEffect(() => {
     if (!runtime?.phase) return;
@@ -230,6 +245,8 @@ export function TrainPage() {
         epochs, megapixels, preset,
         sample_prompt: prompts.join('\n'), sample_prompts: prompts,
         formal_epochs: epochs, formal_megapixels: megapixels,
+        train_mode: isI2i ? 'i2i' : 't2i',
+        edit_instruction: isI2i ? editInstruction.trim() : '',
       });
       pushToast({ message: strategy === 'test' ? '测试训练已加入全局队列' : '正式训练已加入全局队列', tone: 'success' });
       await Promise.all([
@@ -245,7 +262,11 @@ export function TrainPage() {
   };
 
   const remoteDataset = fizgig?.datasets?.datasets?.find((entry) => entry.name === name);
-  const progress = running ? Math.min(1, Math.max(0, (run?.progress?.percent ?? 0) / 100)) : (items.length ? captioned / items.length : 0);
+  const progress = running
+    ? Math.min(1, Math.max(0, (run?.progress?.percent ?? 0) / 100))
+    : (isI2i
+      ? (i2i?.pairs.length ? Math.min(1, i2i.sides.end.captioned / i2i.pairs.length) : 0)
+      : (items.length ? captioned / items.length : 0));
   const outputs = (fizgig?.outputs?.runs ?? []).slice(0, 6);
   const runtimeStarting = Boolean(runtime?.phase && ['preparing', 'deploying', 'starting_fizgig', 'stopping'].includes(runtime.phase));
 
@@ -298,15 +319,26 @@ export function TrainPage() {
             </Select>
           </Field>
         </div>
-        <SamplePromptEditor
-          value={samplePromptText}
-          onChange={updatePromptText}
-          onGenerate={generatePrompts}
-          generating={generatingPrompts}
-          error={promptError}
-          onOpenSettings={() => navigate('/settings')}
-          trigger={dataset?.trigger}
-        />
+        {isI2i ? (
+          <Field label="Edit 指令" hint="只用于 Fizgig Edit 预览，不写入 caption；留空时用第一张 end caption">
+            <Textarea
+              value={editInstruction}
+              onChange={(event) => setEditInstruction(event.target.value)}
+              rows={3}
+              placeholder="例如 turn this into a photorealistic photo"
+            />
+          </Field>
+        ) : (
+          <SamplePromptEditor
+            value={samplePromptText}
+            onChange={updatePromptText}
+            onGenerate={generatePrompts}
+            generating={generatingPrompts}
+            error={promptError}
+            onOpenSettings={() => navigate('/settings')}
+            trigger={dataset?.trigger}
+          />
+        )}
         <p className={styles.hint}>{strategy === 'test'
           ? '测试阶段固定 2 epochs / 0.25 MP；通过后队列会按上面的正式参数安排高分辨率训练。'
           : '直接正式训练会按上面的 Epochs / MP 排队；开始训练会占用 Modal GPU 并按分钟计费。'}</p>
@@ -317,8 +349,8 @@ export function TrainPage() {
         <MetricGrid
           columns={2}
           items={[
-            { label: '图片', value: items.length },
-            { label: '已打标', value: captioned, tone: captioned === items.length ? 'accent' : 'warn' },
+            { label: isI2i ? '配对数' : '图片', value: isI2i ? (i2i?.pairs.length ?? 0) : items.length },
+            { label: '已打标', value: isI2i ? (i2i?.sides.end.captioned ?? 0) : captioned, tone: (isI2i ? (i2i?.sides.end.captioned ?? 0) === (i2i?.pairs.length ?? 0) : captioned === items.length) ? 'accent' : 'warn' },
             { label: '远端', value: remoteDataset ? '已上传' : '未上传' },
             { label: '组装', value: dataset?.built ? '完成' : '未完成' },
           ]}

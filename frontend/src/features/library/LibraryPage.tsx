@@ -40,6 +40,12 @@ export function LibraryPage() {
   const [importTrigger, setImportTrigger] = useState('');
   const [importFiles, setImportFiles] = useState<File[]>([]);
   const [importing, setImporting] = useState(false);
+  const [i2iOpen, setI2iOpen] = useState(false);
+  const [newType, setNewType] = useState<'t2i' | 'i2i'>('t2i');
+  const [i2iName, setI2iName] = useState('');
+  const [i2iTrigger, setI2iTrigger] = useState('');
+  const [i2iInstruction, setI2iInstruction] = useState('');
+  const [creatingI2i, setCreatingI2i] = useState(false);
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
   const [configProject, setConfigProject] = useState<DatasetSummary | null>(null);
   const [deleteRaw, setDeleteRaw] = useState(false);
@@ -77,6 +83,41 @@ export function LibraryPage() {
     } finally {
       setImporting(false);
     }
+  };
+
+  const createI2i = async () => {
+    const name = i2iName.trim();
+    if (!name || creatingI2i) return;
+    setCreatingI2i(true);
+    try {
+      if (newType === 't2i') {
+        await source.createT2iDataset({
+          name,
+          trigger: i2iTrigger.trim(),
+        });
+      } else {
+        await source.createI2iDataset({
+          name,
+          trigger: i2iTrigger.trim(),
+          edit_instruction: i2iInstruction.trim(),
+        });
+      }
+      await client.invalidateQueries({ queryKey: queryKeys.datasets });
+      setI2iOpen(false);
+      setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+      pushToast({ message: `已创建${newType === 't2i' ? ' t2i' : ' i2i'} 数据集「${name}」`, tone: 'success' });
+      navigate(`/project/${encodeURIComponent(name)}/${newType === 't2i' ? 'start' : 'pairs'}`);
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '创建失败', tone: 'danger' });
+    } finally {
+      setCreatingI2i(false);
+    }
+  };
+
+  const openNew = () => {
+    setNewType('t2i');
+    setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+    setI2iOpen(true);
   };
 
   const activeCount = datasets.filter((dataset) => dataset.live).length;
@@ -140,8 +181,7 @@ export function LibraryPage() {
             center={<span>最近更新 {datasets[0] ? formatDate(datasets[0].mtime) : '—'}</span>}
             actions={
               <>
-                <Button icon="upload" onClick={() => setImportOpen(true)}>导入数据集</Button>
-                <Button variant="primary" icon="plus" onClick={() => navigate('/collect')}>新建采集</Button>
+                <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
               </>
             }
           />
@@ -158,7 +198,7 @@ export function LibraryPage() {
                 <Icon name="search" size={14} />
                 <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名" />
               </label>
-              <Button variant="primary" icon="plus" onClick={() => navigate('/collect')}>新建采集</Button>
+              <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
               </div>
             }
           />
@@ -245,6 +285,42 @@ export function LibraryPage() {
         </div>
       </Modal>
 
+      <Modal
+        open={i2iOpen}
+        title="新建数据集"
+        onClose={() => !creatingI2i && setI2iOpen(false)}
+        footer={
+          <>
+            <Button onClick={() => setI2iOpen(false)} disabled={creatingI2i}>取消</Button>
+            <Button variant="primary" icon="check" onClick={() => void createI2i()} disabled={!i2iName.trim() || creatingI2i}>
+              {creatingI2i ? '创建中…' : (newType === 't2i' ? '创建并开始' : '创建并去配对')}
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.importForm}>
+          <div className={styles.typeRow}>
+            <Button variant={newType === 't2i' ? 'primary' : 'ghost'} onClick={() => setNewType('t2i')}>T2I · 文生图</Button>
+            <Button variant={newType === 'i2i' ? 'primary' : 'ghost'} onClick={() => setNewType('i2i')}>I2I · start/end 配对</Button>
+          </div>
+          <p className={styles.typeText}>
+            先创建空数据集；创建后进入数据集页面，采集和导入都可以随时自由选择。
+          </p>
+          <Field label="数据集名">
+            <Input value={i2iName} onChange={(event) => setI2iName(event.target.value)} placeholder={newType === 'i2i' ? '例如 a2r_v4' : '例如 miku_v1'} />
+          </Field>
+          <Field label="触发词" hint="可选；写入 caption 开头">
+            <Input value={i2iTrigger} onChange={(event) => setI2iTrigger(event.target.value)} placeholder="例如 a2r" />
+          </Field>
+          {newType === 'i2i' && (
+            <Field label="Edit 指令" hint="只用于 Fizgig 预览，不写入 caption；留空则用第一张 end caption">
+              <Input value={i2iInstruction} onChange={(event) => setI2iInstruction(event.target.value)} placeholder="例如 turn this into a photorealistic photo" />
+            </Field>
+          )}
+          <p className={styles.typeText}>Caption 模式不需要在创建时选择；进入「打标」阶段后再选。</p>
+        </div>
+      </Modal>
+
       <ConfirmDialog
         open={Boolean(pendingProject)}
         title={`删除「${pendingProject?.name || ''}」？`}
@@ -274,7 +350,11 @@ export function LibraryPage() {
       </ConfirmDialog>
 
       <DatasetConfigModal
-        dataset={configProject ? { name: configProject.name, trigger: configProject.trigger } : null}
+        dataset={configProject ? {
+          name: configProject.name, trigger: configProject.trigger,
+          type: configProject.type, edit_instruction: configProject.edit_instruction,
+          caption_mode: configProject.i2i?.caption_mode,
+        } : null}
         open={Boolean(configProject)}
         onClose={() => setConfigProject(null)}
       />
@@ -308,7 +388,21 @@ function DatasetCard({
 }) {
   const source = useStudioSource();
   const progress = projectProgress(dataset);
-  const status = dataset.orphan
+  const i2i = dataset.i2i;
+  const i2iPairs = i2i?.pairs.length ?? 0;
+  const i2iStage = !i2iPairs || !i2i?.finalized ? 'pairs'
+    : (i2i.sides.end.captioned < i2iPairs ? 'caption' : 'package');
+  const status = dataset.type === 'i2i'
+    ? dataset.built
+      ? { label: '可训练', tone: 'accent' as const }
+      : i2iStage === 'pairs'
+        ? { label: '待配对', tone: 'warn' as const }
+        : i2iStage === 'caption'
+          ? { label: '待打标', tone: 'warn' as const }
+          : { label: '待组装', tone: 'accent' as const }
+    : dataset.empty
+      ? { label: '待采集 / 导入', tone: 'warn' as const }
+      : dataset.orphan
     ? { label: dataset.note || '待恢复', tone: 'warn' as const }
     : dataset.live
       ? { label: dataset.stage_status === 'review' ? '待审核' : stageLabel(dataset.stage), tone: 'accent' as const }
@@ -332,11 +426,11 @@ function DatasetCard({
       </button>
       <div className={styles.cardBody}>
         <div className={styles.cardTitleRow}>
-          <h2>{dataset.name}</h2>
+          <h2>{dataset.name}{dataset.type === 'i2i' && <Badge>I2I</Badge>}</h2>
           <IconButton icon="arrow-right" label="打开项目" onClick={onOpen} />
         </div>
         <div className={styles.cardMeta}>
-          <span>{dataset.images} 张</span>
+          <span>{dataset.images} {dataset.type === 'i2i' ? '对' : '张'}</span>
           <span className={styles.metaDot} />
           <span>{dataset.captioned} 已打标</span>
           <span className={styles.metaDot} />
@@ -345,17 +439,23 @@ function DatasetCard({
         <div className={styles.cardFooter}>
           <span>{formatDate(dataset.mtime)}</span>
           <div className={styles.cardActions}>
-            {dataset.live && dataset.stage_status === 'review' && (
+            {dataset.type === 'i2i' && !dataset.built && (
+              <Button size="sm" variant="accent" onClick={onOpen}>{i2iStage === 'pairs' ? '去配对' : i2iStage === 'caption' ? '去打标' : '去组装'}</Button>
+            )}
+            {dataset.type !== 'i2i' && dataset.empty && (
+              <Button size="sm" variant="accent" onClick={onOpen}>开始</Button>
+            )}
+            {!dataset.empty && dataset.live && dataset.stage_status === 'review' && (
               <Button size="sm" variant="accent" onClick={onContinueReview}>{dataset.parked ? '继续审核' : '立即审核'}</Button>
             )}
-            {!dataset.live && !dataset.built && dataset.has_raw && (
+            {dataset.type !== 'i2i' && !dataset.empty && !dataset.live && !dataset.built && dataset.has_raw && (
               <Button size="sm" variant="accent" onClick={onOpen}>去审核</Button>
             )}
             {!dataset.live && dataset.built && (
               <Button size="sm" onClick={onOpen}>打开</Button>
             )}
             <IconButton icon="settings" label="数据集配置" onClick={onConfigure} />
-            {dataset.built && (
+            {(dataset.built || dataset.type === 'i2i' || dataset.empty) && (
               <IconButton icon="trash" label="删除数据集" onClick={onDelete} />
             )}
           </div>

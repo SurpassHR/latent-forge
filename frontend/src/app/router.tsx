@@ -7,6 +7,8 @@ import { UpscalePage } from '../features/upscale/UpscalePage';
 import { CropPage } from '../features/crop/CropPage';
 import { PackagePage } from '../features/package/PackagePage';
 import { TrainPage } from '../features/train/TrainPage';
+import { I2iPairingPage } from '../features/i2i/I2iPairingPage';
+import { DatasetStartPage } from '../features/i2i/DatasetStartPage';
 import { TrainingQueuePage } from '../features/train/TrainingQueuePage';
 import { WorkflowsPage } from '../features/workflows/WorkflowsPage';
 import { WorkflowDetailPage } from '../features/workflows/WorkflowDetailPage';
@@ -74,6 +76,8 @@ export const router = createHashRouter([
       { path: 'workflows/:id', element: <WorkflowDetailPage /> },
       { path: 'settings', element: <SettingsPage /> },
       { path: 'project/:name', element: <ProjectRedirect /> },
+      { path: 'project/:name/start', element: <DatasetStartPage /> },
+      { path: 'project/:name/pairs', element: <I2iPairingPage /> },
       { path: 'project/:name/curate', element: <CuratePage /> },
       { path: 'project/:name/caption', element: <CaptionPage /> },
       { path: 'project/:name/upscale', element: <UpscalePage /> },
@@ -101,6 +105,8 @@ export const router = createHashRouter([
       { path: 'workflows/:id', element: <WorkflowDetailPage /> },
       { path: 'settings', element: <SettingsPage /> },
       { path: 'project/:name', element: <PreviewProjectRedirect /> },
+      { path: 'project/:name/start', element: <DatasetStartPage /> },
+      { path: 'project/:name/pairs', element: <I2iPairingPage /> },
       { path: 'project/:name/curate', element: <CuratePage /> },
       { path: 'project/:name/caption', element: <CaptionPage /> },
       { path: 'project/:name/upscale', element: <UpscalePage /> },

@@ -9,10 +9,18 @@ import styles from './ProjectWorkspace.module.css';
 import { Icon, type IconName } from '@xmsthc/studio-ui';
 import { DatasetConfigModal } from '../components/DatasetConfigModal';
 
-const PIPELINE: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
+const PIPELINE_T2I: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
+  { stage: 'start', label: '开始', icon: 'plus' },
   { stage: 'curate', label: '审核', icon: 'curate' },
   { stage: 'upscale', label: '放大', icon: 'upscale' },
   { stage: 'crop', label: '裁剪', icon: 'crop' },
+  { stage: 'caption', label: '打标', icon: 'caption' },
+  { stage: 'package', label: '组装与导出', icon: 'package' },
+  { stage: 'train', label: '训练', icon: 'play' },
+];
+
+const PIPELINE_I2I: Array<{ stage: ProjectStage; label: string; icon: IconName }> = [
+  { stage: 'pairs', label: '配对', icon: 'grid' },
   { stage: 'caption', label: '打标', icon: 'caption' },
   { stage: 'package', label: '组装与导出', icon: 'package' },
   { stage: 'train', label: '训练', icon: 'play' },
@@ -46,11 +54,21 @@ export function ProjectWorkspace({
   const dataset = datasetQuery.data;
   const jobs = jobsQuery.data ?? [];
   const [configOpen, setConfigOpen] = useState(false);
+  const pipeline = dataset?.type === 'i2i' ? PIPELINE_I2I : PIPELINE_T2I;
+  const i2i = dataset?.i2i;
+  const i2iPairs = i2i?.pairs.length ?? 0;
 
   const reviewJob = jobs.find((job) => job.name === name && job.status === 'review');
   const runningJob = jobs.find((job) => job.name === name && ['queued', 'running', 'review'].includes(job.status));
   const navState: Partial<Record<WorkspaceStage, StageNavState>> = {
     library: { badge: datasets.length },
+    start: dataset?.type === 'i2i' ? undefined
+      : dataset?.empty ? { status: 'attention' } : { status: 'done' },
+    pairs: dataset?.type === 'i2i'
+      ? (i2i && i2iPairs > 0 && i2i.finalized
+        ? { status: 'done' }
+        : i2iPairs > 0 ? { status: 'attention', badge: i2iPairs } : { status: 'idle' })
+      : undefined,
     curate: reviewJob
       ? { status: 'attention', badge: reviewJob.parked ? '暂' : '审' }
       : dataset && dataset.built !== false
@@ -64,7 +82,11 @@ export function ProjectWorkspace({
     crop: dataset?.crop_done
       ? { status: 'done' }
       : dataset?.hr_src ? { status: 'attention', badge: '裁' } : undefined,
-    caption: !dataset
+    caption: dataset?.type === 'i2i'
+      ? (i2i && i2iPairs > 0 && i2i.sides.end.captioned >= i2iPairs
+        ? { status: 'done' }
+        : { status: 'attention', badge: i2i ? Math.max(0, i2iPairs - i2i.sides.end.captioned) : 0 })
+      : !dataset
       ? undefined
       : dataset.items.every((item) => item.captioned)
         ? { status: 'done' }
@@ -73,7 +95,9 @@ export function ProjectWorkspace({
     train: dataset?.built ? { status: 'idle' } : undefined,
   };
 
-  const title = dataset ? `${dataset.items.length} 张 · ${dataset.items.filter((item) => item.captioned).length} 已打标` : undefined;
+  const title = dataset?.type === 'i2i'
+    ? `${i2iPairs} 对 · ${i2i?.sides.end.captioned ?? 0} 已打标`
+    : dataset ? `${dataset.items.length} 张 · ${dataset.items.filter((item) => item.captioned).length} 已打标` : undefined;
 
   return (
     <>
@@ -109,7 +133,7 @@ export function ProjectWorkspace({
           <span className={styles.pipelineMeta}>{title || '正在读取项目…'}</span>
         </div>
         <div className={styles.pipelineTabs}>
-          {PIPELINE.map((item) => {
+          {pipeline.map((item) => {
             const state = navState[item.stage];
             return (
               <button
@@ -146,7 +170,11 @@ export function ProjectWorkspace({
       )}
     </AppShell>
     <DatasetConfigModal
-      dataset={dataset ? { name, trigger: dataset.trigger } : null}
+      dataset={dataset ? {
+        name, trigger: dataset.trigger, type: dataset.type,
+        edit_instruction: dataset.edit_instruction,
+        caption_mode: dataset.caption_mode,
+      } : null}
       open={configOpen}
       onClose={() => setConfigOpen(false)}
       onSaved={(result) => {

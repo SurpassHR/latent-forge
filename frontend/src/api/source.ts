@@ -13,6 +13,8 @@ import type {
   CropStatus,
   CropSaveResult,
   DatasetDetail,
+  I2iImportResult,
+  I2iFromCollectionsInput,
   DatasetConfigInput,
   DatasetConfigResult,
   DatasetSummary,
@@ -76,6 +78,18 @@ export interface StudioDataSource {
   readonly mode: 'api' | 'preview';
   listDatasets(): Promise<DatasetSummary[]>;
   getDataset(name: string): Promise<DatasetDetail>;
+  createI2iDataset(input: { name: string; trigger?: string; edit_instruction?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createT2iDataset(input: { name: string; trigger?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createI2iFromCollections(input: I2iFromCollectionsInput): Promise<DatasetDetail & { warnings?: string[] }>;
+  addI2iCollections(name: string, start: string, end: string): Promise<DatasetDetail & { warnings?: string[] }>;
+  importIntoDataset(name: string, files: File[], trigger: string): Promise<ImportResult>;
+  importI2iSide(name: string, side: 'start' | 'end', files: File[]): Promise<I2iImportResult>;
+  removeI2iInbox(name: string, side: 'start' | 'end', file: string): Promise<DatasetDetail>;
+  addI2iPair(name: string, start: string, end: string): Promise<DatasetDetail>;
+  removeI2iPair(name: string, pairId: string): Promise<DatasetDetail>;
+  finalizeI2i(name: string): Promise<DatasetDetail>;
+  startI2iCaption(name: string, input: { side: 'both' | 'start' | 'end'; mode?: string; force?: boolean }): Promise<StageStartResponse>;
+  buildI2i(name: string): Promise<DatasetDetail>;
   updateDatasetConfig(name: string, input: DatasetConfigInput): Promise<DatasetConfigResult>;
   thumbUrl(url: string, version?: number | string, width?: number): string;
   listJobs(): Promise<JobSummary[]>;

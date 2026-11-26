@@ -239,6 +239,8 @@
 
 .importForm { display: flex; flex-direction: column; gap: 14px; }
 .importForm > p { margin: 0 0 2px; color: var(--studio-text-secondary); font-size: var(--studio-font-size-label); line-height: 1.65; }
+.typeRow { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.typeText { margin: 0; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); line-height: 1.7; }
 .importPick { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 12px; border: 1px dashed var(--studio-line-strong); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); }
 .importPick > span { margin-left: auto; color: var(--studio-muted); font-size: var(--studio-font-size-meta); }
 .deleteOption { display: flex; align-items: flex-start; gap: 7px; margin-top: 14px; color: var(--studio-crop); font-size: var(--studio-font-size-meta); line-height: 1.5; }

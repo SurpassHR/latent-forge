@@ -12,6 +12,7 @@ import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { canReopenReview } from '../../lib/project';
+import { I2iCaptionPanel } from '../i2i/I2iCaptionPanel';
 import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './CaptionPage.module.css';
 
@@ -180,6 +181,10 @@ export function CaptionPage() {
   };
 
   const captionCoverage = items.length ? items.filter((item) => item.captioned).length / items.length : 0;
+
+  if (dataset?.type === 'i2i') {
+    return <I2iCaptionPanel name={name} dataset={dataset} />;
+  }
 
   return (
     <ProjectWorkspace

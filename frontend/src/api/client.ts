@@ -22,6 +22,8 @@ import type {
   FizgigTrainInput,
   FizgigTrainResult,
   ImportResult,
+  I2iImportResult,
+  I2iFromCollectionsInput,
   JobEvent,
   JobSnapshot,
   JobSummary,
@@ -103,6 +105,62 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getDataset(name: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}`);
+  }
+  createI2iDataset(input: { name: string; trigger?: string; edit_instruction?: string; caption_mode?: string }) {
+    return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 'i2i' });
+  }
+  createT2iDataset(input: { name: string; trigger?: string; caption_mode?: string }) {
+    return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 't2i' });
+  }
+  createI2iFromCollections(input: I2iFromCollectionsInput) {
+    return json<DatasetDetail & { warnings?: string[] }>(
+      '/api/datasets/i2i/from-collections', 'POST', input,
+    );
+  }
+  addI2iCollections(name: string, start: string, end: string) {
+    return json<DatasetDetail & { warnings?: string[] }>(
+      `/api/datasets/${pathPart(name)}/i2i/from-collections`, 'POST', { start, end },
+    );
+  }
+  async importIntoDataset(name: string, files: File[], trigger: string) {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file,
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name));
+    form.append('trigger', trigger);
+    return request<ImportResult>(`/api/datasets/${pathPart(name)}/import/upload`, {
+      method: 'POST', body: form,
+    });
+  }
+  async importI2iSide(name: string, side: 'start' | 'end', files: File[]) {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file,
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name));
+    return request<I2iImportResult>(
+      `/api/datasets/${pathPart(name)}/i2i/import?side=${side}`,
+      { method: 'POST', body: form },
+    );
+  }
+  removeI2iInbox(name: string, side: 'start' | 'end', file: string) {
+    return request<DatasetDetail>(
+      `/api/datasets/${pathPart(name)}/i2i/inbox/${side}/${pathPart(file)}`,
+      { method: 'DELETE' },
+    );
+  }
+  addI2iPair(name: string, start: string, end: string) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/pairs`, 'POST', { start, end });
+  }
+  removeI2iPair(name: string, pairId: string) {
+    return request<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/pairs/${pathPart(pairId)}`,
+      { method: 'DELETE' });
+  }
+  finalizeI2i(name: string) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/finalize`, 'POST', {});
+  }
+  startI2iCaption(name: string, input: { side: 'both' | 'start' | 'end'; mode?: string; force?: boolean }) {
+    return json<StageStartResponse>(`/api/datasets/${pathPart(name)}/i2i/caption`, 'POST', input);
+  }
+  buildI2i(name: string) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/build`, 'POST', {});
   }
   updateDatasetConfig(name: string, input: DatasetConfigInput) {
     return json<DatasetConfigResult>(`/api/datasets/${pathPart(name)}/config`, 'PATCH', input);

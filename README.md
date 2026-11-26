@@ -260,6 +260,23 @@ X 的实时时间线要登录。`x` 源不打开、不切换、不滚动 Chrome�
 这些 cookie 只发给 x.com，不写回 Chrome，也不落盘到本工具。想完全禁用登录会话、只用公开快照：
 启动前 `export LDP_X_NO_SESSION=1`。GraphQL 有独立限流（429 会说明重试时间）。
 
+## i2i 配对数据集（Fizgig Edit LoRA）
+
+i2i 与 t2i 是两套独立流水线。数据集创建时选择 i2i，之后类型只读：
+
+1. 数据集库「新建」→ 先选 T2I 或 I2I，创建空数据集（采集/导入不在新建时决定）：
+   - T2I 进入「开始」页，采集与导入随时自由选择；
+   - I2I 进入配对页，左右两侧导入，或用「从已有采集」按同名文件配对；
+2. 配对页左右两侧分别导入 start / end，支持 Ctrl+V、拖入文件/图片、选择文件夹；
+3. 左右各点一张，点「配对 ⏎」或按 Enter；两张图从面板移除并进入候选栏；
+4. 未配对图可用缩略图右下角 × 移除；配对长宽比相差 > 2% 会被拒绝；
+5. 「完成配对」写出 `data/raw/<name>/start`、`end`；两侧分别打标（内容描述）；
+6. 「组装」把 end 写成 `data/dataset/<name>/0000.jpg + .txt`，start 写成 `_control/0000.jpg`；
+7. Fizgig 训练只显示支持 Edit LoRA 的系列，上传两个文件夹并把 `_control` 作为 Originals folder。
+
+i2i 的 start caption 只存档；Fizgig 训练使用 end caption，Edit 指令只用于预览。
+本期 i2i 不做裁剪/几何整理/放大，要求配对图已同裁剪、同比例。
+
 ## 目录结构
 
 ```

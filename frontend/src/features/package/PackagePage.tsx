@@ -15,6 +15,7 @@ import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { formatDate } from '../../lib/project';
 import { formatResolution, useImageSize } from '../../lib/image';
+import { I2iPackagePanel } from '../i2i/I2iPackagePanel';
 import styles from './PackagePage.module.css';
 
 export function PackagePage() {
@@ -219,6 +220,10 @@ export function PackagePage() {
     setEditorItem(item);
     setCaption(item.caption || '');
   };
+
+  if (dataset?.type === 'i2i') {
+    return <I2iPackagePanel name={name} dataset={dataset} />;
+  }
 
   return (
     <>

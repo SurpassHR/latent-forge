@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { canReopenReview, nextProjectStage, projectProgress, stageLabel } from './project';
-import type { DatasetDetail, DatasetSummary, JobSummary } from '../api/types';
+import type { DatasetDetail, DatasetSummary, I2iState, JobSummary } from '../api/types';
 
 function dataset(overrides: Partial<DatasetSummary> = {}): DatasetSummary {
   return {
@@ -42,6 +42,22 @@ describe('nextProjectStage', () => {
   it('opens an unassembled raw collection at curation for review', () => {
     expect(nextProjectStage(dataset({ built: false, reviewed: false, hr_src: 0, crop_done: false }))).toBe('curate');
   });
+
+  it('walks an i2i dataset through pairing, caption and package', () => {
+    const i2i = (overrides: Partial<I2iState> = {}): I2iState => ({
+      type: 'i2i', trigger: 'a2r', edit_instruction: '', caption_mode: 'long',
+      finalized: false, pairs: [],
+      sides: {
+        start: { total: 1, available: [], paired: 0, finalized: 0, captioned: 0 },
+        end: { total: 1, available: [], paired: 0, finalized: 0, captioned: 0 },
+      },
+      ...overrides,
+    });
+    expect(nextProjectStage(dataset({ type: 'i2i', built: false, i2i: i2i() }))).toBe('pairs');
+    expect(nextProjectStage(dataset({ type: 'i2i', built: false, i2i: i2i({ finalized: true, pairs: [{ id: '0001', start: 'a', end: 'b', start_width: 1, start_height: 1, end_width: 1, end_height: 1 }] }) }))).toBe('caption');
+    expect(nextProjectStage(dataset({ type: 'i2i', built: false, i2i: i2i({ finalized: true, pairs: [{ id: '0001', start: 'a', end: 'b', start_width: 1, start_height: 1, end_width: 1, end_height: 1 }], sides: { start: { total: 1, available: [], paired: 1, finalized: 1, captioned: 1 }, end: { total: 1, available: [], paired: 1, finalized: 1, captioned: 1 } } }) }))).toBe('package');
+    expect(nextProjectStage(dataset({ type: 'i2i', built: true, i2i: i2i() }))).toBe('train');
+  });
 });
 
 describe('canReopenReview', () => {
@@ -80,6 +96,18 @@ describe('projectProgress', () => {
 
   it('derives progress from caption coverage after assembly', () => {
     expect(projectProgress(dataset({ captioned: 5, images: 20 }))).toBe(0.25);
+  });
+
+  it('uses i2i pair/caption coverage', () => {
+    const state: I2iState = {
+      type: 'i2i', trigger: '', edit_instruction: '', caption_mode: 'long', finalized: true,
+      pairs: [{ id: '0001', start: 'a', end: 'b', start_width: 1, start_height: 1, end_width: 1, end_height: 1 }],
+      sides: {
+        start: { total: 1, available: [], paired: 1, finalized: 1, captioned: 1 },
+        end: { total: 1, available: [], paired: 1, finalized: 1, captioned: 0 },
+      },
+    };
+    expect(projectProgress(dataset({ type: 'i2i', built: false, i2i: state }))).toBe(0.25);
   });
 });
 

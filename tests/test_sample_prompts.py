@@ -13,7 +13,16 @@ from fastapi.testclient import TestClient
 import server as server_mod
 from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
                                 ensure_trigger, generate_sample_prompts,
-                                normalise_prompts, prompts_for_trigger)
+                                normalise_prompts, prompt_for_sample,
+                                prompts_for_trigger)
+
+
+def test_prompt_for_sample_uses_the_preview_index():
+    prompts = ["blue hair", "pink hair", "dark hair", "elf"]
+    assert prompt_for_sample("lora_e000003_02_20261125_1236.png", prompts) == "dark hair"
+    assert prompt_for_sample("lora_e000001_00_1.jpg", prompts) == "blue hair"
+    assert prompt_for_sample("lora_e000001_09_1.jpg", prompts) == ""
+    assert prompt_for_sample("sample.png", prompts) == ""
 
 
 class PromptStub:

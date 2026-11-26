@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .fizgig import FizgigError, build_train_values
-from .sample_prompts import normalise_prompts, retarget_trigger
+from .sample_prompts import normalise_prompts, prompt_for_sample, retarget_trigger
 
 
 ACTIVE = {"uploading", "starting", "running"}
@@ -250,6 +250,7 @@ class TrainingQueue:
         run = job.get("run") or {}
         output_dir = str(run.get("output_dir") or "")
         lora = str(run.get("lora") or job.get("lora_name") or "")
+        prompts = normalise_prompts(job.get("sample_prompts") or job.get("sample_prompt"))
         if not output_dir:
             return []
         try:
@@ -262,12 +263,14 @@ class TrainingQueue:
                 path = str(item.get("path") or "")
                 if not path:
                     continue
+                name = str(item.get("name") or Path(path).name)
                 items.append({
-                    "name": item.get("name") or Path(path).name,
+                    "name": name,
                     "path": path,
                     "epoch": item.get("epoch"),
                     "time": item.get("time"),
-                    "prompt": item.get("prompt") or "",
+                    "prompt": str(item.get("prompt") or "").strip()
+                    or prompt_for_sample(name, prompts),
                 })
         scoped = [item for item in items if self._sample_in_scope(job, item)]
         return self._cache_samples_locked(job, scoped[:32])

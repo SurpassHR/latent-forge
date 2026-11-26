@@ -84,6 +84,24 @@ def ensure_trigger(prompt: str, trigger: str) -> str:
     return f"{trigger}, {rest}" if rest else trigger
 
 
+SAMPLE_PROMPT_INDEX = re.compile(r"_e\d+_(\d+)(?=_|\.|$)", re.I)
+
+
+def prompt_for_sample(sample_name: str, prompts: list[str] | None) -> str:
+    """Resolve the preview prompt a Fizgig sample belongs to.
+
+    Fizgig names previews ``<lora>_e000003_02_<stamp>_<seed>.png``; the number
+    after the epoch is the zero-based prompt index.  Fizgig's ``/api/samples``
+    does not always echo the prompt, so the queue and the volume-recovery path
+    both use this to avoid showing the whole prompt list on one sample.
+    """
+    match = SAMPLE_PROMPT_INDEX.search(str(sample_name or ""))
+    if not match or not prompts:
+        return ""
+    index = int(match.group(1))
+    return prompts[index] if 0 <= index < len(prompts) else ""
+
+
 def prompts_for_trigger(value: str | Iterable[str] | None, trigger: str) -> list[str]:
     """Normalise a prompt list and ensure every line starts with the trigger."""
     return [ensure_trigger(prompt, trigger) for prompt in normalise_prompts(value)]

@@ -59,7 +59,8 @@ from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models, models_dir
 from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
                                 ensure_trigger, generate_sample_prompts,
-                                normalise_prompts, prompts_for_trigger,
+                                normalise_prompts, prompt_for_sample,
+                                prompts_for_trigger,
                                 retarget_trigger)
 from ldp.trainpack import bucket_fit, write_pack
 from ldp.trainqueue import TrainingQueue
@@ -4417,8 +4418,8 @@ def _recover_job_from_volume(queue_job: dict, *, include_samples: bool = True,
                     continue
                 candidates.append({**entry, "epoch": epoch})
         candidates.sort(key=lambda entry: (entry["epoch"], str(entry.get("modified") or "")), reverse=True)
-        prompt = next((line.strip() for line in str(queue_job.get("sample_prompt") or "").splitlines()
-                       if line.strip()), "")
+        prompts = normalise_prompts(queue_job.get("sample_prompts")
+                                    or queue_job.get("sample_prompt"))
         destination = DATA_DIR / "train_samples" / job_id
         samples = []
         for index, entry in enumerate(candidates[:32]):
@@ -4434,7 +4435,7 @@ def _recover_job_from_volume(queue_job: dict, *, include_samples: bool = True,
                 "path": str(entry.get("path") or ""),
                 "epoch": entry["epoch"],
                 "time": 0,
-                "prompt": prompt,
+                "prompt": prompt_for_sample(name, prompts),
                 "local": target.name,
             })
     return samples, artifacts

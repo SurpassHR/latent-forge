@@ -60,6 +60,7 @@ class FakeFizgig:
         self.run_result = ""
         self.sample_name = "demo_e000001_01.jpg"
         self.sample_epoch = 1
+        self.sample_prompt = "demo, portrait"
 
         outer = self
 
@@ -136,7 +137,8 @@ class FakeFizgig:
                     self._json({"items": [
                         {"name": outer.sample_name,
                          "path": f"/out/sample/{outer.sample_name}",
-                         "epoch": outer.sample_epoch, "time": 123, "prompt": "demo, portrait"},
+                         "epoch": outer.sample_epoch, "time": 123,
+                         "prompt": outer.sample_prompt},
                     ]})
                 elif path == "/api/log":
                     self._send(200, b"id: 1\ndata: \"hello\"\n\n", "text/event-stream")
@@ -464,6 +466,19 @@ def test_training_queue_collects_previews_while_running(fake, tmp_path):
     assert running["status"] == "running"
     assert running["samples"][0]["name"] == "demo_e000001_01.jpg"
     assert running["samples"][0]["local"]
+
+
+def test_training_queue_resolves_each_preview_prompt(fake, tmp_path):
+    fake.sample_prompt = ""
+    fake.sample_name = "demo_e000001_01.jpg"
+    queue = _queue(tmp_path, fake)
+    queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                   "lora_name": "demo", "epochs": 4,
+                   "sample_prompts": ["miku, portrait", "miku, night street"]})
+    queue.tick()
+    queue.tick()
+    sample = queue.list()[0]["samples"][0]
+    assert sample["prompt"] == "miku, night street"
 
 
 def test_training_queue_continues_from_checkpoint_after_current_run(fake, tmp_path):

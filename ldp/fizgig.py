@@ -416,9 +416,33 @@ def default_values(family: dict) -> dict:
     return values
 
 
+def form_row(family: dict, key: str) -> dict:
+    for section in (family.get("form") or {}).get("sections") or []:
+        for row in section.get("rows") or []:
+            if row.get("key") == key:
+                return row
+    return {}
+
+
+def edit_kind_label(family: dict) -> str:
+    """The family's FAMILY_KIND label that means Edit LoRA, or ""."""
+    row = form_row(family, "FAMILY_KIND")
+    choices = [choice for choice in (row.get("choices") or []) if isinstance(choice, str)]
+    sets = row.get("sets") or {}
+    for choice in choices:
+        if isinstance(sets.get(choice), dict) and sets[choice].get("FAMILY_EDIT"):
+            return choice
+    for choice in choices:
+        if "edit" in choice.lower():
+            return choice
+    return ""
+
+
 def build_train_values(schema: dict, family_key: str, *, lora_name: str,
                        epochs: int, megapixels: str = "", preset: str = "",
                        sample_prompt: str | list[str] = "",
+                       train_mode: str = "t2i", edit_instruction: str = "",
+                       edit_dir: str = "",
                        overrides: dict[str, Any] | None = None) -> tuple[dict, dict]:
     family = family_by_key(schema, family_key)
     if family is None:
@@ -440,6 +464,20 @@ def build_train_values(schema: dict, family_key: str, *, lora_name: str,
         "ENABLE_BUCKET": True,
         "SAMPLE_ENABLED": True,
     })
+    if train_mode == "i2i":
+        label = edit_kind_label(family)
+        if not label:
+            raise FizgigError(f"{family.get('display_name') or family_key} 不支持 Edit LoRA")
+        if not edit_dir:
+            raise FizgigError("i2i 训练缺少 originals 控制目录")
+        values.update({
+            "FAMILY_KIND": label,
+            "FAMILY_EDIT": True,
+            "FAMILY_EDIT_DIR": str(edit_dir),
+            "FAMILY_EDIT_CAPTION": str(edit_instruction or ""),
+        })
+        if "FAMILY_EDIT_PICTURES" in values:
+            values["FAMILY_EDIT_PICTURES"] = "The photo only"
     if megapixels:
         values["DATASET_MEGAPIXELS"] = str(megapixels)
     prompts = normalise_prompts(sample_prompt)

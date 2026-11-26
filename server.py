@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field, ValidationError
 from PIL import Image, ImageOps
 
 from ldp import fetch
+from ldp import i2i as i2i_store
 from ldp.agent import AgentManager
 from ldp.agent_models import (AgentModelError, CodexModelRegistry,
                               ModelUnavailableError)
@@ -124,6 +125,7 @@ STAGE_RANGES = {
     "topup": {"fetch": (0.0, 0.6), "caption": (0.6, 0.95), "build": (0.95, 1.0)},
     "recover": {"fetch": (0.0, 0.3), "caption": (0.3, 0.9), "build": (0.9, 1.0)},
     "caption": {"caption": (0.0, 1.0)},
+    "i2i_caption": {"caption": (0.0, 1.0)},
 }
 
 # jobs that also run the pipeline's upscale step squeeze the caption/build
@@ -334,6 +336,8 @@ class JobManager:
                 continue
             if data.get("status") not in ACTIVE_STATUSES:
                 continue
+            if data.get("kind") == "i2i_caption":
+                continue  # i2i caption runs are not resumable pipeline jobs
             name = data.get("name") or d.name
             if any(_job_name(j) == name for j in self.jobs.values()):
                 continue
@@ -467,6 +471,9 @@ class JobManager:
         try:
             if job.kind == "caption":
                 self._run_caption_stage(job)
+                return
+            if job.kind == "i2i_caption":
+                self._run_i2i_caption(job)
                 return
             if job.kind == "upscale":
                 self._run_upscale_stage(job)
@@ -935,6 +942,59 @@ class JobManager:
         job.emit({"type": "done", "dataset": name,
                   "message": f"打标阶段完成: {used}/{len(items)} 张已有标注"
                              + (f"，{failed} 张失败可再次重跑" if failed else "")})
+        job.save()
+
+    def _run_i2i_caption(self, job: Job):
+        name = job.params["name"]
+        raw_dir = DATA_DIR / "raw" / name
+        if not i2i_store.is_i2i(raw_dir):
+            raise RuntimeError("i2i 数据集不存在")
+        state = i2i_store.state(raw_dir)
+        if not state.get("finalized"):
+            raise RuntimeError("先完成配对并写入 start/end")
+        requested = str(job.params.get("side") or "both")
+        sides = ["start", "end"] if requested == "both" else [requested]
+        if any(side not in {"start", "end"} for side in sides):
+            raise RuntimeError("side 只能是 both/start/end")
+        mode = job.params.get("mode") or state.get("caption_mode") or "long"
+        force = bool(job.params.get("force"))
+        job.status = "running"
+        job.stage = "caption"
+        job.emit({"type": "log",
+                  "message": f"i2i 打标: {name}（{'+'.join(sides)}，模式 {mode}，"
+                             f"{'覆盖全部' if force else '仅补未打标'}）"})
+        url = self.ensure_server(job.emit)
+
+        def side_progress(ev: dict, index: int, side: str):
+            ev = dict(ev)
+            ev["side"] = side
+            if ev.get("type") == "caption_image":
+                frac = (index + ev["done"] / max(1, ev["total"])) / len(sides)
+            elif ev.get("type") == "caption_start":
+                frac = index / len(sides)
+            else:
+                frac = (index + 1) / len(sides)
+            job.progress = round(frac, 3)
+            job.emit(ev)
+
+        try:
+            for index, side in enumerate(sides):
+                folder = raw_dir / side
+                if not folder.is_dir():
+                    raise RuntimeError(f"缺少 {side}/ 目录")
+                caption_dir(folder, url, mode=mode, overwrite=force,
+                            progress=lambda ev, index=index, side=side:
+                            side_progress(ev, index, side))
+        finally:
+            self.release_server()
+        state = i2i_store.state(raw_dir)
+        job.progress = 1.0
+        job.status = "done"
+        job.emit({"type": "done", "dataset": name,
+                  "message": f"i2i 打标完成：start {state['sides']['start']['captioned']}/"
+                             f"{state['sides']['start']['finalized']}，end "
+                             f"{state['sides']['end']['captioned']}/"
+                             f"{state['sides']['end']['finalized']}"})
         job.save()
 
     def _run_upscale_stage(self, job: Job):
@@ -2382,6 +2442,7 @@ class FizgigTrainBody(BaseModel):
     preset: str = ""
     sample_prompt: str = ""
     sample_prompts: list[str] | None = None
+    edit_instruction: str = ""
     upload: bool = True
     force: bool = False
     overrides: dict = Field(default_factory=dict)
@@ -2463,7 +2524,24 @@ def _fizgig_upload(name: str) -> dict:
     remote = _fizgig_client().datasets()
     dataset = next((item for item in remote.get("datasets", [])
                     if item.get("name") == name), None)
-    return {"uploaded": uploaded, "dataset": dataset,
+    control = None
+    raw_dir = DATA_DIR / "raw" / name
+    if i2i_store.is_i2i(raw_dir):
+        control_dir = dataset_dir / "_control"
+        if not control_dir.is_dir():
+            raise FizgigError("i2i 数据集缺少 _control（start）目录，重新组装后再上传")
+        control_zip = make_upload_zip(control_dir)
+        try:
+            control_uploaded = _fizgig_client().upload_dataset(
+                control_zip, f"{name}_start")
+        finally:
+            control_zip.unlink(missing_ok=True)
+        remote = _fizgig_client().datasets()
+        control = next((item for item in remote.get("datasets", [])
+                        if item.get("name") == f"{name}_start"), None)
+        if not control or not control.get("path"):
+            raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录")
+    return {"uploaded": uploaded, "dataset": dataset, "control_dataset": control,
             "files": uploaded.get("saved") or [],
             "folder": uploaded.get("folder") or ""}
 
@@ -2511,11 +2589,17 @@ def start_fizgig_training(body: FizgigTrainBody):
     try:
         uploaded = None
         dataset = _fizgig_remote_dataset(name)
+        is_i2i = i2i_store.is_i2i(DATA_DIR / "raw" / name)
         if body.upload:
             uploaded = _fizgig_upload(name)
             dataset = uploaded.get("dataset")
         if not dataset or not dataset.get("path"):
             raise FizgigError("Fizgig 上找不到这个训练文件夹；先上传数据集")
+        control = (uploaded or {}).get("control_dataset")
+        if is_i2i and not control:
+            control = _fizgig_remote_dataset(f"{name}_start")
+        if is_i2i and (not control or not control.get("path")):
+            raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录；先上传数据集")
         family_key = body.family or cfg["family"]
         lora_name = body.lora_name or cfg["lora_name"] or name
         epochs = body.epochs or cfg["epochs"]
@@ -2532,7 +2616,11 @@ def start_fizgig_training(body: FizgigTrainBody):
         family, values = build_train_values(
             schema, family_key, lora_name=lora_name, epochs=epochs,
             megapixels=megapixels, preset=preset,
-            sample_prompt=sample_prompts, overrides=body.overrides,
+            sample_prompt=sample_prompts,
+            train_mode="i2i" if is_i2i else "t2i",
+            edit_instruction=(body.edit_instruction or _i2i_edit_instruction(name)),
+            edit_dir=str(control.get("path")) if control else "",
+            overrides=body.overrides,
         )
         image_folder = str(dataset["path"])
         plan = _fizgig_client().plan(family_key, values, image_folder)
@@ -3054,6 +3142,7 @@ def list_datasets():
             counts["reviewed"] = True
             out.append({
                 "name": d.name,
+                "type": info.get("type", "t2i"),
                 "images": len(items),
                 "captioned": sum(1 for i in items if i.get("captioned")),
                 "trigger": info.get("trigger", ""),
@@ -3061,6 +3150,10 @@ def list_datasets():
                 "built": True,
                 "has_raw": (DATA_DIR / "raw" / d.name).is_dir(),
                 "mtime": d.stat().st_mtime,
+                "i2i": (i2i_store.state(DATA_DIR / "raw" / d.name)
+                        if info.get("type") == "i2i"
+                        and i2i_store.is_i2i(DATA_DIR / "raw" / d.name) else None),
+                "edit_instruction": info.get("edit_instruction", ""),
                 **counts,
             })
     by_name = {c["name"]: c for c in out}
@@ -3100,8 +3193,43 @@ def list_datasets():
         for d in sorted(raw_root.iterdir(), key=lambda p: -p.stat().st_mtime):
             if not d.is_dir() or d.name in covered:
                 continue
+            if i2i_store.is_i2i(d):
+                state = i2i_store.state(d)
+                built = (DATA_DIR / "dataset" / d.name).is_dir()
+                end_dir = d / "end"
+                cover_name = ""
+                if end_dir.is_dir():
+                    cover_name = next((p.name for p in sorted(end_dir.iterdir())
+                                       if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                inbox_end = d / "_i2i" / "inbox" / "end"
+                if not cover_name and inbox_end.is_dir():
+                    cover_name = next((p.name for p in sorted(inbox_end.iterdir())
+                                       if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                pairs = len(state.get("pairs") or [])
+                captioned = state["sides"]["end"]["captioned"]
+                out.append({
+                    "name": d.name, "type": "i2i", "images": pairs,
+                    "captioned": captioned,
+                    "trigger": state.get("trigger", ""),
+                    "cover": (f"/data/raw/{d.name}/end/{cover_name}" if cover_name else ""),
+                    "built": built, "has_raw": True, "mtime": d.stat().st_mtime,
+                    "i2i": state,
+                    "edit_instruction": state.get("edit_instruction", ""),
+                })
+                continue
             imgs = sorted(_raw_image_names(d))
             if not imgs:
+                if (d / "t2i.json").is_file():
+                    try:
+                        marker = json.loads((d / "t2i.json").read_text())
+                    except (OSError, ValueError):
+                        marker = {}
+                    out.append({
+                        "name": d.name, "type": "t2i", "images": 0,
+                        "captioned": 0, "trigger": str(marker.get("trigger") or ""),
+                        "cover": "", "built": False, "has_raw": True,
+                        "mtime": d.stat().st_mtime, "empty": True,
+                    })
                 continue
             jp = {}
             if (d / "job.json").exists():
@@ -3117,7 +3245,7 @@ def list_datasets():
             captioned = len(json.loads(caps_path.read_text())) \
                 if caps_path.exists() else 0
             out.append({
-                "name": d.name, "images": len(imgs), "captioned": captioned,
+                "name": d.name, "type": "t2i", "images": len(imgs), "captioned": captioned,
                 "trigger": str((jp.get("cfg") or {}).get("trigger") or ""),
                 "cover": f"/data/raw/{d.name}/{imgs[0]}",
                 "built": False,
@@ -3213,6 +3341,8 @@ def _dataset_busy_reason(name: str) -> str:
 class DatasetConfigBody(BaseModel):
     name: str | None = Field(default=None, max_length=64)
     trigger: str | None = Field(default=None, max_length=160)
+    edit_instruction: str | None = Field(default=None, max_length=400)
+    caption_mode: str | None = Field(default=None, max_length=32)
 
 
 @app.patch("/api/datasets/{name}/config")
@@ -3281,7 +3411,7 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
                     cfg["trigger"] = new_trigger
                 job["cfg"] = cfg
                 job_path.write_text(json.dumps(job, ensure_ascii=False, indent=1) + "\n")
-        elif trigger_changed:
+        elif trigger_changed and not i2i_store.is_i2i(raw_dir):
             (raw_dir / "dataset_info.json").write_text(json.dumps({
                 "trigger": new_trigger,
                 "cfg": {"name": new_name, "trigger": new_trigger},
@@ -3302,6 +3432,35 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
     workflow_manager.rename_dataset(
         old, new_name, old_trigger=old_trigger, new_trigger=new_trigger,
     )
+    if raw_dir.is_dir() and i2i_store.is_i2i(raw_dir):
+        patch = {"trigger": new_trigger}
+        if body.edit_instruction is not None:
+            patch["edit_instruction"] = body.edit_instruction.strip()
+        if body.caption_mode is not None:
+            patch["caption_mode"] = body.caption_mode.strip() or "long"
+        i2i_store.write_marker(raw_dir, **patch)
+        if dataset_dir is not None:
+            info_path = dataset_dir / "dataset_info.json"
+            try:
+                info = json.loads(info_path.read_text())
+            except (OSError, ValueError):
+                info = {}
+            if isinstance(info, dict):
+                info["trigger"] = new_trigger
+                info["edit_instruction"] = patch.get(
+                    "edit_instruction", info.get("edit_instruction", ""))
+                info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    t2i_marker = raw_dir / "t2i.json"
+    if raw_dir.is_dir() and t2i_marker.is_file():
+        try:
+            marker = json.loads(t2i_marker.read_text())
+        except (OSError, ValueError):
+            marker = {}
+        marker["name"] = new_name
+        marker["trigger"] = new_trigger
+        if body.caption_mode is not None:
+            marker["caption_mode"] = body.caption_mode.strip() or "long"
+        t2i_marker.write_text(json.dumps(marker, ensure_ascii=False, indent=2) + "\n")
     captions_updated = 0
     if trigger_changed:
         for txt in dataset_dir.glob("*.txt") if dataset_dir is not None else []:
@@ -3326,11 +3485,106 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
     }
 
 
+class I2iCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    type: str = "i2i"
+    trigger: str = Field(default="", max_length=160)
+    edit_instruction: str = Field(default="", max_length=400)
+    caption_mode: str = Field(default="long", max_length=32)
+
+
+class I2iPairBody(BaseModel):
+    start: str = Field(min_length=1, max_length=200)
+    end: str = Field(min_length=1, max_length=200)
+
+
+class I2iFromCollectionsBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    start: str = Field(min_length=1, max_length=64)
+    end: str = Field(min_length=1, max_length=64)
+    trigger: str = Field(default="", max_length=160)
+    edit_instruction: str = Field(default="", max_length=400)
+    caption_mode: str = Field(default="long", max_length=32)
+
+
+class I2iCaptionBody(BaseModel):
+    side: str = "both"
+    mode: str = "long"
+    force: bool = False
+
+
+def _i2i_raw(name: str) -> Path | None:
+    raw = DATA_DIR / "raw" / name
+    return raw if raw.is_dir() and i2i_store.is_i2i(raw) else None
+
+
+def _i2i_edit_instruction(name: str) -> str:
+    raw = _i2i_raw(name)
+    if raw is None:
+        return ""
+    instruction = str(i2i_store.read_marker(raw).get("edit_instruction") or "").strip()
+    if instruction:
+        return instruction
+    try:
+        captions = json.loads((raw / "end" / "captions.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    for row in captions.values():
+        text = str((row or {}).get("caption") or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _i2i_detail(name: str, raw_dir: Path) -> dict:
+    state = i2i_store.state(raw_dir)
+    d = DATA_DIR / "dataset" / name
+    info = {}
+    if d.is_dir() and (d / "dataset_info.json").is_file():
+        try:
+            info = json.loads((d / "dataset_info.json").read_text())
+        except ValueError:
+            info = {}
+    return {
+        "name": name, "type": "i2i", "built": d.is_dir(),
+        "has_raw": True, "mtime": raw_dir.stat().st_mtime,
+        "trigger": state.get("trigger", ""),
+        "edit_instruction": state.get("edit_instruction", ""),
+        "caption_mode": state.get("caption_mode", "long"),
+        "items": [], "i2i": state, "info": info,
+    }
+
+
+def _t2i_detail(name: str, raw_dir: Path) -> dict:
+    marker = raw_dir / "t2i.json"
+    data = {}
+    try:
+        data = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        data = {}
+    images = _raw_image_names(raw_dir)
+    return {
+        "name": name, "type": "t2i", "built": _dataset_dir(name) is not None,
+        "has_raw": True, "empty": not bool(images),
+        "mtime": raw_dir.stat().st_mtime,
+        "trigger": str(data.get("trigger") or ""),
+        "caption_mode": str(data.get("caption_mode") or "long"),
+        "items": [],
+    }
+
+
 @app.get("/api/datasets/{name}")
 def dataset_detail(name: str):
+    raw_dir = DATA_DIR / "raw" / name
+    if i2i_store.is_i2i(raw_dir) and _dataset_dir(name) is None:
+        return _i2i_detail(name, raw_dir)
+    is_i2i = i2i_store.is_i2i(raw_dir)
     d = _dataset_dir(name)
     job = _active_job_for(name)
     live = _live_info(job) if job else {}
+    if ((raw_dir / "t2i.json").is_file() and not _raw_image_names(raw_dir)
+            and not job and not d):
+        return _t2i_detail(name, raw_dir)
     if d:
         info = {}
         info_path = d / "dataset_info.json"
@@ -3341,6 +3595,8 @@ def dataset_detail(name: str):
         for item in items:
             item["url"] = f"/data/dataset/{name}/{item['file']}"
             item["built"] = True
+            if is_i2i:
+                continue
             source_name = item.get("src") or item.get("file")
             if raw_dir.is_dir() and source_name:
                 source_path, source_variant = variant_for(raw_dir, source_name)
@@ -3363,6 +3619,7 @@ def dataset_detail(name: str):
                         )
         return {
             "name": name,
+            "type": "i2i" if is_i2i else "t2i",
             "trigger": info.get("trigger", ""),
             "preset": _recorded_preset(info),
             "cfg": info.get("cfg"),
@@ -3370,6 +3627,11 @@ def dataset_detail(name: str):
             "has_raw": (DATA_DIR / "raw" / name).is_dir(),
             "mtime": d.stat().st_mtime,
             "items": items,
+            "i2i": i2i_store.state(raw_dir) if is_i2i else None,
+            "edit_instruction": (i2i_store.read_marker(raw_dir).get("edit_instruction", "")
+                                 if is_i2i else ""),
+            "caption_mode": (i2i_store.read_marker(raw_dir).get("caption_mode", "long")
+                             if is_i2i else ""),
             **{**_pipeline_counts(DATA_DIR / "raw" / name), "reviewed": True},
             **live,
         }
@@ -3389,7 +3651,7 @@ def dataset_detail(name: str):
             "caption": cap, "captioned": bool(cap), "built": False,
             "url": f"/data/raw/{name}/{fname}",
         })
-    return {"name": name, "trigger": _dataset_trigger(name), "built": False,
+    return {"name": name, "type": "t2i", "trigger": _dataset_trigger(name), "built": False,
             "has_raw": raw_dir.is_dir(),
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
@@ -3630,6 +3892,236 @@ async def import_dataset_upload(files: list[UploadFile] = File(...),
         shutil.rmtree(staged, ignore_errors=True)
 
 
+@app.post("/api/datasets")
+def create_i2i_dataset(body: I2iCreateBody):
+    """Create an empty i2i or t2i dataset; the dataset page then offers
+    collection or import."""
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"},
+                            status_code=400)
+    if (DATA_DIR / "raw" / name).exists() or (DATA_DIR / "dataset" / name).exists():
+        return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
+    if body.type == "t2i":
+        raw = DATA_DIR / "raw" / name
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "t2i.json").write_text(json.dumps({
+            "type": "t2i", "version": 1, "created": time.time(),
+            "trigger": body.trigger.strip(),
+            "caption_mode": body.caption_mode or "long",
+        }, ensure_ascii=False, indent=2) + "\n")
+        return {"ok": True, **_t2i_detail(name, raw)}
+    if body.type != "i2i":
+        return JSONResponse({"error": "type 只能是 t2i 或 i2i"}, status_code=400)
+    try:
+        i2i_store.create_i2i(DATA_DIR / "raw" / name, trigger=body.trigger,
+                             edit_instruction=body.edit_instruction,
+                             caption_mode=body.caption_mode)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **_i2i_detail(name, DATA_DIR / "raw" / name)}
+
+
+@app.get("/api/datasets/{name}/i2i")
+def i2i_state(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return _i2i_detail(name, raw)
+
+
+@app.post("/api/datasets/i2i/from-collections")
+def i2i_from_collections(body: I2iFromCollectionsBody):
+    """Create an i2i dataset by pairing two existing raw collections."""
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"},
+                            status_code=400)
+    if (DATA_DIR / "raw" / name).exists() or (DATA_DIR / "dataset" / name).exists():
+        return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
+    start_dir = DATA_DIR / "raw" / body.start.strip()
+    end_dir = DATA_DIR / "raw" / body.end.strip()
+    if not start_dir.is_dir() or not end_dir.is_dir():
+        return JSONResponse({"error": "选择的 start/end 采集不存在"}, status_code=404)
+    try:
+        summary = i2i_store.from_collections(
+            DATA_DIR / "raw" / name, start_dir, end_dir,
+            trigger=body.trigger, edit_instruction=body.edit_instruction,
+            caption_mode=body.caption_mode,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **summary, **_i2i_detail(name, DATA_DIR / "raw" / name)}
+
+
+@app.post("/api/datasets/{name}/i2i/from-collections")
+def i2i_add_collections(name: str, body: I2iPairBody):
+    """Pair two existing raw collections into an existing empty i2i dataset."""
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    start_dir = DATA_DIR / "raw" / body.start.strip()
+    end_dir = DATA_DIR / "raw" / body.end.strip()
+    if not start_dir.is_dir() or not end_dir.is_dir():
+        return JSONResponse({"error": "选择的 start/end 采集不存在"}, status_code=404)
+    try:
+        summary = i2i_store.from_collections(
+            raw, start_dir, end_dir, append=True,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **summary, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/import")
+async def i2i_import(name: str, side: str, files: list[UploadFile] = File(...)):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if side not in i2i_store.SIDES:
+        return JSONResponse({"error": "side 只能是 start 或 end"}, status_code=400)
+    payload = []
+    for index, upload in enumerate(files):
+        data = await upload.read()
+        filename = upload.filename or f"{side}-{int(time.time())}-{index}.png"
+        payload.append((filename, data))
+    result = i2i_store.import_side(raw, side, payload)
+    return {"ok": True, "side": side, **result, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/import/upload")
+async def import_into_dataset(name: str, files: list[UploadFile] = File(...),
+                              trigger: str = Form("")):
+    """Import a folder/zip into an existing t2i dataset (the start page)."""
+    raw = DATA_DIR / "raw" / name
+    if not (raw / "t2i.json").is_file():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    picked = [f for f in files
+              if f.filename and not Path(f.filename).name.startswith(".")]
+    if not picked:
+        return JSONResponse({"error": "没有收到文件"}, status_code=400)
+    staged = Path(tempfile.mkdtemp(prefix="lds-import-"))
+    pre_skipped: dict[str, int] = {}
+    origin = "upload"
+    try:
+        if len(picked) == 1 and picked[0].filename.lower().endswith(".zip"):
+            upload = picked[0]
+            origin = f"zip:{Path(upload.filename).name}"
+            try:
+                with zipfile.ZipFile(io.BytesIO(await upload.read())) as z:
+                    for info in z.infolist():
+                        inner = info.filename.replace("\\", "/")
+                        base = Path(inner).name
+                        if (info.is_dir() or not base or base.startswith(".")
+                                or "__MACOSX" in Path(inner).parts):
+                            continue
+                        target = staged / base
+                        if target.exists():
+                            pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                            continue
+                        target.write_bytes(z.read(info))
+            except zipfile.BadZipFile:
+                return JSONResponse({"error": "这个 .zip 打不开"}, status_code=400)
+        else:
+            for upload in picked:
+                base = Path((upload.filename or "").replace("\\", "/")).name
+                if not base or base.startswith("."):
+                    continue
+                target = staged / base
+                if target.exists():
+                    pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                    continue
+                target.write_bytes(await upload.read())
+        if not any(p.suffix.lower() in _DATASET_EXTS for p in staged.iterdir()):
+            return JSONResponse({"error": "没有图片（支持 jpg / jpeg / png / webp）"}, status_code=400)
+        summary = import_dataset_dir(staged, raw, DATA_DIR / "dataset" / name,
+                                     trigger=trigger, origin=origin, append=True)
+        for reason, count in pre_skipped.items():
+            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+        return {"ok": True, "name": name, **summary}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+@app.delete("/api/datasets/{name}/i2i/inbox/{side}/{file}")
+def i2i_remove_inbox(name: str, side: str, file: str):
+    raw = _i2i_raw(name)
+    if raw is None or side not in i2i_store.SIDES or Path(file).name != file:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not i2i_store.remove_inbox(raw, side, file):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/pairs")
+def i2i_add_pair(name: str, body: I2iPairBody):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        pair = i2i_store.add_pair(raw, body.start, body.end)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "pair": pair, **_i2i_detail(name, raw)}
+
+
+@app.delete("/api/datasets/{name}/i2i/pairs/{pair_id}")
+def i2i_remove_pair(name: str, pair_id: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not i2i_store.remove_pair(raw, pair_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/finalize")
+def i2i_finalize(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        summary = i2i_store.finalize(raw)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **summary, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/caption")
+def i2i_caption(name: str, body: I2iCaptionBody):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    state = i2i_store.state(raw)
+    if not state.get("finalized"):
+        return JSONResponse({"error": "先完成配对并写入 start/end"}, status_code=400)
+    if body.side not in {"both", "start", "end"}:
+        return JSONResponse({"error": "side 只能是 both/start/end"}, status_code=400)
+    busy = _active_job_for(name)
+    if busy:
+        return JSONResponse({"error": f"该数据集有进行中的任务（{busy.stage}）"},
+                            status_code=409)
+    mode = body.mode or state.get("caption_mode") or "long"
+    job = manager.create(None, kind="i2i_caption",
+                         params={"name": name, "side": body.side,
+                                 "mode": mode, "force": body.force})
+    return {"job_id": job.id, "side": body.side, "mode": mode, "force": body.force}
+
+
+@app.post("/api/datasets/{name}/i2i/build")
+def i2i_build(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        info = i2i_store.build_i2i(raw, DATA_DIR / "dataset" / name)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "info": info, **_i2i_detail(name, raw)}
+
+
 @app.get("/api/datasets/{name}/export")
 def export_dataset(name: str, trigger: str = ""):
     """Download the assembled dataset as a zip: every image + its .txt.
@@ -3692,7 +4184,19 @@ def delete_dataset(name: str, raw: bool = False):
     source images and cannot be recovered.
     """
     d = _dataset_dir(name)
+    raw_dir = DATA_DIR / "raw" / name
+    is_i2i = i2i_store.is_i2i(raw_dir)
+    empty_t2i = ((raw_dir / "t2i.json").is_file()
+                 and not _raw_image_names(raw_dir))
     if not d:
+        if is_i2i or empty_t2i:
+            busy = _active_job_for(name)
+            if busy:
+                return JSONResponse(
+                    {"error": f"该 i2i 数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
+                    status_code=400)
+            shutil.rmtree(raw_dir)
+            return {"ok": True, "raw_removed": True, "raw_dir": str(raw_dir)}
         if (DATA_DIR / "raw" / name).is_dir():
             return JSONResponse(
                 {"error": "该名称还没有组装好的数据集（只有原始采集），请用「丢弃采集」"},
@@ -3703,9 +4207,8 @@ def delete_dataset(name: str, raw: bool = False):
         return JSONResponse(
             {"error": f"该数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
             status_code=400)
-    raw_dir = DATA_DIR / "raw" / name
     raw_removed = False
-    if raw and raw_dir.is_dir():
+    if (raw or is_i2i) and raw_dir.is_dir():
         # only ever the canonical raw dir for this name, never a path recorded
         # in dataset_info.json ("from" can point anywhere)
         shutil.rmtree(raw_dir)
@@ -3729,6 +4232,12 @@ def rebuild_dataset(name: str, body: RebuildBody):
     raw_dir = Path(info.get("from") or "")
     if not raw_dir.is_dir():
         return JSONResponse({"error": "原始采集目录不存在，无法重建"}, status_code=400)
+    if i2i_store.is_i2i(raw_dir):
+        try:
+            new_info = i2i_store.build_i2i(raw_dir, d, trigger=body.trigger or info.get("trigger", ""))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"ok": True, "info": new_info}
     build_dataset(raw_dir, d, trigger=body.trigger or info.get("trigger", ""))
     new_info = json.loads((d / "dataset_info.json").read_text())
     if info.get("cfg"):

@@ -22,13 +22,16 @@ from ldp.trainqueue import TrainingQueue
 SCHEMA = {
     "families": [{
         "key": "krea2", "display_name": "Krea 2", "media": ["photo"],
+        "edit_training": True,
         "presets": [{"name": "Krea 2 · 1024", "values": {"NETWORK_DIM": "8"}}],
         "form": {"sections": [{"title": "Output", "rows": [
             {"key": "LORA_NAME", "kind": "entry", "default": ""},
             {"key": "MAX_TRAIN_EPOCHS", "kind": "entry", "default": "12"},
             {"key": "DATASET_MEGAPIXELS", "kind": "choice", "default": "0.25"},
             {"key": "SAMPLE_PROMPT", "kind": "entry", "default": "A high quality photo"},
-            {"key": "FAMILY_KIND", "kind": "choice", "default": "standard"},
+            {"key": "FAMILY_KIND", "kind": "radio", "default": "Standard",
+             "choices": ["Standard", "Edit LoRA"],
+             "sets": {"Edit LoRA": {"FAMILY_EDIT": True}}},
             {"key": "TRAIN_SUBFOLDERS", "kind": "check", "default": False},
             {"key": "DATASET_CAPTION_EXT", "kind": "entry", "default": ".txt"},
             {"key": "ENABLE_BUCKET", "kind": "check", "default": True},
@@ -48,6 +51,7 @@ class FakeFizgig:
         self.requests: list[tuple[str, str, bytes]] = []
         self.plan_warnings: list[str] = []
         self.plan_problems: list[str] = []
+        self.plan_values: dict = {}
         self.started = False
         self.stopped = False
         self.uploaded_bytes = 0
@@ -157,6 +161,7 @@ class FakeFizgig:
                     folder = parse_qs(urlparse(self.path).query).get("folder", ["miku"])[0]
                     self._json({"folder": f"/uploads/{folder}", "saved": ["0000.jpg", "0000.txt"]})
                 elif path == "/api/plan":
+                    outer.plan_values = json.loads(body or b"{}").get("values") or {}
                     self._json({"problems": outer.plan_problems, "warnings": outer.plan_warnings,
                                 "stages": [{"name": "Cache"}, {"name": "Training"}]})
                 elif path == "/api/start":
@@ -479,6 +484,63 @@ def test_training_queue_resolves_each_preview_prompt(fake, tmp_path):
     queue.tick()
     sample = queue.list()[0]["samples"][0]
     assert sample["prompt"] == "miku, night street"
+
+
+def test_training_queue_i2i_sends_edit_values(fake, tmp_path):
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=lambda name: {
+            "dataset": {"name": name, "path": f"/uploads/{name}"},
+            "control_dataset": {"name": f"{name}_start", "path": f"/uploads/{name}_start"},
+        },
+        interval=0.01,
+        autostart=False,
+    )
+    queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                   "lora_name": "a2r", "epochs": 2, "train_mode": "i2i",
+                   "edit_instruction": "make it photoreal"})
+    queue.tick()
+    assert fake.started is True
+    assert fake.plan_values["FAMILY_KIND"] == "Edit LoRA"
+    assert fake.plan_values["FAMILY_EDIT_DIR"] == "/uploads/demo_start"
+    assert fake.plan_values["FAMILY_EDIT_CAPTION"] == "make it photoreal"
+
+
+def test_build_train_values_i2i_selects_edit_kind():
+    schema = {"families": [{
+        "key": "qwen", "display_name": "Qwen",
+        "presets": [{"name": "Edit", "values": {"FAMILY_KIND": "Standard"}}],
+        "form": {"sections": [{"rows": [
+            {"key": "LORA_NAME", "kind": "entry", "default": ""},
+            {"key": "MAX_TRAIN_EPOCHS", "kind": "entry", "default": "12"},
+            {"key": "FAMILY_KIND", "kind": "radio", "default": "Standard",
+             "choices": ["Standard", "Edit LoRA"],
+             "sets": {"Edit LoRA": {"FAMILY_EDIT": True}}},
+            {"key": "FAMILY_EDIT_DIR", "kind": "folder", "default": ""},
+            {"key": "FAMILY_EDIT_CAPTION", "kind": "text", "default": ""},
+            {"key": "FAMILY_EDIT_PICTURES", "kind": "radio", "default": "The photo only"},
+        ]}]},
+    }]}
+    _, values = build_train_values(
+        schema, "qwen", lora_name="a2r", epochs=12,
+        train_mode="i2i", edit_instruction="make it photo-real",
+        edit_dir="datasets/a2r_start",
+    )
+    assert values["FAMILY_KIND"] == "Edit LoRA"
+    assert values["FAMILY_EDIT"] is True
+    assert values["FAMILY_EDIT_DIR"] == "datasets/a2r_start"
+    assert values["FAMILY_EDIT_CAPTION"] == "make it photo-real"
+    assert values["FAMILY_EDIT_PICTURES"] == "The photo only"
+
+
+def test_build_train_values_i2i_requires_edit_support():
+    schema = {"families": [{"key": "krea2", "display_name": "Krea 2",
+                             "presets": [], "form": {"sections": [{"rows": []}]}}]}
+    with pytest.raises(FizgigError, match="Edit LoRA"):
+        build_train_values(schema, "krea2", lora_name="x", epochs=1,
+                           train_mode="i2i", edit_dir="datasets/x_start")
 
 
 def test_training_queue_continues_from_checkpoint_after_current_run(fake, tmp_path):

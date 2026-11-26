@@ -408,11 +408,24 @@ class TrainingQueue:
                 return
             remote = next((item for item in client.datasets().get("datasets", [])
                            if item.get("name") == job["name"]), None)
+            uploaded = None
             if remote is None:
                 uploaded = self._upload_dataset(job["name"])
                 remote = uploaded.get("dataset")
             if not remote or not remote.get("path"):
                 raise FizgigError("Fizgig 上找不到这个训练文件夹")
+            control = None
+            if job.get("train_mode") == "i2i":
+                control = (uploaded or {}).get("control_dataset")
+                if not control:
+                    control = next((item for item in client.datasets().get("datasets", [])
+                                    if item.get("name") == f"{job['name']}_start"), None)
+                if not control and uploaded is None:
+                    uploaded = self._upload_dataset(job["name"])
+                    remote = uploaded.get("dataset") or remote
+                    control = uploaded.get("control_dataset")
+                if not control or not control.get("path"):
+                    raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录")
             schema = client.schema()
             family, values = build_train_values(
                 schema, job["family"], lora_name=job["lora_name"],
@@ -421,6 +434,9 @@ class TrainingQueue:
                 preset=str(job.get("preset") or ""),
                 sample_prompt=(job.get("sample_prompts")
                                or job.get("sample_prompt") or ""),
+                train_mode=str(job.get("train_mode") or "t2i"),
+                edit_instruction=str(job.get("edit_instruction") or ""),
+                edit_dir=str(control.get("path")) if control else "",
                 overrides=job.get("overrides") or {},
             )
             plan = client.plan(job["family"], values, str(remote["path"]))
@@ -653,6 +669,10 @@ class TrainingQueue:
             "formal_epochs": formal_epochs,
             "formal_megapixels": formal_megapixels,
             "preset": str(body.get("preset") or ""),
+            "train_mode": str(body.get("train_mode") or "t2i"),
+            "edit_instruction": str(body.get("edit_instruction") or ""),
+            "control_dataset": (f"{name}_start"
+                                if str(body.get("train_mode") or "t2i") == "i2i" else ""),
             "sample_prompt": "\n".join(prompts),
             "sample_prompts": prompts,
             "force": bool(body.get("force")),
@@ -742,6 +762,9 @@ class TrainingQueue:
                 "formal_epochs": target,
                 "formal_megapixels": parent.get("formal_megapixels") or "1.0",
                 "preset": parent.get("preset") or "",
+                "train_mode": parent.get("train_mode") or "t2i",
+                "edit_instruction": parent.get("edit_instruction") or "",
+                "control_dataset": parent.get("control_dataset") or "",
                 "sample_prompt": parent.get("sample_prompt") or "",
                 "sample_prompts": prompts,
                 "parent_job": parent.get("id"),
@@ -782,7 +805,8 @@ class TrainingQueue:
             formal = {
                 **{key: test.get(key) for key in (
                     "name", "family", "target_lora", "preset", "sample_prompt",
-                    "sample_prompts",
+                    "sample_prompts", "train_mode", "edit_instruction",
+                    "control_dataset",
                     "force", "overrides")},
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "strategy": "formal",
@@ -916,6 +940,8 @@ class TrainingQueue:
                 touched = False
                 if job.get("name") == old:
                     job["name"] = new
+                    if job.get("control_dataset") == f"{old}_start":
+                        job["control_dataset"] = f"{new}_start"
                     touched = True
                 raw = job.get("sample_prompts")
                 if raw is None:

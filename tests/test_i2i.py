@@ -1,0 +1,106 @@
+"""i2i core: inbox import, manual pairs, finalize and the Fizgig build layout."""
+
+from __future__ import annotations
+
+import io
+
+import pytest
+
+from PIL import Image
+
+from ldp import i2i
+
+
+def blob(width=800, height=1000, color=(120, 80, 160)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def setup_pair(tmp_path, *, start_size=(800, 1000), end_size=(800, 1000)):
+    raw = tmp_path / "pairs"
+    i2i.create_i2i(raw, trigger="pair", edit_instruction="make it photo-real")
+    i2i.import_side(raw, "start", [("a.png", blob(*start_size))])
+    i2i.import_side(raw, "end", [("b.png", blob(*end_size, color=(10, 200, 30)))])
+    return raw
+
+
+def test_import_dedupes_by_md5_and_keeps_side_names(tmp_path):
+    raw = tmp_path / "pairs"
+    i2i.create_i2i(raw)
+    result = i2i.import_side(raw, "start", [
+        ("same.png", blob()),
+        ("same.png", blob()),
+        ("other.png", blob(color=(1, 2, 3))),
+    ])
+    assert len(result["imported"]) == 2
+    assert result["skipped"] == {"duplicate": 1}
+    assert i2i.is_i2i(raw)
+    assert len(i2i.available(raw, "start")) == 2
+
+
+def test_pair_rejects_mismatched_aspect(tmp_path):
+    raw = setup_pair(tmp_path, end_size=(1600, 900))
+    with pytest.raises(ValueError, match="长宽比"):
+        i2i.add_pair(raw, "a.png", "b.png")
+
+
+def test_pair_finalize_and_build(tmp_path):
+    raw = setup_pair(tmp_path)
+    pair = i2i.add_pair(raw, "a.png", "b.png")
+    assert pair["id"] == "0001"
+    assert i2i.available(raw, "start") == []
+    assert i2i.available(raw, "end") == []
+
+    i2i.save_captions(raw, "end", {"b.png": {"caption": "a girl, portrait"}})
+    i2i.save_captions(raw, "start", {"a.png": {"caption": "anime girl"}})
+    summary = i2i.finalize(raw)
+    assert summary == {"pairs": 1, "start": 1, "end": 1}
+    assert (raw / "start" / "a.png").is_file()
+    assert (raw / "end" / "b.png").is_file()
+
+    out = tmp_path / "dataset"
+    info = i2i.build_i2i(raw, out)
+    assert info["type"] == "i2i"
+    assert info["pairs"] == 1
+    assert (out / "0000.png").is_file()
+    assert (out / "0000.txt").read_text().strip() == "pair, a girl, portrait"
+    assert (out / "_control" / "0000.png").is_file()
+    items = __import__("json").loads((out / "items.json").read_text())
+    assert items[0]["pair_id"] == "0001"
+    assert items[0]["src_start"] == "a.png"
+
+
+def test_build_refuses_uncaptioned_end(tmp_path):
+    raw = setup_pair(tmp_path)
+    i2i.add_pair(raw, "a.png", "b.png")
+    i2i.finalize(raw)
+    with pytest.raises(ValueError, match="caption"):
+        i2i.build_i2i(raw, tmp_path / "dataset")
+
+
+def test_unpair_returns_images_to_panels(tmp_path):
+    raw = setup_pair(tmp_path)
+    pair = i2i.add_pair(raw, "a.png", "b.png")
+    assert i2i.remove_pair(raw, pair["id"]) is True
+    assert [row["file"] for row in i2i.available(raw, "start")] == ["a.png"]
+    assert [row["file"] for row in i2i.available(raw, "end")] == ["b.png"]
+
+
+def test_from_two_existing_collections(tmp_path):
+    start = tmp_path / "raw" / "demo_start"
+    end = tmp_path / "raw" / "demo_end"
+    start.mkdir(parents=True)
+    end.mkdir(parents=True)
+    for index, name in enumerate(("0000", "0001")):
+        (start / f"{name}.png").write_bytes(blob(color=(20 * index, 30, 40)))
+        (end / f"{name}.png").write_bytes(blob(color=(4, 8, 12 + index)))
+    # a mismatched pair is skipped, not fatal
+    (start / "0002.png").write_bytes(blob())
+    (end / "0002.png").write_bytes(blob(1600, 900))
+
+    raw = tmp_path / "raw" / "pairs"
+    summary = i2i.from_collections(raw, start, end, trigger="demo")
+    assert len(summary["pairs"]) == 2
+    assert any("长宽比" in warning for warning in summary["warnings"])
+    assert len(i2i.load_pairs(raw)["pairs"]) == 2

@@ -1,4 +1,26 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+async function sampleAgentDock(page: Page, durationMs: number) {
+  return page.evaluate((duration) => new Promise<Array<{ width: number; height: number }>>((resolve) => {
+    const dock = document.querySelector<HTMLElement>('[data-testid="agent-dock"]');
+    if (!dock) {
+      resolve([]);
+      return;
+    }
+    const start = performance.now();
+    const samples: Array<{ width: number; height: number }> = [];
+    const tick = () => {
+      const style = getComputedStyle(dock);
+      samples.push({
+        width: Number.parseFloat(style.width),
+        height: Number.parseFloat(style.height),
+      });
+      if (performance.now() - start < duration) requestAnimationFrame(tick);
+      else resolve(samples);
+    };
+    requestAnimationFrame(tick);
+  }), durationMs);
+}
 
 test('walks the full interactive design preview', async ({ page }) => {
   const errors: string[] = [];
@@ -200,9 +222,23 @@ test('queues a preview training run from the project train page', async ({ page 
   await page.getByRole('button', { name: '加入测试队列' }).click();
   await expect(page).toHaveURL(/#\/preview\/train$/);
   await expect(page.getByRole('heading', { level: 1, name: '训练队列' })).toBeVisible();
-  await expect(page.getByText('miku_stage_02').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'miku_stage_02 训练历史' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'moonlit_anime 训练历史' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'miku_stage_02 训练历史' }).click();
+  await expect(page).toHaveURL(/#\/preview\/train\/miku_stage_02$/);
   await expect(page.getByText('测试完成 · 待确认')).toBeVisible();
-  await expect(page.getByText('4 prompts')).toBeVisible();
+  await expect(page.getByText('2 prompts')).toBeVisible();
+
+  await page.goto('/#/preview/train');
+  await page.getByRole('button', { name: 'moonlit_anime 训练历史' }).click();
+  await expect(page).toHaveURL(/#\/preview\/train\/moonlit_anime$/);
+  const moonlitGroup = page.getByRole('region', { name: 'moonlit_anime 训练历史' });
+  await expect(page.getByRole('heading', { level: 1, name: 'moonlit_anime' })).toBeVisible();
+  await expect(moonlitGroup.getByText('训练历史')).toBeVisible();
+  await expect(moonlitGroup.getByRole('article')).toHaveCount(2);
+  await expect(moonlitGroup.getByText('2 个任务')).toBeVisible();
+  await expect(moonlitGroup.getByText('4 prompts')).toBeVisible();
 });
 
 test('stops and restarts the Modal runtime from the queue', async ({ page }) => {
@@ -221,8 +257,8 @@ test('stops and restarts the Modal runtime from the queue', async ({ page }) => 
 });
 
 test('reviews a test run and queues the formal training', async ({ page }) => {
-  await page.goto('/#/preview/train');
-  await expect(page.getByRole('heading', { level: 1, name: '训练队列' })).toBeVisible();
+  await page.goto('/#/preview/train/miku_stage_02');
+  await expect(page.getByRole('heading', { level: 1, name: 'miku_stage_02' })).toBeVisible();
   await expect(page.getByText('moonlit_anime').first()).toBeVisible();
   await expect(page.getByText('测试完成 · 待确认')).toBeVisible();
 
@@ -238,7 +274,7 @@ test('reviews a test run and queues the formal training', async ({ page }) => {
 });
 
 test('queues a checkpoint continuation without changing the running job', async ({ page }) => {
-  await page.goto('/#/preview/train');
+  await page.goto('/#/preview/train/moonlit_anime');
   const card = page.locator('article').filter({ hasText: 'moonlit_anime' }).first();
   await expect(card).toContainText('12 epochs');
   await card.getByRole('button', { name: '续训', exact: true }).click();
@@ -250,7 +286,7 @@ test('queues a checkpoint continuation without changing the running job', async 
 });
 
 test('recovers samples and LoRA files for a finished run', async ({ page }) => {
-  await page.goto('/#/preview/train');
+  await page.goto('/#/preview/train/chibi_sprite_sheet');
   const card = page.locator('article').filter({ hasText: 'chibi_sprite_sheet' }).first();
   await expect(card).toContainText('已完成');
   await card.getByRole('button', { name: '恢复产物' }).click();
@@ -260,7 +296,7 @@ test('recovers samples and LoRA files for a finished run', async ({ page }) => {
 });
 
 test('opens a training job detail with timings and speed', async ({ page }) => {
-  await page.goto('/#/preview/train');
+  await page.goto('/#/preview/train/chibi_sprite_sheet');
   const card = page.locator('article').filter({ hasText: 'chibi_sprite_sheet' }).first();
   await card.click({ position: { x: 420, y: 30 } });
   const modal = page.getByRole('dialog', { name: '训练任务详情' });
@@ -272,7 +308,7 @@ test('opens a training job detail with timings and speed', async ({ page }) => {
 });
 
 test('opens a sample image detail from a training job', async ({ page }) => {
-  await page.goto('/#/preview/train');
+  await page.goto('/#/preview/train/miku_stage_02');
   const card = page.locator('article').filter({ hasText: 'miku_stage_02' }).first();
   await card.getByRole('button', { name: '详情', exact: true }).click();
   const jobModal = page.getByRole('dialog', { name: '训练任务详情' });
@@ -285,7 +321,7 @@ test('opens a sample image detail from a training job', async ({ page }) => {
 });
 
 test('opens a sample image detail directly from queue thumbnails', async ({ page }) => {
-  await page.goto('/#/preview/train');
+  await page.goto('/#/preview/train/miku_stage_02');
   const card = page.locator('article').filter({ hasText: 'miku_stage_02' }).first();
   await card.getByRole('button', { name: /图片详情/ }).first().click();
   const sampleModal = page.getByRole('dialog', { name: /样例图/ });
@@ -301,18 +337,54 @@ test('expands the agent composer on hover', async ({ page }) => {
   await expect(page.getByLabel('Agent 指令')).toHaveCount(0, { timeout: 2_000 });
 });
 
-test('uses a fade animation when reduced motion is enabled', async ({ page }) => {
+test('springs the agent dock from the capsule into the composer and back', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/#/preview/library');
-  await page.getByRole('button', { name: '打开 Agent 助手' }).hover();
+  const launch = page.locator('button[aria-label="打开 Agent 助手"]');
+  const dock = page.getByTestId('agent-dock');
+  await expect(dock).toHaveAttribute('data-state', 'closed');
+
+  const collapsed = await dock.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      width: style.width,
+      height: style.height,
+      animationName: style.animationName,
+      transitionProperty: style.transitionProperty,
+      transitionDuration: style.transitionDuration,
+    };
+  });
+  expect(collapsed.width).toBe('66px');
+  expect(collapsed.height).toBe('34px');
+  expect(collapsed.animationName).toBe('none');
+  expect(collapsed.transitionProperty).toContain('width');
+  expect(collapsed.transitionProperty).toContain('height');
+  expect(Number.parseFloat(collapsed.transitionDuration)).toBeGreaterThan(0.3);
+
+  const expanding = sampleAgentDock(page, 650);
+  await page.waitForTimeout(20);
+  await launch.hover();
+  const expandSamples = await expanding;
+  expect(expandSamples.some(({ width }) => width > 66 && width < 760)).toBe(true);
+  expect(expandSamples.some(({ width }) => width > 765)).toBe(true);
+  expect(expandSamples.at(-1)?.width).toBeCloseTo(760, 0);
+
+  await expect(dock).toHaveAttribute('data-state', 'open');
   const composer = page.getByRole('region', { name: 'Agent 临时会话' });
   await expect(composer).toBeVisible();
-  const animation = await composer.evaluate((element) => ({
-    name: getComputedStyle(element).animationName,
-    transform: getComputedStyle(element).transform,
-  }));
-  expect(animation.name).toContain('dock-fade-in');
-  expect(animation.transform).toBe('none');
+  await expect(launch).toHaveCSS('opacity', '0');
+
+  const collapsing = sampleAgentDock(page, 700);
+  await page.keyboard.press('Escape');
+  const collapseSamples = await collapsing;
+  expect(collapseSamples.some(({ width }) => width > 66 && width < 760)).toBe(true);
+  expect(collapseSamples.some(({ width }) => width < 66)).toBe(true);
+  expect(collapseSamples.at(-1)?.width).toBeCloseTo(66, 0);
+
+  await expect(composer).toHaveCount(0, { timeout: 2_000 });
+  await expect(dock).toHaveAttribute('data-state', 'closed');
+  await expect(launch).toBeVisible();
+  await expect(launch).toHaveCSS('opacity', '1');
 });
 
 test('runs a temporary tool-backed agent conversation from the bottom dock', async ({ page }) => {

@@ -14,32 +14,140 @@
 
 .layer > * { pointer-events: auto; }
 
-.launch {
+.dock {
+  --dock-expanded-width: min(760px, calc(100vw - 32px));
+  /* Collapse settles with a small undershoot; expansion has a more visible
+     overshoot because the target is much wider than the launch capsule. */
+  --dock-spring-collapse: linear(
+    0 0%,
+    0.0294 4%,
+    0.1022 8%,
+    0.1996 12%,
+    0.3078 16%,
+    0.4173 20%,
+    0.5216 24%,
+    0.6166 28%,
+    0.7005 32%,
+    0.7722 36%,
+    0.8321 40%,
+    0.8808 44%,
+    0.9195 48%,
+    0.9495 52%,
+    0.972 56%,
+    0.9884 60%,
+    0.9999 64%,
+    1.0074 68%,
+    1.012 72%,
+    1.0144 76%,
+    1.0152 80%,
+    1.0148 84%,
+    1.0138 88%,
+    1.0124 92%,
+    1.0107 96%,
+    1 100%
+  );
+  --dock-spring-expand: linear(
+    0 0%,
+    0.0356 4%,
+    0.124 8%,
+    0.2417 12%,
+    0.3713 16%,
+    0.5002 20%,
+    0.62 24%,
+    0.7257 28%,
+    0.8149 32%,
+    0.887 36%,
+    0.943 40%,
+    0.9842 44%,
+    1.013 48%,
+    1.0314 52%,
+    1.0416 56%,
+    1.0457 60%,
+    1.0454 64%,
+    1.0421 68%,
+    1.0371 72%,
+    1.0313 76%,
+    1.0253 80%,
+    1.0196 84%,
+    1.0145 88%,
+    1.01 92%,
+    1.0064 96%,
+    1 100%
+  );
+
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 66px;
   height: 34px;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--studio-line-strong) 92%, transparent);
-  border-radius: 999px;
+  border-radius: 22px;
   background: var(--studio-surface-raised);
   color: var(--studio-accent);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38), 0 0 0 1px color-mix(in srgb, var(--studio-accent) 6%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   backdrop-filter: blur(16px);
+  /* Needed so the 34px -> content-height half of the morph can interpolate. */
+  interpolate-size: allow-keywords;
+  transition:
+    width 0.44s var(--dock-spring-collapse),
+    height 0.44s var(--dock-spring-collapse),
+    border-color 0.2s ease,
+    background 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.dockOpen {
+  width: var(--dock-expanded-width);
+  height: auto;
+  border-color: color-mix(in srgb, var(--studio-line-strong) 92%, transparent);
+  background: color-mix(in srgb, var(--studio-surface) 95%, transparent);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  backdrop-filter: blur(22px);
+  transition-timing-function: var(--dock-spring-expand), var(--dock-spring-expand), ease, ease, ease;
+}
+
+.dockOpen:focus-within {
+  border-color: var(--studio-line-strong);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4), 0 0 0 1px color-mix(in srgb, var(--studio-line-strong) 72%, transparent);
+}
+
+.dockBusy { border-color: color-mix(in srgb, var(--studio-accent) 22%, var(--studio-line-strong)); }
+.dockMenuOpen { overflow: visible; }
+
+.launch {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--studio-accent);
   cursor: pointer;
-  transition: border-color 0.16s, background 0.16s, transform 0.16s, box-shadow 0.16s;
-  animation: launch-in 0.18s var(--studio-ease) both;
+  transition: none;
 }
 
-.launch:hover,
-.launch:focus-visible {
-  border-color: color-mix(in srgb, var(--studio-accent) 48%, var(--studio-line-strong));
-  background: var(--studio-surface-raised);
-  transform: translateY(-1px);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.34), 0 0 0 3px color-mix(in srgb, var(--studio-accent) 8%, transparent);
+.dockOpen .launch {
+  opacity: 0;
+  transform: scale(0.68);
+  pointer-events: none;
+  transition: opacity 0.12s ease, transform 0.26s var(--dock-spring-expand);
 }
 
-.launch:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 3px; }
+.dockClosing .launch {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.1s ease 0.26s, transform 0.3s var(--dock-spring-collapse) 0.12s;
+}
+
+.launch:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: -3px; }
 
 .launchDot {
   position: absolute;
@@ -52,14 +160,10 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--studio-accent) 12%, transparent);
 }
 
-.reveal,
-.composer {
-  width: min(760px, calc(100vw - 32px));
-}
-
 .reveal {
   display: flex;
   flex-direction: column;
+  width: min(760px, calc(100vw - 32px));
   max-height: min(46vh, 430px);
   margin-bottom: 8px;
   overflow: hidden;
@@ -145,30 +249,17 @@
 
 .composer {
   position: relative;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--studio-line-strong) 92%, transparent);
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--studio-surface) 95%, transparent);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.035);
-  backdrop-filter: blur(22px);
-  transition: border-color 0.16s, box-shadow 0.16s;
-  animation: dock-expand 0.38s var(--studio-ease) both;
-  transform-origin: bottom center;
+  flex: none;
+  width: var(--dock-expanded-width);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
-.composer:focus-within {
-  border-color: var(--studio-line-strong);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4), 0 0 0 1px color-mix(in srgb, var(--studio-line-strong) 72%, transparent);
-}
-
-.composerBusy { border-color: color-mix(in srgb, var(--studio-accent) 22%, var(--studio-line-strong)); }
-.composerClosing {
-  animation: dock-collapse 0.24s var(--studio-ease) both;
-  pointer-events: none;
-}
-.composerClosing .composerRow,
-.composerClosing .composerMeta { animation: dock-content-out 0.14s ease both; }
-.composerRow { display: flex; align-items: center; gap: 3px; min-height: 58px; padding: 7px 8px 7px 9px; animation: dock-content-in 0.28s ease 0.14s both; }
+.composerClosing { pointer-events: none; }
+.composerRow { display: flex; align-items: center; gap: 3px; min-height: 58px; padding: 7px 8px 7px 9px; }
 
 .toolButton {
   display: grid;
@@ -310,7 +401,7 @@
 .inlineError span { min-width: 0; flex: 1; }
 .inlineError button { flex: none; padding: 0; border: 0; background: transparent; color: var(--studio-text); font-size: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 
-.composerMeta { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px 7px 14px; color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); animation: dock-content-in 0.28s ease 0.14s both; }
+.composerMeta { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px 7px 14px; color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .tempBadge { display: inline-flex; align-items: center; gap: 5px; color: var(--studio-muted); }
 .tempBadge > span { width: 4px; height: 4px; border-radius: 50%; background: var(--studio-accent); }
 
@@ -369,28 +460,14 @@
 .errorActions button { align-self: flex-start; padding: 3px 7px; border: 1px solid color-mix(in srgb, var(--studio-danger) 35%, transparent); border-radius: 4px; background: transparent; color: var(--studio-danger); font-size: var(--studio-font-size-micro); cursor: pointer; }
 
 @keyframes reveal-up { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes dock-expand {
-  0% { opacity: 0; border-radius: 999px; transform: translateY(10px) scaleX(0.1) scaleY(0.8); }
-  38% { opacity: 1; }
-  100% { opacity: 1; border-radius: 22px; transform: translateY(0) scaleX(1) scaleY(1); }
-}
-@keyframes dock-content-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes dock-content-out { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(4px); } }
-@keyframes dock-collapse {
-  0% { opacity: 1; border-radius: 22px; transform: translateY(0) scaleX(1) scaleY(1); }
-  100% { opacity: 0; border-radius: 999px; transform: translateY(8px) scaleX(0.1) scaleY(0.8); }
-}
-@keyframes launch-in { from { opacity: 0; transform: translateY(4px) scale(0.94); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes dock-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes dock-fade-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes menu-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
 @media (max-width: 560px) {
   .layer { bottom: calc(58px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 12px); }
-  .reveal, .composer { width: calc(100vw - 16px); }
+  .dock { --dock-expanded-width: calc(100vw - 16px); max-width: calc(100vw - 16px); border-radius: 20px; }
+  .reveal { width: calc(100vw - 16px); }
   .reveal { max-height: 50vh; }
-  .composer { border-radius: 20px; }
   .composerRow { min-height: 54px; padding: 6px 6px 6px 7px; }
   .field textarea { font-size: 16px; }
   .composerMeta { padding: 0 10px 6px 12px; }
@@ -399,13 +476,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .launch, .composer, .composerRow, .composerMeta, .reveal, .menu, .sendButton, .toolButton { transition: none; }
-  .launch { animation: dock-fade-in 0.18s linear both; }
-  .composer { animation: dock-fade-in 0.22s linear both; }
-  .composerRow, .composerMeta { animation: dock-fade-in 0.2s linear both; }
-  .reveal { animation: dock-fade-in 0.2s linear both; }
-  .menu { animation: dock-fade-in 0.14s linear both; }
-  .composerClosing { animation: dock-fade-out 0.2s linear both; }
-  .composerClosing .composerRow, .composerClosing .composerMeta { animation: none; }
+  /* The dock morph is the primary affordance linking the button and composer.
+     Keep it even when the OS reports reduced motion; the global reset would
+     otherwise cut the width/height transition to 0.01ms. */
+  .dock { transition-duration: 0.44s, 0.44s, 0.2s, 0.2s, 0.2s !important; }
+  .launch { transition: none; }
   .pulse, .in_progress { animation: none; }
 }

@@ -1,6 +1,7 @@
 import { Button, Modal } from '@xmsthc/studio-ui';
 import type { TrainingQueueJob, TrainingSample } from '../../api/types';
 import { formatResolution, useImageSize } from '../../lib/image';
+import { promptForSample } from './samplePrompt';
 import styles from './SampleImageModal.module.css';
 
 export function SampleImageModal({
@@ -38,7 +39,7 @@ export function SampleImageModal({
           <div><span>LoRA</span><strong>{job?.lora_name || '—'}</strong></div>
           <div className={styles.wide}>
             <span>Prompt</span>
-            <pre>{sample.prompt || job?.sample_prompt || '—'}</pre>
+            <pre>{promptForSample(sample.name, job?.sample_prompts, sample.prompt)}</pre>
           </div>
           <div className={styles.wide}>
             <span>缓存</span>

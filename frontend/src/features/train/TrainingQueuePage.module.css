@@ -9,6 +9,28 @@
 .runtimeNotice span { color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.5; }
 .runtimeNoticeActions { display: flex; flex: none; gap: 5px; }
 
+.groups { display: grid; gap: 18px; }
+.datasetCard { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); cursor: pointer; transition: border-color .15s, background .15s; }
+.datasetCard:hover { border-color: color-mix(in srgb, var(--studio-accent) 38%, var(--studio-line)); background: linear-gradient(110deg, color-mix(in srgb, var(--studio-accent) 5%, transparent), transparent 48%), var(--studio-surface); }
+.datasetCard:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.datasetCard .groupHead { padding-bottom: 9px; }
+.datasetBody { display: grid; gap: 8px; }
+.datasetLead { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.datasetLead strong { overflow: hidden; font-size: var(--studio-font-size-control); font-weight: 580; text-overflow: ellipsis; white-space: nowrap; }
+.datasetLead > span { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.datasetFoot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.datasetOpen { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--studio-accent); }
+.datasetCard:hover .datasetOpen { text-decoration: underline; text-underline-offset: 2px; }
+.historyHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 2px 7px; border-bottom: 1px solid var(--studio-line); }
+.group { display: grid; gap: 8px; }
+.groupHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 0 2px 7px; border-bottom: 1px solid var(--studio-line); }
+.groupIdentity { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.groupMark { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 1px solid color-mix(in srgb, var(--studio-accent) 24%, var(--studio-line)); border-radius: 7px; background: var(--studio-accent-soft); color: var(--studio-accent); }
+.groupTitle { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.groupTitle > span { color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .1em; }
+.groupTitle h2 { margin: 0; overflow: hidden; color: var(--studio-text); font-size: var(--studio-font-size-title); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.groupSummary { display: flex; align-items: center; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
+.groupCount { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); white-space: nowrap; }
 .jobs { display: grid; gap: 8px; }
 .job { padding: 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); cursor: pointer; transition: border-color .15s, background .15s; }
 .job:hover { border-color: var(--studio-line-strong); }
@@ -71,6 +93,8 @@
 }
 
 @media (max-width: 520px) {
+  .groupHead { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .groupSummary { justify-content: flex-start; }
   .jobHead { flex-direction: column; gap: 7px; }
   .jobTitle { flex-wrap: wrap; }
   .samples img { width: 44px; height: 44px; }

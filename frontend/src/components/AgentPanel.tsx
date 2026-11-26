@@ -182,7 +182,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     closeTimer.current = window.setTimeout(() => {
       setClosing(false);
       closeTimer.current = null;
-    }, 280);
+    }, 460);
   };
 
   const collapse = () => {
@@ -388,13 +388,63 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
         if (!hovered && !running) collapse();
       }}
     >
-      {!expanded ? (
+      {expanded && showSummary && (
+        <section className={styles.reveal} aria-label="Agent 输出" aria-live="polite">
+          <div className={styles.revealHead}>
+            <span className={styles.summaryMark}><Icon name="sparkles" size={14} /></span>
+            <div className={styles.summaryHeading}>
+              <span>AGENT SUMMARY</span>
+              <strong>{summaryError ? '任务未完成' : 'Agent 总结'}</strong>
+            </div>
+            <span className={styles.summaryTime}>{formatTime(summary?.ts ?? summaryError?.ts ?? 0)}</span>
+            <button
+              type="button"
+              className={styles.ghostButton}
+              onClick={() => setDismissedSummary(summaryId)}
+              aria-label="收起 Agent 输出"
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+          <div className={styles.revealBody}>
+            {summaryError ? (
+              <SummaryError message={summaryError} onOpenSettings={openSettings} />
+            ) : summary ? (
+              <MarkdownText text={summary.text} />
+            ) : null}
+          </div>
+          {(activity.length > 0 || summaryError) && (
+            <div className={styles.revealFooter}>
+              <button
+                type="button"
+                className={styles.detailsTrigger}
+                onClick={() => setDetailsOpen((value) => !value)}
+                aria-expanded={detailsOpen}
+              >
+                <Icon name="list" size={12} />
+                执行过程 · {activity.length} 步
+                <Icon name="chevron-down" size={12} className={detailsOpen ? styles.chevronUp : ''} />
+              </button>
+              <span>临时会话</span>
+            </div>
+          )}
+          {detailsOpen && <ActivityDetails messages={activity} />}
+        </section>
+      )}
+
+      <div
+        data-testid="agent-dock"
+        data-state={expanded && !closing ? 'open' : closing ? 'closing' : 'closed'}
+        className={`${styles.dock} ${expanded && !closing ? styles.dockOpen : ''} ${closing ? styles.dockClosing : ''} ${running ? styles.dockBusy : ''} ${menuOpen && !closing ? styles.dockMenuOpen : ''}`}
+      >
         <button
           type="button"
           className={styles.launch}
           onClick={openDock}
           aria-label="打开 Agent 助手"
-          aria-expanded={false}
+          aria-expanded={expanded && !closing}
+          aria-hidden={expanded && !closing ? true : undefined}
+          tabIndex={expanded && !closing ? -1 : 0}
           title="Agent 临时对话"
         >
           <Icon name="sparkles" size={17} />
@@ -402,54 +452,9 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
             <span className={styles.launchDot} aria-hidden="true" />
           )}
         </button>
-      ) : (
-        <>
-          {showSummary && (
-            <section className={styles.reveal} aria-label="Agent 输出" aria-live="polite">
-              <div className={styles.revealHead}>
-                <span className={styles.summaryMark}><Icon name="sparkles" size={14} /></span>
-                <div className={styles.summaryHeading}>
-                  <span>AGENT SUMMARY</span>
-                  <strong>{summaryError ? '任务未完成' : 'Agent 总结'}</strong>
-                </div>
-                <span className={styles.summaryTime}>{formatTime(summary?.ts ?? summaryError?.ts ?? 0)}</span>
-                <button
-                  type="button"
-                  className={styles.ghostButton}
-                  onClick={() => setDismissedSummary(summaryId)}
-                  aria-label="收起 Agent 输出"
-                >
-                  <Icon name="close" size={14} />
-                </button>
-              </div>
-              <div className={styles.revealBody}>
-                {summaryError ? (
-                  <SummaryError message={summaryError} onOpenSettings={openSettings} />
-                ) : summary ? (
-                  <MarkdownText text={summary.text} />
-                ) : null}
-              </div>
-              {(activity.length > 0 || summaryError) && (
-                <div className={styles.revealFooter}>
-                  <button
-                    type="button"
-                    className={styles.detailsTrigger}
-                    onClick={() => setDetailsOpen((value) => !value)}
-                    aria-expanded={detailsOpen}
-                  >
-                    <Icon name="list" size={12} />
-                    执行过程 · {activity.length} 步
-                    <Icon name="chevron-down" size={12} className={detailsOpen ? styles.chevronUp : ''} />
-                  </button>
-                  <span>临时会话</span>
-                </div>
-              )}
-              {detailsOpen && <ActivityDetails messages={activity} />}
-            </section>
-          )}
-
+        {expanded && (
           <section
-            className={`${styles.composer} ${running ? styles.composerBusy : ''} ${closing ? styles.composerClosing : ''}`}
+            className={`${styles.composer} ${closing ? styles.composerClosing : ''}`}
             role="region"
             aria-label="Agent 临时会话"
           >
@@ -597,8 +602,8 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
               <span>{available ? 'Agent 可执行本机命令 · Enter 发送' : 'Codex CLI 不可用'}</span>
             </div>
           </section>
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
 }

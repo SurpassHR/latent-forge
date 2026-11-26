@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useParams } from 'react-router-dom';
 import { useDatasets, useFizgig, useModalRuntime, useServerStatus, useTrainingQueue } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
@@ -33,6 +34,22 @@ const RANK: Record<string, number> = {
   completed: 10, approved: 11, canceled: 12,
 };
 
+type TrainingGroup = {
+  dataset: string;
+  jobs: TrainingQueueJob[];
+  rank: number;
+  latest: number;
+  activeCount: number;
+  waitingCount: number;
+  queuedCount: number;
+  completedCount: number;
+  problemCount: number;
+};
+
+function compareQueueJobs(a: TrainingQueueJob, b: TrainingQueueJob) {
+  return (RANK[a.status] ?? 99) - (RANK[b.status] ?? 99) || b.created - a.created;
+}
+
 function toneFor(status: TrainingQueueStatus) {
   if (['running', 'starting', 'uploading', 'completed'].includes(status)) return 'accent' as const;
   if (status === 'waiting_approval') return 'warn' as const;
@@ -61,6 +78,7 @@ export function TrainingQueuePage() {
   const source = useStudioSource();
   const client = useQueryClient();
   const navigate = useWorkspaceNavigate();
+  const params = useParams<{ name?: string }>();
   const queueQuery = useTrainingQueue();
   const fizgigQuery = useFizgig();
   const runtimeQuery = useModalRuntime();
@@ -71,9 +89,44 @@ export function TrainingQueuePage() {
   const fizgig = fizgigQuery.data;
   const runtime = runtimeQuery.data;
   const jobs = useMemo(
-    () => [...(queue?.jobs ?? [])].sort((a, b) => (RANK[a.status] ?? 99) - (RANK[b.status] ?? 99) || b.created - a.created),
+    () => [...(queue?.jobs ?? [])].sort(compareQueueJobs),
     [queue?.jobs],
   );
+  const groups: TrainingGroup[] = useMemo(() => {
+    const byDataset = new Map<string, TrainingQueueJob[]>();
+    for (const job of jobs) {
+      const dataset = job.name || '未命名数据集';
+      const items = byDataset.get(dataset);
+      if (items) items.push(job);
+      else byDataset.set(dataset, [job]);
+    }
+    return [...byDataset.entries()].map(([dataset, items]) => {
+      const groupJobs = [...items].sort(compareQueueJobs);
+      return {
+        dataset,
+        jobs: groupJobs,
+        rank: Math.min(...groupJobs.map((job) => RANK[job.status] ?? 99)),
+        latest: Math.max(...groupJobs.map((job) => job.created)),
+        activeCount: groupJobs.filter((job) => ACTIVE_STATUS.includes(job.status)).length,
+        waitingCount: groupJobs.filter((job) => job.status === 'waiting_approval').length,
+        queuedCount: groupJobs.filter((job) => job.status === 'queued').length,
+        completedCount: groupJobs.filter((job) => ['completed', 'approved'].includes(job.status)).length,
+        problemCount: groupJobs.filter((job) => (
+          ['failed', 'blocked', 'interrupted', 'stopped', 'canceled', 'paused'].includes(job.status)
+        )).length,
+      };
+    }).sort((a, b) => (
+      a.rank - b.rank || b.latest - a.latest || a.dataset.localeCompare(b.dataset)
+    ));
+  }, [jobs]);
+  const focusedName = params.name ? decodeURIComponent(params.name) : '';
+  const focused = focusedName ? groups.find((group) => group.dataset === focusedName) ?? null : null;
+  const focusedJobs = focused?.jobs ?? [];
+  const focusedActive = focusedJobs.find((job) => ACTIVE_STATUS.includes(job.status)) ?? null;
+  const focusedDone = focusedJobs.filter((job) => ['completed', 'approved'].includes(job.status)).length;
+  const focusedProblems = focusedJobs.filter((job) => (
+    ['failed', 'blocked', 'interrupted', 'stopped', 'canceled', 'paused'].includes(job.status)
+  )).length;
   const [runtimeOpen, setRuntimeOpen] = useState(false);
   const [stopRuntimeOpen, setStopRuntimeOpen] = useState(false);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
@@ -118,6 +171,10 @@ export function TrainingQueuePage() {
       client.invalidateQueries({ queryKey: queryKeys.fizgig }),
       client.invalidateQueries({ queryKey: queryKeys.modalRuntime }),
     ]);
+  };
+
+  const openDataset = (dataset: string) => {
+    navigate(`/train/${encodeURIComponent(dataset)}`);
   };
 
   const openSamples = async (job: TrainingQueueJob) => {
@@ -244,6 +301,7 @@ export function TrainingQueuePage() {
   };
 
   const active = queue?.active ?? jobs.find((job) => ACTIVE_STATUS.includes(job.status)) ?? null;
+  const barJob = focusedActive ?? active;
   const counts = queue?.counts ?? {};
   const finished = (counts.completed ?? 0) + (counts.approved ?? 0) + (counts.failed ?? 0) + (counts.stopped ?? 0);
 
@@ -272,10 +330,15 @@ export function TrainingQueuePage() {
       </section>
 
       <section className={styles.section}>
-        <span className={styles.label}>队列概览</span>
+        <span className={styles.label}>{focused ? '数据集概览' : '队列概览'}</span>
         <MetricGrid
           columns={2}
-          items={[
+          items={focused ? [
+            { label: '任务', value: focusedJobs.length },
+            { label: '训练中', value: focusedActive ? 1 : 0, tone: 'accent' as const },
+            { label: '已完成', value: focusedDone, tone: 'accent' as const },
+            { label: '需处理', value: focusedProblems, tone: focusedProblems ? 'danger' as const : 'default' as const },
+          ] : [
             { label: '运行中', value: ACTIVE_STATUS.reduce((sum, status) => sum + (counts[status as TrainingQueueStatus] ?? 0), 0) },
             { label: '待确认', value: counts.waiting_approval ?? 0, tone: 'warn' },
             { label: '排队', value: counts.queued ?? 0 },
@@ -284,6 +347,24 @@ export function TrainingQueuePage() {
         />
       </section>
     </div>
+  );
+
+  const renderJob = (job: TrainingQueueJob) => (
+    <QueueCard
+      key={job.id}
+      job={job}
+      busy={busy}
+      sampleUrl={(path) => source.trainingSampleUrl(job.id, path)}
+      onSamples={() => void openSamples(job)}
+      onSample={(sample) => setSampleDetail({ sample, job })}
+      onStop={() => void stop(job)}
+      onRetry={() => void retry(job)}
+      onRemove={() => setRemoveJob(job)}
+      onApprove={() => setApproveJob(job)}
+      onContinue={() => setContinueJob(job)}
+      onRecover={() => void recover(job)}
+      onDetails={() => setDetailJobId(job.id)}
+    />
   );
 
   return (
@@ -305,16 +386,19 @@ export function TrainingQueuePage() {
           navigate(`/project/${encodeURIComponent(project)}/${summary ? nextProjectStage(summary) : 'train'}`);
         }}
         datasets={datasetsQuery.data ?? []}
-        inspectorTitle="训练队列"
-        inspectorEyebrow="GLOBAL TRAIN"
+        inspectorTitle={focusedName || '训练队列'}
+        inspectorEyebrow={focusedName ? 'DATASET TRAIN' : 'GLOBAL TRAIN'}
         inspector={inspector}
         commandBar={
           <CommandBar
-            left={<span className={styles.barMeta}>{jobs.length} 个队列项 · {datasetsQuery.data?.length ?? 0} 个数据集</span>}
-            center={<span>{active ? `${active.name} · ${STATUS_LABEL[active.status]}` : '队列空闲'}</span>}
-            progress={active ? percent(active) : undefined}
+            left={<span className={styles.barMeta}>
+              {focused ? `${focused.dataset} · ${focusedJobs.length} 个队列项` : `${jobs.length} 个队列项 · ${groups.length} 个数据集`}
+            </span>}
+            center={<span>{barJob ? `${barJob.name} · ${STATUS_LABEL[barJob.status]}` : '队列空闲'}</span>}
+            progress={barJob ? percent(barJob) : undefined}
             actions={
               <>
+                {focused && <Button icon="chevron-left" onClick={() => navigate('/train')}>返回队列</Button>}
                 <Button icon="refresh" onClick={refresh} disabled={queueQuery.isFetching}>刷新</Button>
                 <Button icon="library" onClick={() => navigate('/library')}>选择数据集</Button>
               </>
@@ -324,13 +408,18 @@ export function TrainingQueuePage() {
       >
         <Page>
           <PageHeader
-            kicker="GLOBAL TRAINING QUEUE"
-            title="训练队列"
-            description="所有数据集的测试与正式训练共享一个 GPU 队列。先低分辨率看样例，确认后再排正式训练。"
+            kicker={focusedName ? 'DATASET TRAINING HISTORY' : 'GLOBAL TRAINING QUEUE'}
+            title={focusedName || '训练队列'}
+            description={focusedName
+              ? `${focusedJobs.length} 个队列项 · ${focusedDone} 个已完成 · ${focusedActive ? `正在训练 ${STATUS_LABEL[focusedActive.status]}` : '当前空闲'}`
+              : '所有数据集的测试与正式训练共享一个 GPU 队列。先低分辨率看样例，确认后再排正式训练。'}
             actions={
               <div className={styles.headerStatus}>
+              {focusedName && (
+                <Button size="sm" icon="chevron-left" onClick={() => navigate('/train')}>返回训练队列</Button>
+              )}
               <Badge tone={runtime?.phase === 'ready' ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
-                {runtime?.phase === 'ready' ? 'Modal · Fizgig 就绪' : active ? 'GPU 训练中' : 'Modal 未就绪'}
+                {runtime?.phase === 'ready' ? 'Modal · Fizgig 就绪' : (focusedActive ?? active) ? 'GPU 训练中' : 'Modal 未就绪'}
               </Badge>
               {fizgig?.stats?.device_name && <span className={styles.device}>{fizgig.stats.device_name}</span>}
               </div>
@@ -339,7 +428,12 @@ export function TrainingQueuePage() {
 
           <MetricGrid
             columns={4}
-            items={[
+            items={focusedName ? [
+              { label: '队列项', value: focusedJobs.length },
+              { label: '训练中', value: focusedActive ? 1 : 0, tone: 'accent' as const },
+              { label: '已完成', value: focusedDone, tone: 'accent' as const },
+              { label: '需处理', value: focusedProblems, tone: focusedProblems ? 'danger' as const : 'default' as const },
+            ] : [
               { label: '运行中', value: ACTIVE_STATUS.reduce((sum, status) => sum + (counts[status as TrainingQueueStatus] ?? 0), 0) },
               { label: '待确认', value: counts.waiting_approval ?? 0, tone: 'warn' },
               { label: '排队中', value: counts.queued ?? 0 },
@@ -370,27 +464,42 @@ export function TrainingQueuePage() {
             <EmptyState icon="warning" title="无法读取训练队列" action={<Button onClick={() => queueQuery.refetch()}>重试</Button>}>
               {queueQuery.error instanceof Error ? queueQuery.error.message : '服务端没有返回队列数据。'}
             </EmptyState>
+          ) : focusedName ? (
+            focused ? (
+              <section className={styles.group} aria-label={`${focused.dataset} 训练历史`}>
+                <div className={styles.historyHead}>
+                  <span className={styles.label}>训练历史</span>
+                  <div className={styles.groupSummary}>
+                    {focused.activeCount > 0 && <Badge tone="accent" dot>{focused.activeCount} 训练中</Badge>}
+                    {focused.waitingCount > 0 && <Badge tone="warn" dot>{focused.waitingCount} 待确认</Badge>}
+                    {focused.queuedCount > 0 && <Badge>{focused.queuedCount} 排队</Badge>}
+                    {focused.completedCount > 0 && <Badge tone="accent">{focused.completedCount} 已完成</Badge>}
+                    {focused.problemCount > 0 && <Badge tone="danger">{focused.problemCount} 需处理</Badge>}
+                    <span className={styles.groupCount}>{focused.jobs.length} 个任务</span>
+                  </div>
+                </div>
+                <div className={styles.jobs}>{focused.jobs.map(renderJob)}</div>
+              </section>
+            ) : (
+              <EmptyState
+                icon="warning"
+                title="没有这个数据集的训练记录"
+                action={<Button onClick={() => navigate('/train')}>返回训练队列</Button>}
+              >
+                URL 中的数据集不在当前队列里，可能已经被移除或改名。
+              </EmptyState>
+            )
           ) : jobs.length === 0 ? (
             <EmptyState icon="play" title="训练队列还是空的" action={<Button variant="accent" onClick={() => navigate('/library')}>从数据集开始</Button>}>
               在项目的「训练」页把数据集加入队列；测试完成后再回到这里确认正式训练。
             </EmptyState>
           ) : (
-            <div className={styles.jobs}>
-              {jobs.map((job) => (
-                <QueueCard
-                  key={job.id}
-                  job={job}
-                  busy={busy}
-                  sampleUrl={(path) => source.trainingSampleUrl(job.id, path)}
-                  onSamples={() => void openSamples(job)}
-                  onSample={(sample) => setSampleDetail({ sample, job })}
-                  onStop={() => void stop(job)}
-                  onRetry={() => void retry(job)}
-                  onRemove={() => setRemoveJob(job)}
-                  onApprove={() => setApproveJob(job)}
-                  onContinue={() => setContinueJob(job)}
-                  onRecover={() => void recover(job)}
-                  onDetails={() => setDetailJobId(job.id)}
+            <div className={styles.groups}>
+              {groups.map((group) => (
+                <DatasetGroupCard
+                  key={group.dataset}
+                  group={group}
+                  onOpen={() => openDataset(group.dataset)}
                 />
               ))}
             </div>
@@ -541,6 +650,72 @@ export function TrainingQueuePage() {
         }}
       />
     </>
+  );
+}
+
+function GroupHead({ group }: { group: TrainingGroup }) {
+  return (
+    <header className={styles.groupHead}>
+      <div className={styles.groupIdentity}>
+        <span className={styles.groupMark} aria-hidden="true">
+          <Icon name="folder" size={15} />
+        </span>
+        <div className={styles.groupTitle}>
+          <span>DATASET</span>
+          <h2 title={group.dataset}>{group.dataset}</h2>
+        </div>
+      </div>
+      <div className={styles.groupSummary}>
+        {group.activeCount > 0 && <Badge tone="accent" dot>{group.activeCount} 训练中</Badge>}
+        {group.waitingCount > 0 && <Badge tone="warn" dot>{group.waitingCount} 待确认</Badge>}
+        {group.queuedCount > 0 && <Badge>{group.queuedCount} 排队</Badge>}
+        {group.completedCount > 0 && <Badge tone="accent">{group.completedCount} 已完成</Badge>}
+        {group.problemCount > 0 && <Badge tone="danger">{group.problemCount} 需处理</Badge>}
+        <span className={styles.groupCount}>{group.jobs.length} 个任务</span>
+      </div>
+    </header>
+  );
+}
+
+function DatasetGroupCard({ group, onOpen }: { group: TrainingGroup; onOpen: () => void }) {
+  const lead = group.jobs.find((job) => ACTIVE_STATUS.includes(job.status))
+    ?? group.jobs.find((job) => job.status === 'waiting_approval')
+    ?? group.jobs[0];
+  if (!lead) return null;
+  const active = ACTIVE_STATUS.includes(lead.status);
+  return (
+    <article
+      className={styles.datasetCard}
+      role="button"
+      tabIndex={0}
+      aria-label={`${group.dataset} 训练历史`}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
+    >
+      <GroupHead group={group} />
+      <div className={styles.datasetBody}>
+        <div className={styles.datasetLead}>
+          <Badge tone={lead.strategy === 'test' ? 'warn' : 'accent'}>{strategyLabel(lead.strategy)}</Badge>
+          <strong>{lead.lora_name || lead.name}</strong>
+          <span>{lead.epochs} epochs · {lead.megapixels} MP</span>
+          <Badge tone={toneFor(lead.status)} dot>{STATUS_LABEL[lead.status]}</Badge>
+        </div>
+        {active && <Progress value={percent(lead)} />}
+        <div className={styles.datasetFoot}>
+          <span>{group.jobs.length} 个队列项</span>
+          {active && lead.progress?.epoch != null && (
+            <span>epoch {lead.progress.epoch}/{lead.progress.total_epochs ?? '—'}</span>
+          )}
+          {active && lead.progress?.eta && <span>ETA {lead.progress.eta}</span>}
+          <span className={styles.datasetOpen}>训练历史 <Icon name="arrow-right" size={12} /></span>
+        </div>
+      </div>
+    </article>
   );
 }
 

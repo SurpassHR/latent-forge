@@ -427,7 +427,7 @@ class TestMisc:
         page = client.get("/")
         assert page.status_code == 200
         assert '<div id="root"></div>' in page.text
-        assert "LoRA Dataset Studio" in page.text
+        assert "Latent Forge" in page.text
 
 
 class TestSettings:

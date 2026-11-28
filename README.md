@@ -1,12 +1,13 @@
-# LoRA Dataset Studio
+# Latent Forge · 潜像工坊
 
-本地 LoRA 图像训练集一站式工具：**Web 界面选主题 → 自动采集 → 审核 → SeedVR2 放大 → 裁剪 → 本地打标 → kohya 格式数据集**。
-打标由本地 JoyCaption（llama.cpp GGUF + Metal）完成，**不使用任何云端多模态 LLM API**。
+本地图像数据集与 LoRA 训练编排工作台：**采集 / 导入 → 人工审核 → SeedVR2 放大 → 裁剪 → 本地打标 → 组装导出 → 训练后端与队列**。
+支持 T2I 与 I2I 数据集、批量筛选与合并、Fizgig / Modal 训练调度，以及由 Agent 驱动的可审计工作流。
+本地打标由 JoyCaption（llama.cpp GGUF + Metal）完成，不依赖云端多模态 LLM API。
 
 ## 界面
 
-前端是 **React 19 + TypeScript + Vite** 的暗色“数字暗房”工作台：左侧流水线轨道、中央联系表/
-裁剪画布、右侧检查器、底部上下文命令栏。图像是主视觉，技术参数和危险操作收进对应阶段。
+前端是 **React 19 + TypeScript + Vite** 的暗色“数字暗房”工作台：左侧固定导航、中央数据集与阶段工作区、
+底部上下文命令栏；全局设置集中在侧栏式弹窗，各阶段设置留在对应步骤内。图像是主视觉，危险操作都有明确门禁。
 可复用 UI 已提取到 `@xmsthc/studio-ui`（`frontend/packages/studio-ui`）：主题令牌、基础控件、
 弹层与提示、页面结构和工作台外壳独立于数据集业务，其他 React 18.3+/19 项目可以直接复用；
 使用方式与兼容性见 [docs/studio-ui.md](docs/studio-ui.md)。
@@ -307,6 +308,11 @@ lora-dataset-studio/
 ├── modal/seedvr2/       # 专用 Modal T4 headless ComfyUI + SeedVR2
 └── models/              # JoyCaption GGUF
 ```
+
+> 命名说明：产品名是 **Latent Forge（潜像工坊）**，仓库目录名、launchd 标签
+> （`com.lora-dataset-studio`）、MCP server id（`lora-dataset-studio`）和 Modal app 名
+> 仍保留 `lora-dataset-studio`，因为这些是路径与协议级标识，改名会断开已保存的
+> 数据集路径、常驻服务和 Agent 配置。
 
 ## API
 

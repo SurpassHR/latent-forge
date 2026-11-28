@@ -424,7 +424,7 @@ class AgentManager:
         current = json.dumps(
             context or {}, ensure_ascii=False, indent=2, sort_keys=True, default=str
         )
-        return f"""你是 LoRA Dataset Studio 的数据集制作 agent。
+        return f"""你是 Latent Forge（潜像工坊）的数据集制作 agent。
 
 当前 UI 上下文（JSON）：
 {current}

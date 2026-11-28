@@ -101,6 +101,7 @@ def test_web_command_serves_the_ui():
         assert version, f"服务没起来：{(proc.stdout.read() if proc.poll() is not None else 'still starting')}"
         page = get(f"http://127.0.0.1:{port}/")
         assert "<html" in page.lower() and "LoRA" in page
+        assert "Latent Forge" in page
     finally:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)

@@ -1,4 +1,4 @@
-"""lora-dataset-studio web backend.
+"""Latent Forge web backend.
 
 Run:  .venv/bin/python -m uvicorn server:app --port 8000
 Then open http://127.0.0.1:8000
@@ -1110,7 +1110,7 @@ class JobManager:
 
 
 manager = JobManager()
-app = FastAPI(title="LoRA Dataset Studio")
+app = FastAPI(title="Latent Forge")
 
 @app.get("/api/server")
 def server_status():

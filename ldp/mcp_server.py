@@ -182,7 +182,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
     server = MCPServer(
         name="lora-dataset-studio",
-        title="LoRA Dataset Studio",
+        title="Latent Forge",
         version=__version__,
         instructions=INSTRUCTIONS,
     )
@@ -849,7 +849,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="ldp.mcp_server",
-        description="LoRA Dataset Studio MCP server (stdio transport)")
+        description="Latent Forge MCP server (stdio transport)")
     parser.add_argument("--studio-url", default="",
                         help=f"Studio base url (default: $LDP_STUDIO_URL or {DEFAULT_STUDIO_URL})")
     parser.add_argument("--data-dir", default="",

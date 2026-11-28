@@ -1,4 +1,4 @@
-"""HTTP client for a running LoRA Dataset Studio backend.
+"""HTTP client for a running Latent Forge backend.
 
 The MCP server uses this to drive the same review-gated pipeline the web UI
 does: create a job, watch it, approve/refetch at the gate, re-run one stage.

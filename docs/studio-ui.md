@@ -1,6 +1,6 @@
 # Studio UI 组件库
 
-`frontend/packages/studio-ui` 是 LoRA Studio 的可复用 React UI 层，包名为 `@xmsthc/studio-ui`。
+`frontend/packages/studio-ui` 是 Latent Forge（潜像工坊）的可复用 React UI 层，包名为 `@xmsthc/studio-ui`。
 它只负责视觉令牌、基础控件、弹层反馈和工作台布局，不包含数据集 API、路由、Zustand store、
 Agent 面板、裁剪画布或工作流图。
 

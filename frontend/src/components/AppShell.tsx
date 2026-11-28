@@ -163,7 +163,7 @@ export function AppShell({
     <>
     <WorkbenchShell
       brand={{
-        name: 'LoRA Studio',
+        name: 'Latent Forge',
         badge: showPreview ? <Badge tone="accent">设计预览</Badge> : undefined,
         onClick: () => onNavigate('library'),
       }}
@@ -175,7 +175,7 @@ export function AppShell({
           {projectSubtitle && <span className={styles.projectSub}>{projectSubtitle}</span>}
         </>
       ) : (
-        <span className={styles.crumbMuted}>{showPreview ? '可点击的完整流程演示' : '本地数据集生产工作台'}</span>
+        <span className={styles.crumbMuted}>{showPreview ? '可点击的完整流程演示' : '本地数据集与 LoRA 训练工作台'}</span>
       )}
       navItems={NAV_ITEMS.map((item) => ({
         id: item.stage,

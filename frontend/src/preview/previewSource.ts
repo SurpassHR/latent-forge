@@ -885,7 +885,7 @@ class PreviewDataSource implements StudioDataSource {
   async bulkDeleteDatasets(_names: string[], _raw: boolean): Promise<BulkDeleteDatasetsResult> {
     throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。');
   }
-  async mergeDatasets(input: { names: string[]; name: string; trigger: string }): Promise<MergeDatasetsResult> {
+  async mergeDatasets(input: { names: string[]; name: string; trigger: string; overwrite?: boolean }): Promise<MergeDatasetsResult> {
     return { ok: true, name: input.name, images: input.names.length, captioned: input.names.length, sources: input.names };
   }
   async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }

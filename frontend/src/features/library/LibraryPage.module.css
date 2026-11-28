@@ -251,6 +251,8 @@
 .mergeList > div { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; background: var(--studio-surface-raised); }
 .mergeList strong { font-size: var(--studio-font-size-meta); }
 .mergeList span { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.mergeOverwrite { margin-top: 10px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--studio-crop) 34%, var(--studio-line)); border-radius: var(--studio-radius-sm); background: color-mix(in srgb, var(--studio-crop) 7%, transparent); }
+.mergeOverwrite p { margin: 5px 0 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.5; }
 .importPick { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 12px; border: 1px dashed var(--studio-line-strong); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); }
 .importPick > span { margin-left: auto; color: var(--studio-muted); font-size: var(--studio-font-size-meta); }
 .deleteOption { display: flex; align-items: flex-start; gap: 7px; margin-top: 14px; color: var(--studio-crop); font-size: var(--studio-font-size-meta); line-height: 1.5; }

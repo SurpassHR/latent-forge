@@ -4430,6 +4430,7 @@ class MergeDatasetsBody(BaseModel):
     names: list[str] = Field(min_length=2, max_length=50)
     name: str = Field(min_length=1, max_length=64)
     trigger: str = Field(default="", max_length=64)
+    overwrite: bool = False
 
 
 @app.post("/api/datasets/bulk-delete")
@@ -4465,8 +4466,19 @@ def merge_datasets(body: MergeDatasetsBody):
     sources = list(dict.fromkeys(n.strip() for n in body.names if n.strip()))
     if len(sources) < 2:
         return JSONResponse({"error": "至少选择两个数据集"}, status_code=400)
-    if (DATA_DIR / "dataset" / name).exists() or (DATA_DIR / "raw" / name).exists():
+    root = DATA_DIR / "dataset"
+    target = root / name
+    has_dataset = target.exists()
+    has_raw = (DATA_DIR / "raw" / name).exists()
+    if (has_dataset or has_raw) and not body.overwrite:
         return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
+    if body.overwrite:
+        if name in sources:
+            return JSONResponse({"error": "不能覆盖参与本次合并的源数据集"},
+                                status_code=400)
+        if has_raw and not has_dataset:
+            return JSONResponse({"error": f"「{name}」是未组装的采集，不能作为合并目标"},
+                                status_code=400)
     src_dirs: list[Path] = []
     infos: list[dict] = []
     types: set[str] = set()
@@ -4492,7 +4504,6 @@ def merge_datasets(body: MergeDatasetsBody):
     if len(types) != 1:
         return JSONResponse({"error": "只能合并同类型数据集（全部 T2I 或全部 I2I）"},
                             status_code=400)
-    root = DATA_DIR / "dataset"
     root.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".merge-{name}-", dir=root))
     merged_items: list[dict] = []
@@ -4545,9 +4556,22 @@ def merge_datasets(body: MergeDatasetsBody):
                 merged_info[key] = next(iter(values))
         (staging / "dataset_info.json").write_text(
             json.dumps(merged_info, ensure_ascii=False, indent=2))
-        os.replace(staging, root / name)
+        if has_dataset:
+            # Swap atomically: park the old dataset, move the merge in, then drop
+            # the old one. A failed replace rolls the old directory back.
+            backup = root / f".replaced-{name}-{uuid.uuid4().hex[:8]}"
+            os.replace(target, backup)
+            try:
+                os.replace(staging, target)
+            except OSError:
+                os.replace(backup, target)
+                raise
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            os.replace(staging, target)
         return {"ok": True, "name": name, "images": len(merged_items),
-                "captioned": captioned, "sources": sources}
+                "captioned": captioned, "sources": sources,
+                "replaced": has_dataset}
     except (OSError, ValueError) as exc:
         shutil.rmtree(staging, ignore_errors=True)
         return JSONResponse({"error": f"合并失败：{exc}"}, status_code=400)

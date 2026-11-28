@@ -669,6 +669,47 @@ class TestDatasetBatchActions:
         })
         assert unbuilt.status_code == 400
 
+    def test_merge_overwrites_an_existing_dataset_only_when_asked(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 2)
+        second = self.imported(client, tmp_path, "second", 3)
+        third = self.imported(client, tmp_path, "third", 1)
+        assert client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": "combined",
+        }).status_code == 200
+
+        blind = client.post("/api/datasets/merge", json={
+            "names": [second, third], "name": "combined",
+        })
+        assert blind.status_code == 409  # opt-in only
+
+        r = client.post("/api/datasets/merge", json={
+            "names": [second, third], "name": "combined", "overwrite": True,
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["replaced"] is True and r.json()["images"] == 4
+        merged = tmp_path / "dataset" / "combined"
+        assert [p.name for p in sorted(merged.glob("*.jpg"))] == [
+            "0000.jpg", "0001.jpg", "0002.jpg", "0003.jpg",
+        ]
+        assert not (merged / "0004.jpg").exists()  # the old 5-image merge is gone
+        assert (tmp_path / "dataset" / first / "0000.jpg").is_file()
+
+    def test_overwrite_refuses_sources_and_unbuilt_collections(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 1)
+        src = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": first, "overwrite": True,
+        })
+        assert src.status_code == 400 and "源数据集" in src.json()["error"]
+
+        raw = tmp_path / "raw" / "rawonly"
+        raw.mkdir(parents=True)
+        (raw / "a.jpg").write_bytes(b"x")
+        r = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": "rawonly", "overwrite": True,
+        })
+        assert r.status_code == 400 and "未组装" in r.json()["error"]
+
 
 def zip_bytes(entries):
     """An in-memory .zip like the browser uploads (paths inside included)."""

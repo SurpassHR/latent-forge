@@ -382,7 +382,7 @@ class ApiStudioDataSource implements StudioDataSource {
   bulkDeleteDatasets(names: string[], raw: boolean) {
     return json<BulkDeleteDatasetsResult>('/api/datasets/bulk-delete', 'POST', { names, raw });
   }
-  mergeDatasets(input: { names: string[]; name: string; trigger: string }) {
+  mergeDatasets(input: { names: string[]; name: string; trigger: string; overwrite?: boolean }) {
     return json<MergeDatasetsResult>('/api/datasets/merge', 'POST', input);
   }
   async discardRaw(name: string) {

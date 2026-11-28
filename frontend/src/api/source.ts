@@ -161,7 +161,7 @@ export interface StudioDataSource {
   recoverDataset(name: string, trigger: string): Promise<StageStartResponse>;
   deleteDataset(name: string, raw: boolean): Promise<void>;
   bulkDeleteDatasets(names: string[], raw: boolean): Promise<BulkDeleteDatasetsResult>;
-  mergeDatasets(input: { names: string[]; name: string; trigger: string }): Promise<MergeDatasetsResult>;
+  mergeDatasets(input: { names: string[]; name: string; trigger: string; overwrite?: boolean }): Promise<MergeDatasetsResult>;
   discardRaw(name: string): Promise<void>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;

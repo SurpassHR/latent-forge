@@ -59,6 +59,7 @@ export function LibraryPage() {
   const [mergeTrigger, setMergeTrigger] = useState('');
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeOverwrite, setMergeOverwrite] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -72,7 +73,13 @@ export function LibraryPage() {
   const canBulkDelete = selectedDatasets.length > 0
     && selectedDatasets.every((dataset) => dataset.built || dataset.type === 'i2i' || dataset.empty);
   const nameTaken = (value: string) => datasets.some((dataset) => dataset.name === value);
-  const mergeNameIssue = mergeError ?? datasetNameError(mergeName, nameTaken);
+  const mergeTarget = datasets.find((dataset) => dataset.name === mergeName.trim()) ?? null;
+  const canOverwriteTarget = Boolean(mergeTarget?.built);
+  const mergeNameIssue = mergeError ?? (mergeTarget
+    ? canOverwriteTarget
+      ? (mergeOverwrite ? null : `已有同名数据集「${mergeTarget.name}」，换一个名字或勾选覆盖`)
+      : '这个名字被一个未组装的采集占用，换一个名字'
+    : datasetNameError(mergeName, nameTaken));
   const newNameIssue = createError ?? datasetNameError(i2iName, nameTaken);
 
   const filtered = useMemo(() => {
@@ -104,6 +111,7 @@ export function LibraryPage() {
     setMergeName(uniqueDatasetName(`merged_${stamp}`, nameTaken));
     setMergeTrigger(triggers.size === 1 ? [...triggers][0] : '');
     setMergeError(null);
+    setMergeOverwrite(false);
     setMergeOpen(true);
   };
 
@@ -117,9 +125,11 @@ export function LibraryPage() {
         names: selectedDatasets.map((dataset) => dataset.name),
         name,
         trigger: mergeTrigger.trim(),
+        overwrite: mergeOverwrite && canOverwriteTarget,
       });
       await client.invalidateQueries({ queryKey: queryKeys.datasets });
       setMergeOpen(false);
+      setMergeOverwrite(false);
       setSelectedNames([]);
       setFilter('all');
       pushToast({ message: `已合并为「${result.name}」：${result.images} 张`, tone: 'success' });
@@ -420,10 +430,24 @@ export function LibraryPage() {
           <Field label="新数据集名" error={mergeNameIssue}>
             <Input
               value={mergeName}
-              onChange={(event) => { setMergeName(event.target.value); setMergeError(null); }}
+              onChange={(event) => {
+                setMergeName(event.target.value);
+                setMergeError(null);
+                setMergeOverwrite(false);
+              }}
               placeholder="例如 combined_v1"
             />
           </Field>
+          {canOverwriteTarget && (
+            <div className={styles.mergeOverwrite}>
+              <Checkbox
+                label={`覆盖已有数据集「${mergeTarget?.name}」`}
+                checked={mergeOverwrite}
+                onChange={(event) => setMergeOverwrite(event.target.checked)}
+              />
+              <p>会先删除它当前的组装结果，再写入合并结果；原始采集目录不会被删除。</p>
+            </div>
+          )}
           <Field label="触发词" hint="留空则沿用共同的触发词；不会改写已有 caption">
             <Input value={mergeTrigger} onChange={(event) => setMergeTrigger(event.target.value)} placeholder="可选" />
           </Field>

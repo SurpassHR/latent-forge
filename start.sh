@@ -55,7 +55,7 @@ usage() {
 
   web        启动 Web 界面（默认命令）→ http://127.0.0.1:8000
              --reload 用热重载启动：改 server.py / ldp/*.py 自动重启，不用杀进程
-  restart    停掉当前监听 8000 的进程再启动（等价于 kill + web，但会等端口释放）
+  restart    停掉当前监听 8000 的进程再启动；有任务在跑时会拒绝，确认中断加 --force
   dev        前端热更新 + 后端：Vite 5173，API 8000
   caption    预热本地打标服务（内置：web 任务与 MCP 工具会自己拉起，手动起只为预热）
   mcp        MCP 自检：真跑一次 stdio 握手并列出工具（客户端会按 .mcp.json 自己拉起，不用手动启动）
@@ -121,22 +121,58 @@ EOF
 
 cmd_restart() {
   need_venv
-  local pid
+  local force=0 arg pid
+  for arg in "$@"; do
+    case "$arg" in
+      --force|-f) force=1 ;;
+    esac
+  done
   pid=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1 || true)
-  if [ -n "$pid" ]; then
-    say "停止旧进程 ${pid}…"
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-      port_busy "$HOST" "$PORT" || break
-      sleep 0.25
-    done
-    if port_busy "$HOST" "$PORT"; then
-      say "端口仍被占用，强制结束 $pid"
-      kill -9 "$pid" 2>/dev/null || true
-      sleep 0.5
-    fi
-  else
+  if [ -z "$pid" ]; then
     say "端口 $PORT 上没有进程，直接启动"
+    cmd_web "$@"
+    return 0
+  fi
+
+  local state uptime reload active
+  state=$("$PY" - "$HOST" "$PORT" <<'EOF'
+import json, sys, urllib.request
+
+host, port = sys.argv[1], int(sys.argv[2])
+try:
+    with urllib.request.urlopen(f"http://{host}:{port}/api/version", timeout=2) as resp:
+        info = json.loads(resp.read().decode())
+    with urllib.request.urlopen(f"http://{host}:{port}/api/jobs", timeout=2) as resp:
+        jobs = json.loads(resp.read().decode())
+except Exception:
+    print("0|0|?")
+    raise SystemExit
+busy = [job for job in jobs
+        if job.get("status") in {"queued", "running", "review"}
+        and not job.get("dormant")]
+print(f"{int(info.get('uptime_seconds') or 0)}|{1 if info.get('reload') else 0}|{len(busy)}")
+EOF
+)
+  IFS='|' read -r uptime reload active <<< "$state"
+  say "当前服务 pid ${pid} · 已运行 $((uptime / 60)) 分钟"
+  if [ "$active" != "0" ] && [ "$active" != "?" ] && [ "$force" != 1 ]; then
+    say "✗ 还有 ${active} 个任务在跑（queued / running / review），重启会中断它们。"
+    say "  等任务结束再重启；确实要中断就加：./start.sh restart --force"
+    return 1
+  fi
+  if [ "$reload" = 1 ]; then
+    say "提示：当前是热重载模式，改后端会自动生效，通常不需要 restart"
+  fi
+  say "停止旧进程 ${pid}…"
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    port_busy "$HOST" "$PORT" || break
+    sleep 0.25
+  done
+  if port_busy "$HOST" "$PORT"; then
+    say "端口仍被占用，强制结束 ${pid}"
+    kill -9 "$pid" 2>/dev/null || true
+    sleep 0.5
   fi
   cmd_web "$@"
 }

@@ -166,3 +166,11 @@ def test_models_dir_falls_back_to_the_sibling_checkout(tmp_path):
     sibling.mkdir(parents=True)
     (sibling / "a.gguf").write_bytes(b"x")
     assert models_dir(tmp_path / "studio") == sibling
+
+
+def test_models_dir_honours_lds_models_dir(tmp_path, monkeypatch):
+    """Models outlive checkouts: an explicit path beats the relative guess."""
+    shared = tmp_path / "shared-models"
+    shared.mkdir()
+    monkeypatch.setenv("LDS_MODELS_DIR", str(shared))
+    assert models_dir(tmp_path / "studio") == shared

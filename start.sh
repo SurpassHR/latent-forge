@@ -208,7 +208,7 @@ EOF
 cmd_status() {
   need_venv
   "$PY" - "$ROOT" "$HOST" "$PORT" <<'EOF'
-import json, socket, sys, urllib.request
+import json, os, socket, sys, urllib.request
 from pathlib import Path
 
 root, host, port = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
@@ -255,7 +255,8 @@ print(f"{mark(bool(comfy))} ComfyUI     " +
       ("可达  http://127.0.0.1:8188（放大步可用）" if comfy
        else "不可达（没装/没开时放大步会跳过或报错，见 docs/mcp.md）"))
 
-local = root / "models"
+override = os.environ.get("LDS_MODELS_DIR", "").strip()
+local = Path(override).expanduser() if override else root / "models"
 sibling = root.parent / "lora-dataset-pipeline" / "models"
 where = local if any(local.glob("*.gguf")) else (sibling if any(sibling.glob("*.gguf")) else None)
 print(f"{mark(bool(where))} 模型目录    " +

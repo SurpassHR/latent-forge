@@ -177,6 +177,13 @@ cd ..
 
 需要 `brew install llama.cpp`（Metal 推理）。16GB Mac 上打标约 10s/张。
 
+模型目录解析顺序：`$LDS_MODELS_DIR` → `./models` → `../lora-dataset-pipeline/models`。
+模型比代码目录活得久（换机器、挪工程、共用一份 11GB 权重）时，最稳的是显式指定：
+
+```bash
+export LDS_MODELS_DIR=~/Models/joycaption   # 或者 ln -s <已有模型目录> ./models
+```
+
 ## 命令行（同一引擎）
 
 ```bash

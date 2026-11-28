@@ -20,8 +20,15 @@ def models_dir(root: Path) -> Path:
     The single copy of this rule (``server.py`` used to keep its own); the web
     backend, the MCP server and anything else that starts a local caption
     service must agree on it.
+
+    ``LDS_MODELS_DIR`` wins when set: models often outlive the checkout that
+    downloaded them (moved project, shared HuggingFace cache), and guessing from
+    relative paths breaks the moment the folder moves.
     """
     root = Path(root)
+    override = os.environ.get("LDS_MODELS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
     local = root / "models"
     if local.is_dir():
         return local
@@ -44,7 +51,8 @@ def find_models(models_dir: Path, model: str = "") -> tuple[Path, Path]:
         main = (q4 or mains)[-1] if mains else None
         if main is None:
             raise FileNotFoundError(
-                f"no .gguf model in {models_dir}; download one first (see README)"
+                f"no .gguf model in {models_dir}; download one first (see README) "
+                "or point LDS_MODELS_DIR at an existing models folder"
             )
     if not mmprojs:
         raise FileNotFoundError(

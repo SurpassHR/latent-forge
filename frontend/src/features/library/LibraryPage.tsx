@@ -7,6 +7,7 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { useDatasets, useJobs, useServerStatus } from '../../api/hooks';
+import { datasetNameError, uniqueDatasetName } from '../../lib/names';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
@@ -57,6 +58,8 @@ export function LibraryPage() {
   const [mergeName, setMergeName] = useState('');
   const [mergeTrigger, setMergeTrigger] = useState('');
   const [mergeBusy, setMergeBusy] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const datasets = datasetsQuery.data ?? [];
@@ -68,6 +71,9 @@ export function LibraryPage() {
     && selectedTypes.size === 1;
   const canBulkDelete = selectedDatasets.length > 0
     && selectedDatasets.every((dataset) => dataset.built || dataset.type === 'i2i' || dataset.empty);
+  const nameTaken = (value: string) => datasets.some((dataset) => dataset.name === value);
+  const mergeNameIssue = mergeError ?? datasetNameError(mergeName, nameTaken);
+  const newNameIssue = createError ?? datasetNameError(i2iName, nameTaken);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -95,15 +101,17 @@ export function LibraryPage() {
     if (!canMerge) return;
     const triggers = new Set(selectedDatasets.map((dataset) => dataset.trigger).filter(Boolean));
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-    setMergeName(`merged_${stamp}`);
+    setMergeName(uniqueDatasetName(`merged_${stamp}`, nameTaken));
     setMergeTrigger(triggers.size === 1 ? [...triggers][0] : '');
+    setMergeError(null);
     setMergeOpen(true);
   };
 
   const mergeSelected = async () => {
     const name = mergeName.trim();
-    if (!name || !canMerge || mergeBusy) return;
+    if (!name || !canMerge || mergeBusy || mergeNameIssue) return;
     setMergeBusy(true);
+    setMergeError(null);
     try {
       const result = await source.mergeDatasets({
         names: selectedDatasets.map((dataset) => dataset.name),
@@ -116,7 +124,9 @@ export function LibraryPage() {
       setFilter('all');
       pushToast({ message: `已合并为「${result.name}」：${result.images} 张`, tone: 'success' });
     } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '合并数据集失败', tone: 'danger' });
+      const message = error instanceof Error ? error.message : '合并数据集失败';
+      setMergeError(message);
+      pushToast({ message, tone: 'danger' });
     } finally {
       setMergeBusy(false);
     }
@@ -162,8 +172,9 @@ export function LibraryPage() {
 
   const createI2i = async () => {
     const name = i2iName.trim();
-    if (!name || creatingI2i) return;
+    if (!name || creatingI2i || newNameIssue) return;
     setCreatingI2i(true);
+    setCreateError(null);
     try {
       if (newType === 't2i') {
         await source.createT2iDataset({
@@ -183,7 +194,9 @@ export function LibraryPage() {
       pushToast({ message: `已创建${newType === 't2i' ? ' t2i' : ' i2i'} 数据集「${name}」`, tone: 'success' });
       navigate(`/project/${encodeURIComponent(name)}/${newType === 't2i' ? 'start' : 'pairs'}`);
     } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '创建失败', tone: 'danger' });
+      const message = error instanceof Error ? error.message : '创建失败';
+      setCreateError(message);
+      pushToast({ message, tone: 'danger' });
     } finally {
       setCreatingI2i(false);
     }
@@ -192,6 +205,7 @@ export function LibraryPage() {
   const openNew = () => {
     setNewType('t2i');
     setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+    setCreateError(null);
     setI2iOpen(true);
   };
 
@@ -350,7 +364,7 @@ export function LibraryPage() {
         footer={
           <>
             <Button onClick={() => setI2iOpen(false)} disabled={creatingI2i}>取消</Button>
-            <Button variant="primary" icon="check" onClick={() => void createI2i()} disabled={!i2iName.trim() || creatingI2i}>
+            <Button variant="primary" icon="check" onClick={() => void createI2i()} disabled={!i2iName.trim() || creatingI2i || Boolean(newNameIssue)}>
               {creatingI2i ? '创建中…' : (newType === 't2i' ? '创建并开始' : '创建并去配对')}
             </Button>
           </>
@@ -364,8 +378,12 @@ export function LibraryPage() {
           <p className={styles.typeText}>
             先创建空数据集；创建后进入数据集页面，采集和导入都可以随时自由选择。
           </p>
-          <Field label="数据集名">
-            <Input value={i2iName} onChange={(event) => setI2iName(event.target.value)} placeholder={newType === 'i2i' ? '例如 a2r_v4' : '例如 miku_v1'} />
+          <Field label="数据集名" error={newNameIssue}>
+            <Input
+              value={i2iName}
+              onChange={(event) => { setI2iName(event.target.value); setCreateError(null); }}
+              placeholder={newType === 'i2i' ? '例如 a2r_v4' : '例如 miku_v1'}
+            />
           </Field>
           <Field label="触发词" hint="可选；写入 caption 开头">
             <Input value={i2iTrigger} onChange={(event) => setI2iTrigger(event.target.value)} placeholder="例如 a2r" />
@@ -386,7 +404,7 @@ export function LibraryPage() {
         footer={(
           <>
             <Button onClick={() => setMergeOpen(false)} disabled={mergeBusy}>取消</Button>
-            <Button variant="primary" icon="package" onClick={() => void mergeSelected()} disabled={mergeBusy || !mergeName.trim() || !canMerge}>
+            <Button variant="primary" icon="package" onClick={() => void mergeSelected()} disabled={mergeBusy || !mergeName.trim() || !canMerge || Boolean(mergeNameIssue)}>
               {mergeBusy ? '合并中…' : '创建合并数据集'}
             </Button>
           </>
@@ -399,8 +417,12 @@ export function LibraryPage() {
               <div key={dataset.name}><strong>{dataset.name}</strong><span>{dataset.images} {dataset.type === 'i2i' ? '对' : '张'} · {dataset.type === 'i2i' ? 'I2I' : 'T2I'}</span></div>
             ))}
           </div>
-          <Field label="新数据集名">
-            <Input value={mergeName} onChange={(event) => setMergeName(event.target.value)} placeholder="例如 combined_v1" />
+          <Field label="新数据集名" error={mergeNameIssue}>
+            <Input
+              value={mergeName}
+              onChange={(event) => { setMergeName(event.target.value); setMergeError(null); }}
+              placeholder="例如 combined_v1"
+            />
           </Field>
           <Field label="触发词" hint="留空则沿用共同的触发词；不会改写已有 caption">
             <Input value={mergeTrigger} onChange={(event) => setMergeTrigger(event.target.value)} placeholder="可选" />

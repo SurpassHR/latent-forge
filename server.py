@@ -3421,6 +3421,33 @@ def _pipeline_counts(raw_dir: Path) -> dict:
             "reviewed": reviewed}
 
 
+def _upscale_progress(name: str, raw_dir: Path, counts: dict | None = None) -> dict:
+    """Whether the 放大 gate is satisfied for *one* dataset.
+
+    The nav badge used to key off ``_hr_src`` alone, so a collection whose high
+    res pixels only live in the legacy ``_hr`` (or one that never needed an
+    upscale) kept a permanent「放」badge even when there was nothing left to do.
+    Only call this for a single dataset — it opens every source image once.
+    """
+    counts = counts if counts is not None else _pipeline_counts(raw_dir)
+    preset = resolve_preset(_raw_preset(name))
+    try:
+        plan = plan_upscale(raw_dir, preset)
+    except OSError:
+        plan = {"total": 0, "needed": 0, "entries": []}
+    src = raw_dir / "_hr_src"
+    legacy = raw_dir / "_hr"
+    ready = sum(1 for entry in plan["entries"]
+                if entry["needed"]
+                and ((src / entry["file"]).is_file() or (legacy / entry["file"]).is_file()))
+    done = bool(counts.get("crop_done")) or (
+        plan["total"] > 0
+        and (plan["needed"] == 0 or ready >= plan["needed"])
+    )
+    return {"upscale_needed": plan["needed"], "upscale_ready": ready,
+            "upscale_done": done}
+
+
 def _caption_gate(name: str, raw_dir: Path) -> JSONResponse | None:
     if _dataset_dir(name):
         return None
@@ -3747,6 +3774,9 @@ def dataset_detail(name: str):
                             source_variant != item.get("variant")
                             or effective != [item.get("width"), item.get("height")]
                         )
+        counts = _pipeline_counts(raw_dir)
+        counts.update(_upscale_progress(name, raw_dir, counts))
+        counts["reviewed"] = True
         return {
             "name": name,
             "type": "i2i" if is_i2i else "t2i",
@@ -3762,7 +3792,7 @@ def dataset_detail(name: str):
                                  if is_i2i else ""),
             "caption_mode": (i2i_store.read_marker(raw_dir).get("caption_mode", "long")
                              if is_i2i else ""),
-            **{**_pipeline_counts(DATA_DIR / "raw" / name), "reviewed": True},
+            **counts,
             **live,
         }
     # not assembled yet — show the fetch/caption stage view from the raw dir
@@ -3781,12 +3811,13 @@ def dataset_detail(name: str):
             "caption": cap, "captioned": bool(cap), "built": False,
             "url": f"/data/raw/{name}/{fname}",
         })
+    counts = _pipeline_counts(raw_dir)
     return {"name": name, "type": "t2i", "trigger": _dataset_trigger(name), "built": False,
             "has_raw": raw_dir.is_dir(),
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
             "recoverable": job is None,
-            **_pipeline_counts(raw_dir),
+            **counts, **_upscale_progress(name, raw_dir, counts),
             "items": items, **live}
 
 
@@ -4783,8 +4814,10 @@ def upscale_status(name: str):
     ensure_crop_layout(raw)
     hr = raw / "_hr_src"
     legacy_hr = raw / "_hr"
+    hr_variant = "hr_src"
     if not hr.is_dir() and legacy_hr.is_dir():
         hr = legacy_hr
+        hr_variant = "hr"
     done = [p.name for p in sorted(hr.iterdir())
             if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES] if hr.is_dir() else []
     manifest: dict = {}
@@ -4808,6 +4841,7 @@ def upscale_status(name: str):
             "workflow": manifest.get("workflow", ""),
             "finished": manifest.get("finished"),
             "summary": manifest.get("summary"),
+            "hr_variant": hr_variant,
             "hr_src_files": len(done), "hr_files": len([p for p in (raw / "_hr").iterdir()
                                                        if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]) if (raw / "_hr").is_dir() else 0,
             "crop_done": bool(ensure_crop_layout(raw).get("done")),

@@ -274,7 +274,7 @@ export function UpscalePage() {
     ? results
     : (status?.files ?? []).map((file) => ({
       file,
-      url: `/data/raw/${encodeURIComponent(name)}/_hr_src/${encodeURIComponent(file)}`,
+      url: `/data/raw/${encodeURIComponent(name)}/${status?.hr_variant === 'hr' ? '_hr' : '_hr_src'}/${encodeURIComponent(file)}`,
       status: 'cached' as const,
     }));
   const visualItems = dataset?.items ?? [];

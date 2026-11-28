@@ -76,7 +76,7 @@ export function ProjectWorkspace({
         : runningJob
           ? { status: 'active' }
           : { status: 'idle' },
-    upscale: dataset && dataset.hr_src
+    upscale: dataset?.upscale_done
       ? { status: 'done' }
       : dataset ? { status: 'attention', badge: '放' } : undefined,
     crop: dataset?.crop_done

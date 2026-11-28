@@ -28,6 +28,8 @@ export interface DatasetSummary {
   crop_done?: boolean;
   reviewed?: boolean;
   empty?: boolean;
+  /** No upscale work left: nothing below the target, or every gated file has pixels. */
+  upscale_done?: boolean;
   i2i?: I2iState | null;
   edit_instruction?: string;
 }
@@ -121,6 +123,7 @@ export interface DatasetDetail {
   hr?: number;
   crop_done?: boolean;
   reviewed?: boolean;
+  upscale_done?: boolean;
   i2i?: I2iState | null;
   edit_instruction?: string;
   caption_mode?: string;
@@ -255,6 +258,8 @@ export interface UpscaleStatus {
   summary?: Record<string, unknown>;
   hr_files: number;
   hr_src_files?: number;
+  /** Which directory the produced files live in; old collections only have `_hr`. */
+  hr_variant?: 'hr_src' | 'hr';
   crop_done?: boolean;
   total: number;
   needed: number;

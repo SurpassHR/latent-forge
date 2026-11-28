@@ -493,6 +493,70 @@ class TestUpscaleApi:
         assert body["failures"] == [{"file": "gone.jpg", "error": "模拟 OOM"}]
         assert client.get("/api/datasets/nope/stages/upscale").status_code == 404
 
+    def test_status_points_at_hr_when_only_the_legacy_dir_has_pixels(self, client, tmp_path):
+        """A cropped collection keeps its pixels in ``_hr``; the grid must not link at _hr_src."""
+        raw = tmp_path / "raw" / "legacy"
+        _img(raw / "small.jpg", (400, 300))
+        _img(raw / "_hr" / "small.jpg", (800, 600))
+        (raw / "crop_state.json").write_text(json.dumps(
+            {"done": True, "files": {"small.jpg": {"cropped": True}}}))
+        (tmp_path / "dataset" / "legacy").mkdir(parents=True)
+
+        body = client.get("/api/datasets/legacy/stages/upscale").json()
+        assert body["hr_variant"] == "hr"
+        assert body["files"] == ["small.jpg"]
+
+    def test_status_points_at_hr_src_for_the_new_layout(self, client, tmp_path):
+        raw = tmp_path / "raw" / "fresh"
+        _img(raw / "small.jpg", (400, 300))
+        _img(raw / "_hr_src" / "small.jpg", (800, 600))
+        (tmp_path / "dataset" / "fresh").mkdir(parents=True)
+
+        body = client.get("/api/datasets/fresh/stages/upscale").json()
+        assert body["hr_variant"] == "hr_src"
+
+
+class TestStageCompletion:
+    """`upscale_done` decides the green tick on 放大 — not the raw _hr_src count."""
+
+    def _record_preset(self, tmp_path, name: str, preset: str = "sd15") -> None:
+        folder = tmp_path / "dataset" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "dataset_info.json").write_text(json.dumps({"preset": preset}))
+
+    def test_nothing_to_upscale_counts_as_done(self, client, tmp_path):
+        raw = tmp_path / "raw" / "big_enough"
+        _img(raw / "big.jpg", (900, 700))
+        self._record_preset(tmp_path, "big_enough")
+
+        body = client.get("/api/datasets/big_enough").json()
+        assert body["upscale_needed"] == 0
+        assert body["upscale_done"] is True
+
+    def test_pending_upscale_is_not_done_until_the_pixels_land(self, client, tmp_path):
+        raw = tmp_path / "raw" / "small_ds"
+        _img(raw / "small.jpg", (300, 400))
+        self._record_preset(tmp_path, "small_ds")
+
+        body = client.get("/api/datasets/small_ds").json()
+        assert body["upscale_needed"] == 1 and body["upscale_ready"] == 0
+        assert body["upscale_done"] is False
+
+        _img(raw / "_hr_src" / "small.jpg", (800, 600))
+        body = client.get("/api/datasets/small_ds").json()
+        assert body["upscale_done"] is True
+
+    def test_legacy_hr_outputs_also_satisfy_the_gate(self, client, tmp_path):
+        raw = tmp_path / "raw" / "legacy_done"
+        _img(raw / "small.jpg", (300, 400))
+        _img(raw / "_hr" / "small.jpg", (800, 600))
+        (raw / "crop_state.json").write_text(json.dumps(
+            {"done": False, "files": {"small.jpg": {"cropped": False}}}))
+        self._record_preset(tmp_path, "legacy_done")
+
+        body = client.get("/api/datasets/legacy_done").json()
+        assert body["upscale_done"] is True
+
 
 class TestPresets:
     def test_moss_image_is_a_training_base(self, client):

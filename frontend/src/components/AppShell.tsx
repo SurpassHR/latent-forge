@@ -15,6 +15,7 @@ import { useAgentStore } from '../store/agent';
 import { usePreviewMode } from '../app/PreviewContext';
 import type { WorkspaceSettingsTab } from '../app/workspaceSettings';
 import { WorkspaceSettingsModal } from './WorkspaceSettingsModal';
+import { StepSettings } from './StepSettings';
 import styles from './AppShell.module.css';
 
 export interface StageNavState {
@@ -104,13 +105,8 @@ export function AppShell({
   const { theme, toggleTheme } = useStudioPreferences();
   const serverInfo = useServerInfo().data;
   const hasInspector = inspector !== undefined && inspector !== null;
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceSettingsTab>('workspace');
-
-  useEffect(() => {
-    setSettingsOpen(false);
-  }, [activeStage, projectName]);
 
   useEffect(() => {
     const openSettings = (event: Event) => {
@@ -252,26 +248,14 @@ export function AppShell({
       railFooter={<><span>LOCAL</span><span>v0.16</span></>}
     >
       {hasInspector && (
-        <section className={settingsOpen ? `${styles.stepSettings} ${styles.stepSettingsOpen}` : styles.stepSettings}>
-          <button
-            type="button"
-            className={styles.stepSettingsToggle}
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen((current) => !current)}
-          >
-            <span>
-              {inspectorEyebrow && <small>{inspectorEyebrow}</small>}
-              <strong>{inspectorTitle || '步骤设置'}</strong>
-            </span>
-            <StudioIcon name={settingsOpen ? 'chevron-down' : 'chevron-right'} size={14} />
-          </button>
-          {settingsOpen && (
-            <div className={styles.stepSettingsBody}>
-              {inspectorActions && <div className={styles.stepSettingsActions}>{inspectorActions}</div>}
-              {inspector}
-            </div>
-          )}
-        </section>
+        <StepSettings
+          className={styles.stepSettings}
+          eyebrow={inspectorEyebrow}
+          title={inspectorTitle}
+          actions={inspectorActions}
+        >
+          {inspector}
+        </StepSettings>
       )}
       {children}
     </WorkbenchShell>

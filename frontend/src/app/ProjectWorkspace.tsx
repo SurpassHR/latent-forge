@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useWorkspaceNavigate } from './useWorkspaceNavigate';
 import { AppShell, type StageNavState } from '../components/AppShell';
+import { StepSettings } from '../components/StepSettings';
 import { EmptyState, IconButton, Loading } from '@xmsthc/studio-ui';
 import { useDataset, useDatasets, useJobs, useServerStatus } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
@@ -120,10 +121,6 @@ export function ProjectWorkspace({
         const summary = datasets.find((item) => item.name === project);
         navigate(`/project/${encodeURIComponent(project)}/${summary ? nextProjectStage(summary) : 'package'}`);
       }}
-      inspectorTitle={inspectorTitle}
-      inspectorEyebrow={inspectorEyebrow}
-      inspector={inspector}
-      inspectorActions={inspectorActions}
       commandBar={commandBar}
     >
       <div className={styles.pipeline}>
@@ -165,7 +162,18 @@ export function ProjectWorkspace({
           {datasetQuery.error instanceof Error ? datasetQuery.error.message : '项目不存在或服务已离线。'}
         </EmptyState>
       ) : (
-        children
+        <>
+          <div className={styles.stepSlot}>
+            <StepSettings
+              eyebrow={inspectorEyebrow}
+              title={inspectorTitle}
+              actions={inspectorActions}
+            >
+              {inspector}
+            </StepSettings>
+          </div>
+          {children}
+        </>
       )}
     </AppShell>
     <DatasetConfigModal

@@ -167,6 +167,9 @@ def caption_dir(
     failed = 0
     iterator = tqdm(todo, desc="caption", unit="img") if progress is None else todo
     for idx, (name, path) in enumerate(iterator, 1):
+        if progress:
+            progress({"type": "caption_begin", "file": name, "index": idx,
+                      "total": len(todo)})
         try:
             text = client.caption_image(path)
             results[name] = {"caption": text, "mode": mode, "model": resolved_model}

@@ -8,6 +8,7 @@ import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { LightboxImage } from '../../components/LightboxImage';
+import { ProcessingOverlay } from '../../components/AuroraField';
 import { Badge, Button, Checkbox, EmptyState, Field, InspectorSection, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
@@ -38,11 +39,15 @@ export function CaptionPage() {
   const [showLogs, setShowLogs] = useState(false);
   const [recaptioning, setRecaptioning] = useState(false);
   const [reopening, setReopening] = useState(false);
+  const [processing, setProcessing] = useState<string | null>(null);
+  const [revealing, setRevealing] = useState<{ file: string; startedAt: number } | null>(null);
+  const revealTimer = useRef<number | undefined>(undefined);
   const saveTimer = useRef<number | undefined>(undefined);
   const lastSavedRef = useRef('');
   const dataset = datasetQuery.data;
   const items = dataset?.items ?? [];
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
+  const activeIndex = items.findIndex((item) => item.file === activeItem?.file);
   const activeSize = useImageSize(activeItem?.url || '', activeItem?.width, activeItem?.height);
   const missing = items.filter((item) => !item.captioned).length;
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
@@ -55,7 +60,7 @@ export function CaptionPage() {
   const cropPending = Boolean(dataset && dataset.crop_done === false
     && (dataset.hr_src || (dataset.built === false && dataset.reviewed)));
   const upscalePending = Boolean(dataset && dataset.built === false
-    && dataset.reviewed && !dataset.hr_src);
+    && dataset.reviewed && !dataset.hr_src && !dataset.upscale_done);
   const currentRunId = runId || activeJob?.id || null;
 
   useEffect(() => {
@@ -100,13 +105,28 @@ export function CaptionPage() {
   useJobStream(currentRunId, (event: JobEvent) => {
     if (event.type === 'log' && event.message) setLogs((current) => [...current.slice(-80), event.message as string]);
     if (event.type === 'progress') setProgress(Number(event.progress ?? event.value ?? 0));
+    if (event.type === 'caption_begin' && event.file) {
+      setProcessing(String(event.file));
+      setRevealing(null);
+    }
+    if (event.type === 'caption_image' && event.file) {
+      const file = String(event.file);
+      setProcessing((current) => (current === file ? null : current));
+      setRevealing({ file, startedAt: performance.now() });
+      if (revealTimer.current) window.clearTimeout(revealTimer.current);
+      revealTimer.current = window.setTimeout(() => {
+        setRevealing((value) => (value?.file === file ? null : value));
+      }, 900);
+    }
     if (event.type === 'done' || event.type === 'review_done') {
       setProgress(1);
       setRunId(null);
+      setProcessing(null);
       setLogs((current) => [...current, String(event.message || '打标完成')]);
       void client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
       void client.invalidateQueries({ queryKey: queryKeys.jobs });
     }
+    if (event.type === 'caption_done') setProcessing(null);
     if (event.type === 'error' && event.message) {
       setRunId(null);
       setLogs((current) => [...current, `错误：${event.message}`]);
@@ -181,6 +201,15 @@ export function CaptionPage() {
     }
   };
 
+  /** Switch the inspected image, flushing an unsaved edit first. */
+  const selectItem = (file: string) => {
+    if (activeItem && file !== activeItem.file && caption !== lastSavedRef.current) {
+      void source.updateCaption(name, activeItem.file, caption).catch(() => undefined);
+      lastSavedRef.current = caption;
+    }
+    setActiveFile(file);
+  };
+
   const captionCoverage = items.length ? items.filter((item) => item.captioned).length / items.length : 0;
 
   if (dataset?.type === 'i2i') {
@@ -198,8 +227,21 @@ export function CaptionPage() {
           {activeItem ? (
             <>
               <div className={styles.previewImage}>
-                <img src={activeItem.url} alt={activeItem.file} onLoad={activeSize.onLoad} />
-                <span className={styles.imageResolution}>{formatResolution(activeSize.size)}</span>
+                <div className={styles.previewBar}>
+                  <span>标注对象 · 联系表选中项</span>
+                  <span className={styles.previewMeta}>
+                    {String(activeIndex + 1).padStart(3, '0')} / {items.length} · {formatResolution(activeSize.size)}
+                  </span>
+                </div>
+                <div className={styles.previewFrame}>
+                  <img className={styles.previewBlur} src={activeItem.url} alt="" aria-hidden="true" />
+                  <img className={styles.previewImg} src={activeItem.url} alt={activeItem.file} onLoad={activeSize.onLoad} />
+                  {processing === activeItem.file && <ProcessingOverlay />}
+                  {revealing?.file === activeItem.file && (
+                    <ProcessingOverlay veil={false} fadeOutAt={revealing.startedAt} />
+                  )}
+                </div>
+                <span className={styles.previewHint}>描述写的就是这张图；编辑后自动保存</span>
               </div>
               <InspectorSection>
                 <div className={styles.itemHead}>
@@ -228,10 +270,15 @@ export function CaptionPage() {
                   <Button size="sm" variant="primary" onClick={async () => {
                     if (caption === lastSavedRef.current) return;
                     setSaveState('saving');
-                    await source.updateCaption(name, activeItem.file, caption);
-                    lastSavedRef.current = caption;
-                    setSaveState('saved');
-                    await client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
+                    try {
+                      await source.updateCaption(name, activeItem.file, caption);
+                      lastSavedRef.current = caption;
+                      setSaveState('saved');
+                      await client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
+                    } catch (error) {
+                      setSaveState('error');
+                      pushToast({ message: error instanceof Error ? error.message : '标注保存失败', tone: 'danger' });
+                    }
                   }}>立即保存</Button>
                 </div>
               </InspectorSection>
@@ -347,7 +394,16 @@ export function CaptionPage() {
         ) : (
           <div className={styles.gallery}>
             {items.map((item, index) => (
-              <CaptionTile key={item.file} item={item} index={index} active={item.file === activeItem?.file} thumb={source.thumbUrl(item.url, dataset?.mtime)} onClick={() => setActiveFile(item.file)} />
+              <CaptionTile
+                key={item.file}
+                item={item}
+                index={index}
+                active={item.file === activeItem?.file}
+                processing={processing === item.file}
+                revealing={revealing?.file === item.file ? revealing : undefined}
+                thumb={source.thumbUrl(item.url, dataset?.mtime)}
+                onClick={() => selectItem(item.file)}
+              />
             ))}
           </div>
         )}
@@ -365,14 +421,27 @@ export function CaptionPage() {
   );
 }
 
-function CaptionTile({ item, index, active, thumb, onClick }: { item: DatasetItem; index: number; active: boolean; thumb: string; onClick: () => void }) {
+function CaptionTile({ item, index, active, processing, revealing, thumb, onClick }: {
+  item: DatasetItem;
+  index: number;
+  active: boolean;
+  processing: boolean;
+  revealing?: { file: string; startedAt: number };
+  thumb: string;
+  onClick: () => void;
+}) {
   return (
-    <div className={`${styles.tile} ${active ? styles.tileActive : ''}`}>
+    <div className={`${styles.tile} ${active ? styles.tileActive : ''} ${processing ? styles.tileProcessing : ''}`}>
       <LightboxImage className={styles.thumb} src={item.url} thumb={thumb} alt={item.file} onClick={onClick}>
+        {(processing || revealing) && (
+          <ProcessingOverlay veil={processing} fadeOutAt={revealing?.startedAt} />
+        )}
         <span className={styles.tileIndex}>{String(index + 1).padStart(3, '0')}</span>
-        {!item.captioned && <span className={styles.missingBadge}>未打标</span>}
+        {!item.captioned && !processing && <span className={styles.missingBadge}>未打标</span>}
       </LightboxImage>
-      <button type="button" className={styles.tileCaption} onClick={onClick}>{item.caption || '（空描述）'}</button>
+      <button type="button" className={styles.tileCaption} onClick={onClick}>
+        {processing ? '本地打标中…' : item.caption || '（空描述）'}
+      </button>
     </div>
   );
 }

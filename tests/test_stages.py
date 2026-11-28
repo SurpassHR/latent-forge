@@ -930,3 +930,36 @@ class TestCancelDormantJob:
         client.post(f"/api/jobs/{job.id}/cancel")
         assert any(e.get("type") == "canceled" for e in job.events)
         assert client.get(f"/api/jobs/{job.id}").json()["status"] == "canceled"
+
+
+class TestCaptionProgressEvents:
+    """The caption page paints the aurora on the file being captioned."""
+
+    def test_every_image_announces_itself_before_and_after(self, tmp_path, monkeypatch):
+        from ldp import caption as caption_mod
+
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        for name in ("a.jpg", "b.jpg"):
+            Image.new("RGB", (64, 64), (12, 30, 48)).save(raw / name)
+
+        class FakeClient:
+            def __init__(self, url, model="", mode="long", max_tokens=512, max_edge=768):
+                self.mode = mode
+
+            def check_server(self):
+                return "fake"
+
+            def caption_image(self, path):
+                return f"cap {path.name}"
+
+        monkeypatch.setattr(caption_mod, "CaptionClient", FakeClient)
+        events = []
+        caption_mod.caption_dir(raw, "http://127.0.0.1:1", mode="casual",
+                                progress=events.append)
+
+        begins = [event for event in events if event["type"] == "caption_begin"]
+        assert [event["file"] for event in begins] == ["a.jpg", "b.jpg"]
+        assert [event["index"] for event in begins] == [1, 2]
+        done = [event for event in events if event["type"] == "caption_image"]
+        assert [event["file"] for event in done] == ["a.jpg", "b.jpg"]

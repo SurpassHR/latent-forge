@@ -440,6 +440,9 @@ class JobManager:
                     stage = "caption"
                     if ev_type == "caption_start":
                         frac = 0.0
+                    elif ev_type == "caption_begin":
+                        frac = min(1.0, max(0.0, (int(ev.get("index", 1)) - 1)
+                                             / max(1, int(ev.get("total", 1)))))
                     elif ev_type == "caption_image":
                         frac = min(1.0, ev["done"] / max(1, ev["total"]))
                     else:

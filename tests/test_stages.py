@@ -573,6 +573,12 @@ class TestRestartRecovery:
         assert listing["can_refetch"] is False and len(listing["items"]) == 3
         approve(client, job.id)
         wait_status(job, "done")
+        assert not (tmp_path / "dataset" / "orphan_a").exists()
+        r = client.post("/api/datasets/orphan_a/stages/caption",
+                        json={"mode": "long", "force": False})
+        assert r.status_code == 200, r.text
+        caption_job = server_mod.manager.jobs[r.json()["job_id"]]
+        wait_status(caption_job, "done")
         items = json.loads((tmp_path / "dataset" / "orphan_a" / "items.json").read_text())
         assert len(items) == 3 and all(i["captioned"] for i in items)
         txt = (tmp_path / "dataset" / "orphan_a" / "0000.txt").read_text()
@@ -580,6 +586,36 @@ class TestRestartRecovery:
 
         # once assembled there is nothing left to recover
         assert client.post("/api/datasets/orphan_a/recover", json={}).status_code == 400
+
+    def test_recover_review_waits_for_the_crop_stage(self, client, tmp_path,
+                                                      stub_fetch, stub_caption,
+                                                      stub_llama):
+        write_raw(tmp_path / "raw" / "crop_gate",
+                  ["danbooru_c1.png", "danbooru_c2.png"])
+        r = client.post("/api/datasets/crop_gate/recover", json={"trigger": "miku"})
+        assert r.status_code == 200
+        job = server_mod.manager.jobs[r.json()["job_id"]]
+        wait_status(job, "review")
+        # Approve directly, without the test helper that pre-marks crop done.
+        assert client.post(f"/api/jobs/{job.id}/review",
+                           json={"action": "approve"}).status_code == 200
+        wait_status(job, "done")
+        card = next(c for c in client.get("/api/datasets").json()
+                    if c["name"] == "crop_gate")
+        assert card["reviewed"] is True and card["orphan"] is False
+        assert card["note"] == "已审核"
+        assert not (tmp_path / "dataset" / "crop_gate").exists()
+        blocked = client.post("/api/datasets/crop_gate/stages/caption",
+                              json={"mode": "long", "force": False})
+        assert blocked.status_code == 409
+        assert blocked.json()["code"] == "crop_required"
+        assert client.post("/api/datasets/crop_gate/crop-done", json={}).status_code == 200
+        r = client.post("/api/datasets/crop_gate/stages/caption",
+                        json={"mode": "long", "force": False})
+        assert r.status_code == 200, r.text
+        caption_job = server_mod.manager.jobs[r.json()["job_id"]]
+        wait_status(caption_job, "done")
+        assert (tmp_path / "dataset" / "crop_gate" / "items.json").is_file()
 
 
 class TestVideoReview:

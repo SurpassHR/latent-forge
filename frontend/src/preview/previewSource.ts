@@ -10,6 +10,7 @@ import type {
   AgentSessionSummary,
   AgentStatus,
   AgentStreamEvent,
+  BulkDeleteDatasetsResult,
   ComfyStatus,
   ComfyUIConfig,
   CropStatus,
@@ -28,6 +29,7 @@ import type {
   JobEvent,
   JobSnapshot,
   JobSummary,
+  MergeDatasetsResult,
   ModalRuntimeInput,
   ModalRuntimeStatus,
   NormalizeResponse,
@@ -880,6 +882,12 @@ class PreviewDataSource implements StudioDataSource {
     return { job_id: id };
   }
   async deleteDataset() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
+  async bulkDeleteDatasets(_names: string[], _raw: boolean): Promise<BulkDeleteDatasetsResult> {
+    throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。');
+  }
+  async mergeDatasets(input: { names: string[]; name: string; trigger: string }): Promise<MergeDatasetsResult> {
+    return { ok: true, name: input.name, images: input.names.length, captioned: input.names.length, sources: input.names };
+  }
   async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }
 

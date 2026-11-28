@@ -80,6 +80,7 @@ describe('canReopenReview', () => {
 
   it('does not offer review after assembly or while a job is live', () => {
     expect(canReopenReview(detail({ built: true }))).toBe(false);
+    expect(canReopenReview(detail({ reviewed: true }))).toBe(false);
     expect(canReopenReview(detail(), [job('review')])).toBe(false);
     expect(canReopenReview(detail(), [job('running')])).toBe(false);
   });

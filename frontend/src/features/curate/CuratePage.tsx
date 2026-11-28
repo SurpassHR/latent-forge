@@ -14,6 +14,7 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
+import { LightboxImage } from '../../components/LightboxImage';
 import { useStudioStore } from '../../store/studio';
 import {
   aspectOfBox,
@@ -419,11 +420,6 @@ export function CuratePage() {
     setMode('crop');
   };
 
-  const chooseItem = (item: ReviewItem, index: number, event: React.MouseEvent) => {
-    setActiveFile(item.file);
-    toggleSelection(item.file, index, items.map((entry) => entry.file), event.metaKey || event.ctrlKey, event.shiftKey);
-  };
-
   const toggleItem = (item: ReviewItem, index: number) => {
     setActiveFile(item.file);
     toggleSelection(item.file, index, items.map((entry) => entry.file), true, false);
@@ -638,6 +634,9 @@ export function CuratePage() {
             <NoReview
               running={liveJob}
               onRefresh={() => jobsQuery.refetch()}
+              onContinue={liveJob && liveJob.stage !== 'fetch'
+                ? () => navigate(`/project/${encodeURIComponent(name)}/${liveJob.stage === 'build' ? 'package' : liveJob.stage === 'crop' ? 'crop' : liveJob.stage === 'upscale' ? 'upscale' : 'caption'}`)
+                : undefined}
               onCaption={() => navigate(`/project/${encodeURIComponent(name)}/caption`)}
             />
           ) : allRejected ? (
@@ -673,7 +672,6 @@ export function CuratePage() {
                     item={item}
                     selected={selection.includes(item.file)}
                     active={item.file === activeItem?.file}
-                    onSelect={(event) => chooseItem(item, index, event)}
                     onToggle={() => toggleItem(item, index)}
                     onPreview={() => setPreviewItem(item)}
                     onCrop={() => openCrop(item)}
@@ -757,7 +755,6 @@ function ReviewTile({
   item,
   selected,
   active,
-  onSelect,
   onToggle,
   onPreview,
   onCrop,
@@ -768,7 +765,6 @@ function ReviewTile({
   item: ReviewItem;
   selected: boolean;
   active: boolean;
-  onSelect: (event: React.MouseEvent) => void;
   onToggle: () => void;
   onPreview: () => void;
   onCrop: () => void;
@@ -781,16 +777,19 @@ function ReviewTile({
     : item.url;
   return (
     <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}>
-      <button type="button" className={styles.tileImage} aria-label={`${item.file}，双击预览`} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onPreview(); }}>
-        {item.media === 'video' ? (
-          <>
-            <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
-            <span className={styles.videoFallback}><Icon name="play" size={24} /></span>
-          </>
-        ) : (
-          <img src={source.thumbUrl(item.url)} alt={item.file} loading="lazy" decoding="async" />
-        )}
-      </button>
+      {item.media === 'video' ? (
+        <button type="button" className={styles.tileImage} aria-label={`预览 ${item.file}`} onClick={onPreview}>
+          <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
+          <span className={styles.videoFallback}><Icon name="play" size={24} /></span>
+        </button>
+      ) : (
+        <LightboxImage
+          src={item.url}
+          thumb={source.thumbUrl(item.url)}
+          alt={item.file}
+          className={styles.tileImage}
+        />
+      )}
       <span className={styles.tileTop}>
         <button
           type="button"
@@ -1002,22 +1001,29 @@ function CropInspector({
 function NoReview({
   running,
   onRefresh,
+  onContinue,
   onCaption,
 }: {
   running?: { stage: string; progress: number; status: string };
   onRefresh: () => void;
+  onContinue?: () => void;
   onCaption: () => void;
 }) {
   if (running) {
+    const stage = stageLabel(running.stage as never);
+    const title = running.stage === 'fetch' ? '采集还在进行' : `正在${stage}`;
     return (
       <div className={styles.waiting}>
         <div className={styles.sonarLarge} />
         <span className={styles.kicker}>PROCESSING</span>
-        <h2>采集还在进行</h2>
-        <p>当前阶段：{stageLabel(running.stage as never)}。这一页不会自动跳走，素材就绪后会显示待审核数量。</p>
+        <h2>{title}</h2>
+        <p>当前阶段：{stage}。这一页不会自动跳走；可以刷新状态，或直接前往正在运行的阶段。</p>
         <Progress value={running.progress} />
         <span className={styles.waitingPercent}>{Math.round(running.progress * 100)}%</span>
-        <Button icon="refresh" onClick={onRefresh}>刷新状态</Button>
+        <div className={styles.waitingActions}>
+          <Button icon="refresh" onClick={onRefresh}>刷新状态</Button>
+          {onContinue && running.stage !== 'fetch' && <Button variant="accent" onClick={onContinue}>前往{stage}</Button>}
+        </div>
       </div>
     );
   }

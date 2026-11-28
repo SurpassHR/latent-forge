@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDataset, useJobStream, useJobs, usePresets } from '../../api/hooks';
@@ -11,6 +11,7 @@ import { InspectorSection } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
+import { LightboxImage } from '../../components/LightboxImage';
 import type { ComfyEndpoint, ComfyUIConfig } from '../../api/types';
 import styles from './UpscalePage.module.css';
 
@@ -22,6 +23,15 @@ interface UpscaleResult {
   seconds?: number;
   v?: number;
 }
+
+const AURORA_ORBS = [
+  { color: 'rgba(66, 232, 180, 1)', fx: 0.43, fy: 0.31, px: 1.1, py: 2.4, ampX: 0.82, ampY: 0.7, radius: 0.46, pulseF: 0.61 },
+  { color: 'rgba(108, 240, 196, .96)', fx: 0.27, fy: 0.39, px: 3.4, py: 0.7, ampX: 0.95, ampY: 0.62, radius: 0.54, pulseF: 0.47 },
+  { color: 'rgba(32, 208, 154, .94)', fx: 0.34, fy: 0.52, px: 5.2, py: 3.1, ampX: 0.7, ampY: 0.92, radius: 0.42, pulseF: 0.72 },
+  { color: 'rgba(142, 255, 218, .9)', fx: 0.51, fy: 0.23, px: 2.8, py: 4.6, ampX: 0.88, ampY: 0.76, radius: 0.48, pulseF: 0.56 },
+  { color: 'rgba(24, 178, 136, .86)', fx: 0.21, fy: 0.47, px: 4.4, py: 1.8, ampX: 0.73, ampY: 0.84, radius: 0.36, pulseF: 0.83 },
+  { color: 'rgba(86, 250, 205, .92)', fx: 0.38, fy: 0.29, px: 0.4, py: 5.5, ampX: 0.9, ampY: 0.58, radius: 0.4, pulseF: 0.68 },
+] as const;
 
 export function UpscalePage() {
   const { name = '' } = useParams();
@@ -57,6 +67,7 @@ export function UpscalePage() {
   const [logs, setLogs] = useState<string[]>([]);
   const [results, setResults] = useState<UpscaleResult[]>([]);
   const [starting, setStarting] = useState(false);
+  const [revealing, setRevealing] = useState<{ file: string; startedAt: number } | null>(null);
   const dataset = datasetQuery.data;
   const statusQuery = useQuery({
     queryKey: queryKeys.upscale(name),
@@ -266,7 +277,30 @@ export function UpscalePage() {
       url: `/data/raw/${encodeURIComponent(name)}/_hr_src/${encodeURIComponent(file)}`,
       status: 'cached' as const,
     }));
+  const visualItems = dataset?.items ?? [];
+  const completedFiles = new Set([
+    ...displayResults.filter((result) => result.status !== 'failed').map((result) => result.file),
+    ...(status?.files ?? []),
+  ]);
+  const actualProcessing = currentRunId
+    ? visualItems.find((item) => !completedFiles.has(item.file)) ?? null
+    : null;
+  const processingItem = actualProcessing;
+  const lastProcessing = useRef<string | null>(null);
 
+  useEffect(() => {
+    const current = processingItem?.file ?? null;
+    const previous = lastProcessing.current;
+    if (previous && previous !== current) {
+      setRevealing({ file: previous, startedAt: performance.now() });
+      const timer = window.setTimeout(() => {
+        setRevealing((value) => value?.file === previous ? null : value);
+      }, 1000);
+      lastProcessing.current = current;
+      return () => window.clearTimeout(timer);
+    }
+    lastProcessing.current = current;
+  }, [processingItem?.file]);
   return (
     <ProjectWorkspace
       name={name}
@@ -396,6 +430,39 @@ export function UpscalePage() {
           <SummaryCard label="失败项" value={status?.failures.length ?? 0} tone="danger" />
         </div>
 
+        <section className={styles.previewPanel}>
+          <div className={styles.previewHead}>
+            <div><span className={styles.inspectorLabel}>UPSCALE QUEUE</span><strong>待放大图像</strong></div>
+            <span>{visualItems.length} 张 · {completedFiles.size} 已完成</span>
+          </div>
+          <div className={styles.queueGrid}>
+            {visualItems.map((item, index) => {
+              const result = displayResults.find((entry) => entry.file === item.file);
+              const active = processingItem?.file === item.file;
+              const reveal = revealing?.file === item.file;
+              const complete = completedFiles.has(item.file);
+              return (
+                <figure key={item.file} className={`${styles.queueCard} ${active ? styles.queueActive : ''} ${complete ? styles.queueDone : ''} ${reveal ? styles.queueReveal : ''}`}>
+                  <LightboxImage
+                    className={styles.queueImage}
+                    src={item.url}
+                    thumb={source.thumbUrl(item.url, dataset?.mtime, 360)}
+                    alt={item.file}
+                  >
+                    {active && <span className={styles.processingBackdrop} aria-hidden="true" />}
+                    {(active || reveal) && <AuroraField fadeOutAt={reveal ? revealing?.startedAt : undefined} />}
+                  </LightboxImage>
+                  <figcaption>
+                    <span>{String(index + 1).padStart(3, '0')}</span>
+                    <strong>{result?.status === 'failed' ? '失败' : active ? '处理中' : complete ? '已完成' : '待处理'}</strong>
+                  </figcaption>
+                </figure>
+              );
+            })}
+            {!visualItems.length && <div className={styles.queueEmpty}>没有可展示的图片。</div>}
+          </div>
+        </section>
+
         <div className={styles.statusPanel}>
           <div className={styles.statusHead}>
             <div><span className={styles.inspectorLabel}>放大覆盖</span><strong>{Math.round(coverage * 100)}%</strong></div>
@@ -474,4 +541,88 @@ export function UpscalePage() {
 
 function SummaryCard({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'warn' | 'accent' | 'danger' }) {
   return <div className={styles.summaryCard}><span className={styles.summaryValue} data-tone={tone}>{value}</span><span>{label}</span></div>;
+}
+
+function AuroraField({ fadeOutAt }: { fadeOutAt?: number }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fadeOutRef = useRef(fadeOutAt);
+  fadeOutRef.current = fadeOutAt;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const size = 240;
+    canvas.width = size;
+    canvas.height = size;
+    const buffer = document.createElement('canvas');
+    buffer.width = size;
+    buffer.height = size;
+    const auroraCtx = buffer.getContext('2d');
+    if (!auroraCtx) return;
+
+    const grain = document.createElement('canvas');
+    grain.width = 64;
+    grain.height = 64;
+    const grainCtx = grain.getContext('2d');
+    let grainPattern: CanvasPattern | null = null;
+    if (grainCtx) {
+      const pixels = grainCtx.createImageData(64, 64);
+      for (let index = 0; index < pixels.data.length; index += 4) {
+        const value = 100 + Math.random() * 155;
+        pixels.data[index] = value;
+        pixels.data[index + 1] = value;
+        pixels.data[index + 2] = value;
+        pixels.data[index + 3] = Math.random() * 255;
+      }
+      grainCtx.putImageData(pixels, 0, 0);
+      grainPattern = ctx.createPattern(grain, 'repeat');
+    }
+
+    let frame = 0;
+    let raf = 0;
+    const started = performance.now();
+    const draw = (now: number) => {
+      const fadeStart = fadeOutRef.current;
+      const fadeProgress = fadeStart == null ? 0 : Math.min(1, Math.max(0, (now - fadeStart) / 900));
+      canvas.style.opacity = String((1 - fadeProgress) * 0.9);
+      const flowTime = (now - started) / 1000;
+      auroraCtx.clearRect(0, 0, size, size);
+      auroraCtx.globalCompositeOperation = 'screen';
+      for (const orb of AURORA_ORBS) {
+        const cx = 120 + Math.sin(flowTime * orb.fx + orb.px) * 120 * orb.ampX;
+        const cy = 120 + Math.cos(flowTime * orb.fy + orb.py) * 120 * orb.ampY;
+        const radius = 240 * orb.radius * (0.9 + 0.14 * Math.sin(flowTime * orb.pulseF));
+        const gradient = auroraCtx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+        gradient.addColorStop(0, orb.color);
+        gradient.addColorStop(0.38, orb.color);
+        gradient.addColorStop(1, 'rgba(11, 12, 14, 0)');
+        auroraCtx.fillStyle = gradient;
+        auroraCtx.fillRect(0, 0, size, size);
+      }
+
+      ctx.clearRect(0, 0, size, size);
+      ctx.globalCompositeOperation = 'screen';
+      ctx.filter = 'blur(11px) saturate(145%)';
+      ctx.globalAlpha = 0.96;
+      ctx.drawImage(buffer, -size * 0.12, -size * 0.12, size * 1.24, size * 1.24);
+      ctx.filter = 'none';
+
+      const reveal = 0.86 + 0.14 * Math.sin(flowTime * 0.72);
+      ctx.globalAlpha = 0.035 * (1 - reveal * 0.25);
+      if (grainPattern) {
+        ctx.fillStyle = grainPattern;
+        ctx.fillRect(0, 0, size, size);
+      }
+      ctx.globalAlpha = 1;
+      frame += 1;
+      if (frame % 90 === 0) grainPattern = grainPattern && ctx.createPattern(grain, 'repeat');
+      raf = window.requestAnimationFrame(draw);
+    };
+    raf = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  return <canvas ref={canvasRef} className={styles.auroraField} aria-hidden="true" />;
 }

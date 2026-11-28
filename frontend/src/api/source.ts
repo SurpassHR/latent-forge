@@ -8,6 +8,7 @@ import type {
   AgentProvider,
   AgentProviderInput,
   AgentStreamEvent,
+  BulkDeleteDatasetsResult,
   ComfyStatus,
   ComfyUIConfig,
   CropStatus,
@@ -27,6 +28,7 @@ import type {
   JobEvent,
   JobSnapshot,
   JobSummary,
+  MergeDatasetsResult,
   ModalRuntimeInput,
   ModalRuntimeStatus,
   NormalizeResponse,
@@ -157,6 +159,8 @@ export interface StudioDataSource {
   rebuildDataset(name: string): Promise<void>;
   recoverDataset(name: string, trigger: string): Promise<StageStartResponse>;
   deleteDataset(name: string, raw: boolean): Promise<void>;
+  bulkDeleteDatasets(names: string[], raw: boolean): Promise<BulkDeleteDatasetsResult>;
+  mergeDatasets(input: { names: string[]; name: string; trigger: string }): Promise<MergeDatasetsResult>;
   discardRaw(name: string): Promise<void>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;

@@ -485,7 +485,14 @@ class JobManager:
             if job.kind == "topup":
                 self._finish_topup(job)
             elif job.kind == "recover":
-                self._finish_recover(job)
+                # Manual pipeline: review is the only automatic part. The user
+                # must start upscale / crop / caption from their own buttons.
+                job.stage = "review"
+                job.status = "done"
+                job.progress = 1.0
+                job.emit({"type": "done", "dataset": job.name,
+                          "message": "审核完成。请按流水线手动开始放大、裁剪和打标"})
+                job.save()
             else:
                 self._caption_and_build(job)
         except Exception as exc:  # noqa: BLE001 - job failures surface in the UI
@@ -766,7 +773,13 @@ class JobManager:
         job.stage = "caption"
         job.parked = False
         job.save()
-        target = self._finish_topup if job.kind in {"topup", "recover"} else self._caption_and_build
+        if job.kind == "recover":
+            job.params["derivatives_ready"] = True
+            target = self._finish_recover
+        elif job.kind == "topup":
+            target = self._finish_topup
+        else:
+            target = self._caption_and_build
         thread = threading.Thread(target=target, args=(job,),
                                   name=f"lds-resume-crop-{job.id}", daemon=True)
         thread.start()
@@ -779,17 +792,28 @@ class JobManager:
         mode = job.params.get("mode") or "long"
         # the review gate can set a preset on a recover job (there is no fetch
         # config to carry one)
-        preset = resolve_preset(job.params["preset"]) if job.params.get("preset") else None
-        if preset:
-            self._normalize_before_caption(job, raw_dir, preset)
+        preset_id = str(job.params.get("preset") or _raw_preset(name) or "")
+        preset = resolve_preset(preset_id) if preset_id else None
+        if not job.params.get("derivatives_ready"):
+            if preset:
+                self._normalize_before_caption(job, raw_dir, preset)
+            self._upscale_before_build(job, raw_dir, preset)
+            job.params["derivatives_ready"] = True
+            job.save()
+        if not job.crop_done:
+            job.stage = "crop"
+            job.status = "review"
+            job.parked = False
+            job.emit({"type": "review", "dataset": name,
+                      "message": "审核完成：放大已处理；请先在「裁剪」页完成裁剪，再继续打标"})
+            job.save()
+            return
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
-        if self._wants_upscale(job):
-            self._upscale_before_build(job, raw_dir, preset)
         build_dataset(raw_dir, out_dir, trigger=job.params.get("trigger", ""),
                       progress=self._progress_fn(job, raw_dir))
         if preset:
@@ -879,8 +903,45 @@ class JobManager:
     def _run_caption_stage(self, job: Job):
         name = job.params["name"]
         d = DATA_DIR / "dataset" / name
-        if not d.is_dir():
-            raise RuntimeError("数据集不存在")
+        raw_only = not d.is_dir()
+        if raw_only:
+            raw_dir = DATA_DIR / "raw" / name
+            if not raw_dir.is_dir():
+                raise RuntimeError("数据集不存在")
+            mode = job.params.get("mode") or "long"
+            force = bool(job.params.get("force"))
+            trigger = str(job.params.get("trigger") or "")
+            if not trigger:
+                try:
+                    raw_job = json.loads((raw_dir / "job.json").read_text())
+                    trigger = str((raw_job.get("params") or {}).get("trigger")
+                                  or (raw_job.get("cfg") or {}).get("trigger") or "")
+                except (OSError, ValueError):
+                    pass
+            job.status = "running"
+            job.emit({"type": "log", "message": f"开始打标并组装: {name}"
+                                                f"（模式 {mode}，{'覆盖全部' if force else '仅补未打标'}）"})
+            progress = self._progress_fn(job, raw_dir)
+            url = self.ensure_server(job.emit)
+            try:
+                caption_dir(raw_dir, url, mode=mode, overwrite=force, progress=progress)
+            finally:
+                self.release_server()
+            build_dataset(raw_dir, d, trigger=trigger, progress=progress)
+            info_path = d / "dataset_info.json"
+            info = json.loads(info_path.read_text()) if info_path.exists() else {}
+            preset_id = job.params.get("preset") or _raw_preset(name)
+            if preset_id:
+                info["preset"] = preset_id
+            info["caption_mode"] = mode
+            info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+            items = _load_items(d)
+            used = sum(1 for i in items if i.get("captioned"))
+            job.status = "done"
+            job.emit({"type": "done", "dataset": name,
+                      "message": f"打标并组装完成: {used}/{len(items)} 张"})
+            job.save()
+            return
         info_path = d / "dataset_info.json"
         info = json.loads(info_path.read_text()) if info_path.exists() else {}
         mode = job.params.get("mode") or (info.get("cfg") or {}).get("mode") or "long"
@@ -3304,10 +3365,10 @@ def list_datasets():
                     jp = json.loads((d / "job.json").read_text())
                 except ValueError:
                     pass
-            if jp.get("status") == "done":
+            if jp.get("status") == "done" and (DATA_DIR / "dataset" / d.name).is_dir():
                 continue  # assembled once; its dataset card (or deletion) speaks
             note = {"canceled": "已放弃", "error": "出错", "running": "已中断",
-                    "queued": "已中断"}.get(jp.get("status"), "未登记")
+                    "queued": "已中断", "done": "已审核"}.get(jp.get("status"), "未登记")
             caps_path = d / "captions.json"
             captioned = len(json.loads(caps_path.read_text())) \
                 if caps_path.exists() else 0
@@ -3317,7 +3378,7 @@ def list_datasets():
                 "cover": f"/data/raw/{d.name}/{imgs[0]}",
                 "built": False, "has_raw": True,
                 "mtime": d.stat().st_mtime,
-                "orphan": True, "note": note,
+                "orphan": jp.get("status") != "done", "note": note,
                 **_pipeline_counts(d),
             })
     out.sort(key=lambda c: (not c.get("live", False), -c["mtime"]))
@@ -4287,6 +4348,138 @@ def delete_dataset(name: str, raw: bool = False):
             "raw_dir": str(raw_dir) if raw_removed else ""}
 
 
+class BulkDeleteDatasetsBody(BaseModel):
+    names: list[str] = Field(min_length=1, max_length=100)
+    raw: bool = False
+
+
+class MergeDatasetsBody(BaseModel):
+    names: list[str] = Field(min_length=2, max_length=50)
+    name: str = Field(min_length=1, max_length=64)
+    trigger: str = Field(default="", max_length=64)
+
+
+@app.post("/api/datasets/bulk-delete")
+def bulk_delete_datasets(body: BulkDeleteDatasetsBody):
+    """Delete several assembled datasets, reporting per-name failures."""
+    deleted: list[str] = []
+    failed: list[dict] = []
+    for name in dict.fromkeys(body.names):
+        result = delete_dataset(name, raw=body.raw)
+        if isinstance(result, JSONResponse):
+            try:
+                detail = json.loads(result.body).get("error", "删除失败")
+            except (ValueError, AttributeError):
+                detail = "删除失败"
+            failed.append({"name": name, "error": detail})
+        else:
+            deleted.append(name)
+    return {"ok": not failed, "deleted": deleted, "failed": failed}
+
+
+@app.post("/api/datasets/merge")
+def merge_datasets(body: MergeDatasetsBody):
+    """Create one assembled dataset from compatible built datasets.
+
+    Sources are left untouched. The merged result contains only the assembled
+    image/caption pairs, so it is immediately usable for training and export;
+    it has no raw collection to rebuild from.
+    """
+    name = body.name.strip()
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"},
+                            status_code=400)
+    sources = list(dict.fromkeys(n.strip() for n in body.names if n.strip()))
+    if len(sources) < 2:
+        return JSONResponse({"error": "至少选择两个数据集"}, status_code=400)
+    if (DATA_DIR / "dataset" / name).exists() or (DATA_DIR / "raw" / name).exists():
+        return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
+    src_dirs: list[Path] = []
+    infos: list[dict] = []
+    types: set[str] = set()
+    for source in sources:
+        src = _dataset_dir(source)
+        busy = _active_job_for(source)
+        if busy:
+            return JSONResponse({"error": f"「{source}」有进行中的任务，不能合并"},
+                                status_code=400)
+        if src is None:
+            return JSONResponse({"error": f"「{source}」尚未组装，不能合并"}, status_code=400)
+        try:
+            info = json.loads((src / "dataset_info.json").read_text()) \
+                if (src / "dataset_info.json").exists() else {}
+        except ValueError:
+            info = {}
+        items = _load_items(src)
+        if not items:
+            return JSONResponse({"error": f"「{source}」没有图片"}, status_code=400)
+        src_dirs.append(src)
+        infos.append(info)
+        types.add(str(info.get("type") or "t2i"))
+    if len(types) != 1:
+        return JSONResponse({"error": "只能合并同类型数据集（全部 T2I 或全部 I2I）"},
+                            status_code=400)
+    root = DATA_DIR / "dataset"
+    root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".merge-{name}-", dir=root))
+    merged_items: list[dict] = []
+    try:
+        index = 0
+        for src, info in zip(src_dirs, infos):
+            for item in _load_items(src):
+                file = Path(str(item.get("file") or "")).name
+                image = src / file
+                if not image.is_file() or image.suffix.lower() not in _DATASET_EXTS:
+                    continue
+                target_name = f"{index:04d}{image.suffix.lower()}"
+                shutil.copy2(image, staging / target_name)
+                caption = str(item.get("caption") or "")
+                txt = image.with_suffix(".txt")
+                if not caption and txt.is_file():
+                    caption = txt.read_text(errors="replace").strip()
+                if caption:
+                    (staging / f"{index:04d}.txt").write_text(caption + "\n")
+                merged_items.append({
+                    "file": target_name,
+                    "src": None,
+                    "variant": item.get("variant") or "src",
+                    "width": item.get("width"),
+                    "height": item.get("height"),
+                    "tags": item.get("tags") or [],
+                    "caption": caption,
+                    "captioned": bool(caption),
+                })
+                index += 1
+        if not merged_items:
+            raise ValueError("没有可合并的图片")
+        (staging / "items.json").write_text(
+            json.dumps(merged_items, ensure_ascii=False, indent=1))
+        triggers = {str(info.get("trigger") or "").strip() for info in infos
+                    if str(info.get("trigger") or "").strip()}
+        trigger = body.trigger.strip() or (next(iter(triggers)) if len(triggers) == 1 else "")
+        captioned = sum(1 for item in merged_items if item["captioned"])
+        merged_info = {
+            "type": next(iter(types)),
+            "trigger": trigger,
+            "images": len(merged_items),
+            "captioned": captioned,
+            "uncaptioned": len(merged_items) - captioned,
+            "merged_from": sources,
+        }
+        for key in ("edit_instruction", "caption_mode", "preset"):
+            values = {str(info.get(key) or "") for info in infos if info.get(key)}
+            if len(values) == 1:
+                merged_info[key] = next(iter(values))
+        (staging / "dataset_info.json").write_text(
+            json.dumps(merged_info, ensure_ascii=False, indent=2))
+        os.replace(staging, root / name)
+        return {"ok": True, "name": name, "images": len(merged_items),
+                "captioned": captioned, "sources": sources}
+    except (OSError, ValueError) as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return JSONResponse({"error": f"合并失败：{exc}"}, status_code=400)
+
+
 class RebuildBody(BaseModel):
     trigger: str = ""
 
@@ -4354,8 +4547,16 @@ def rerun_stage(name: str, stage: str, body: StageBody):
             if gate is not None:
                 return gate
             mode = body.mode or "long"
+            trigger = ""
+            try:
+                raw_job = json.loads((raw_dir / "job.json").read_text())
+                trigger = str((raw_job.get("params") or {}).get("trigger")
+                              or (raw_job.get("cfg") or {}).get("trigger") or "")
+            except (OSError, ValueError):
+                pass
             job = manager.create(None, kind="caption",
-                                 params={"name": name, "mode": mode, "force": body.force})
+                                 params={"name": name, "mode": mode, "force": body.force,
+                                         "trigger": trigger})
             return {"job_id": job.id, "mode": mode, "force": body.force}
         return JSONResponse({"error": "not found"}, status_code=404)
     busy = _active_job_for(name)

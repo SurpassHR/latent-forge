@@ -74,6 +74,7 @@
 }
 
 .card {
+  position: relative;
   overflow: hidden;
   content-visibility: auto;
   contain-intrinsic-size: 300px;
@@ -83,6 +84,11 @@
   animation: card-in 0.35s var(--studio-ease) both;
   transition: border-color 0.18s, transform 0.18s, background 0.18s;
 }
+
+.cardSelected { border-color: var(--studio-accent); box-shadow: 0 0 0 1px var(--studio-accent); }
+.selectBox { position: absolute; z-index: 4; top: 9px; left: 9px; display: grid; width: 20px; height: 20px; padding: 0; border: 1px solid rgba(255,255,255,.62); border-radius: 50%; background: var(--studio-media-overlay-soft); color: var(--studio-accent-ink); cursor: pointer; place-items: center; backdrop-filter: blur(6px); }
+.selectBox:hover { border-color: var(--studio-accent); }
+.cardSelected .selectBox { border-color: var(--studio-accent); background: var(--studio-accent); }
 
 .card:hover {
   border-color: var(--studio-line-strong);
@@ -116,7 +122,7 @@
 .cardIndex {
   position: absolute;
   top: 10px;
-  left: 10px;
+  left: 36px;
   color: rgba(255,255,255,.66);
   font-family: var(--studio-font-mono);
   font-size: var(--studio-font-size-micro);
@@ -241,6 +247,10 @@
 .importForm > p { margin: 0 0 2px; color: var(--studio-text-secondary); font-size: var(--studio-font-size-label); line-height: 1.65; }
 .typeRow { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .typeText { margin: 0; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); line-height: 1.7; }
+.mergeList { display: flex; flex-direction: column; gap: 1px; overflow: hidden; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-sm); background: var(--studio-line); }
+.mergeList > div { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; background: var(--studio-surface-raised); }
+.mergeList strong { font-size: var(--studio-font-size-meta); }
+.mergeList span { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .importPick { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 12px; border: 1px dashed var(--studio-line-strong); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); }
 .importPick > span { margin-left: auto; color: var(--studio-muted); font-size: var(--studio-font-size-meta); }
 .deleteOption { display: flex; align-items: flex-start; gap: 7px; margin-top: 14px; color: var(--studio-crop); font-size: var(--studio-font-size-meta); line-height: 1.5; }

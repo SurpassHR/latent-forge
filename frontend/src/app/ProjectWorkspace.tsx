@@ -71,7 +71,7 @@ export function ProjectWorkspace({
       : undefined,
     curate: reviewJob
       ? { status: 'attention', badge: reviewJob.parked ? '暂' : '审' }
-      : dataset && dataset.built !== false
+      : dataset && (dataset.reviewed || dataset.built !== false)
         ? { status: 'done' }
         : runningJob
           ? { status: 'active' }

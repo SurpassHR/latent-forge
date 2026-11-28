@@ -46,6 +46,7 @@ export function canReopenReview(
   jobs: JobSummary[] = [],
 ): boolean {
   if (!dataset || dataset.built !== false || !dataset.has_raw) return false;
+  if (dataset.reviewed) return false;
   if (dataset.recoverable === false) return false;
   return !jobs.some((job) => job.name === dataset.name
     && ['queued', 'running', 'review'].includes(job.status));

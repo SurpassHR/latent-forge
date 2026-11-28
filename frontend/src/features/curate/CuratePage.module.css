@@ -19,7 +19,7 @@
 .tile:hover { border-color: var(--studio-line-strong); transform: translateY(-1px); }
 .tileSelected { border-color: var(--studio-accent) !important; box-shadow: 0 0 0 1px var(--studio-accent); }
 .tileActive { outline: 1px solid var(--studio-line-strong); outline-offset: 1px; }
-.tileImage { position: relative; display: block; width: 100%; aspect-ratio: 1; overflow: hidden; padding: 0; background: var(--studio-media-bg); cursor: pointer; }
+.tileImage { position: relative; display: block; width: 100%; aspect-ratio: 1; overflow: hidden; padding: 0; border: 0; background: var(--studio-media-bg); cursor: zoom-in; }
 .tileImage img { width: 100%; height: 100%; object-fit: cover; transition: transform .4s var(--studio-ease); }
 .tile:hover .tileImage img { transform: scale(1.02); }
 .videoFallback { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.74); pointer-events: none; text-shadow: 0 1px 8px rgba(0,0,0,.55); }
@@ -93,6 +93,7 @@
 .waiting p { max-width: 430px; margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.65; }
 .waiting > div:nth-of-type(2) { width: min(320px, 80%); }
 .waitingPercent { color: var(--studio-accent); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-meta); }
+.waitingActions { display: flex; gap: 7px; flex-wrap: wrap; justify-content: center; }
 .sonarLarge { width: 46px; height: 46px; border: 1px solid color-mix(in srgb, var(--studio-accent) 25%, transparent); border-radius: 50%; box-shadow: 0 0 0 12px color-mix(in srgb, var(--studio-accent) 4%, transparent), 0 0 0 24px color-mix(in srgb, var(--studio-accent) 2%, transparent); }
 .textLink { border: 0; background: transparent; color: var(--studio-accent); font-size: var(--studio-font-size-meta); cursor: pointer; }
 .barSelection { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-meta); }

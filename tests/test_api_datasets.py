@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import zipfile
 
 import pytest
@@ -612,6 +613,61 @@ class TestRawCrop:
         )
         assert r.status_code == 400
         assert "图片" in r.json()["error"]
+
+
+class TestDatasetBatchActions:
+    def imported(self, client, tmp_path, name, count=2):
+        src = write_pairs(tmp_path / f"{name}_src", count=count)
+        r = client.post("/api/datasets/import", json={
+            "source_dir": str(src), "name": name, "trigger": "miku",
+        })
+        assert r.status_code == 200, r.text
+        return name
+
+    def test_merge_creates_a_new_dataset_and_keeps_sources(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 2)
+        second = self.imported(client, tmp_path, "second", 3)
+        r = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": "combined", "trigger": "miku",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["images"] == 5
+        assert r.json()["captioned"] == 5
+
+        merged = tmp_path / "dataset" / "combined"
+        assert [p.name for p in sorted(merged.glob("*.jpg"))] == [
+            "0000.jpg", "0001.jpg", "0002.jpg", "0003.jpg", "0004.jpg",
+        ]
+        assert (merged / "0000.txt").read_text().strip() == "caption 1"
+        assert (tmp_path / "dataset" / first / "0000.jpg").is_file()
+        assert (tmp_path / "dataset" / second / "0000.jpg").is_file()
+
+    def test_bulk_delete_reports_each_result_and_can_remove_raw(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 1)
+        r = client.post("/api/datasets/bulk-delete", json={
+            "names": [first, second, "missing"], "raw": True,
+        })
+        assert r.status_code == 200
+        assert r.json()["deleted"] == [first, second]
+        assert r.json()["failed"][0]["name"] == "missing"
+        assert not (tmp_path / "dataset" / first).exists()
+        assert not (tmp_path / "raw" / first).exists()
+
+    def test_merge_rejects_unbuilt_and_existing_names(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 1)
+        existing = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": first,
+        })
+        assert existing.status_code == 409
+        (tmp_path / "dataset" / second / "items.json").unlink()
+        os.remove(tmp_path / "dataset" / second / "0000.jpg")
+        os.remove(tmp_path / "dataset" / second / "0000.txt")
+        unbuilt = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": "combined",
+        })
+        assert unbuilt.status_code == 400
 
 
 def zip_bytes(entries):

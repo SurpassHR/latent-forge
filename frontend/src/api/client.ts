@@ -4,6 +4,7 @@ import type {
   AgentSessionSummary,
   AgentStatus,
   AgentStreamEvent,
+  BulkDeleteDatasetsResult,
   AgentModelSelection,
   AgentModelSettings,
   AgentProvider,
@@ -27,6 +28,7 @@ import type {
   JobEvent,
   JobSnapshot,
   JobSummary,
+  MergeDatasetsResult,
   ModalRuntimeInput,
   ModalRuntimeStatus,
   NormalizeResponse,
@@ -375,6 +377,12 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   async deleteDataset(name: string, raw: boolean) {
     await request(`/api/datasets/${pathPart(name)}?raw=${raw ? 1 : 0}`, { method: 'DELETE' });
+  }
+  bulkDeleteDatasets(names: string[], raw: boolean) {
+    return json<BulkDeleteDatasetsResult>('/api/datasets/bulk-delete', 'POST', { names, raw });
+  }
+  mergeDatasets(input: { names: string[]; name: string; trigger: string }) {
+    return json<MergeDatasetsResult>('/api/datasets/merge', 'POST', input);
   }
   async discardRaw(name: string) {
     await request(`/api/raw/${pathPart(name)}`, { method: 'DELETE' });

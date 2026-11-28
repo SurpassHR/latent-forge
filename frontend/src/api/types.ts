@@ -807,6 +807,20 @@ export interface RawImportResult {
   skipped: Record<string, number>;
 }
 
+export interface BulkDeleteDatasetsResult {
+  ok: boolean;
+  deleted: string[];
+  failed: Array<{ name: string; error: string }>;
+}
+
+export interface MergeDatasetsResult {
+  ok: boolean;
+  name: string;
+  images: number;
+  captioned: number;
+  sources: string[];
+}
+
 export interface SourceDefinition {
   id: string;
   label: string;

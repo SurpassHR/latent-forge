@@ -49,10 +49,25 @@ export function LibraryPage() {
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
   const [configProject, setConfigProject] = useState<DatasetSummary | null>(null);
   const [deleteRaw, setDeleteRaw] = useState(false);
+  const [selectedNames, setSelectedNames] = useState<string[]>([]);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleteRaw, setBulkDeleteRaw] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeName, setMergeName] = useState('');
+  const [mergeTrigger, setMergeTrigger] = useState('');
+  const [mergeBusy, setMergeBusy] = useState(false);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const datasets = datasetsQuery.data ?? [];
   const jobs = jobsQuery.data ?? [];
+  const selectedDatasets = datasets.filter((dataset) => selectedNames.includes(dataset.name));
+  const selectedTypes = new Set(selectedDatasets.map((dataset) => dataset.type || 't2i'));
+  const canMerge = selectedDatasets.length >= 2
+    && selectedDatasets.every((dataset) => dataset.built)
+    && selectedTypes.size === 1;
+  const canBulkDelete = selectedDatasets.length > 0
+    && selectedDatasets.every((dataset) => dataset.built || dataset.type === 'i2i' || dataset.empty);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -68,6 +83,66 @@ export function LibraryPage() {
 
   const openProject = (dataset: DatasetSummary) => {
     navigate(`/project/${encodeURIComponent(dataset.name)}/${nextProjectStage(dataset)}`);
+  };
+
+  const toggleSelect = (name: string) => {
+    setSelectedNames((current) => current.includes(name)
+      ? current.filter((item) => item !== name)
+      : [...current, name]);
+  };
+
+  const openMerge = () => {
+    if (!canMerge) return;
+    const triggers = new Set(selectedDatasets.map((dataset) => dataset.trigger).filter(Boolean));
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+    setMergeName(`merged_${stamp}`);
+    setMergeTrigger(triggers.size === 1 ? [...triggers][0] : '');
+    setMergeOpen(true);
+  };
+
+  const mergeSelected = async () => {
+    const name = mergeName.trim();
+    if (!name || !canMerge || mergeBusy) return;
+    setMergeBusy(true);
+    try {
+      const result = await source.mergeDatasets({
+        names: selectedDatasets.map((dataset) => dataset.name),
+        name,
+        trigger: mergeTrigger.trim(),
+      });
+      await client.invalidateQueries({ queryKey: queryKeys.datasets });
+      setMergeOpen(false);
+      setSelectedNames([]);
+      setFilter('all');
+      pushToast({ message: `已合并为「${result.name}」：${result.images} 张`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '合并数据集失败', tone: 'danger' });
+    } finally {
+      setMergeBusy(false);
+    }
+  };
+
+  const bulkDeleteSelected = async () => {
+    if (!selectedNames.length || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const result = await source.bulkDeleteDatasets(selectedNames, bulkDeleteRaw);
+      await client.invalidateQueries({ queryKey: queryKeys.datasets });
+      setBulkDeleteOpen(false);
+      setSelectedNames(result.failed.map((item) => item.name));
+      if (result.failed.length) {
+        pushToast({
+          message: `已删除 ${result.deleted.length} 个，失败 ${result.failed.length} 个：${result.failed[0].error}`,
+          tone: 'danger',
+        });
+      } else {
+        pushToast({ message: `已删除 ${result.deleted.length} 个数据集`, tone: 'success' });
+      }
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '批量删除失败', tone: 'danger' });
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const importDataset = async () => {
@@ -146,12 +221,23 @@ export function LibraryPage() {
         }}
         commandBar={
           <CommandBar
-            left={<span className={styles.barMeta}>{filtered.length} / {datasets.length} 个项目</span>}
-            center={<span>最近更新 {datasets[0] ? formatDate(datasets[0].mtime) : '—'}</span>}
+            left={<span className={styles.barMeta}>{selectedNames.length ? `已选 ${selectedNames.length} / ${datasets.length}` : `${filtered.length} / ${datasets.length} 个项目`}</span>}
+            center={<span>{selectedNames.length
+              ? canMerge ? `可合并 ${selectedNames.length} 个同类型数据集` : '合并需要至少两个同类型且已组装的数据集'
+              : `最近更新 ${datasets[0] ? formatDate(datasets[0].mtime) : '—'}`}</span>}
             actions={
-              <>
-                <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
-              </>
+              selectedNames.length ? (
+                <>
+                  <Button variant="quiet" onClick={() => setSelectedNames([])}>取消选择</Button>
+                  <Button icon="package" onClick={openMerge} disabled={!canMerge} title={canMerge ? undefined : '只能合并同类型、已组装的数据集'}>合并所选</Button>
+                  <Button variant="danger" icon="trash" onClick={() => { setBulkDeleteRaw(false); setBulkDeleteOpen(true); }} disabled={!canBulkDelete} title={canBulkDelete ? undefined : '包含只有原始采集、尚未组装的数据集'}>删除所选</Button>
+                </>
+              ) : (
+                <>
+                  <Button icon="check" onClick={() => setSelectedNames(filtered.map((dataset) => dataset.name))} disabled={!filtered.length}>全选</Button>
+                  <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
+                </>
+              )
             }
           />
         }
@@ -175,7 +261,7 @@ export function LibraryPage() {
           <FilterTabs
             value={filter}
             label="数据集筛选"
-            onChange={setFilter}
+            onChange={(value) => { setFilter(value); setSelectedNames([]); }}
             options={FILTERS.map((option) => ({
               value: option.id,
               label: option.label,
@@ -204,6 +290,9 @@ export function LibraryPage() {
                   key={dataset.name}
                   dataset={dataset}
                   index={index}
+                  selected={selectedNames.includes(dataset.name)}
+                  selectionMode={selectedNames.length > 0}
+                  onToggleSelect={() => toggleSelect(dataset.name)}
                   onOpen={() => openProject(dataset)}
                   onContinueReview={() => navigate(`/project/${encodeURIComponent(dataset.name)}/curate`)}
                   onDelete={() => { setDeleteRaw(false); setPendingProject(dataset); }}
@@ -290,6 +379,52 @@ export function LibraryPage() {
         </div>
       </Modal>
 
+      <Modal
+        open={mergeOpen}
+        title="合并数据集"
+        onClose={() => !mergeBusy && setMergeOpen(false)}
+        footer={(
+          <>
+            <Button onClick={() => setMergeOpen(false)} disabled={mergeBusy}>取消</Button>
+            <Button variant="primary" icon="package" onClick={() => void mergeSelected()} disabled={mergeBusy || !mergeName.trim() || !canMerge}>
+              {mergeBusy ? '合并中…' : '创建合并数据集'}
+            </Button>
+          </>
+        )}
+      >
+        <div className={styles.importForm}>
+          <p>只合并已经组装完成、且类型相同的数据集。源数据集会保留，不会删除或修改。</p>
+          <div className={styles.mergeList}>
+            {selectedDatasets.map((dataset) => (
+              <div key={dataset.name}><strong>{dataset.name}</strong><span>{dataset.images} {dataset.type === 'i2i' ? '对' : '张'} · {dataset.type === 'i2i' ? 'I2I' : 'T2I'}</span></div>
+            ))}
+          </div>
+          <Field label="新数据集名">
+            <Input value={mergeName} onChange={(event) => setMergeName(event.target.value)} placeholder="例如 combined_v1" />
+          </Field>
+          <Field label="触发词" hint="留空则沿用共同的触发词；不会改写已有 caption">
+            <Input value={mergeTrigger} onChange={(event) => setMergeTrigger(event.target.value)} placeholder="可选" />
+          </Field>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`删除 ${selectedNames.length} 个数据集？`}
+        message={`将删除：${selectedDatasets.map((dataset) => dataset.name).join('、')}。此操作不可恢复。`}
+        confirmLabel={bulkBusy ? '删除中…' : '批量删除'}
+        dangerous
+        onClose={() => !bulkBusy && setBulkDeleteOpen(false)}
+        onConfirm={() => void bulkDeleteSelected()}
+      >
+        <Checkbox
+          label="同时删除这些数据集的原始采集目录（不可恢复）"
+          checked={bulkDeleteRaw}
+          onChange={(event) => setBulkDeleteRaw(event.target.checked)}
+          className={styles.deleteOption}
+        />
+      </ConfirmDialog>
+
       <ConfirmDialog
         open={Boolean(pendingProject)}
         title={`删除「${pendingProject?.name || ''}」？`}
@@ -334,6 +469,9 @@ export function LibraryPage() {
 function DatasetCard({
   dataset,
   index,
+  selected,
+  selectionMode,
+  onToggleSelect,
   onOpen,
   onContinueReview,
   onDelete,
@@ -341,6 +479,9 @@ function DatasetCard({
 }: {
   dataset: DatasetSummary;
   index: number;
+  selected: boolean;
+  selectionMode: boolean;
+  onToggleSelect: () => void;
   onOpen: () => void;
   onContinueReview: () => void;
   onDelete: () => void;
@@ -368,11 +509,27 @@ function DatasetCard({
       ? { label: dataset.stage_status === 'review' ? '待审核' : stageLabel(dataset.stage), tone: 'accent' as const }
       : dataset.built
         ? { label: dataset.captioned === dataset.images ? '可训练' : '待打标', tone: dataset.captioned === dataset.images ? 'accent' as const : 'warn' as const }
+        : dataset.reviewed && dataset.has_raw
+          ? { label: '待放大', tone: 'accent' as const }
         : { label: '采集记录', tone: 'warn' as const };
 
   return (
-    <article className={styles.card} style={{ animationDelay: `${Math.min(index, 8) * 28}ms` }}>
-      <button type="button" className={styles.cover} onClick={onOpen} aria-label={`打开 ${dataset.name}`}>
+    <article className={`${styles.card} ${selected ? styles.cardSelected : ''}`} style={{ animationDelay: `${Math.min(index, 8) * 28}ms` }}>
+      <button
+        type="button"
+        className={styles.selectBox}
+        aria-label={selected ? `取消选择 ${dataset.name}` : `选择 ${dataset.name}`}
+        aria-pressed={selected}
+        onClick={onToggleSelect}
+      >
+        {selected ? <Icon name="check" size={12} /> : null}
+      </button>
+      <button
+        type="button"
+        className={styles.cover}
+        onClick={selectionMode ? onToggleSelect : onOpen}
+        aria-label={selectionMode ? `${selected ? '取消选择' : '选择'} ${dataset.name}` : `打开 ${dataset.name}`}
+      >
         {dataset.cover ? <img src={source.thumbUrl(dataset.cover, dataset.mtime, 640)} alt="" loading="lazy" decoding="async" /> : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
         <span className={styles.coverShade} />
         <span className={styles.cardIndex}>{String(index + 1).padStart(2, '0')}</span>

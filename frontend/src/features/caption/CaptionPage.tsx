@@ -7,6 +7,7 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
+import { LightboxImage } from '../../components/LightboxImage';
 import { Badge, Button, Checkbox, EmptyState, Field, InspectorSection, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
@@ -50,7 +51,7 @@ export function CaptionPage() {
   const liveJob = jobsQuery.data?.find((job) => job.name === name && ['queued', 'running', 'review'].includes(job.status));
   const canStartReview = canReopenReview(dataset, jobsQuery.data ?? []);
   const needsReview = Boolean(reviewJob)
-    || Boolean(dataset && dataset.built === false && dataset.has_raw && !dataset.crop_done);
+    || Boolean(dataset && dataset.built === false && dataset.has_raw && dataset.reviewed === false);
   const cropPending = Boolean(dataset && dataset.crop_done === false
     && (dataset.hr_src || (dataset.built === false && dataset.reviewed)));
   const upscalePending = Boolean(dataset && dataset.built === false
@@ -366,13 +367,12 @@ export function CaptionPage() {
 
 function CaptionTile({ item, index, active, thumb, onClick }: { item: DatasetItem; index: number; active: boolean; thumb: string; onClick: () => void }) {
   return (
-    <button type="button" className={`${styles.tile} ${active ? styles.tileActive : ''}`} onClick={onClick}>
-      <div className={styles.thumb}>
-        <img src={thumb} alt={item.file} loading="lazy" decoding="async" />
+    <div className={`${styles.tile} ${active ? styles.tileActive : ''}`}>
+      <LightboxImage className={styles.thumb} src={item.url} thumb={thumb} alt={item.file} onClick={onClick}>
         <span className={styles.tileIndex}>{String(index + 1).padStart(3, '0')}</span>
         {!item.captioned && <span className={styles.missingBadge}>未打标</span>}
-      </div>
-      <div className={styles.tileCaption}>{item.caption || '（空描述）'}</div>
-    </button>
+      </LightboxImage>
+      <button type="button" className={styles.tileCaption} onClick={onClick}>{item.caption || '（空描述）'}</button>
+    </div>
   );
 }

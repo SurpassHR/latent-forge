@@ -15,7 +15,6 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { canReopenReview } from '../../lib/project';
 import { I2iCaptionPanel } from '../i2i/I2iCaptionPanel';
-import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './CaptionPage.module.css';
 
 type CaptionMode = 'long' | 'casual' | 'booru' | 'sd';
@@ -48,7 +47,8 @@ export function CaptionPage() {
   const items = dataset?.items ?? [];
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
   const activeIndex = items.findIndex((item) => item.file === activeItem?.file);
-  const activeSize = useImageSize(activeItem?.url || '', activeItem?.width, activeItem?.height);
+  const liveRef = useRef({ file: null as string | null, dirty: false });
+  liveRef.current = { file: activeItem?.file ?? null, dirty: caption !== lastSavedRef.current };
   const missing = items.filter((item) => !item.captioned).length;
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
   const reviewJob = jobsQuery.data?.find((job) => job.name === name
@@ -117,6 +117,19 @@ export function CaptionPage() {
       revealTimer.current = window.setTimeout(() => {
         setRevealing((value) => (value?.file === file ? null : value));
       }, 900);
+      const text = typeof event.caption === 'string' ? event.caption : '';
+      if (text) {
+        client.setQueryData(queryKeys.dataset(name), (current: typeof dataset | undefined) => current ? {
+          ...current,
+          items: current.items.map((item) => item.file === file
+            ? { ...item, caption: text, captioned: true }
+            : item),
+        } : current);
+        if (liveRef.current.file === file && !liveRef.current.dirty) {
+          setCaption(text);
+          lastSavedRef.current = text;
+        }
+      }
     }
     if (event.type === 'done' || event.type === 'review_done') {
       setProgress(1);
@@ -226,26 +239,12 @@ export function CaptionPage() {
         <div className={styles.inspector}>
           {activeItem ? (
             <>
-              <div className={styles.previewImage}>
-                <div className={styles.previewBar}>
-                  <span>标注对象 · 联系表选中项</span>
-                  <span className={styles.previewMeta}>
-                    {String(activeIndex + 1).padStart(3, '0')} / {items.length} · {formatResolution(activeSize.size)}
-                  </span>
-                </div>
-                <div className={styles.previewFrame}>
-                  <img className={styles.previewBlur} src={activeItem.url} alt="" aria-hidden="true" />
-                  <img className={styles.previewImg} src={activeItem.url} alt={activeItem.file} onLoad={activeSize.onLoad} />
-                  {processing === activeItem.file && <ProcessingOverlay />}
-                  {revealing?.file === activeItem.file && (
-                    <ProcessingOverlay veil={false} fadeOutAt={revealing.startedAt} />
-                  )}
-                </div>
-                <span className={styles.previewHint}>描述写的就是这张图；编辑后自动保存</span>
-              </div>
               <InspectorSection>
                 <div className={styles.itemHead}>
-                  <div><strong>{activeItem.file}</strong><span>{activeItem.tags.length} 个来源标签</span></div>
+                  <div>
+                    <strong>{String(activeIndex + 1).padStart(3, '0')} · {activeItem.file}</strong>
+                    <span>{activeItem.tags.length} 个来源标签 · 描述自动保存</span>
+                  </div>
                   <Badge tone={activeItem.captioned ? 'accent' : 'warn'}>{activeItem.captioned ? '已打标' : '未打标'}</Badge>
                 </div>
                 {activeItem.tags.length > 0 && <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}

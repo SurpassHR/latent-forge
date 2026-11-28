@@ -27,13 +27,6 @@
 .tileCaption { display: block; width: 100%; height: 30px; padding: 7px 8px; overflow: hidden; border: 0; border-top: 1px solid var(--studio-line); background: transparent; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.4; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 
 .inspector { min-height: 100%; }
-.previewImage { display: flex; flex-direction: column; width: 100%; max-height: 290px; overflow: hidden; background: var(--studio-media-bg); }
-.previewBar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--studio-line); color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .04em; }
-.previewMeta { color: var(--studio-faint); white-space: nowrap; }
-.previewFrame { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 232px; overflow: hidden; background: var(--studio-media-bg); }
-.previewBlur { position: absolute; inset: -12%; width: 124%; height: 124%; object-fit: cover; filter: blur(20px) saturate(78%) brightness(.52); opacity: .55; }
-.previewImg { position: relative; z-index: 1; width: auto; height: auto; max-width: 100%; max-height: 232px; object-fit: contain; }
-.previewHint { padding: 5px 10px 7px; color: var(--studio-faint); font-size: var(--studio-font-size-micro); line-height: 1.4; }
 .itemHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .itemHead > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .itemHead strong { overflow: hidden; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
@@ -66,5 +59,4 @@
   .reviewNotice > button { width: 100%; }
   .batchBar { align-items: flex-start; flex-direction: column; }
   .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .previewImage { max-height: 190px; }
 }

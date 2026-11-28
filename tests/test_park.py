@@ -136,6 +136,21 @@ class TestRestartAndGallery:
                     if c["name"] == "park_restart")
         assert card["parked"] is True
 
+    def test_a_restart_does_not_turn_a_caption_run_into_a_review_gate(self, client, tmp_path):
+        raw = tmp_path / "raw" / "caption_cut"
+        raw.mkdir(parents=True)
+        (raw / "0001.jpg").write_bytes(b"x")
+        (raw / "job.json").write_text(json.dumps({
+            "name": "caption_cut", "kind": "caption", "status": "queued", "stage": "fetch",
+        }))
+
+        server_mod.manager.jobs = {}
+        server_mod.manager.load_orphans()
+
+        assert not [j for j in server_mod.manager.jobs.values()
+                    if server_mod._job_name(j) == "caption_cut"]
+        assert json.loads((raw / "job.json").read_text())["status"] == "interrupted"
+
     def test_canceled_collection_is_visible_without_a_restart(self, client, tmp_path,
                                                               stub_fetch, stub_caption,
                                                               stub_llama):

@@ -179,7 +179,8 @@ def caption_dir(
             continue
         out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
         if progress:
-            progress({"type": "caption_image", "done": idx, "total": len(todo), "file": name})
+            progress({"type": "caption_image", "done": idx, "total": len(todo),
+                      "file": name, "caption": text})
     out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
     print(f"[caption] done: {len(results)} captions, {failed} failed -> {out_path}")
     if progress:

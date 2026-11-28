@@ -963,3 +963,5 @@ class TestCaptionProgressEvents:
         assert [event["index"] for event in begins] == [1, 2]
         done = [event for event in events if event["type"] == "caption_image"]
         assert [event["file"] for event in done] == ["a.jpg", "b.jpg"]
+        # the text rides along so the UI can fill the tile without refetching
+        assert [event["caption"] for event in done] == ["cap a.jpg", "cap b.jpg"]

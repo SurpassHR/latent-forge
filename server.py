@@ -338,6 +338,16 @@ class JobManager:
                 continue
             if data.get("kind") == "i2i_caption":
                 continue  # i2i caption runs are not resumable pipeline jobs
+            if data.get("kind", "pipeline") not in {"pipeline", "recover"}:
+                # Stage jobs (caption / upscale / build) have no review gate: the
+                # restart only interrupted them. Reviving one as a parked review
+                # job would block this collection behind a fake 人工审核 forever.
+                data["status"] = "interrupted"
+                try:
+                    jp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+                except OSError:
+                    pass
+                continue
             name = data.get("name") or d.name
             if any(_job_name(j) == name for j in self.jobs.values()):
                 continue
@@ -3399,7 +3409,8 @@ def list_datasets():
             if jp.get("status") == "done" and (DATA_DIR / "dataset" / d.name).is_dir():
                 continue  # assembled once; its dataset card (or deletion) speaks
             note = {"canceled": "已放弃", "error": "出错", "running": "已中断",
-                    "queued": "已中断", "done": "已审核"}.get(jp.get("status"), "未登记")
+                    "queued": "已中断", "interrupted": "已中断",
+                    "done": "已审核"}.get(jp.get("status"), "未登记")
             caps_path = d / "captions.json"
             captioned = len(json.loads(caps_path.read_text())) \
                 if caps_path.exists() else 0

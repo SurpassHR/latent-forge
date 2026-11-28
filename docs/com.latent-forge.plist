@@ -5,7 +5,7 @@
   <key>Label</key>
   <string>com.latent-forge</string>
   <key>WorkingDirectory</key>
-  <string>/Users/xmsthc/Projects/Code/Tasks/latent-forge</string>
+  <string>/Users/xmsthc/Projects/Code/latent-forge</string>
   <!-- launchd 默认 PATH 不含 Homebrew，进程里 shutil.which("ffmpeg") 会返回 None：
        视频封面生成与抓取后的 +faststart 重排都会静默跳过（moov 在尾部时 Firefox 必须
        下完整个文件才能播放）。显式把 Homebrew 目录放进 PATH。 -->
@@ -16,7 +16,7 @@
   </dict>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/xmsthc/Projects/Code/Tasks/latent-forge/.venv/bin/python</string>
+    <string>/Users/xmsthc/Projects/Code/latent-forge/.venv/bin/python</string>
     <string>-m</string>
     <string>uvicorn</string>
     <string>server:app</string>

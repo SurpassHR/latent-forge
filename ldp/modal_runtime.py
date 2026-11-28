@@ -233,7 +233,7 @@ def build_token_command(config: dict[str, Any]) -> list[str]:
     if not cli:
         raise ModalRuntimeError("Modal CLI 尚未配置")
     command = [cli, "workspace", "proxy-tokens", "create",
-               "--name", "lora-dataset-studio", "--json"]
+               "--name", "latent-forge", "--json"]
     if config.get("profile"):
         command.extend(["--profile", str(config["profile"])])
     return command

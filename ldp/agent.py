@@ -7,7 +7,7 @@ outside the FastAPI request thread so a long dataset job never blocks the UI.
 
 The CLI is launched with a private MCP server configuration.  In particular it
 does not inherit the desktop app's MCP configuration: dataset changes must go
-through the ``lora-dataset-studio`` server whose environment points back at this
+through the ``latent-forge`` server whose environment points back at this
 Studio instance and its data directory.
 """
 
@@ -43,7 +43,7 @@ DEFAULT_CODEX = Path(
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/"
     "Contents/MacOS/codex"
 )
-MCP_SERVER = "lora-dataset-studio"
+MCP_SERVER = "latent-forge"
 MAX_PREVIEW = 6000
 NOISY_ERRORS = (
     "unrecognized configuration setting",
@@ -430,7 +430,7 @@ class AgentManager:
 {current}
 
 工作规则：
-- 只使用 lora-dataset-studio MCP 工具进行数据集变更。
+- 只使用 latent-forge MCP 工具进行数据集变更。
 - 不要编辑仓库代码，不要运行 git 命令。
 - 用户说采集 / 抓取 / 收集 / 补图时，默认新建 studio_create_job，让任务停在人工审核门；
   只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才使用 ldp_fetch 全流程。

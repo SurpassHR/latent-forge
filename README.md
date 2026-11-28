@@ -118,7 +118,7 @@ npm --prefix frontend run test:ui:visual
 ## Agent 任务助手
 
 页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 `codex exec`，并为本次临时会话显式注入
-项目自带的 `lora-dataset-studio` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
+项目自带的 `latent-forge` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
 放大、组装和打包。UI 不加载历史会话；运行记录仍写入 `data/agent/` 便于诊断。
 
 - 需要本机安装并登录 Codex CLI。默认自动查找 `codex`，macOS 也会尝试 ChatGPT App 内置路径；
@@ -153,7 +153,7 @@ npm --prefix frontend run dev
 模型目录解析顺序：`./models` → `../lora-dataset-pipeline/models`（已有模型则无需重复下载）。
 没有 ffmpeg 时视频封面（`/thumb`）与抓取后的 `+faststart` 重排会静默跳过：在有 ffmpeg 的
 shell 里启动即可（`shutil.which("ffmpeg")` 按当前 PATH 查找）。
-需要开机常驻时可选用 [docs/com.lora-dataset-studio.plist](docs/com.lora-dataset-studio.plist)
+需要开机常驻时可选用 [docs/com.latent-forge.plist](docs/com.latent-forge.plist)
 注册 launchd 服务——**当前未启用**（不随登录自启）；注意 `KeepAlive` 会和手动启动抢
 8000 端口，两种方式二选一。
 
@@ -281,7 +281,7 @@ i2i 的 start caption 只存档；Fizgig 训练使用 end caption，Edit 指令�
 ## 目录结构
 
 ```
-lora-dataset-studio/
+latent-forge/
 ├── server.py            # FastAPI 后端（任务/进度/数据集 API）
 ├── frontend/            # React 19 + TS + Vite 前端（CSS Modules，构建到 dist/）
 │   └── packages/studio-ui/  # 可复用主题、控件、弹层与工作台外壳
@@ -309,10 +309,14 @@ lora-dataset-studio/
 └── models/              # JoyCaption GGUF
 ```
 
-> 命名说明：产品名是 **Latent Forge（潜像工坊）**，仓库目录名、launchd 标签
-> （`com.lora-dataset-studio`）、MCP server id（`lora-dataset-studio`）和 Modal app 名
-> 仍保留 `lora-dataset-studio`，因为这些是路径与协议级标识，改名会断开已保存的
-> 数据集路径、常驻服务和 Agent 配置。
+> 命名说明：产品名、仓库目录、GitHub repo、launchd 标签（`com.latent-forge`）和
+> MCP server id（`latent-forge`）统一为 **Latent Forge**。唯一例外是 Modal 上已经部署的
+> Fizgig app（`modal-fizgig`）与它所在的工作区资源：那属于远程基础设施名，改名要重新
+> `modal deploy`，与本地目录无关。
+>
+> 从旧目录 `lora-dataset-studio` 迁移过来的机器：`data/dataset_info.json` 与
+> `train_network.toml` 里的绝对路径已随迁移重写；如果还有别的脚本硬编码了旧路径，
+> 用 `rg 'lora-dataset-studio' ~/Projects` 找出来改掉即可。
 
 ## API
 
@@ -395,12 +399,12 @@ lora-dataset-studio/
 - 页面打不开：确认 uvicorn 进程存活；端口占用换 `--port`
 - **`killport 8000` 提示 freed，再启动还是 "address already in use"**：
   先查谁占着：`lsof -nP -iTCP:8000 -sTCP:LISTEN`。本项目**只有一个启动入口（uvicorn）**，
-  杀掉旧进程再启动即可；若机器上曾经注册过 launchd 服务 `com.lora-dataset-studio`
+  杀掉旧进程再启动即可；若机器上曾经注册过 launchd 服务 `com.latent-forge`
   （`KeepAlive=true`，杀掉后毫秒级重新拉起抢回端口），先彻底卸载再手动启动：
 
   ```bash
-  launchctl bootout gui/$(id -u)/com.lora-dataset-studio   # 已卸载过会报 "No such process"，无妨
-  rm -f ~/Library/LaunchAgents/com.lora-dataset-studio.plist
+  launchctl bootout gui/$(id -u)/com.latent-forge   # 已卸载过会报 "No such process"，无妨
+  rm -f ~/Library/LaunchAgents/com.latent-forge.plist
   ```
 
   同理，**手动 uvicorn 还在运行时不要再注册 launchd**，否则两边抢端口（bind 失败的那边

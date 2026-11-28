@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "lora-dataset-studio": {
+    "latent-forge": {
       "command": ".venv/bin/python",
       "args": ["-m", "ldp.mcp_server"],
       "env": {

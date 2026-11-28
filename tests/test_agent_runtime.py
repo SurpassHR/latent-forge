@@ -40,12 +40,12 @@ emit({{"type": "thread.started", "thread_id": "thread-abc"}})
 
 if scenario == "mcp":
     emit({{"type": "item.started", "item": {{
-        "id": "tool-1", "type": "mcp_tool_call", "server": "lora-dataset-studio",
+        "id": "tool-1", "type": "mcp_tool_call", "server": "latent-forge",
         "tool": "ldp_fetch", "arguments": {{"name": "demo", "limit": 3}},
         "status": "in_progress",
     }}}})
     emit({{"type": "item.completed", "item": {{
-        "id": "tool-1", "type": "mcp_tool_call", "server": "lora-dataset-studio",
+        "id": "tool-1", "type": "mcp_tool_call", "server": "latent-forge",
         "tool": "ldp_fetch", "arguments": {{"name": "demo", "limit": 3}},
         "status": "completed", "result": {{"added": 3, "blob": "x" * 8000}},
     }}}})
@@ -214,9 +214,9 @@ def test_prompt_and_cli_configuration(tmp_path, monkeypatch):
         assert invocation["cwd"].endswith(str(session["id"]))
         assert "列出当前项目" in args[-1]
         assert '"route": "/project/demo/curate"' in args[-1]
-        assert "只使用 lora-dataset-studio MCP 工具" in args[-1]
+        assert "只使用 latent-forge MCP 工具" in args[-1]
         assert "ldp_contact_sheet(inline=True)" in args[-1]
-        assert any(value.startswith("mcp_servers.lora-dataset-studio.command=") for value in args)
+        assert any(value.startswith("mcp_servers.latent-forge.command=") for value in args)
         assert any("LDP_STUDIO_URL" in value and "9123" in value for value in args)
         assert any("LDP_DATA_DIR" in value for value in args)
         config = "\n".join(value for index, value in enumerate(args)
@@ -225,7 +225,7 @@ def test_prompt_and_cli_configuration(tmp_path, monkeypatch):
         assert root["approval_policy"] == "never"
         assert root["approvals_reviewer"] == "user"
         assert root["sandbox_mode"] == "workspace-write"
-        parsed = root["mcp_servers"]["lora-dataset-studio"]
+        parsed = root["mcp_servers"]["latent-forge"]
         assert parsed["default_tools_approval_mode"] == "approve"
         assert parsed["env"]["LDP_STUDIO_URL"] == "http://127.0.0.1:9123"
         assert parsed["env"]["LDP_DATA_DIR"] == str(tmp_path / "data")
@@ -245,7 +245,7 @@ def test_mcp_tool_message_updates_in_place_instead_of_duplicating(tmp_path, monk
         assert len(tools) == 1
         assert tools[0]["item_id"] == "tool-1"
         assert tools[0]["status"] == "completed"
-        assert tools[0]["server"] == "lora-dataset-studio"
+        assert tools[0]["server"] == "latent-forge"
         assert tools[0]["tool"] == "ldp_fetch"
         assert tools[0]["arguments"]["limit"] == 3
         assert len(tools[0]["result_preview"]) <= 6000
@@ -281,7 +281,7 @@ def test_follow_up_resumes_and_appends_assistant_message(tmp_path, monkeypatch):
         ))
         assert resumed_config["approval_policy"] == "never"
         assert resumed_config["approvals_reviewer"] == "user"
-        assert resumed_config["mcp_servers"]["lora-dataset-studio"][
+        assert resumed_config["mcp_servers"]["latent-forge"][
             "default_tools_approval_mode"] == "approve"
         assert "--json" in second and "--skip-git-repo-check" in second
         assert "第二轮" in second[-1]

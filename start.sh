@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lora-dataset-studio 的唯一入口：不用记 uvicorn / ldp 那些长命令。
+# latent-forge 的唯一入口：不用记 uvicorn / ldp 那些长命令。
 #
 #   ./start.sh              启动 Web 界面（= ./start.sh web）
 #   ./start.sh caption      启动本地打标服务

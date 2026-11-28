@@ -60,7 +60,7 @@ Modal 上的 Fizgig 只有一层认证：**Modal proxy auth**。`requires_proxy_
 - Modal 代理令牌：
 
 ```bash
-modal workspace proxy-tokens create --name lora-dataset-studio
+modal workspace proxy-tokens create --name latent-forge
 ```
 
 把输出的 `wk-…` 与 `ws-…` 拼成 `wk-…ws-…` 填入，或直接填

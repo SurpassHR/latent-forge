@@ -389,7 +389,7 @@ def test_studio_client_posts_json_and_returns_the_body(studio):
 
 def test_handshake_and_offline_tools(server):
     info = server.connect()
-    assert info["serverInfo"]["name"] == "lora-dataset-studio"
+    assert info["serverInfo"]["name"] == "latent-forge"
     names = server.names()
     assert {"ldp_list_datasets", "ldp_fetch", "ldp_caption", "ldp_normalize",
             "ldp_build", "ldp_pack", "ldp_upscale", "ldp_presets",
@@ -717,7 +717,7 @@ def test_no_studio_skips_the_probe_entirely(tmp_path):
 
 def test_mcp_json_launches_this_module_with_the_project_venv():
     cfg = json.loads((ROOT / ".mcp.json").read_text())
-    entry = cfg["mcpServers"]["lora-dataset-studio"]
+    entry = cfg["mcpServers"]["latent-forge"]
     assert entry["args"] == ["-m", "ldp.mcp_server"]
     assert entry["command"].endswith("python")
     assert (ROOT / "ldp" / "mcp_server.py").is_file()

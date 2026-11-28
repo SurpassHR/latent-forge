@@ -181,7 +181,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         print(f"[mcp] 只注册 ldp_* 工具：{studio_detail}", file=sys.stderr, flush=True)
 
     server = MCPServer(
-        name="lora-dataset-studio",
+        name="latent-forge",
         title="Latent Forge",
         version=__version__,
         instructions=INSTRUCTIONS,

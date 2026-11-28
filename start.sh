@@ -54,6 +54,8 @@ usage() {
 用法: ./start.sh [命令] [参数...]
 
   web        启动 Web 界面（默认命令）→ http://127.0.0.1:8000
+             --reload 用热重载启动：改 server.py / ldp/*.py 自动重启，不用杀进程
+  restart    停掉当前监听 8000 的进程再启动（等价于 kill + web，但会等端口释放）
   dev        前端热更新 + 后端：Vite 5173，API 8000
   caption    预热本地打标服务（内置：web 任务与 MCP 工具会自己拉起，手动起只为预热）
   mcp        MCP 自检：真跑一次 stdio 握手并列出工具（客户端会按 .mcp.json 自己拉起，不用手动启动）
@@ -77,14 +79,66 @@ EOF
 
 cmd_web() {
   need_venv
+  local reload=0
+  for arg in "$@"; do
+    case "$arg" in
+      --reload|-r) reload=1 ;;
+    esac
+  done
   if port_busy "$HOST" "$PORT"; then
-    say "已在运行：http://$HOST:$PORT  （换端口：PORT=8001 ./start.sh web）"
+    say "已在运行：http://$HOST:$PORT"
+    "$PY" - "$HOST" "$PORT" <<'EOF'
+import json, sys, urllib.request
+
+host, port = sys.argv[1], int(sys.argv[2])
+try:
+    with urllib.request.urlopen(f"http://{host}:{port}/api/version", timeout=2) as resp:
+        info = json.loads(resp.read().decode())
+except Exception:
+    print("  （端口在监听，但 /api/version 没响应）")
+    sys.exit(0)
+minutes = int(info.get("uptime_seconds") or 0) // 60
+print(f"  pid {info.get('pid')} · v{info.get('version')} · 已运行 {minutes} 分钟")
+if info.get("reload"):
+    print("  热重载已开启：改后端会自动重启")
+if info.get("stale"):
+    print("  ⚠ 源码比进程新，改动还没生效：./start.sh restart（开发时用 web --reload）")
+EOF
     return 0
   fi
   build_frontend
   say "启动 Web 界面：http://$HOST:$PORT"
   say "（Ctrl-C 停止。打标服务是内置的：任务需要时自动拉起 JoyCaption，不用另开终端）"
+  if [ "$reload" = 1 ]; then
+    say "热重载：监听 server.py 与 ldp/*.py（改完自动重启，不用 kill）"
+    LDS_RELOAD=1 exec "$PY" -m uvicorn server:app --host "$HOST" --port "$PORT" --reload \
+      --reload-exclude '.git/*' --reload-exclude '.venv/*' --reload-exclude 'data/*' \
+      --reload-exclude 'artifacts/*' --reload-exclude 'frontend/*' --reload-exclude 'models/*' \
+      --reload-exclude 'modal/*' --reload-exclude 'tests/*'
+  fi
   exec "$PY" -m uvicorn server:app --host "$HOST" --port "$PORT"
+}
+
+cmd_restart() {
+  need_venv
+  local pid
+  pid=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1 || true)
+  if [ -n "$pid" ]; then
+    say "停止旧进程 ${pid}…"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      port_busy "$HOST" "$PORT" || break
+      sleep 0.25
+    done
+    if port_busy "$HOST" "$PORT"; then
+      say "端口仍被占用，强制结束 $pid"
+      kill -9 "$pid" 2>/dev/null || true
+      sleep 0.5
+    fi
+  else
+    say "端口 $PORT 上没有进程，直接启动"
+  fi
+  cmd_web "$@"
 }
 
 cmd_dev() {
@@ -179,8 +233,15 @@ def mark(ok):
 
 
 ver = probe(f"http://{host}:{port}/api/version")
+extra = ""
+if ver:
+    extra = f" · pid {ver.get('pid')} · 已运行 {int(ver.get('uptime_seconds') or 0) // 60} 分钟"
+    if ver.get("reload"):
+        extra += " · 热重载"
+    if ver.get("stale"):
+        extra += " · ⚠ 源码已更新，需 restart"
 print(f"{mark(bool(ver))} Web 界面    " +
-      (f"运行中  http://{host}:{port}（v{ver['version']}）" if ver
+      (f"运行中  http://{host}:{port}（v{ver['version']}）{extra}" if ver
        else f"未运行（./start.sh 启动，端口 {port}）"))
 
 cap = probe("http://127.0.0.1:8765/v1/models")
@@ -243,6 +304,7 @@ main() {
   [ $# -gt 0 ] && shift
   case "$cmd" in
     web)     cmd_web "$@" ;;
+    restart) cmd_restart "$@" ;;
     dev)     cmd_dev "$@" ;;
     caption) cmd_caption "$@" ;;
     mcp)     cmd_mcp "$@" ;;

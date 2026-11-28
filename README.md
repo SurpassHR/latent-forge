@@ -108,12 +108,18 @@ npm --prefix frontend run test:ui:visual
 
 # 平时：一个命令记所有事
 ./start.sh            # 起 Web 界面 → http://127.0.0.1:8000（Ctrl-C 停止）
+./start.sh web --reload   # 开发用：改 server.py / ldp/*.py 自动重启，不用 kill 进程
+./start.sh restart    # 已经开着但代码是旧的：停掉再起（会等端口释放）
 ./start.sh dev        # Vite 热更新（5173）+ API（8000）
 ./start.sh help       # 全部命令（dev / caption / mcp / cli / test / status）
 ./start.sh status     # 看现在什么在跑（Web / 打标服务 / ComfyUI / 模型目录 / 数据集）
 ```
 
 `setup` 会安装 Python 与 npm 依赖并构建 `frontend/dist`；之后 `web` 只在源码比产物新时重建。
+
+`web` 发现端口已被占用时不会重复启动，而是报出**正在服务的那个进程**（pid / 版本 / 已运行时长），
+如果源码比进程新还会提示 `restart`。界面右上角也有同样的指示：绿点「服务运行中 · 12 分钟」，
+代码改过但没重启时变成黄点「代码已更新 · 需重启」；悬停可看到 pid、版本和项目路径。
 
 ## Agent 任务助手
 
@@ -397,6 +403,9 @@ latent-forge/
 ## 故障排查
 
 - 页面打不开：确认 uvicorn 进程存活；端口占用换 `--port`
+- **改完后端没生效**：先 `./start.sh status`（或看界面右上角），显示「代码已更新 · 需重启」时
+  用 `./start.sh restart`；开发期建议 `./start.sh web --reload`，改 `server.py` / `ldp/*.py`
+  会自动重启，不需要手动 kill
 - **`killport 8000` 提示 freed，再启动还是 "address already in use"**：
   先查谁占着：`lsof -nP -iTCP:8000 -sTCP:LISTEN`。本项目**只有一个启动入口（uvicorn）**，
   杀掉旧进程再启动即可；若机器上曾经注册过 launchd 服务 `com.latent-forge`

@@ -252,6 +252,19 @@ export interface ComfyStatus {
   detail: string;
 }
 
+/** Facts about the running Studio process (``GET /api/version``). */
+export interface ServerInfo {
+  version: string;
+  pid?: number;
+  started_at?: number;
+  uptime_seconds?: number;
+  code_mtime?: number;
+  /** The process started before the newest source file was written. */
+  stale?: boolean;
+  reload?: boolean;
+  root?: string;
+}
+
 export interface UpscaleStatus {
   name: string;
   preset: string;

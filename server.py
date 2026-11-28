@@ -2055,7 +2055,35 @@ def _recapture_file(d: Path, item: dict, items: list[dict], mode: str = "long") 
 
 @app.get("/api/version")
 def version():
-    return {"version": __version__}
+    """Version + process facts, so the UI can say whether *this* process is current."""
+    code_mtime = _code_mtime()
+    return {
+        "version": __version__,
+        "pid": _SERVER_PID,
+        "started_at": round(_SERVER_STARTED, 3),
+        "uptime_seconds": round(time.time() - _SERVER_STARTED, 1),
+        "code_mtime": round(code_mtime, 3),
+        # 2s of slack: a save lands a fraction after the process forks.
+        "stale": code_mtime > _SERVER_STARTED + 2,
+        "reload": bool(os.environ.get("LDS_RELOAD")),
+        "root": str(_PROJECT_ROOT),
+    }
+
+
+_PROJECT_ROOT = Path(__file__).resolve().parent
+_SERVER_STARTED = time.time()
+_SERVER_PID = os.getpid()
+
+
+def _code_mtime() -> float:
+    """Newest mtime among the files this process actually imported."""
+    newest = 0.0
+    for path in (_PROJECT_ROOT / "server.py", *_PROJECT_ROOT.glob("ldp/**/*.py")):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
 
 
 @app.get("/api/thumb")

@@ -60,6 +60,17 @@ export function useServerStatus() {
   });
 }
 
+/** Who is answering on :8000 — pid, uptime, and whether its code is stale. */
+export function useServerInfo() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.version,
+    queryFn: () => source.getVersion(),
+    refetchInterval: 30_000,
+    retry: 0,
+  });
+}
+
 export function useVersion() {
   const source = useStudioSource();
   return useQuery({

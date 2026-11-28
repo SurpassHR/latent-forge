@@ -9,6 +9,8 @@ import {
   type IconName,
 } from '@xmsthc/studio-ui';
 import type { DatasetSummary, WorkspaceStage } from '../api/types';
+import type { ServerInfo } from '../api/types';
+import { useServerInfo } from '../api/hooks';
 import { useAgentStore } from '../store/agent';
 import { usePreviewMode } from '../app/PreviewContext';
 import type { WorkspaceSettingsTab } from '../app/workspaceSettings';
@@ -58,6 +60,24 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'package', label: '组装与导出当前项目', keywords: 'package export 打包 导出', projectOnly: true },
 ];
 
+function formatUptime(seconds?: number): string {
+  if (seconds === undefined) return '运行中';
+  if (seconds < 60) return '刚刚启动';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时`;
+  return `${Math.floor(hours / 24)} 天`;
+}
+
+function serverTitle(info: ServerInfo): string {
+  const parts = [`Web 服务 pid ${info.pid ?? '?'} · v${info.version}`];
+  if (info.reload) parts.push('热重载已开启');
+  if (info.stale) parts.push('源码比进程新：重启后生效');
+  if (info.root) parts.push(info.root);
+  return parts.join('\n');
+}
+
 export function AppShell({
   activeStage,
   projectName,
@@ -82,6 +102,7 @@ export function AppShell({
   const agentOpen = useAgentStore((state) => state.open);
   const toggleAgent = useAgentStore((state) => state.toggle);
   const { theme, toggleTheme } = useStudioPreferences();
+  const serverInfo = useServerInfo().data;
   const hasInspector = inspector !== undefined && inspector !== null;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -186,7 +207,25 @@ export function AppShell({
       }))}
       activeNavId={activeStage}
       onNavigate={(id) => onNavigate(id as WorkspaceStage)}
-      status={<span className={styles.serverStatus} title={statusText}><span className={`${styles.serverDot} ${serverOnline ? styles.serverOn : ''}`} />{serverOnline ? '打标在线' : '打标待启动'}</span>}
+      status={
+        <span className={styles.statusGroup}>
+          <span className={styles.serverStatus} title={statusText}>
+            <span className={`${styles.serverDot} ${serverOnline ? styles.serverOn : ''}`} />
+            {serverOnline ? '打标在线' : '打标待启动'}
+          </span>
+          {serverInfo && (
+            <span
+              className={`${styles.serverStatus} ${serverInfo.stale ? styles.serverStale : ''}`}
+              title={serverTitle(serverInfo)}
+            >
+              <span className={`${styles.serverDot} ${serverInfo.stale ? styles.serverWarn : styles.serverOn}`} />
+              {serverInfo.stale
+                ? '代码已更新 · 需重启'
+                : `服务运行中 · ${formatUptime(serverInfo.uptime_seconds)}`}
+            </span>
+          )}
+        </span>
+      }
       headerActions={
         <>
           <button

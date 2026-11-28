@@ -25,6 +25,9 @@
 .serverStatus { display: inline-flex; align-items: center; gap: 6px; }
 .serverDot { width: 6px; height: 6px; border-radius: 50%; background: var(--studio-danger); }
 .serverOn { background: var(--studio-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--studio-accent) 55%, transparent); }
+.statusGroup { display: inline-flex; align-items: center; gap: 14px; }
+.serverStale { color: var(--studio-warning); }
+.serverWarn { background: var(--studio-warning); box-shadow: 0 0 8px color-mix(in srgb, var(--studio-warning) 55%, transparent); }
 
 .modelTrigger {
   display: inline-flex;

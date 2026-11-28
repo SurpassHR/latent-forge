@@ -6,15 +6,23 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { AppShell } from './AppShell';
 import { PreviewProvider } from '../app/PreviewContext';
+import { DataSourceProvider } from '../app/DataSourceContext';
+import type { StudioDataSource } from '../api/source';
 import { StudioProvider } from '@xmsthc/studio-ui';
 import { appLabels } from '../app/uiLabels';
+
+const stubSource = {
+  getVersion: async () => ({ version: '0.16.0', pid: 4242, uptime_seconds: 300 }),
+} as unknown as StudioDataSource;
 
 function withProviders(node: ReactNode) {
   return (
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
       <PreviewProvider value>
         <MemoryRouter>
-          <StudioProvider labels={appLabels}>{node}</StudioProvider>
+          <StudioProvider labels={appLabels}>
+            <DataSourceProvider source={stubSource}>{node}</DataSourceProvider>
+          </StudioProvider>
         </MemoryRouter>
       </PreviewProvider>
     </QueryClientProvider>
@@ -23,6 +31,17 @@ function withProviders(node: ReactNode) {
 
 describe('AppShell', () => {
   beforeEach(() => localStorage.clear());
+
+  it('shows which server process is answering', async () => {
+    render(
+      withProviders(
+        <AppShell activeStage="library" serverOnline onNavigate={vi.fn()}>
+          <div>项目内容</div>
+        </AppShell>,
+      ),
+    );
+    expect(await screen.findByText(/服务运行中 · 5 分钟/)).toBeInTheDocument();
+  });
 
   it('keeps global sections in the rail and puts stage settings inside the page', async () => {
     const user = userEvent.setup();

@@ -18,6 +18,7 @@ import type {
   I2iFromCollectionsInput,
   DatasetConfigInput,
   DatasetConfigResult,
+  ServerInfo,
   DatasetSummary,
   FizgigConnectionInput,
   FizgigOutputRun,
@@ -103,7 +104,7 @@ export interface StudioDataSource {
   saveSettings(settings: UiSettings): Promise<void>;
   getPresets(): Promise<PresetResponse>;
   getServerStatus(): Promise<{ running: boolean }>;
-  getVersion(): Promise<{ version: string }>;
+  getVersion(): Promise<ServerInfo>;
 
   createJob(input: CreateJobInput): Promise<{ id: string }>;
   rejectFiles(jobId: string, files: string[]): Promise<{ rejected: string[] }>;

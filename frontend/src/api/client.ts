@@ -23,6 +23,7 @@ import type {
   FizgigTrainInput,
   FizgigTrainResult,
   ImportResult,
+  ServerInfo,
   I2iImportResult,
   I2iFromCollectionsInput,
   JobEvent,
@@ -208,7 +209,7 @@ class ApiStudioDataSource implements StudioDataSource {
     return request<{ running: boolean }>('/api/server');
   }
   getVersion() {
-    return request<{ version: string }>('/api/version');
+    return request<ServerInfo>('/api/version');
   }
   createJob(input: CreateJobInput) {
     return json<{ id: string }>('/api/jobs', 'POST', input);

@@ -1,0 +1,69 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { TrainingQueueJob, TrainingSample } from '../../api/types';
+import { SampleImageModal } from './SampleImageModal';
+
+const samples: TrainingSample[] = [
+  { name: 'epoch-2.png', path: '/samples/epoch-2.png', epoch: 2 },
+  { name: 'epoch-4.png', path: '/samples/epoch-4.png', epoch: 4 },
+  { name: 'epoch-6.png', path: '/samples/epoch-6.png', epoch: 6 },
+];
+
+const job = {
+  id: 'job-1',
+  name: 'ps2_style',
+  lora_name: 'ps2_style_edit',
+  samples,
+} as TrainingQueueJob;
+
+describe('SampleImageModal', () => {
+  it('moves between samples with the arrow keys', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    render(
+      <SampleImageModal
+        sample={samples[1]}
+        job={job}
+        url="/api/sample/epoch-4.png"
+        onNavigate={onNavigate}
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText('2 / 3 · ← → 切换')).toBeInTheDocument();
+    await user.keyboard('{ArrowLeft}');
+    expect(onNavigate).toHaveBeenLastCalledWith(samples[0]);
+    await user.keyboard('{ArrowRight}');
+    expect(onNavigate).toHaveBeenLastCalledWith(samples[2]);
+  });
+
+  it('supports the previous and next buttons and disables them at the ends', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const { rerender } = render(
+      <SampleImageModal
+        sample={samples[0]}
+        job={job}
+        url="/api/sample/epoch-2.png"
+        onNavigate={onNavigate}
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: '上一张样例图' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '下一张样例图' }));
+    expect(onNavigate).toHaveBeenCalledWith(samples[1]);
+
+    rerender(
+      <SampleImageModal
+        sample={samples[2]}
+        job={job}
+        url="/api/sample/epoch-6.png"
+        onNavigate={onNavigate}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '下一张样例图' })).toBeDisabled();
+  });
+});

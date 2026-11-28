@@ -1,0 +1,4 @@
+dist/
+gallery/dist/
+test-results/
+playwright-report/

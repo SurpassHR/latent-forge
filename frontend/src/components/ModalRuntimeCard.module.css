@@ -1,0 +1,17 @@
+.card { padding: 10px; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-surface-raised); }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.label { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .12em; }
+.detail { margin: 7px 0 5px; color: var(--studio-text-secondary); font-size: var(--studio-font-size-micro); line-height: 1.55; }
+.hint { margin: 7px 0 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.55; }
+.meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.meta i { width: 2px; height: 2px; border-radius: 50%; background: var(--studio-meta-dot); }
+.policy { margin: 7px 0 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.55; }
+.waiting { margin: 7px 0 0; padding: 5px 6px; border: 1px solid color-mix(in srgb, var(--studio-crop) 24%, transparent); border-radius: 4px; background: var(--studio-crop-soft); color: var(--studio-crop); font-size: var(--studio-font-size-micro); line-height: 1.5; }
+.error { margin: 7px 0 0; color: var(--studio-danger); font-size: var(--studio-font-size-micro); line-height: 1.55; }
+.actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.link { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 0 8px; border: 1px solid var(--studio-line-strong); border-radius: 5px; color: var(--studio-text); font-size: var(--studio-font-size-meta); text-decoration: none; }
+.link:hover { border-color: var(--studio-accent); }
+.link span { color: var(--studio-accent); font-family: var(--studio-font-mono); }
+.logs { margin-top: 9px; border-top: 1px solid var(--studio-line); padding-top: 7px; }
+.logs summary { color: var(--studio-muted); cursor: pointer; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.logs pre { max-height: 180px; overflow: auto; margin: 7px 0 0; padding: 7px; border-radius: 4px; background: var(--studio-panel-sunken); color: var(--studio-log-text); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); line-height: 1.6; white-space: pre-wrap; }

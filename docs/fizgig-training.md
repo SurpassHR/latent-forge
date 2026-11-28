@@ -1,0 +1,150 @@
+# 训练阶段：Modal Fizgig
+
+Studio 的「训练」页可以启动本机的
+[`modal-fizgig`](https://github.com/shootthesound/Fizgig)
+（默认探测 `~/Projects/Code/jupyter-nbs/modal/modal-fizgig`），把已经审核、打标、组装好的
+`jpg + txt` 数据集交给 Fizgig，在 Modal GPU 上训练 LoRA；队列排空后自动停止 Modal。
+
+## 一键启动 Modal + Fizgig
+
+`#/train → 启动配置` 保存一套本机启动配置：
+
+| 字段 | 作用 |
+|---|---|
+| `modal-fizgig 目录` | 包含 `app.py`、`deployment_config.py` 的本地 checkout |
+| `Modal CLI` | 留空时优先用项目 `.venv/bin/modal`，再找 `PATH` 里的 `modal` |
+| `App 名 / profile / environment` | 传给 `modal deploy`，并用于 `modal app stop` |
+| `GPU` | 写入 `MODAL_GPU`，默认 `L4->A10G` |
+| `保活容器` | 写入 `FIZGIG_MIN_CONTAINERS`；训练期间建议 1 |
+| `Fizgig Web URL` | 同一 app 重新部署通常不变；deploy 输出里出现新 URL 时会自动更新 |
+| `Modal 代理令牌` | 可手填；留空且勾选自动生成时，启动会创建新 token |
+| `训练完成后自动释放` | 队列没有运行中、排队中或待确认测试后执行 `modal app stop` |
+
+配置保存到本机 `data/modal.json`，运行状态和启动日志保存到
+`data/modal_state.json`（均为 `0600`）。代理令牌仍然只存在 `data/fizgig.json`，
+不会进入浏览器返回体、启动日志或 agent 工具结果。
+
+点一次「启动 Modal + Fizgig」会依次：
+
+1. 检查项目目录、`app.py` 和 Modal CLI。
+2. 没有代理令牌时执行 `modal workspace proxy-tokens create --json` 并保存 Authorization。
+3. 在 modal-fizgig 目录执行 `modal deploy app.py`，带上 profile / environment 和资源环境变量。
+4. 更新 Fizgig URL，轮询 `GET /` 与 `/api/schema`，直到 Fizgig 的 GPU 容器真正接受请求。
+5. 状态变为 `ready` 后，全局训练队列才会开始上传和训练。
+
+如果 deploy 已成功但 Fizgig 在超时内没有就绪，Studio 会自动执行一次 `modal app stop` 回收
+刚部署的应用，避免启动失败后继续空耗 GPU；回收也失败时卡片会保留「停止并释放」供手动重试。
+
+这不是模拟任务；启动后会占用 Modal GPU 并按 Modal 规则计费。首次部署如果开启
+「部署时预取模型」，镜像构建下载约 140 GB，可能持续很久；已经有 Volume 缓存时保持关闭。
+
+启动流程、失败原因和最后 240 行日志可以在训练队列右侧检查器的「启动日志」里查看。
+部署或唤醒过程中也可以点「取消启动」；Studio 会终止本机 Modal CLI 并执行一次 `modal app stop`。
+
+如果日志停在 `Could not connect to the Modal server`，优先检查本机是否开启了 Clash/Surge
+一类的系统代理。Modal CLI 使用 HTTP/2 gRPC，部分本地代理能转发普通 HTTPS，却会卡住
+`api.modal.com` 的 gRPC 连接。Studio 会为 Modal 子进程自动追加
+`NO_PROXY=api.modal.com,modal.com,.modal.com,.modal.run`，不需要手动改全局代理；如果仍然失败，
+再检查代理的 TUN/增强模式或 Modal 服务状态。
+
+## 连接
+
+Modal 上的 Fizgig 只有一层认证：**Modal proxy auth**。`requires_proxy_auth=True`
+的 Web endpoint 在请求到达容器前校验 `Modal-Key` / `Modal-Secret`（或等价的
+`Authorization: Bearer wk-…ws-…` header）；Fizgig 本身不再设置第二道登录密码。
+页面里的 `fizgig-token` 只是防跨站请求的进程级令牌，不是登录凭据。
+
+打开 `训练 → 启动配置`（只想连接已有部署时，保存 URL 和令牌即可，不必点启动），填写：
+
+- Fizgig Web URL：`modal deploy` 输出的 `https://…modal.run`
+- Modal 代理令牌：
+
+```bash
+modal workspace proxy-tokens create --name lora-dataset-studio
+```
+
+把输出的 `wk-…` 与 `ws-…` 拼成 `wk-…ws-…` 填入，或直接填
+`Authorization: Bearer wk-…ws-…`。连接配置只保存在本机 `data/fizgig.json`
+（权限 `0600`），不会出现在浏览器响应或 MCP 工具结果里。不需要再创建
+`fizgig-web-password` Secret，也不需要填写 `FIZGIG_PASSWORD`。旧配置里的
+`password` 字段会被忽略，并在下次保存连接时移除。
+
+如果勾选「缺少令牌时自动生成」，Studio 会在启动前创建 token。已有 token 被撤销或
+workspace 开启 RBAC 导致 403 时，仍然可以手动生成并在配置里覆盖。
+
+## 自动释放
+
+训练队列持有 Modal 的生命周期，而不是单个数据集页面：
+
+- run 处于 `uploading / starting / running`，或有排队项时，GPU 保持运行。
+- 测试完成停在 `waiting_approval` 时仍然保活，因为样例通过 Fizgig 读取；确认正式训练、
+  停止或移除这个测试后才会继续排空计时。
+- `interrupted / paused` 项也会阻止自动停止，避免在 Studio 重启后误杀仍可能存在的远端 run。
+- 队列排空后等待 `stop_grace_seconds`（默认 90 秒，给 Volume 最终提交留时间），然后执行
+  `modal app stop <app_name> -y`。
+- 停止只释放 app/GPU，不删除 Modal Volume；模型、数据集和 LoRA 仍可在下次启动后读取。
+- 手动「停止并释放」会先确认；训练中的停止会中断当前 run，已提交的 epoch 保留。
+
+## 训练流程
+
+1. 「组装与导出」确认 `built=true`、caption 全覆盖。
+2. 「训练」选择 Fizgig 模型系列（Krea 2 / MOSS-Image / MiniMax H3 / …）。
+3. 默认策略是「先测试」：队列先跑 **0.25 MP / 2 epochs** 的低分辨率测试；
+   也可以明确选「直接正式」跳到高分辨率。
+4. 点「加入测试队列」。Studio 把数据集打成 zip，上传到 Fizgig 的训练文件夹，
+   调用 `/api/plan` 做启动检查，再调用 `/api/start`。
+5. 测试完成后队列项停在 `waiting_approval`。Studio 在容器仍运行时就把样例图下载到
+   `data/train_samples/<job>/`，之后由本机直接提供；如果容器已经停止，会通过
+   `modal volume get` 从 `modal-fizgig-workspace` 的 `output_loras/sample/` 兜底恢复。
+   用户查看后点
+   「通过测试，排正式训练」，正式训练才进入队列。
+6. 进度来自 `/api/run`，日志来自 `/api/log` 的 SSE 增量；停止用 `/api/stop`，
+   已保存的 epoch 不会删除。
+7. 输出来自 `/api/outputs`；下载链接经本机后端代理，不把 Modal/Fizgig
+   凭据交给浏览器。
+
+训练队列是**全局的**：`#/train`（顶栏「训练队列」）列出所有数据集的测试/正式 run，
+一次只跑一个 GPU run；项目页只负责把数据集加入队列。
+
+Agent 也可以创建持久工作流，把数据准备、Modal 启动、测试/正式训练、产物下载和资源释放串起来；
+状态与人工确认入口在 `#/workflows`，详见 [workflows.md](workflows.md)。
+
+Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，不会直接失败；启动完成后
+队列自动继续。
+
+训练会占用 Modal GPU 并按分钟计费；页面会明确提示，Agent 也只有在用户明确要求时才会
+调用 `studio_train_enqueue`。
+
+## Agent 工具
+
+| 工具 | 作用 |
+|---|---|
+| `studio_fizgig_status` | 连接、GPU、当前 run、远端数据集与输出 |
+| `studio_fizgig_upload` | 上传当前 Studio 数据集 |
+| `studio_fizgig_run` | run 状态与增量日志 |
+| `studio_fizgig_stop` | 停止当前 run |
+| `studio_fizgig_outputs` | LoRA 与 epoch checkpoint |
+| `studio_train_queue` | 跨数据集的全局队列 |
+| `studio_train_enqueue` | 加入 test/formal 队列 |
+| `studio_train_approve` | 看样例后确认正式训练 |
+| `studio_train_stop` / `studio_train_retry` | 停止 / 重试队列项 |
+| `studio_train_samples` | 测试/正式 run 的样例图片 |
+
+## 接口
+
+- `GET /api/modal`：启动配置、解析后的 CLI/项目路径、阶段、日志、Fizgig 就绪与队列状态。
+- `PUT /api/modal`：保存启动配置；可同时提交 `fizgig_url` 和 `proxy_token`。
+- `POST /api/modal/start`：后台执行 deploy、令牌准备和 Fizgig 唤醒；立即返回当前阶段。
+- `POST /api/modal/stop`：后台执行 `modal app stop`；也用于取消正在进行的启动。
+- `GET/PUT /api/fizgig`：读取/保存连接与训练默认值；返回体不含代理令牌。
+- `POST /api/fizgig/upload`：`{name}`，把 `data/dataset/<name>` 上传为 Fizgig 训练文件夹。
+- `POST /api/fizgig/train`：`{name, family, lora_name, epochs, megapixels, preset, sample_prompt, upload, force}`。
+- `GET /api/fizgig/run?since=`：`{run, logs, next}`。
+- `POST /api/fizgig/stop`：停止当前 run。
+- `GET /api/fizgig/outputs`：输出 run 与文件（带 `download` URL）。
+- `GET /api/fizgig/download?path=`：仅允许输出目录中的 `.safetensors`。
+- `GET /api/train/queue`：全局队列、计数与当前 run。
+- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt}` 入队。
+- `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?}`，测试通过后创建正式队列项。
+- `POST /api/train/queue/{id}/stop` / `retry` / `DELETE`：停止、重试或移除。
+- `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`：样例清单与图片代理。

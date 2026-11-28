@@ -557,9 +557,13 @@ class TestRestartRecovery:
         card = next(c for c in cards if c["name"] == "orphan_a")
         assert card["orphan"] is True and card["images"] == 3
         assert card["note"] == "未登记"
+        assert card["has_raw"] is True
+        assert card["reviewed"] is False
 
         detail = client.get("/api/datasets/orphan_a").json()
         assert detail["recoverable"] is True and detail["built"] is False
+        # the caption page uses this to offer 「返回人工审核」 before assembly
+        assert detail["has_raw"] is True
 
         r = client.post("/api/datasets/orphan_a/recover", json={"trigger": "miku"})
         assert r.status_code == 200
@@ -764,6 +768,12 @@ class TestStageGuards:
 
     def test_unknown_dataset_404(self, client):
         assert client.post("/api/datasets/nope/stages/fetch", json={}).status_code == 404
+
+    def test_caption_stage_explains_an_unassembled_collection(self, client, tmp_path):
+        write_raw(tmp_path / "raw" / "raw_only", ["danbooru_1.png"])
+        r = client.post("/api/datasets/raw_only/stages/caption", json={})
+        assert r.status_code == 409
+        assert "裁剪" in r.json()["error"]
 
     def test_second_job_with_same_name_blocked(self, client, stub_fetch, stub_caption,
                                                stub_llama):

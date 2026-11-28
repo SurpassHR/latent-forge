@@ -46,7 +46,7 @@ def _safe_stem(name: str) -> str:
 
 
 def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
-               min_short: int = 0, dedupe: int = 4) -> dict:
+               min_short: int = 0, dedupe: int = 4, origin: str = "") -> dict:
     """Copy images in, one meta row each; returns counts and the kept names."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     deduper = Deduper(threshold=dedupe)
@@ -90,7 +90,8 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
                 "post_id": f"import:{digest}", "file": target.name, "url": "",
                 "tags": [], "rating": "", "md5": digest, "dhash": hash_hex,
                 "width": width, "height": height, "source": "import",
-                "media": "image", "origin": str(path),
+                "media": "image",
+                "origin": f"{origin.rstrip('/')}/{path.name}" if origin else str(path),
             }) + "\n")
         kept.append(target.name)
 
@@ -150,6 +151,7 @@ def import_dataset(
     min_short: int = 0,
     dedupe: int = DHASH_THRESHOLD,
     origin: str = "",
+    append: bool = False,
     progress=None,
 ) -> dict:
     """Import a kohya pair folder (image + same-name ``.txt``) as a dataset.
@@ -163,7 +165,9 @@ def import_dataset(
 
     Exact duplicates (md5) are skipped; perceptual near-duplicates are kept
     and only reported — a hand-picked set must not silently shrink. Refuses to
-    touch a collection or dataset that already exists.
+    touch a collection or dataset that already exists unless ``append=True``
+    (the dataset start page's import), in which case new files are merged in
+    and the assembled dataset is rebuilt from the full raw collection.
 
     ``origin`` labels where the pixels came from when the source is a staging
     copy (a browser upload, an unpacked archive): ``meta.jsonl`` records
@@ -173,9 +177,9 @@ def import_dataset(
     if not source.is_dir():
         raise ValueError(f"没有目录 {source}")
     raw_dir, out_dir = Path(raw_dir), Path(out_dir)
-    if raw_dir.is_dir() and any(raw_dir.iterdir()):
+    if not append and raw_dir.is_dir() and any(raw_dir.iterdir()):
         raise ValueError(f"data/raw/{raw_dir.name} 已存在，不覆盖已有采集")
-    if out_dir.is_dir() and any(out_dir.iterdir()):
+    if not append and out_dir.is_dir() and any(out_dir.iterdir()):
         raise ValueError(f"data/dataset/{out_dir.name} 已存在，不覆盖已有数据集")
 
     raw_dir.mkdir(parents=True, exist_ok=True)

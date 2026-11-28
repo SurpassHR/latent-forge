@@ -134,6 +134,7 @@ def overview(data_dir: Path, name: str) -> dict:
         "rejected": sum(1 for p in (raw / "_rejected").glob("*") if p.is_file())
         if (raw / "_rejected").is_dir() else 0,
         "normalized": _image_count(raw / "_norm"),
+        "hr_src": _image_count(raw / "_hr_src", skip={"manifest.json"}),
         "upscaled": _image_count(raw / "_hr", skip={"manifest.json"}),
         "built": built,
         "trigger": _recorded(info, job, "trigger"),
@@ -176,6 +177,7 @@ def detail(data_dir: Path, name: str) -> dict:
     card["files"] = [
         {"file": n, "captioned": n in captions, "caption": captions.get(n, ""),
          "normalized": (raw / "_norm" / n).is_file(),
+         "hr_src": (raw / "_hr_src" / n).is_file(),
          "upscaled": (raw / "_hr" / n).is_file()}
         for n in images
     ]

@@ -1,0 +1,34 @@
+.viewport { overflow-x: auto; padding: 8px 2px 12px; scrollbar-width: thin; }
+.track { display: flex; align-items: stretch; min-width: max-content; }
+.segment { display: flex; align-items: center; }
+.node { display: grid; grid-template-columns: auto 1fr auto; grid-template-rows: auto auto; gap: 4px 5px; width: 82px; min-height: 70px; padding: 8px 7px; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-surface); color: var(--studio-text); text-align: left; cursor: pointer; }
+.node:hover { border-color: var(--studio-line-strong); }
+.nodeIndex { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.nodeLabel { overflow: hidden; font-size: var(--studio-font-size-micro); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.nodeStatus { display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid var(--studio-line-strong); border-radius: 50%; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-meta); }
+.nodeDetail { grid-column: 1 / -1; overflow: hidden; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.connector { width: 10px; height: 1px; background: var(--studio-line-strong); }
+.connectorDone { background: var(--studio-accent); }
+.done { border-color: color-mix(in srgb, var(--studio-accent) 32%, transparent); }
+.done .nodeStatus { border-color: var(--studio-accent); background: var(--studio-accent); color: var(--studio-accent-ink); }
+.running { border-color: color-mix(in srgb, var(--studio-accent) 45%, transparent); background: linear-gradient(120deg, color-mix(in srgb, var(--studio-accent) 7%, transparent), transparent 60%), var(--studio-surface); }
+.running .nodeStatus { border-color: var(--studio-accent); color: var(--studio-accent); animation: workflow-pulse 1.6s ease-in-out infinite; }
+.waiting { border-color: color-mix(in srgb, var(--studio-crop) 46%, transparent); background: linear-gradient(120deg, color-mix(in srgb, var(--studio-crop) 8%, transparent), transparent 60%), var(--studio-surface); }
+.waiting .nodeStatus { border-color: var(--studio-crop); color: var(--studio-crop); }
+.failed { border-color: color-mix(in srgb, var(--studio-danger) 48%, transparent); background: var(--studio-danger-soft); }
+.failed .nodeStatus { border-color: var(--studio-danger); color: var(--studio-danger); }
+.skipped { opacity: .5; }
+.selected { box-shadow: 0 0 0 2px color-mix(in srgb, var(--studio-accent) 22%, transparent); }
+@keyframes workflow-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--studio-accent) 12%, transparent); } }
+
+@media (max-width: 760px) {
+  .viewport { overflow: visible; }
+  .track { display: grid; min-width: 0; gap: 6px; }
+  .segment { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .node { width: 100%; min-height: 58px; }
+  .connector { width: 1px; height: 8px; margin-left: 20px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .running .nodeStatus { animation: none; }
+}

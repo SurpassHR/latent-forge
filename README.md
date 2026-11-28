@@ -1,48 +1,103 @@
 # LoRA Dataset Studio
 
-本地 LoRA 图像训练集一站式工具：**Web 界面选主题 → 自动采集 → 审核裁剪 → 本地打标 → kohya 格式数据集**。
+本地 LoRA 图像训练集一站式工具：**Web 界面选主题 → 自动采集 → 审核 → SeedVR2 放大 → 裁剪 → 本地打标 → kohya 格式数据集**。
 打标由本地 JoyCaption（llama.cpp GGUF + Metal）完成，**不使用任何云端多模态 LLM API**。
 
 ## 界面
 
 前端是 **React 19 + TypeScript + Vite** 的暗色“数字暗房”工作台：左侧流水线轨道、中央联系表/
 裁剪画布、右侧检查器、底部上下文命令栏。图像是主视觉，技术参数和危险操作收进对应阶段。
+可复用 UI 已提取到 `@xmsthc/studio-ui`（`frontend/packages/studio-ui`）：主题令牌、基础控件、
+弹层与提示、页面结构和工作台外壳独立于数据集业务，其他 React 18.3+/19 项目可以直接复用；
+使用方式与兼容性见 [docs/studio-ui.md](docs/studio-ui.md)。
 
-- **阶段路由**：`#/library` 数据集库 · `#/collect` 采集 · `#/project/<名>/curate` 审核与裁剪 ·
-  `/caption` 打标 · `/upscale` 放大 · `/package` 组装与导出。旧 `#/gallery/<名>`、`#/review`、
+- **导航与项目页**：左轨为 `#/library` 数据集库 · `#/collect` 采集 · `#/train` 训练队列 ·
+  `#/workflows` Agent 工作流。
+  从数据集库打开 `#/project/<名>/curate` 后，数据集页内部显示该项目自己的流水线
+  （审核 / 放大 / 裁剪 / 打标 / 组装与导出 / 训练）。旧 `#/gallery/<名>`、`#/review`、
   `#/crop` 入口自动重定向。刷新回到同一项目与阶段。
 - **设计预览**：开发构建里的 `#/preview/library` 用本地 fixture 提供可点击的全流程演示，
   覆盖空状态、运行中、审核、裁剪、打标、放大和打包；不写真实数据。
 - **数据集库**：项目卡展示封面、阶段、打标覆盖率、更新时间和下一步；支持搜索、状态筛选、
   导入 kohya 成对目录或 `.zip`、继续审核、恢复组装与删除。
+  每个项目和数据集卡片都有「数据集配置」，可修改名称与触发词；重命名会同步移动原始/组装目录，
+  修改触发词会重写训练 caption，并更新训练队列与工作流里的采样 prompt。
 - **采集**：按“采集什么 / 质量与数量 / 产出方式”组织表单，支持多源独立关键词、跨源去重、
   本地打标模式、触发词和自动放大。开始后同页切换为实时工作台，显示阶段轨道、进度和日志；
   素材到位时只提示，不会未经点击强行换页。
-- **审核与裁剪合并**：联系表支持点选、Shift 连选、`J/K` 移动、`X` 排除、`C` 裁剪、空格预览。
-  裁剪画布支持比例锁定、四角缩放、进桶预估、胶卷切图、保存并下一张和恢复原图。
-  排除采用批次接口并可撤销；裁剪遍完成前服务端仍拒绝确认打标。没有活动审核任务时，可直接对
-  已有数据集的原图裁剪。
+- **审核 / 放大 / 裁剪分离**：Curate 只做保留与排除；Upscale 调用 Modal T4 上的 headless
+  SeedVR2；Crop 只裁剪 `_hr_src` 放大图并写 `_hr`，raw 原图永远保留。裁剪遍完成前服务端
+  拒绝开始打标。每张可显式「跳过裁剪」（原样复制到 `_hr`）；完成裁剪遍时未裁项也按跳过处理。
 - **打标**：点选图片在检查器中自动保存 caption，可单图重打标或批量补打；运行日志折叠在底部，
-  不占用主视觉。
-- **放大**：显示门控数量、已有 `_hr/` 产物、失败项和 ComfyUI 连接状态；支持内置 SeedVR2 或
-  API 格式工作流。产物不覆盖原图，完成后在“组装与导出”重建。
+  不占用主视觉。打标只把最终 `_hr` 像素缩小到 768px 再交给 JoyCaption（`LDS_CAPTION_MAX_EDGE`
+  可调），训练图本身保持原始放大尺寸，避免大图拖慢本地 8B 模型。
+- **放大**：显示门控数量、已有 `_hr_src/` 产物、失败项和 Modal ComfyUI 连接状态；
+  支持代理令牌、冷启动提示、T4 1280 短边上限和内置 SeedVR2 工作流。产物不覆盖原图。
 - **组装与导出**：集中几何整理、kohya `train_network.toml`、`preflight.md`、重建、上传、
   补抓、删除和 `.zip` 导出。导出可临时前置触发词，只修改 zip 副本。
+- **训练（Modal Fizgig）**：可选阶段。在 `#/train` 的「启动配置」里指定本机
+  `modal-fizgig` 项目、Modal CLI、profile 和 GPU，一次完成 `modal deploy`、代理令牌准备和
+  Fizgig 唤醒；项目页把数据集加入
+  全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
+  采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
+  Fizgig 会为每条 prompt 生成预览图。入队时会把数据集触发词自动移到每条 prompt 开头。
+  训练过程中每个 epoch 的预览图会实时出现在队列卡片里，可随时打开查看。
+  点击队列任务可查看详情：Modal 启动耗时、排队/训练开始/结束时间、训练速度（s/it 与 it/s）、
+  loss、LR、ETA、Fizgig run ID、输出目录和产物。
+  训练步数不足时可在队列卡片「续训」或调用 MCP `studio_train_continue`，从最新 checkpoint
+  继续到更大的总 epochs；不会原地修改正在运行的任务。
+  完成后的样例图和最终 `.safetensors` 会缓存到 `data/train_samples/`、`data/train_outputs/`；
+  若 Modal 已停止，可从 Volume 用队列卡片的「恢复产物」重新取回。
+  `#/train` 可跨数据集查看/停止/重试所有队列项并下载 LoRA。
+  队列没有运行中、排队中或待确认的测试后，自动执行 `modal app stop` 释放 GPU；
+  Volume 中的模型、数据和 LoRA 保留。
+  连接地址和 Modal 代理令牌只保存在本机（Modal 代理负责 header 验证，Fizgig
+  没有单独的登录密码）；Agent 可通过
+  `studio_fizgig_*` / `studio_train_*` 查看状态、上传、入队、读日志和停止。连接和接口细节见
+  [docs/fizgig-training.md](docs/fizgig-training.md)。
 - **交互状态**：toast、行内错误、乐观更新、撤销排除、`⌘K` 命令面板、检查器固定/收起、
-  紧凑/舒适密度；采集配置仍保存到服务端 `data/ui_settings.json`，纯视图偏好保存在浏览器本地。
-- 图像侧数据仍遵循 `_hr` > `_norm` > 原图；视频保留预览和服务器匀速取帧；所有生成、裁剪、
+  紧凑/舒适密度、亮/暗主题切换；采集配置仍保存到服务端 `data/ui_settings.json`，
+  纯视图偏好（含主题）保存在浏览器本地。
+- **数据集页**：打开数据集后，右主区顶部显示「数据集流水线」（审核 / 放大 / 裁剪 /
+  打标 / 组装与导出 / 训练），阶段状态和待处理数量直接标在流水线标签上。
+- **大图集性能**：网格使用 `/api/thumb` 生成的缓存 WebP 缩略图，配合懒加载、异步解码和
+  `content-visibility`；原图只在预览/编辑器/裁剪画布中加载。
+- **Agent 任务助手**：页面底部悬浮 sparkle 胶囊，hover 即展开输入框（`⌘J` 也可展开）。
+  每次从胶囊进入都是临时会话，不显示或恢复历史；思考、工具调用和命令折叠在输入框内
+  实时刷新，最终总结从输入框上方向上展开。Agent dock 在应用布局层常驻，切换数据集或
+  阶段不会丢失当前临时会话；运行中的 turn 可以停止，`+` 直接开始新会话。
+- **Provider & Models**：顶栏模型胶囊显示当前 Provider/Model 与健康状态，`#/settings` 可读取
+  `~/.codex/config.toml` 的 Provider、自动发现 `/v1/models`、添加 Studio 本地 OpenAI Responses
+  Provider，并为全局默认和当前会话切换模型。无效模型会在发送前被阻止，旧会话可保留 thread
+  直接换模型继续。密钥只保存在本机 `0600` 文件，不进入 UI 响应、日志或命令行参数。
+- **Agent 工作流**：MCP 可以从新采集或已有数据集启动持久工作流，依次完成审核门、数据准备、
+  Modal/Fizgig、低分辨率测试、人工确认、正式训练、LoRA 归档和资源释放。`#/workflows` 用
+  自绘流程图展示所有运行，人工等待节点可直接跳转审核、查看测试样例或授权 GPU；人工门禁不会
+  被 Agent 绕过。详见 [docs/workflows.md](docs/workflows.md)。
+- 图像侧数据遵循 `_hr`（裁剪后的放大图）> `_norm` > 原图；`_hr_src` 保存未裁放大图；
+  视频保留预览和服务器匀速取帧；所有生成、裁剪、
   打标、放大逻辑继续由原 FastAPI 流水线承担。
 
 ## 测试
 
 ```bash
-./start.sh test          # 后端 pytest + 前端 Vitest
+./start.sh test          # 后端 pytest + 前端/UI 组件 Vitest
+./start.sh test-full     # 再跑视觉回归、打包/React 18 冒烟和 Playwright E2E
 ```
 
 后端测试覆盖去重/校验/并行抓取/组装/数据集 API/阶段生命周期/审核裁剪/裁剪门禁/批量排除撤销/
-导入数据集/设置持久化/MCP 工具/内置打标服务/启动脚本；前端测试覆盖项目阶段、检查器、裁剪几何、
-选择范围和关键组件，Playwright 覆盖 `#/preview` 的完整点击流程。需要浏览器时先运行
+导入数据集/设置持久化/MCP 工具/内置打标服务/启动脚本/Modal 启动与自动释放/Agent 工作流状态机；
+前端测试覆盖项目阶段、工作流图、检查器、裁剪几何、选择范围和关键组件，Playwright 覆盖
+`#/preview` 的完整点击流程（含工作流确认与 Modal 停止/重启）。
+需要浏览器时先运行
 `npm --prefix frontend exec playwright install chromium`。
+
+组件库展厅：
+
+```bash
+npm --prefix frontend run dev:gallery --workspace @xmsthc/studio-ui
+npm --prefix frontend run test:ui:visual
+```
 
 ## 启动
 
@@ -58,6 +113,28 @@
 ```
 
 `setup` 会安装 Python 与 npm 依赖并构建 `frontend/dist`；之后 `web` 只在源码比产物新时重建。
+
+## Agent 任务助手
+
+页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 `codex exec`，并为本次临时会话显式注入
+项目自带的 `lora-dataset-studio` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
+放大、组装和打包。UI 不加载历史会话；运行记录仍写入 `data/agent/` 便于诊断。
+
+- 需要本机安装并登录 Codex CLI。默认自动查找 `codex`，macOS 也会尝试 ChatGPT App 内置路径；
+  可用 `LDS_CODEX_CLI=/path/to/codex` 指定。
+- Provider/Model 默认从 Codex 配置继承，也可在 Studio 设置页覆盖；Studio 不修改
+  `~/.codex/config.toml`，每次 `codex exec` 只注入本次选择的模型与 Provider。
+  详见 [docs/agent-models.md](docs/agent-models.md)。
+- 视觉相关判断要求 agent 使用 `ldp_contact_sheet(inline=True)` 实际查看 contact sheet；
+  标签共现只能用于候选召回，不能当作“画面符合”的结论。
+- Agent 的工作目录是 `data/agent/workspaces/<session>/`，提示词禁止修改仓库代码或执行 git；
+  数据集变更必须通过 MCP 工具。Studio 对自带 MCP server 的工具做预授权，并让 Codex 运行在
+  `workspace-write` 沙箱中；不使用依赖 `codex-auto-review` 的自动审批，因此第三方 Provider
+  （如 OpenCode Go）也能正常调用工具。危险操作仍由 MCP 的 `confirm_spend` / 人工确认门禁拦截。
+- API 只接受本机回环地址请求。若确实要从局域网访问，需显式设置
+  `LDS_AGENT_ALLOW_REMOTE=1`，并自行承担本地工具执行权限风险。
+- 运行中可点「停止」，后端会结束整个进程组；一次会话只允许一个 turn，后续消息会 resume 同一 Codex thread。
+- 采集/打标等长任务不会阻塞 HTTP：消息接口立即返回，结果通过 `WS /ws/agent/{id}` 推送。
 
 `start.sh` 只是把下面这些原命令包了一层：
 
@@ -105,7 +182,7 @@ Web 界面默认带人工审核。
 ## 给 agent 用（MCP）
 
 `ldp/mcp_server.py` 把整条流水线做成 MCP 工具（stdio），agent 自己就能跑
-「采集 → 打标 → 几何整理 → 放大 → 组装 → 生成训练配置」：
+「采集 → 审核 → 放大 → 裁剪 → 打标 → 组装 → 生成训练配置」：
 
 ```bash
 .venv/bin/python -m ldp.mcp_server          # 被 MCP 客户端拉起（.mcp.json 已随仓库提供）
@@ -113,6 +190,7 @@ Web 界面默认带人工审核。
 
 - **`ldp_*`**：库直调，只看 `data/`，不依赖 web 服务。采集 `ldp_fetch`、打标 `ldp_caption`、
   几何整理 `ldp_normalize`、放大 `ldp_upscale`、组装 `ldp_build`、训练包 `ldp_pack`，
+  单步排除/撤回误删 `ldp_reject` / `ldp_restore`，
   外加 `ldp_list_datasets` / `ldp_dataset_detail` / `ldp_presets` / `ldp_caption_status` /
   `ldp_caption_service`（预热/释放打标服务）等视图与开关——打标服务是内置的，
   不可用时 `ldp_caption` 会用本地 JoyCaption 自己拉起，不用你先准备
@@ -123,11 +201,16 @@ Web 界面默认带人工审核。
   本地截图或官方版权绘、`ldp_import_dataset` 导入现成的 jpg + txt 成对数据集
   （导入即组装，可继续裁剪/放大/重打标/打包）——动漫角色的训练集不必再依赖 booru 标签
 - **`studio_*`**：驱动正在运行的 web 后端（`studio_create_job`、`studio_job_status`、
-  `studio_review`、`studio_mark_crop_done`、`studio_submit_review`、`studio_rerun_stage`），
-  保留「人工审核 → 裁剪 → 打标」门禁；后端没跑时这些工具不会被注册，agent 只会拿到
-  可用的 `ldp_*`
+  `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_refetch_review`、
+  `studio_rerun_stage`、`studio_fizgig_*`、`studio_train_*`、`studio_modal_*`、
+  `studio_workflow_*`），保留「人工审核 → 裁剪 → 打标」门禁；最终 approve 与
+  crop-done 只在浏览器里完成，不暴露给 agent。后端没跑时这些工具不会被注册，
+  agent 只会拿到可用的 `ldp_*`
+- **采集默认走人工审核**：用户说「采集 / 抓取 / 收集 / 补图」时，agent 使用
+  `studio_create_job` 并停在审核门；只有明确要求「全自动 / 跳过人工审核 / 无人值守」
+  时才走 `ldp_fetch` 离线全流程。
 
-配置（Claude Code / Codex / Cursor / Claude Desktop）、环境变量、全部工具与两条典型工作流见
+配置（Claude Code / Codex / Cursor / Claude Desktop）、环境变量、全部工具与典型流程见
 [docs/mcp.md](docs/mcp.md)。
 
 ## 数据源
@@ -140,8 +223,9 @@ Web 界面默认带人工审核。
 | `rule34world` | — | 站点不可用（API 404，中继也取不到结果；界面上没有这个源） |
 | `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
 | `google` | key，或 macOS 本机 Chrome（免 key） | Google 图片搜索；单查询最多取 100 张（CSE 上限） |
+| `x` | 本机 Chrome 的 x.com 登录 cookie（免配置），或公开 syndication 快照 | 按作者采集：`tags` 填 `gonggong_ill` / `@gonggong_ill` / `https://x.com/gonggong_ill`。默认读 Chrome 里已登录的 x.com 会话，纯 HTTP 调 X GraphQL，取**实时时间线**（含 2026 最新作品）；Chrome 只读、不弹窗。没登录时退回公开快照（只到 2025）。也接受 `.../status/<id>` 只取单帖。转推、视频/GIF 跳过 |
 
-### Chrome 中继（`google` / `gelbooru` / `rule34xxx` 的免 key 路线）
+### Chrome 中继（`google` / `gelbooru` / `rule34xxx` 的浏览器路线）
 
 Google 不再给浏览器以外的客户端提供图片搜索，gelbooru 家族的 JSON API 要账号，
 但**在真实浏览器里打开网页是匿名可用的**。这条路线借用你自己正在用的 Chrome
@@ -164,24 +248,77 @@ CLI 另有 `--api-key` / `--cx`。
 另外两点要知道：抓取时会**短暂弹出一个 Chrome 窗口**（结束自动关闭，不会动你现有标签页），
 以及 macOS 首次使用会弹「允许控制 Google Chrome」的授权（已授权过一次就不用再点）。
 
+### X 源：借登录会话，但不碰浏览器
+
+X 的实时时间线要登录。`x` 源不打开、不切换、不滚动 Chrome，而是：
+
+1. 从 `~/Library/Application Support/Google/Chrome/*/Cookies` 里读 x.com 的 `auth_token` / `ct0`；
+2. 用 macOS Keychain 里的 `Chrome Safe Storage` 密钥解密（Chrome 127+ 的 32 字节 host 前缀会校验后剥掉）；
+3. 生成 `x-client-transaction-id`，带着 cookie 调 `https://x.com/i/api/graphql/...` 的 `UserByScreenName` + `UserTweets`；
+4. 按 cursor 翻页，过滤转推与视频，取 `pbs.twimg.com` 原图。
+
+这些 cookie 只发给 x.com，不写回 Chrome，也不落盘到本工具。想完全禁用登录会话、只用公开快照：
+启动前 `export LDP_X_NO_SESSION=1`。GraphQL 有独立限流（429 会说明重试时间）。
+
+## i2i 配对数据集（Fizgig Edit LoRA）
+
+i2i 与 t2i 是两套独立流水线。数据集创建时选择 i2i，之后类型只读：
+
+1. 数据集库「新建」→ 先选 T2I 或 I2I，创建空数据集（采集/导入不在新建时决定）：
+   - T2I 进入「开始」页，采集与导入随时自由选择；
+   - I2I 进入配对页，左右两侧导入，或用「从已有采集」按同名文件配对；
+2. 配对页左右两侧分别导入 start / end，支持 Ctrl+V、拖入文件/图片、选择文件夹；
+3. 左右各点一张，点「配对 ⏎」或按 Enter；两张图从面板移除并进入候选栏；
+4. 未配对图可用缩略图右下角 × 移除；配对长宽比相差 > 2% 会被拒绝；
+5. 「完成配对」写出 `data/raw/<name>/start`、`end`；两侧分别打标（内容描述）；
+6. 「组装」把 end 写成 `data/dataset/<name>/0000.jpg + .txt`，start 写成 `_control/0000.jpg`；
+7. Fizgig 训练只显示支持 Edit LoRA 的系列，上传两个文件夹并把 `_control` 作为 Originals folder。
+
+i2i 的 start caption 只存档；Fizgig 训练使用 end caption，Edit 指令只用于预览。
+本期 i2i 不做裁剪/几何整理/放大，要求配对图已同裁剪、同比例。
+
 ## 目录结构
 
 ```
 lora-dataset-studio/
 ├── server.py            # FastAPI 后端（任务/进度/数据集 API）
 ├── frontend/            # React 19 + TS + Vite 前端（CSS Modules，构建到 dist/）
+│   └── packages/studio-ui/  # 可复用主题、控件、弹层与工作台外壳
 ├── ldp/                 # 流水线引擎（fetch/caption/build/serve）
+│   ├── agent.py         # Web Agent 的 Codex CLI 会话桥
 │   ├── cli.py           # 命令行入口
+│   ├── modal_runtime.py # Modal deploy / app stop / Fizgig 唤醒与自动释放
 │   └── mcp_server.py    # MCP 工具（stdio，见 docs/mcp.md）
 ├── data/
 │   ├── raw/<任务名>/     # 原图 + meta.jsonl + captions.json（可换参数重新 build）
-│   └── dataset/<任务名>/ # kohya 格式：0000.jpg + 0000.txt
+│   ├── dataset/<任务名>/ # kohya 格式：0000.jpg + 0000.txt
+│   ├── raw/<任务名>/_hr_src/  # SeedVR2 未裁放大图
+│   ├── raw/<任务名>/_hr/      # 最终裁剪放大图（训练使用）
+│   ├── raw/<任务名>/crop_state.json  # 裁剪记录与批次完成状态
+│   ├── modal.json       # 本机 Modal 启动配置（不含代理令牌）
+│   ├── modal_state.json # 启动阶段、日志和自动释放状态
+│   ├── fizgig.json      # Fizgig URL + Modal 代理令牌（0600）
+│   ├── workflows.json   # Agent 工作流状态、步骤、日志和人工等待点
+│   ├── train_outputs/   # 工作流自动归档的 LoRA 产物
+│   ├── train_samples/   # 测试/正式训练样例的本地缓存（容器停止后仍可查看）
+│   ├── agent_settings.json   # Studio 默认 Provider/Model
+│   ├── codex_providers.json  # Studio 自定义 Provider 与本地密钥（0600）
+│   └── agent/           # Agent 会话、scratch workspace 与工具事件（本地持久化）
+├── modal/seedvr2/       # 专用 Modal T4 headless ComfyUI + SeedVR2
 └── models/              # JoyCaption GGUF
 ```
 
 ## API
 
 - `GET /api/server` 打标服务状态 · `GET /api/version` 版本
+- `GET /api/thumb?path=dataset/<名>/<file>&w=360` 缓存 WebP 缩略图（也支持 `raw/<名>/<file>`；
+  网格专用，原图仍走 `/data/...`）
+- **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
+  `GET /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
+  `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
+  · **Provider/Model**：`GET /api/agent/settings` · `PUT /api/agent/settings` ·
+  `GET/POST /api/agent/providers` · `PUT/DELETE /api/agent/providers/{id}` ·
+  `GET .../models?refresh=` · `POST .../test` · `PUT /api/agent/sessions/{id}/model`
 - `GET/PUT /api/settings` 界面控件状态持久化（`PUT` 保存，`POST` 等价供 sendBeacon 使用）
 - `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取；
   `upscale: true` 开启流水线自动放大步，`preset` 可选；同名数据集进行中时拒绝）
@@ -213,17 +350,32 @@ lora-dataset-studio/
   是否已裁剪；处理后 URL 可用 `cropV` 失效缓存）
   · `POST /api/raw/{name}/{file}/crop` 数据集级裁剪（无需审核任务，就地裁 + `_original/` 备份 +
   失效 `_norm`/`_hr`；`{x,y,w,h}` 取当前图比例框）· `DELETE .../crop` 恢复原图
+- `GET /api/datasets/{name}/crop` 放大图裁剪清单（`_hr_src` 为源、`_hr` 为最终）·
+  `POST/DELETE /api/datasets/{name}/{file}/crop` 裁剪/恢复放大图 ·
+  `POST /api/datasets/{name}/crop-done` 完成本轮裁剪
 - `POST /api/datasets/{name}/stages/fetch` 补抓（`{count}`，走审核后增量并入）
   · `POST /api/datasets/{name}/stages/caption` 重跑打标（`{mode?, force?}`）
   · `POST .../stages/normalize` 几何整理（`{preset, no_trim?, force?}`）
   · `POST .../stages/pack` 生成训练包（`{preset, repeats?, batch_size?, tag_dropout?}`）
   · `POST .../stages/upscale` 等比放大（`{preset, base_url?, workflow?, force?}`，返回 job_id；
-  `workflow` 为 API 格式 `.json` 路径，留空用设置里的 `upscaleWorkflow`，再留空用内置 SeedVR2 图）
+  产物写 `_hr_src`，`workflow` 留空用内置精简 SeedVR2 图）
 - `GET /api/presets` 训练底座预设列表（`resolution` / `bucket_min|max` / `bucket_reso_steps` /
   `upscale_short_edge`）；`POST /api/jobs` 与阶段接口都接受 `preset`（`""` = 不启用）
-- `GET /api/comfyui/status` ComfyUI 可达性（`?url=`，默认 `$COMFYUI_BASE_URL` 或
-  `http://127.0.0.1:8188`）；放大用的模型可用 `$SEEDVR2_DIT_MODEL` / `$SEEDVR2_VAE_MODEL` /
-  `$SEEDVR2_DEVICE` 覆盖
+- `GET/PUT /api/comfyui` ComfyUI URL/代理令牌（令牌不回传）· `POST /api/comfyui/test` 测试/唤醒 ·
+  `GET /api/comfyui/status` 兼容旧客户端
+- **Modal Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与 Modal 代理令牌
+  · **Modal 生命周期**：`GET/PUT /api/modal` 启动配置 · `POST /api/modal/start` 部署并唤醒 Fizgig
+  · `POST /api/modal/stop` 停止应用、释放 GPU
+  · `POST /api/fizgig/upload` 上传已组装数据集 · `POST /api/fizgig/train` 规划并启动训练
+  · `GET /api/fizgig/run?since=` run 状态与增量日志 · `POST /api/fizgig/stop` 停止
+  · `GET /api/fizgig/outputs` 输出 LoRA/checkpoint · `GET /api/fizgig/download?path=` 代理下载
+  · **全局队列**：`GET/POST /api/train/queue` · `POST /api/train/queue/{id}/approve|stop|retry`
+  · `POST /api/train/queue/{id}/continue` 从最新 checkpoint 续训到更大的总 epochs
+  · `POST /api/train/sample-prompts` 用已配置模型生成多条采样 prompt
+  · `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`
+  · `POST /api/train/queue/{id}/download-outputs` 归档正式训练 safetensors
+- **Agent 工作流**：`GET/POST /api/workflows` · `GET /api/workflows/{id}`
+  · `POST /api/workflows/{id}/resume|approve-test|cancel|retry`
 - `POST /api/datasets/{name}/recover` 恢复未登记采集（审核 → 打标 → 组装）
   · `DELETE /api/raw/{name}` 丢弃未登记采集记录
 - `DELETE /api/datasets/{name}` 删除数据集（`?raw=1` 同时删除 `data/raw/<name>` 原始采集，

@@ -59,6 +59,21 @@ class TestRead:
         assert r.status_code == 200
         assert r.json()["preset"] == "sdxl"
 
+    def test_thumbnails_are_small_cached_webp(self, client, dataset, tmp_path):
+        r = client.get("/api/thumb", params={"path": "dataset/demo/0000.jpg", "w": 200})
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("image/webp")
+        with Image.open(io.BytesIO(r.content)) as thumb:
+            assert max(thumb.size) <= 200
+        first = r.headers["etag"]
+        cached = client.get("/api/thumb", params={"path": "dataset/demo/0000.jpg", "w": 200})
+        assert cached.status_code == 200 and cached.headers["etag"] == first
+        assert any((tmp_path / ".thumbs").iterdir())
+
+    def test_thumbnail_rejects_paths_outside_data(self, client):
+        assert client.get("/api/thumb", params={"path": "../etc/passwd"}).status_code == 404
+        assert client.get("/api/thumb", params={"path": "dataset/demo/nope.jpg"}).status_code == 404
+
     def test_legacy_dataset_without_items_json(self, client, dataset):
         (dataset / "items.json").unlink()
         r = client.get("/api/datasets/demo")
@@ -71,6 +86,42 @@ class TestRead:
 
     def test_path_traversal_rejected(self, client, tmp_path):
         assert client.get("/api/datasets/..%2Fetc").status_code in (404, 422)
+
+
+class TestDatasetConfig:
+    def test_changes_trigger_and_rewrites_captions(self, client, dataset):
+        response = client.patch("/api/datasets/demo/config", json={"trigger": "scream"})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["trigger"] == "scream" and body["trigger_changed"] is True
+        assert body["captions_updated"] == 2
+        assert (dataset / "0000.txt").read_text().startswith("scream, 1girl")
+        assert (dataset / "0001.txt").read_text().startswith("scream, ")
+        info = json.loads((dataset / "dataset_info.json").read_text())
+        assert info["trigger"] == "scream" and info["cfg"]["trigger"] == "scream"
+        detail = client.get("/api/datasets/demo").json()
+        assert detail["trigger"] == "scream"
+
+    def test_renames_the_dataset_directory(self, client, dataset, tmp_path):
+        response = client.patch("/api/datasets/demo/config", json={"name": "renamed"})
+        assert response.status_code == 200, response.text
+        assert response.json()["renamed"] is True
+        assert not dataset.exists()
+        renamed = tmp_path / "dataset" / "renamed"
+        assert (renamed / "items.json").is_file()
+        info = json.loads((renamed / "dataset_info.json").read_text())
+        assert info["cfg"]["name"] == "renamed"
+        assert client.get("/api/datasets/demo").status_code == 404
+        assert client.get("/api/datasets/renamed").json()["trigger"] == "miku"
+
+    def test_rejects_a_name_in_use(self, client, dataset, tmp_path):
+        (tmp_path / "dataset" / "other").mkdir()
+        response = client.patch("/api/datasets/demo/config", json={"name": "other"})
+        assert response.status_code == 409
+
+    def test_rejects_commas_in_the_trigger(self, client, dataset):
+        response = client.patch("/api/datasets/demo/config", json={"trigger": "one, two"})
+        assert response.status_code == 400
 
 
 class TestUpdate:
@@ -517,6 +568,50 @@ class TestRawCrop:
         assert client.get("/api/raw/nope").status_code == 404
         assert client.post(f"/api/raw/{name}/nope.jpg/crop",
                            json={"x": 0, "y": 0, "w": 1, "h": 1}).status_code == 404
+
+    def test_import_pasted_images_into_raw(self, client, tmp_path):
+        name = self.imported(client, tmp_path)
+        raw = server_mod.DATA_DIR / "raw" / name
+        first = make_png((620, 620))
+        second = make_png((660, 640))
+        r = client.post(
+            f"/api/raw/{name}/import",
+            data={"origin": "paste"},
+            files=[
+                ("files", ("shot.png", first, "image/png")),
+                ("files", ("shot.png", second, "image/png")),
+            ],
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["imported"] == 2
+        assert body["files"] == ["shot.png", "shot_1.png"]
+        assert (raw / "shot.png").is_file()
+        assert (raw / "shot_1.png").is_file()
+        rows = [json.loads(line) for line in (raw / "meta.jsonl").read_text().splitlines()]
+        assert rows[-1]["origin"] == "paste/shot_1.png"
+
+        duplicate = client.post(
+            f"/api/raw/{name}/import",
+            data={"origin": "drop"},
+            files=[("files", ("again.png", first, "image/png"))],
+        )
+        assert duplicate.status_code == 200
+        assert duplicate.json()["imported"] == 0
+        assert duplicate.json()["skipped"]["md5 duplicate"] == 1
+
+    def test_raw_import_needs_images_and_an_existing_collection(self, client, tmp_path):
+        assert client.post(
+            "/api/raw/nope/import",
+            files=[("files", ("shot.png", make_png(), "image/png"))],
+        ).status_code == 404
+        name = self.imported(client, tmp_path)
+        r = client.post(
+            f"/api/raw/{name}/import",
+            files=[("files", ("notes.txt", b"not an image", "text/plain"))],
+        )
+        assert r.status_code == 400
+        assert "图片" in r.json()["error"]
 
 
 def zip_bytes(entries):

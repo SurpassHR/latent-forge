@@ -1,11 +1,12 @@
 export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'canceled';
-export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'upscale';
-export type JobStage = 'fetch' | 'caption' | 'upscale' | 'build';
-export type ProjectStage = 'curate' | 'caption' | 'upscale' | 'package';
-export type WorkspaceStage = 'library' | 'collect' | ProjectStage;
+export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'i2i_caption' | 'upscale';
+export type JobStage = 'fetch' | 'upscale' | 'crop' | 'caption' | 'build';
+export type ProjectStage = 'start' | 'pairs' | 'curate' | 'upscale' | 'crop' | 'caption' | 'package' | 'train';
+export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'workflows' | 'settings' | ProjectStage;
 
 export interface DatasetSummary {
   name: string;
+  type?: 't2i' | 'i2i';
   images: number;
   captioned: number;
   trigger: string;
@@ -22,6 +23,66 @@ export interface DatasetSummary {
   parked?: boolean;
   orphan?: boolean;
   note?: string;
+  hr_src?: number;
+  hr?: number;
+  crop_done?: boolean;
+  reviewed?: boolean;
+  empty?: boolean;
+  i2i?: I2iState | null;
+  edit_instruction?: string;
+}
+
+export interface I2iSideImage {
+  file: string;
+  width: number;
+  height: number;
+}
+
+export interface I2iPair {
+  id: string;
+  start: string;
+  end: string;
+  start_width: number;
+  start_height: number;
+  end_width: number;
+  end_height: number;
+  created?: number;
+}
+
+export interface I2iSideState {
+  total: number;
+  available: I2iSideImage[];
+  paired: number;
+  finalized: number;
+  captioned: number;
+}
+
+export interface I2iState {
+  type: 'i2i';
+  trigger: string;
+  edit_instruction: string;
+  caption_mode: string;
+  sides: { start: I2iSideState; end: I2iSideState };
+  pairs: I2iPair[];
+  finalized: boolean;
+}
+
+export interface I2iImportResult {
+  ok: boolean;
+  side: 'start' | 'end';
+  imported: string[];
+  skipped: Record<string, number>;
+  errors: Array<{ file: string; error: string }>;
+  i2i: I2iState;
+}
+
+export interface I2iFromCollectionsInput {
+  name: string;
+  start: string;
+  end: string;
+  trigger?: string;
+  edit_instruction?: string;
+  caption_mode?: string;
 }
 
 export interface DatasetItem {
@@ -30,13 +91,21 @@ export interface DatasetItem {
   caption: string;
   captioned: boolean;
   tags: string[];
+  width?: number;
+  height?: number;
   src?: string | null;
   size?: [number, number] | null;
   built?: boolean;
+  effective_variant?: 'hr' | 'norm' | 'src';
+  effective_width?: number;
+  effective_height?: number;
+  effective_url?: string;
+  stale?: boolean;
 }
 
 export interface DatasetDetail {
   name: string;
+  type?: 't2i' | 'i2i';
   items: DatasetItem[];
   trigger: string;
   built?: boolean;
@@ -48,6 +117,33 @@ export interface DatasetDetail {
   stage?: JobStage;
   progress?: number;
   mtime?: number;
+  hr_src?: number;
+  hr?: number;
+  crop_done?: boolean;
+  reviewed?: boolean;
+  i2i?: I2iState | null;
+  edit_instruction?: string;
+  caption_mode?: string;
+  info?: Record<string, unknown>;
+  empty?: boolean;
+}
+
+export interface DatasetConfigInput {
+  name?: string;
+  trigger?: string;
+  edit_instruction?: string;
+  caption_mode?: string;
+}
+
+export interface DatasetConfigResult {
+  ok: boolean;
+  old_name: string;
+  name: string;
+  trigger: string;
+  renamed: boolean;
+  trigger_changed: boolean;
+  captions_updated: number;
+  queue_jobs_updated: number;
 }
 
 export interface SourceSpec {
@@ -158,11 +254,472 @@ export interface UpscaleStatus {
   preset: string;
   summary?: Record<string, unknown>;
   hr_files: number;
+  hr_src_files?: number;
+  crop_done?: boolean;
   total: number;
   needed: number;
   pending: number;
   files: string[];
   failures: Array<{ file: string; error: string }>;
+}
+
+export interface CropItem {
+  file: string;
+  source_url: string;
+  url: string;
+  final_url: string;
+  source_variant: 'hr_src' | 'norm' | 'src' | 'legacy_hr';
+  source_size: [number, number];
+  width: number;
+  height: number;
+  cropped: boolean;
+  skipped: boolean;
+  has_final: boolean;
+  cropV: number;
+  upscale_pending?: boolean;
+  upscale_target?: number | null;
+  cropable?: boolean;
+}
+
+export interface CropStatus {
+  name: string;
+  done: boolean;
+  total: number;
+  cropped: number;
+  skipped: number;
+  preset: string;
+  preset_label: string;
+  upscale_needed: number;
+  items: CropItem[];
+}
+
+export interface ComfyUIConfig {
+  url: string;
+  workflow: string;
+  color_correction: string;
+  max_short_edge: number;
+  max_resolution: number;
+  has_proxy_token: boolean;
+  endpoints: ComfyEndpoint[];
+}
+
+export interface ComfyEndpoint {
+  id: string;
+  name: string;
+  url: string;
+  has_proxy_token: boolean;
+  created: number;
+  updated: number;
+}
+
+export interface FizgigConnection {
+  url: string;
+  has_proxy_token: boolean;
+  family: string;
+  preset: string;
+  epochs: number;
+  megapixels: string;
+  lora_name: string;
+  sample_prompt: string;
+  sample_prompts?: string[];
+}
+
+export interface FizgigFormRow {
+  key?: string;
+  label?: string;
+  kind?: string;
+  default?: unknown;
+}
+
+export interface FizgigSchemaFamily {
+  key: string;
+  display_name?: string;
+  gui_label?: string;
+  media?: string[];
+  is_refmod?: boolean;
+  edit_training?: boolean;
+  presets?: Array<{ name: string; values: Record<string, unknown> }>;
+  form?: { sections?: Array<{ title?: string; rows?: FizgigFormRow[] }> };
+}
+
+export interface FizgigSchema {
+  families: FizgigSchemaFamily[];
+  order: string[];
+}
+
+export interface FizgigDataset {
+  name: string;
+  path: string;
+  pictures: number;
+  clips: number;
+  songs: number;
+  captioned: number;
+  time?: number;
+  sub_items?: number;
+}
+
+export interface FizgigRunProgress {
+  epoch?: number | null;
+  total_epochs?: number | null;
+  step?: number;
+  total_steps?: number;
+  percent?: number;
+  speed?: string;
+  loss?: string;
+  eta?: string;
+  lr?: string;
+  note?: string;
+}
+
+export interface FizgigRun {
+  state: string;
+  stage?: string;
+  lora?: string;
+  family?: string;
+  image_folder?: string;
+  output_dir?: string;
+  running?: boolean;
+  progress?: FizgigRunProgress | null;
+  error?: string;
+  history_id?: string;
+  started_at?: number | null;
+  training_at?: number | null;
+  ended_at?: number | null;
+  values?: Record<string, unknown>;
+}
+
+export interface FizgigOutputFile {
+  name: string;
+  path: string;
+  size: number;
+  epoch?: number | null;
+  kind?: string;
+  download?: string;
+}
+
+export interface FizgigOutputRun {
+  name: string;
+  folder: string;
+  files: FizgigOutputFile[];
+  samples?: number;
+  time?: number;
+}
+
+export interface FizgigState extends FizgigConnection {
+  connected: boolean;
+  detail: string;
+  schema?: FizgigSchema;
+  stats?: { device_name?: string; vram?: number[]; ram?: number[]; vram_peak?: number };
+  run?: FizgigRun;
+  datasets?: { root: string; datasets: FizgigDataset[]; total?: number };
+  outputs?: { runs: FizgigOutputRun[]; folders: string[] };
+}
+
+export interface FizgigConnectionInput {
+  url?: string;
+  proxy_token?: string;
+  family?: string;
+  preset?: string;
+  epochs?: number;
+  megapixels?: string;
+  lora_name?: string;
+  sample_prompt?: string;
+  sample_prompts?: string[];
+}
+
+export interface FizgigTrainInput {
+  name: string;
+  family?: string;
+  lora_name?: string;
+  epochs?: number;
+  megapixels?: string;
+  preset?: string;
+  sample_prompt?: string;
+  sample_prompts?: string[];
+  upload?: boolean;
+  force?: boolean;
+  overrides?: Record<string, unknown>;
+}
+
+export interface FizgigTrainResult {
+  ok: boolean;
+  error?: string;
+  warnings?: string[];
+  problems?: string[];
+  uploaded?: { folder?: string; dataset?: FizgigDataset; files?: string[] } | null;
+  dataset?: FizgigDataset | null;
+  family?: string;
+  values?: Record<string, unknown>;
+  plan?: Record<string, unknown>;
+  start?: Record<string, unknown>;
+  run?: FizgigRun;
+}
+
+export type TrainingStrategy = 'test' | 'formal';
+export type TrainingJobStrategy = TrainingStrategy | 'continue';
+export type TrainingQueueStatus =
+  | 'queued' | 'uploading' | 'starting' | 'running' | 'waiting_approval'
+  | 'completed' | 'approved' | 'failed' | 'blocked' | 'stopped'
+  | 'canceled' | 'paused' | 'interrupted';
+
+export interface TrainingSample {
+  name: string;
+  path: string;
+  epoch?: number | null;
+  time?: number;
+  prompt?: string;
+  url?: string;
+  local?: string;
+}
+
+export interface TrainingArtifact {
+  name: string;
+  path: string;
+  size: number;
+  url: string;
+}
+
+export interface TrainingQueueJob {
+  id: string;
+  name: string;
+  strategy: TrainingJobStrategy;
+  status: TrainingQueueStatus;
+  family: string;
+  target_lora: string;
+  lora_name: string;
+  epochs: number;
+  megapixels: string;
+  formal_epochs: number;
+  formal_megapixels: string;
+  preset: string;
+  sample_prompt: string;
+  sample_prompts?: string[];
+  force: boolean;
+  created: number;
+  started?: number | null;
+  ended?: number | null;
+  error?: string;
+  waiting_for_runtime?: boolean;
+  warnings?: string[];
+  problems?: string[];
+  progress?: FizgigRunProgress | null;
+  run?: FizgigRun;
+  samples?: TrainingSample[];
+  artifacts?: TrainingArtifact[];
+  samples_error?: string;
+  parent_test?: string | null;
+  approved_job?: string | null;
+  parent_job?: string | null;
+  target_epochs?: number;
+  continue_mode?: 'after_current' | 'now';
+  fizgig_run_id?: string;
+  continue_result?: Record<string, unknown>;
+  values?: Record<string, unknown>;
+  plan?: Record<string, unknown>;
+  train_mode?: 't2i' | 'i2i';
+  edit_instruction?: string;
+  control_dataset?: string;
+}
+
+export interface TrainingQueueSummary {
+  jobs: TrainingQueueJob[];
+  counts: Partial<Record<TrainingQueueStatus, number>>;
+  active: TrainingQueueJob | null;
+}
+
+export interface TrainingEnqueueInput {
+  name: string;
+  strategy?: TrainingStrategy;
+  family?: string;
+  lora_name?: string;
+  epochs?: number;
+  megapixels?: string;
+  test_epochs?: number;
+  test_megapixels?: string;
+  preset?: string;
+  sample_prompt?: string;
+  sample_prompts?: string[];
+  formal_epochs?: number;
+  formal_megapixels?: string;
+  force?: boolean;
+  overrides?: Record<string, unknown>;
+  train_mode?: 't2i' | 'i2i';
+  edit_instruction?: string;
+}
+
+export interface SamplePromptsInput {
+  dataset: string;
+  count?: number;
+  trigger?: string;
+  mode?: TrainingStrategy;
+  direction?: string;
+  provider_id?: string;
+  model_id?: string;
+}
+
+export interface SamplePromptResult {
+  prompts: string[];
+  dataset: string;
+  trigger?: string;
+  provider_id?: string;
+  model_id?: string;
+}
+
+export interface TrainingApproveInput {
+  epochs?: number;
+  megapixels?: string;
+}
+
+export interface TrainingContinueInput {
+  target_epochs: number;
+  mode?: 'after_current' | 'now';
+  confirm_stop?: boolean;
+}
+
+export interface TrainingRecoverInput {
+  include_checkpoints?: boolean;
+}
+
+export interface TrainingRecoverResult {
+  ok: boolean;
+  job: TrainingQueueJob;
+  samples: TrainingSample[];
+  artifacts: TrainingArtifact[];
+}
+
+export type ModalRuntimePhase =
+  | 'unconfigured' | 'stopped' | 'preparing' | 'deploying'
+  | 'starting_fizgig' | 'ready' | 'stopping' | 'error';
+
+export interface ModalRuntimeConfig {
+  project_dir: string;
+  app_file: string;
+  cli_path: string;
+  app_name: string;
+  profile: string;
+  environment: string;
+  gpu: string;
+  min_containers: number;
+  scaledown_seconds: number;
+  prefetch_models: boolean;
+  auto_proxy_token: boolean;
+  auto_stop: boolean;
+  stop_grace_seconds: number;
+  startup_timeout_seconds: number;
+}
+
+export interface ModalRuntimeInput extends Partial<ModalRuntimeConfig> {
+  fizgig_url?: string;
+  proxy_token?: string;
+}
+
+export interface ModalRuntimeStatus extends ModalRuntimeConfig {
+  app_file_resolved: string;
+  cli_resolved: string;
+  cli_found: boolean;
+  project_exists: boolean;
+  app_file_exists: boolean;
+  configured: boolean;
+  phase: ModalRuntimePhase;
+  detail: string;
+  error: string;
+  owned: boolean;
+  logs: string[];
+  started_at?: number | null;
+  ready_at?: number | null;
+  stopped_at?: number | null;
+  auto_stopped: boolean;
+  auto_stop_wait?: number | null;
+  fizgig_url: string;
+  has_proxy_token: boolean;
+  queue: {
+    jobs: number;
+    busy: boolean;
+    pending_approval: number;
+    queued: number;
+  };
+}
+
+export type WorkflowMode = 'existing' | 'collect';
+export type WorkflowStatus =
+  | 'running' | 'waiting_review' | 'waiting_spend' | 'waiting_test_approval'
+  | 'waiting_release' | 'completed' | 'failed' | 'canceled';
+export type WorkflowStepKey =
+  | 'collect' | 'review' | 'dataset' | 'modal' | 'test_train'
+  | 'test_approval' | 'formal_train' | 'artifacts' | 'release';
+export type WorkflowStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'skipped' | 'failed';
+
+export interface WorkflowStep {
+  key: WorkflowStepKey;
+  label: string;
+  status: WorkflowStepStatus;
+  detail: string;
+  action: string;
+  started?: number | null;
+  ended?: number | null;
+}
+
+export interface WorkflowEvent {
+  ts: number;
+  level: string;
+  message: string;
+  step: string;
+}
+
+export interface WorkflowArtifact {
+  name: string;
+  path: string;
+  size: number;
+  url: string;
+}
+
+export interface Workflow {
+  id: string;
+  name: string;
+  mode: WorkflowMode;
+  status: WorkflowStatus;
+  current_step: WorkflowStepKey | 'done';
+  steps: WorkflowStep[];
+  config: Record<string, unknown>;
+  created: number;
+  updated: number;
+  error: string;
+  job_id?: string | null;
+  dataset_job_id?: string | null;
+  queue: { test?: string | null; formal?: string | null };
+  runtime_held?: boolean;
+  started_modal?: boolean;
+  artifacts: WorkflowArtifact[];
+  events: WorkflowEvent[];
+  links: Record<string, string>;
+}
+
+export interface WorkflowStartInput {
+  name: string;
+  mode?: WorkflowMode;
+  sources?: Array<{ name: string; tags: string }>;
+  limit?: number;
+  ratings?: string;
+  min_size?: number;
+  caption_mode?: string;
+  trigger?: string;
+  preset?: string;
+  normalize?: boolean;
+  upscale?: boolean;
+  family?: string;
+  lora_name?: string;
+  sample_prompt?: string;
+  sample_prompts?: string[];
+  test_epochs?: number;
+  test_megapixels?: string;
+  formal_epochs?: number;
+  formal_megapixels?: string;
+  repeats?: number;
+  batch_size?: number;
+  tag_dropout?: number;
+  no_shuffle?: boolean;
+  download_artifacts?: boolean;
+  confirm_spend?: boolean;
 }
 
 export interface StageStartResponse {
@@ -242,8 +799,179 @@ export interface RawListing {
   }>;
 }
 
+export interface RawImportResult {
+  ok: boolean;
+  name: string;
+  imported: number;
+  files: string[];
+  skipped: Record<string, number>;
+}
+
 export interface SourceDefinition {
   id: string;
   label: string;
   defaultTags: string;
+}
+
+export interface AgentContext {
+  route: string;
+  project?: string;
+  stage?: string;
+  preview?: boolean;
+}
+
+export interface AgentStatus {
+  available: boolean;
+  codex_path: string | null;
+  error: string | null;
+  running: number;
+  model_selection?: AgentModelSelection;
+}
+
+export interface AgentModelSelection {
+  provider_id: string;
+  model_id: string;
+}
+
+export interface AgentProvider {
+  id: string;
+  name: string;
+  base_url: string;
+  wire_api: string;
+  source: 'codex' | 'studio';
+  editable: boolean;
+  has_token: boolean;
+  auth_kind: 'config' | 'env' | 'studio' | 'none';
+  manual_models: string[];
+  allow_unverified: boolean;
+  is_codex_default: boolean;
+  compatible: boolean;
+}
+
+export interface AgentModel {
+  id: string;
+  display_name: string;
+  provider_id: string;
+  source: 'discovered' | 'manual';
+  available: boolean;
+  verification: 'valid' | 'unverified';
+  owned_by?: string;
+  description?: string;
+  context_window?: number | null;
+  default_reasoning_level?: string | null;
+  reasoning_levels?: string[];
+}
+
+export interface AgentModelValidation {
+  status: 'valid' | 'invalid' | 'unknown';
+  detail: string;
+  checked_at: number;
+  suggestions: string[];
+}
+
+export interface AgentModelSettings {
+  providers: AgentProvider[];
+  provider: AgentProvider | null;
+  models: AgentModel[];
+  models_status: 'ok' | 'error' | 'stale';
+  models_detail: string;
+  models_cached: boolean;
+  selection: AgentModelSelection;
+  validation: AgentModelValidation;
+  codex_home: string;
+}
+
+export interface AgentProviderInput {
+  name?: string;
+  base_url?: string;
+  api_key?: string | null;
+  manual_models?: string[];
+  allow_unverified?: boolean;
+}
+
+export interface AgentMessageBase {
+  id: string;
+  ts: number;
+}
+
+export interface AgentUserMessage extends AgentMessageBase {
+  role: 'user';
+  text: string;
+}
+
+export interface AgentAssistantMessage extends AgentMessageBase {
+  role: 'assistant';
+  text: string;
+}
+
+export interface AgentErrorMessage extends AgentMessageBase {
+  role: 'error';
+  text: string;
+  code?: string;
+  provider_id?: string;
+  model_id?: string;
+  suggestions?: string[];
+  settings_route?: string;
+}
+
+export interface AgentToolMessage extends AgentMessageBase {
+  role: 'tool';
+  item_id: string;
+  message_key?: string;
+  server: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  result_preview?: string;
+  error?: string;
+}
+
+export interface AgentCommandMessage extends AgentMessageBase {
+  role: 'command';
+  item_id: string;
+  message_key?: string;
+  command: string;
+  status: string;
+  exit_code?: number;
+}
+
+export interface AgentNoticeMessage extends AgentMessageBase {
+  role: 'notice';
+  text: string;
+}
+
+export type AgentMessage =
+  | AgentUserMessage
+  | AgentAssistantMessage
+  | AgentErrorMessage
+  | AgentToolMessage
+  | AgentCommandMessage
+  | AgentNoticeMessage;
+
+export interface AgentSession {
+  id: string;
+  title: string;
+  created: number;
+  updated: number;
+  status: 'idle' | 'running' | 'error';
+  thread_id: string | null;
+  context: AgentContext | null;
+  model_selection?: AgentModelSelection | null;
+  messages: AgentMessage[];
+}
+
+export interface AgentSessionSummary {
+  id: string;
+  title: string;
+  created: number;
+  updated: number;
+  status: 'idle' | 'running' | 'error';
+  message_count: number;
+  preview: string;
+}
+
+export interface AgentStreamEvent {
+  type: 'session' | 'error';
+  session?: AgentSession;
+  message?: string;
 }

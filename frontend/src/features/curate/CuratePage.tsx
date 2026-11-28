@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReviewItem, ReviewSession } from '../../api/types';
@@ -7,10 +7,13 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, IconButton, Loading, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
+import { Badge, Button, EmptyState, Field, IconButton, Input, Loading, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { InspectorSection } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
+import { useStudioPreferences } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
 import { useStudioStore } from '../../store/studio';
 import {
@@ -21,7 +24,8 @@ import {
   refitBoxAroundCenter,
   type CropBox,
 } from '../../lib/crop';
-import { stageLabel } from '../../lib/project';
+import { canReopenReview, stageLabel } from '../../lib/project';
+import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './CuratePage.module.css';
 
 const ASPECTS = [
@@ -35,6 +39,26 @@ const ASPECTS = [
   { value: 0.5625, label: '9:16 竖长' },
   { value: 1.777778, label: '16:9 横长' },
 ];
+
+const RAW_IMAGE_FILE = /\.(jpe?g|png|webp)$/i;
+const SKIP_LABEL: Record<string, string> = {
+  'md5 duplicate': '重复',
+  md5_duplicate: '重复',
+  too_small: '文件过小',
+  unreadable: '无法读取',
+  not_image: '不是图片',
+};
+
+function rawImageFiles(files?: FileList | File[] | null): File[] {
+  return (files ? Array.from(files) : []).filter((file) => RAW_IMAGE_FILE.test(file.name));
+}
+
+function skippedText(skipped: Record<string, number>): string {
+  return Object.entries(skipped)
+    .filter(([, count]) => count > 0)
+    .map(([reason, count]) => `${SKIP_LABEL[reason] || reason} ${count}`)
+    .join('、');
+}
 
 export function CuratePage() {
   const { name = '' } = useParams();
@@ -50,21 +74,28 @@ export function CuratePage() {
   const clearSelection = useStudioStore((state) => state.clearSelection);
   const cropAspect = useStudioStore((state) => state.cropAspect);
   const setCropAspect = useStudioStore((state) => state.setCropAspect);
-  const density = useStudioStore((state) => state.density);
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { density } = useStudioPreferences();
+  const { pushToast } = useToast();
   const [mode, setMode] = useState<'grid' | 'crop'>('grid');
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<CropBox>({ x: 0, y: 0, w: 1, h: 1 });
   const [previewItem, setPreviewItem] = useState<ReviewItem | null>(null);
+  const previewSize = useImageSize(previewItem?.url || '', previewItem?.width, previewItem?.height);
   const [frameCount, setFrameCount] = useState(6);
   const [extracting, setExtracting] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [refetchOpen, setRefetchOpen] = useState(false);
   const [parkOpen, setParkOpen] = useState(false);
+  const [reopening, setReopening] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
   const liveJob = jobsQuery.data?.find((entry) => entry.name === name && ['queued', 'running', 'review'].includes(entry.status));
   const rawMode = !job && Boolean(datasetQuery.data?.has_raw) && !liveJob;
+  const canReview = canReopenReview(datasetQuery.data, jobsQuery.data ?? []);
   const rawQuery = useQuery({
     queryKey: queryKeys.raw(name),
     queryFn: () => source.getRawListing(name),
@@ -146,6 +177,56 @@ export function CuratePage() {
     return () => window.removeEventListener('keydown', keydown);
   });
 
+  const importRawFiles = useCallback(async (
+    files: File[],
+    origin: 'picker' | 'drop' | 'paste',
+  ) => {
+    const images = rawImageFiles(files);
+    if (!rawMode || importing) return;
+    if (!images.length) {
+      pushToast({ message: '没有找到可导入的图片（jpg / png / webp）' });
+      return;
+    }
+    setImporting(true);
+    try {
+      const result = await source.importRawImages(name, images, origin);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.raw(name) }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      ]);
+      const skipped = skippedText(result.skipped);
+      if (result.imported) {
+        pushToast({
+          message: `已导入 ${result.imported} 张${skipped ? `，跳过 ${skipped}` : ''}${datasetQuery.data?.built ? '；数据集需重新组装' : ''}`,
+          tone: 'success',
+        });
+      } else {
+        pushToast({ message: skipped ? `没有新增图片：${skipped}` : '没有新增图片' });
+      }
+    } catch (error) {
+      pushToast({
+        message: error instanceof Error ? error.message : '导入图片失败',
+        tone: 'danger',
+      });
+    } finally {
+      setImporting(false);
+    }
+  }, [client, datasetQuery.data?.built, importing, name, pushToast, rawMode, source]);
+
+  useEffect(() => {
+    if (!rawMode) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const images = rawImageFiles(event.clipboardData?.files);
+      if (!images.length) return;
+      event.preventDefault();
+      void importRawFiles(images, 'paste');
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [importRawFiles, rawMode]);
+
   const updateReviewCache = (updater: (current: ReviewSession) => ReviewSession) => {
     if (!job) return;
     client.setQueryData<ReviewSession>(queryKeys.review(job.id), (current) => current ? updater(current) : current);
@@ -192,18 +273,8 @@ export function CuratePage() {
     }
   };
 
-  const finishCrop = async () => {
-    if (!job) return;
-    setFinishing(true);
-    try {
-      await source.markCropDone(job.id);
-      updateReviewCache((current) => ({ ...current, crop_done: true }));
-      pushToast({ message: '裁剪遍已完成，可以确认打标', tone: 'success' });
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '无法完成裁剪', tone: 'danger' });
-    } finally {
-      setFinishing(false);
-    }
+  const finishCrop = () => {
+    navigate(`/project/${encodeURIComponent(name)}/crop`);
   };
 
   const approve = async () => {
@@ -216,7 +287,7 @@ export function CuratePage() {
         client.invalidateQueries({ queryKey: queryKeys.datasets }),
         client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
       ]);
-      navigate(`/project/${encodeURIComponent(name)}/caption`);
+      navigate(`/project/${encodeURIComponent(name)}/upscale`);
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '确认失败', tone: 'danger' });
     } finally {
@@ -234,6 +305,25 @@ export function CuratePage() {
       pushToast({ message: '正在补抓替换，新批次会回到这里' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '补抓失败', tone: 'danger' });
+    }
+  };
+
+  const reopenReview = async () => {
+    if (!canReview || reopening) return;
+    setReopening(true);
+    try {
+      await source.recoverDataset(name, datasetQuery.data?.trigger || '');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.jobs }),
+        client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      ]);
+      clearSelection();
+      pushToast({ message: '已提交人工审核，正在装载这一批原图', tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '无法提交人工审核', tone: 'danger' });
+    } finally {
+      setReopening(false);
     }
   };
 
@@ -336,6 +426,11 @@ export function CuratePage() {
     toggleSelection(item.file, index, items.map((entry) => entry.file), event.metaKey || event.ctrlKey, event.shiftKey);
   };
 
+  const toggleItem = (item: ReviewItem, index: number) => {
+    setActiveFile(item.file);
+    toggleSelection(item.file, index, items.map((entry) => entry.file), true, false);
+  };
+
   const extractFrames = async () => {
     if (!job || !previewItem) return;
     setExtracting(true);
@@ -356,6 +451,36 @@ export function CuratePage() {
   const cropProjected = activeItem ? projectedSize(cropBox, activeItem.width, activeItem.height) : [0, 0] as [number, number];
   const cropBucket = activeItem && preset ? bucketFit(cropProjected[0], cropProjected[1], preset) : null;
   const cropRatio = activeItem ? aspectOfBox(cropBox, activeItem.width, activeItem.height) : 0;
+
+  const dragHasFiles = (event: React.DragEvent<HTMLElement>) => (
+    Array.from(event.dataTransfer.types).includes('Files')
+  );
+  const onDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDragActive(true);
+  };
+  const onDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragActive(false);
+  };
+  const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDragActive(false);
+    const images = rawImageFiles(event.dataTransfer.files);
+    if (images.length) void importRawFiles(images, 'drop');
+    else pushToast({ message: '拖入的文件里没有图片（jpg / png / webp）' });
+  };
 
   const inspector = mode === 'crop' && activeItem ? (
     <CropInspector
@@ -408,7 +533,7 @@ export function CuratePage() {
                 {mode === 'crop' ? `${activeIndex + 1} / ${items.length}` : selection.length ? `已选 ${selection.length} 张` : activeItem ? `当前 ${activeIndex + 1} / ${items.length}` : '等待素材'}
               </span>
             }
-            center={review ? `第 ${review.round + 1} 轮 · ${review.crop_done ? '裁剪已完成' : '裁剪待完成'}${rejected.length ? ` · 已排除 ${rejected.length}` : ''}` : rawMode ? `数据集原图 · ${items.length} 张` : liveJob ? stageLabel(liveJob.stage) : '暂无审核任务'}
+            center={review ? `第 ${review.round + 1} 轮 · ${liveJob?.stage === 'crop' ? '等待裁剪' : review.crop_done ? '已审核' : '审核中'}${rejected.length ? ` · 已排除 ${rejected.length}` : ''}` : rawMode ? `数据集原图 · ${items.length} 张` : liveJob ? stageLabel(liveJob.stage) : '暂无审核任务'}
             progress={review ? (review.crop_done ? 0.72 : 0.32) : liveJob?.progress}
             actions={
               mode === 'crop' ? (
@@ -425,19 +550,18 @@ export function CuratePage() {
               ) : rawMode ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
-                  <Button icon="crop" onClick={() => activeItem && openCrop(activeItem)} disabled={!activeItem}>裁剪当前</Button>
-                  <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>返回组装</Button>
+                  {canReview
+                    ? <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>{reopening ? '正在提交…' : '提交人工审核'}</Button>
+                    : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>返回组装</Button>}
                 </>
               ) : review ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
-                  <Button icon="curate" onClick={() => activeItem && openCrop(activeItem)} disabled={!activeItem}>裁剪当前</Button>
+                  {selection.length > 0 && <Button variant="quiet" onClick={clearSelection}>清空选择</Button>}
                   {selection.length > 0 && <Button variant="danger" icon="reject" onClick={() => void exclude(selection)}>排除 {selection.length}</Button>}
-                  {!review.crop_done ? (
-                    <Button variant="primary" icon="crop" onClick={finishCrop} disabled={finishing}>完成裁剪遍</Button>
-                  ) : (
-                    <Button variant="accent" icon="check" onClick={approve} disabled={finishing}>确认并开始打标</Button>
-                  )}
+                  {liveJob?.stage === 'crop'
+                    ? <Button variant="accent" icon="crop" onClick={finishCrop}>去裁剪</Button>
+                    : <Button variant="accent" icon="check" onClick={approve} disabled={finishing}>完成审核，去放大</Button>}
                 </>
               ) : liveJob ? (
                 <Button variant="primary" icon="refresh" onClick={() => client.invalidateQueries({ queryKey: queryKeys.review(liveJob.id) })}>刷新进度</Button>
@@ -446,17 +570,25 @@ export function CuratePage() {
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>CURATE / CROP</span>
-              <h1>审核与裁剪</h1>
-              <p>{rawMode ? '直接在数据集原图上裁剪；保存后回「组装与导出」重建，新像素才会进入训练集。' : '先在联系表里排除不要的图，再把主体裁到训练桶比例。完成裁剪遍后，确认按钮才会解锁。'}</p>
-            </div>
-            <div className={styles.headerStatus}>
+        <Page
+          onDragEnter={onDragEnter}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
+          <PageHeader
+            kicker="CURATE / REVIEW"
+            title="审核"
+            description={rawMode
+                ? canReview
+                  ? '这批采集还没有经过人工审核。先在联系表里排除不要的图，再提交人工审核。'
+                  : '在联系表里检查数据集原图；裁剪与放大在后续阶段完成。'
+                : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}
+            actions={
+              <div className={styles.headerStatus}>
               {review && (
                 <>
-                  <Badge tone={review.crop_done ? 'accent' : 'warn'} dot>{review.crop_done ? '裁剪已完成' : '裁剪待完成'}</Badge>
+                  <Badge tone="accent" dot>人工审核</Badge>
                   <span className={styles.count}><b>{items.length}</b> 张待审核</span>
                   {rejected.length > 0 && <span className={styles.rejectedCount}>{rejected.length} 张已排除</span>}
                 </>
@@ -467,12 +599,30 @@ export function CuratePage() {
                   <span className={styles.count}><b>{items.length}</b> 张原图</span>
                 </>
               )}
+              {rawMode && (
+                <>
+                  <span className={styles.importHint}>支持拖入 / ⌘V 粘贴</span>
+                  <Button icon="upload" onClick={() => importInput.current?.click()} disabled={importing}>
+                    {importing ? '导入中…' : '导入图片'}
+                  </Button>
+                </>
+              )}
               <div className={styles.viewToggle}>
                 <button type="button" className={mode === 'grid' ? styles.viewActive : ''} onClick={() => setMode('grid')}><Icon name="grid" size={14} />联系表</button>
-                <button type="button" className={mode === 'crop' ? styles.viewActive : ''} onClick={() => activeItem && setMode('crop')} disabled={!activeItem}><Icon name="crop" size={14} />裁剪</button>
+              </div>
+              </div>
+            }
+          />
+
+          {rawMode && dragActive && (
+            <div className={styles.dropOverlay} role="status" aria-live="polite">
+              <div className={styles.dropCard}>
+                <Icon name="upload" size={30} />
+                <strong>松开导入图片</strong>
+                <span>JPG / PNG / WebP · 自动去重并按文件名冲突编号</span>
               </div>
             </div>
-          </div>
+          )}
 
           {reviewQuery.isLoading && job ? (
             <Loading label="正在加载审核批次…" />
@@ -527,6 +677,7 @@ export function CuratePage() {
                     selected={selection.includes(item.file)}
                     active={item.file === activeItem?.file}
                     onSelect={(event) => chooseItem(item, index, event)}
+                    onToggle={() => toggleItem(item, index)}
                     onPreview={() => setPreviewItem(item)}
                     onCrop={() => openCrop(item)}
                     onReject={() => void exclude([item.file])}
@@ -539,7 +690,7 @@ export function CuratePage() {
               )}
             </div>
           )}
-        </div>
+        </Page>
       </ProjectWorkspace>
 
       <Modal
@@ -552,10 +703,11 @@ export function CuratePage() {
           <div className={styles.preview}>
             <div className={styles.previewMedia}>
               {previewItem.media === 'video' ? (
-                <video src={previewItem.url} poster={`/api/jobs/${encodeURIComponent(job?.id || '')}/review/${encodeURIComponent(previewItem.file)}/thumb`} controls autoPlay playsInline />
+                <video src={previewItem.url} poster={`/api/jobs/${encodeURIComponent(job?.id || '')}/review/${encodeURIComponent(previewItem.file)}/thumb`} controls autoPlay playsInline onLoadedMetadata={previewSize.onVideoMetadata} />
               ) : (
-                <img src={previewItem.url} alt={previewItem.file} />
+                <img src={previewItem.url} alt={previewItem.file} onLoad={previewSize.onLoad} />
               )}
+              <span className={styles.previewResolution}>{formatResolution(previewSize.size)}</span>
             </div>
             <div className={styles.previewMeta}>
               <div><span>尺寸</span><strong>{previewItem.width} × {previewItem.height}</strong></div>
@@ -564,9 +716,9 @@ export function CuratePage() {
               <div className={styles.previewTags}>{previewItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
               {previewItem.media === 'video' && (
                 <div className={styles.frameExtract}>
-                  <Field label="服务器匀速取帧" hint="浏览器无法播放时可用">
+                  <Field label="服务器匀速取帧" hint="浏览器无法播放时可用" htmlFor="review-frame-count">
                     <div className={styles.frameRow}>
-                      <input type="number" min={1} max={16} value={frameCount} onChange={(event) => setFrameCount(Number(event.target.value) || 1)} />
+                      <Input id="review-frame-count" type="number" min={1} max={16} value={frameCount} onChange={(event) => setFrameCount(Number(event.target.value) || 1)} />
                       <Button variant="accent" onClick={extractFrames} disabled={extracting}>{extracting ? '取帧中…' : '提取帧'}</Button>
                     </div>
                   </Field>
@@ -587,6 +739,18 @@ export function CuratePage() {
       />
       <ConfirmDialog open={parkOpen} title="暂存这一批？" message="图片、审核进度和裁剪结果都会保留，可从数据集库继续审核。" confirmLabel="暂存" onClose={() => setParkOpen(false)} onConfirm={park} />
       <ConfirmDialog open={cancelOpen} title="放弃这个采集任务？" message="已抓取的原图会留在磁盘上，但本轮不会再自动进入打标。" confirmLabel="放弃任务" dangerous onClose={() => setCancelOpen(false)} onConfirm={cancel} />
+      <input
+        ref={importInput}
+        type="file"
+        multiple
+        hidden
+        accept="image/jpeg,image/png,image/webp"
+        onChange={(event) => {
+          const images = rawImageFiles(event.currentTarget.files);
+          event.currentTarget.value = '';
+          if (images.length) void importRawFiles(images, 'picker');
+        }}
+      />
     </>
   );
 }
@@ -597,6 +761,7 @@ function ReviewTile({
   selected,
   active,
   onSelect,
+  onToggle,
   onPreview,
   onCrop,
   onReject,
@@ -607,36 +772,46 @@ function ReviewTile({
   selected: boolean;
   active: boolean;
   onSelect: (event: React.MouseEvent) => void;
+  onToggle: () => void;
   onPreview: () => void;
   onCrop: () => void;
   onReject: () => void;
   canReject?: boolean;
 }) {
+  const source = useStudioSource();
   const thumb = item.media === 'video'
     ? `/api/jobs/${encodeURIComponent(jobId || '')}/review/${encodeURIComponent(item.file)}/thumb`
     : item.url;
   return (
-    <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`} onDoubleClick={onCrop}>
-      <button type="button" className={styles.tileImage} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onCrop(); }}>
+    <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}>
+      <button type="button" className={styles.tileImage} aria-label={`${item.file}，双击预览`} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onPreview(); }}>
         {item.media === 'video' ? (
           <>
             <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
             <span className={styles.videoFallback}><Icon name="play" size={24} /></span>
           </>
         ) : (
-          <img src={item.url} alt={item.file} loading="lazy" />
+          <img src={source.thumbUrl(item.url)} alt={item.file} loading="lazy" decoding="async" />
         )}
-        <span className={styles.tileTop}>
-          <span className={styles.selectDot}>{selected ? <Icon name="check" size={10} /> : null}</span>
-          {item.cropped && <Badge tone="accent">已裁</Badge>}
-          {item.media === 'video' && <Badge>视频</Badge>}
-        </span>
-        <span className={styles.tileActions}>
-          <IconButton icon="zoom" label="预览" onClick={(event) => { event.stopPropagation(); onPreview(); }} />
-          {item.media === 'image' && <IconButton icon="crop" label="裁剪" onClick={(event) => { event.stopPropagation(); onCrop(); }} />}
-          {canReject && <IconButton icon="reject" label="排除" onClick={(event) => { event.stopPropagation(); onReject(); }} />}
-        </span>
       </button>
+      <span className={styles.tileTop}>
+        <button
+          type="button"
+          className={styles.selectDot}
+          aria-label={selected ? `取消选择 ${item.file}` : `选择 ${item.file}`}
+          aria-pressed={selected}
+          onClick={onToggle}
+        >
+          {selected ? <Icon name="check" size={10} /> : null}
+        </button>
+        {item.cropped && <Badge tone="accent">已裁</Badge>}
+        {item.media === 'video' && <Badge>视频</Badge>}
+      </span>
+      <span className={styles.tileActions}>
+        <IconButton icon="zoom" label="预览" onClick={onPreview} />
+        {item.media === 'image' && <IconButton icon="crop" label="裁剪" onClick={onCrop} />}
+        {canReject && <IconButton icon="reject" label="排除" onClick={onReject} />}
+      </span>
       <div className={styles.tileMeta}>
         <span>{item.width}×{item.height}</span>
         <span>{item.source}</span>
@@ -678,14 +853,15 @@ function CurateInspector({
   onCancel: () => void;
   canRefetch: boolean;
 }) {
+  const source = useStudioSource();
   return (
     <div className={styles.inspector}>
       {activeItem ? (
-        <section className={styles.inspectorSection}>
+        <InspectorSection>
           <span className={styles.inspectorLabel}>当前素材</span>
           <div className={styles.currentItem}>
             <div className={styles.currentImage}>
-              {activeItem.media === 'video' ? <Icon name="play" size={22} /> : <img src={activeItem.url} alt="" />}
+              {activeItem.media === 'video' ? <Icon name="play" size={22} /> : <img src={source.thumbUrl(activeItem.url)} alt="" loading="lazy" decoding="async" />}
             </div>
             <div>
               <strong>{activeItem.file}</strong>
@@ -704,15 +880,15 @@ function CurateInspector({
           {activeItem.tags.length > 0 && (
             <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
           )}
-        </section>
+        </InspectorSection>
       ) : (
-        <section className={styles.inspectorSection}>
+        <InspectorSection>
           <span className={styles.inspectorLabel}>当前素材</span>
           <p className={styles.muted}>在联系表里选择一张图片。</p>
-        </section>
+        </InspectorSection>
       )}
 
-      <section className={styles.inspectorSection}>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>训练底座</span>
         {rawMode ? (
           <div className={styles.rawPreset}>{presets.find((entry) => entry.id === presetId)?.label || '不启用'}</div>
@@ -723,9 +899,9 @@ function CurateInspector({
           </Select>
         )}
         <p className={styles.inspectorHint}>决定裁剪进桶估算、几何整理和 kohya 桶参数。补抓后仍沿用这里的选择。</p>
-      </section>
+      </InspectorSection>
 
-      {!rawMode && <section className={styles.inspectorSection}>
+      {!rawMode && <InspectorSection>
         <span className={styles.inspectorLabel}>批次控制</span>
         <div className={styles.stackButtons}>
           {rejected.length > 0 && <Button size="sm" icon="restore" onClick={onRestoreAll}>恢复全部已排除 ({rejected.length})</Button>}
@@ -733,18 +909,21 @@ function CurateInspector({
           <Button size="sm" onClick={onPark}>暂存，稍后处理</Button>
           <Button size="sm" variant="danger" icon="trash" onClick={onCancel}>放弃任务</Button>
         </div>
-      </section>}
+      </InspectorSection>}
 
       {review && !rawMode && (
-        <section className={styles.inspectorSection}>
+        <InspectorSection>
           <span className={styles.inspectorLabel}>本批状态</span>
-          <div className={styles.facts}>
-            <div><span>轮次</span><strong>{review.round + 1}</strong></div>
-            <div><span>待审核</span><strong>{review.items.length}</strong></div>
-            <div><span>已排除</span><strong>{rejected.length}</strong></div>
-            <div><span>裁剪遍</span><strong>{review.crop_done ? '完成' : '待完成'}</strong></div>
-          </div>
-        </section>
+          <MetricGrid
+            columns={2}
+            items={[
+              { label: '轮次', value: review.round + 1 },
+              { label: '待审核', value: review.items.length },
+              { label: '已排除', value: rejected.length, tone: rejected.length ? 'warn' : 'default' },
+              { label: '裁剪遍', value: review.crop_done ? '完成' : '待完成', tone: review.crop_done ? 'accent' : 'default' },
+            ]}
+          />
+        </InspectorSection>
       )}
 
       <div className={styles.shortcuts}>
@@ -752,6 +931,8 @@ function CurateInspector({
         <span><kbd>X</kbd> 排除</span>
         <span><kbd>C</kbd> 裁剪</span>
         <span><kbd>Space</kbd> 预览</span>
+        <span><kbd>Shift</kbd><kbd>⌘</kbd> 连选</span>
+        <span><kbd>圆点</kbd> 多选</span>
       </div>
     </div>
   );
@@ -780,21 +961,22 @@ function CropInspector({
   onRefit: () => void;
   onRestore?: () => void;
 }) {
+  const source = useStudioSource();
   const preset = presets.find((entry) => entry.id === presetId);
   return (
     <div className={styles.inspector}>
-      <section className={styles.inspectorSection}>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>当前图片</span>
         <div className={styles.currentItem}>
-          <div className={styles.currentImage}><img src={item.url} alt="" /></div>
+          <div className={styles.currentImage}><img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" /></div>
           <div>
             <strong>{item.file}</strong>
             <span>{item.width} × {item.height}</span>
             {item.src_size && <span>原图 {item.src_size[0]} × {item.src_size[1]}</span>}
           </div>
         </div>
-      </section>
-      <section className={styles.inspectorSection}>
+      </InspectorSection>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>裁剪比例</span>
         <Select value={String(cropAspect)} onChange={(event) => onAspect(Number(event.target.value))}>
           {ASPECTS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
@@ -808,14 +990,14 @@ function CropInspector({
           {bucket?.upscaled && <div className={styles.cropWarning}><span>注</span><strong>该桶会先放大</strong></div>}
         </div>
         {!preset && <p className={styles.inspectorHint}>未选择训练底座，只显示像素尺寸，不计算训练桶。</p>}
-      </section>
-      <section className={styles.inspectorSection}>
+      </InspectorSection>
+      <InspectorSection>
         <span className={styles.inspectorLabel}>操作</span>
         <div className={styles.stackButtons}>
           {onRestore && <Button size="sm" icon="restore" onClick={onRestore}>恢复原图</Button>}
           <span className={styles.muted}>拖动框体移动，拖四角缩放。原图保存在 `_original/`，随时可恢复。</span>
         </div>
-      </section>
+      </InspectorSection>
     </div>
   );
 }
@@ -865,6 +1047,7 @@ function Filmstrip({
   rejected: string[];
   onRestore: () => void;
 }) {
+  const source = useStudioSource();
   return (
     <div className={styles.filmstrip}>
       <div className={styles.filmstripScroll}>
@@ -876,7 +1059,7 @@ function Filmstrip({
             onClick={() => onSelect(item.file)}
             title={item.file}
           >
-            {item.media === 'video' ? <span><Icon name="play" size={14} /></span> : <img src={item.url} alt="" />}
+            {item.media === 'video' ? <span><Icon name="play" size={14} /></span> : <img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" />}
             <small>{String(index + 1).padStart(2, '0')}</small>
             {item.cropped && <i><Icon name="check" size={9} /></i>}
           </button>

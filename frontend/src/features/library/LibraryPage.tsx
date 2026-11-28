@@ -1,17 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, EmptyState, Field, IconButton, Loading, Progress } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { ConfirmDialog, Modal } from '../../components/Modal';
+import { Badge, Button, Checkbox, EmptyState, Field, FilterTabs, IconButton, Input, Loading, Page, PageHeader, Progress } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { useDatasets, useJobs, useServerStatus } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabel } from '../../lib/project';
-import { useStudioStore } from '../../store/studio';
 import type { DatasetSummary } from '../../api/types';
+import { DatasetConfigModal } from '../../components/DatasetConfigModal';
 import styles from './LibraryPage.module.css';
 
 type LibraryFilter = 'all' | 'active' | 'review' | 'ready' | 'orphan';
@@ -31,7 +32,7 @@ export function LibraryPage() {
   const serverQuery = useServerStatus();
   const source = useStudioSource();
   const client = useQueryClient();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [importOpen, setImportOpen] = useState(false);
@@ -39,7 +40,14 @@ export function LibraryPage() {
   const [importTrigger, setImportTrigger] = useState('');
   const [importFiles, setImportFiles] = useState<File[]>([]);
   const [importing, setImporting] = useState(false);
+  const [i2iOpen, setI2iOpen] = useState(false);
+  const [newType, setNewType] = useState<'t2i' | 'i2i'>('t2i');
+  const [i2iName, setI2iName] = useState('');
+  const [i2iTrigger, setI2iTrigger] = useState('');
+  const [i2iInstruction, setI2iInstruction] = useState('');
+  const [creatingI2i, setCreatingI2i] = useState(false);
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
+  const [configProject, setConfigProject] = useState<DatasetSummary | null>(null);
   const [deleteRaw, setDeleteRaw] = useState(false);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -77,6 +85,41 @@ export function LibraryPage() {
     }
   };
 
+  const createI2i = async () => {
+    const name = i2iName.trim();
+    if (!name || creatingI2i) return;
+    setCreatingI2i(true);
+    try {
+      if (newType === 't2i') {
+        await source.createT2iDataset({
+          name,
+          trigger: i2iTrigger.trim(),
+        });
+      } else {
+        await source.createI2iDataset({
+          name,
+          trigger: i2iTrigger.trim(),
+          edit_instruction: i2iInstruction.trim(),
+        });
+      }
+      await client.invalidateQueries({ queryKey: queryKeys.datasets });
+      setI2iOpen(false);
+      setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+      pushToast({ message: `已创建${newType === 't2i' ? ' t2i' : ' i2i'} 数据集「${name}」`, tone: 'success' });
+      navigate(`/project/${encodeURIComponent(name)}/${newType === 't2i' ? 'start' : 'pairs'}`);
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '创建失败', tone: 'danger' });
+    } finally {
+      setCreatingI2i(false);
+    }
+  };
+
+  const openNew = () => {
+    setNewType('t2i');
+    setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+    setI2iOpen(true);
+  };
+
   const activeCount = datasets.filter((dataset) => dataset.live).length;
   const readyCount = datasets.filter((dataset) => dataset.built && dataset.captioned === dataset.images).length;
 
@@ -94,6 +137,9 @@ export function LibraryPage() {
         onNavigate={(stage) => {
           if (stage === 'collect') navigate('/collect');
           else if (stage === 'library') navigate('/library');
+          else if (stage === 'queue') navigate('/train');
+          else if (stage === 'workflows') navigate('/workflows');
+          else if (stage === 'settings') navigate('/settings');
         }}
         onOpenProject={(name) => {
           const dataset = datasets.find((item) => item.name === name);
@@ -135,42 +181,38 @@ export function LibraryPage() {
             center={<span>最近更新 {datasets[0] ? formatDate(datasets[0].mtime) : '—'}</span>}
             actions={
               <>
-                <Button icon="upload" onClick={() => setImportOpen(true)}>导入数据集</Button>
-                <Button variant="primary" icon="plus" onClick={() => navigate('/collect')}>新建采集</Button>
+                <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
               </>
             }
           />
         }
       >
-        <div className={styles.page}>
-          <div className={styles.pageHeader}>
-            <div>
-              <span className={styles.kicker}>LOCAL DATASET WORKSPACE</span>
-              <h1>数据集库</h1>
-              <p>所有采集、审核中的批次和已完成数据集都在同一张桌面。</p>
-            </div>
-            <div className={styles.headerActions}>
+        <Page>
+          <PageHeader
+            kicker="LOCAL DATASET WORKSPACE"
+            title="数据集库"
+            description="所有采集、审核中的批次和已完成数据集都在同一张桌面。"
+            actions={
+              <div className={styles.headerActions}>
               <label className={styles.searchBox}>
                 <Icon name="search" size={14} />
                 <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名" />
               </label>
-              <Button variant="primary" icon="plus" onClick={() => navigate('/collect')}>新建采集</Button>
-            </div>
-          </div>
+              <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
+              </div>
+            }
+          />
 
-          <div className={styles.filters}>
-            {FILTERS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                className={`${styles.filter} ${filter === option.id ? styles.filterActive : ''}`}
-                onClick={() => setFilter(option.id)}
-              >
-                {option.label}
-                <span>{option.id === 'all' ? datasets.length : option.id === 'active' ? activeCount : option.id === 'ready' ? readyCount : option.id === 'review' ? datasets.filter((item) => item.stage_status === 'review').length : datasets.filter((item) => item.orphan).length}</span>
-              </button>
-            ))}
-          </div>
+          <FilterTabs
+            value={filter}
+            label="数据集筛选"
+            onChange={setFilter}
+            options={FILTERS.map((option) => ({
+              value: option.id,
+              label: option.label,
+              count: option.id === 'all' ? datasets.length : option.id === 'active' ? activeCount : option.id === 'ready' ? readyCount : option.id === 'review' ? datasets.filter((item) => item.stage_status === 'review').length : datasets.filter((item) => item.orphan).length,
+            }))}
+          />
 
           {datasetsQuery.isLoading ? (
             <Loading label="正在扫描本地数据集…" />
@@ -196,11 +238,12 @@ export function LibraryPage() {
                   onOpen={() => openProject(dataset)}
                   onContinueReview={() => navigate(`/project/${encodeURIComponent(dataset.name)}/curate`)}
                   onDelete={() => { setDeleteRaw(false); setPendingProject(dataset); }}
+                  onConfigure={() => setConfigProject(dataset)}
                 />
               ))}
             </div>
           )}
-        </div>
+        </Page>
       </AppShell>
 
       <Modal
@@ -234,11 +277,47 @@ export function LibraryPage() {
             <span>{importFiles.length ? `已选择 ${importFiles.length} 个文件` : '尚未选择'}</span>
           </div>
           <Field label="数据集名" hint="留空则使用文件夹名">
-            <input className={styles.input} value={importName} onChange={(event) => setImportName(event.target.value)} placeholder="例如 miku_v1" />
+            <Input value={importName} onChange={(event) => setImportName(event.target.value)} placeholder="例如 miku_v1" />
           </Field>
           <Field label="触发词" hint="可选">
-            <input className={styles.input} value={importTrigger} onChange={(event) => setImportTrigger(event.target.value)} placeholder="例如 miku" />
+            <Input value={importTrigger} onChange={(event) => setImportTrigger(event.target.value)} placeholder="例如 miku" />
           </Field>
+        </div>
+      </Modal>
+
+      <Modal
+        open={i2iOpen}
+        title="新建数据集"
+        onClose={() => !creatingI2i && setI2iOpen(false)}
+        footer={
+          <>
+            <Button onClick={() => setI2iOpen(false)} disabled={creatingI2i}>取消</Button>
+            <Button variant="primary" icon="check" onClick={() => void createI2i()} disabled={!i2iName.trim() || creatingI2i}>
+              {creatingI2i ? '创建中…' : (newType === 't2i' ? '创建并开始' : '创建并去配对')}
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.importForm}>
+          <div className={styles.typeRow}>
+            <Button variant={newType === 't2i' ? 'primary' : 'ghost'} onClick={() => setNewType('t2i')}>T2I · 文生图</Button>
+            <Button variant={newType === 'i2i' ? 'primary' : 'ghost'} onClick={() => setNewType('i2i')}>I2I · start/end 配对</Button>
+          </div>
+          <p className={styles.typeText}>
+            先创建空数据集；创建后进入数据集页面，采集和导入都可以随时自由选择。
+          </p>
+          <Field label="数据集名">
+            <Input value={i2iName} onChange={(event) => setI2iName(event.target.value)} placeholder={newType === 'i2i' ? '例如 a2r_v4' : '例如 miku_v1'} />
+          </Field>
+          <Field label="触发词" hint="可选；写入 caption 开头">
+            <Input value={i2iTrigger} onChange={(event) => setI2iTrigger(event.target.value)} placeholder="例如 a2r" />
+          </Field>
+          {newType === 'i2i' && (
+            <Field label="Edit 指令" hint="只用于 Fizgig 预览，不写入 caption；留空则用第一张 end caption">
+              <Input value={i2iInstruction} onChange={(event) => setI2iInstruction(event.target.value)} placeholder="例如 turn this into a photorealistic photo" />
+            </Field>
+          )}
+          <p className={styles.typeText}>Caption 模式不需要在创建时选择；进入「打标」阶段后再选。</p>
         </div>
       </Modal>
 
@@ -262,11 +341,23 @@ export function LibraryPage() {
           }
         }}
       >
-        <label className={styles.deleteOption}>
-          <input type="checkbox" checked={deleteRaw} onChange={(event) => setDeleteRaw(event.target.checked)} />
-          <span>同时删除原始采集目录（已抓取图片，不可恢复）</span>
-        </label>
+        <Checkbox
+          label="同时删除原始采集目录（已抓取图片，不可恢复）"
+          checked={deleteRaw}
+          onChange={(event) => setDeleteRaw(event.target.checked)}
+          className={styles.deleteOption}
+        />
       </ConfirmDialog>
+
+      <DatasetConfigModal
+        dataset={configProject ? {
+          name: configProject.name, trigger: configProject.trigger,
+          type: configProject.type, edit_instruction: configProject.edit_instruction,
+          caption_mode: configProject.i2i?.caption_mode,
+        } : null}
+        open={Boolean(configProject)}
+        onClose={() => setConfigProject(null)}
+      />
     </>
   );
 }
@@ -286,15 +377,32 @@ function DatasetCard({
   onOpen,
   onContinueReview,
   onDelete,
+  onConfigure,
 }: {
   dataset: DatasetSummary;
   index: number;
   onOpen: () => void;
   onContinueReview: () => void;
   onDelete: () => void;
+  onConfigure: () => void;
 }) {
+  const source = useStudioSource();
   const progress = projectProgress(dataset);
-  const status = dataset.orphan
+  const i2i = dataset.i2i;
+  const i2iPairs = i2i?.pairs.length ?? 0;
+  const i2iStage = !i2iPairs || !i2i?.finalized ? 'pairs'
+    : (i2i.sides.end.captioned < i2iPairs ? 'caption' : 'package');
+  const status = dataset.type === 'i2i'
+    ? dataset.built
+      ? { label: '可训练', tone: 'accent' as const }
+      : i2iStage === 'pairs'
+        ? { label: i2iPairs > 0 ? '待完成配对' : '待配对', tone: 'warn' as const }
+        : i2iStage === 'caption'
+          ? { label: '待打标', tone: 'warn' as const }
+          : { label: '待组装', tone: 'accent' as const }
+    : dataset.empty
+      ? { label: '待采集 / 导入', tone: 'warn' as const }
+      : dataset.orphan
     ? { label: dataset.note || '待恢复', tone: 'warn' as const }
     : dataset.live
       ? { label: dataset.stage_status === 'review' ? '待审核' : stageLabel(dataset.stage), tone: 'accent' as const }
@@ -305,7 +413,7 @@ function DatasetCard({
   return (
     <article className={styles.card} style={{ animationDelay: `${Math.min(index, 8) * 28}ms` }}>
       <button type="button" className={styles.cover} onClick={onOpen} aria-label={`打开 ${dataset.name}`}>
-        {dataset.cover ? <img src={dataset.cover} alt="" loading="lazy" /> : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
+        {dataset.cover ? <img src={source.thumbUrl(dataset.cover, dataset.mtime, 640)} alt="" loading="lazy" decoding="async" /> : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
         <span className={styles.coverShade} />
         <span className={styles.cardIndex}>{String(index + 1).padStart(2, '0')}</span>
         <Badge tone={status.tone} dot>{status.label}</Badge>
@@ -318,11 +426,11 @@ function DatasetCard({
       </button>
       <div className={styles.cardBody}>
         <div className={styles.cardTitleRow}>
-          <h2>{dataset.name}</h2>
+          <h2>{dataset.name}{dataset.type === 'i2i' && <Badge>I2I</Badge>}</h2>
           <IconButton icon="arrow-right" label="打开项目" onClick={onOpen} />
         </div>
         <div className={styles.cardMeta}>
-          <span>{dataset.images} 张</span>
+          <span>{dataset.images} {dataset.type === 'i2i' ? '对' : '张'}</span>
           <span className={styles.metaDot} />
           <span>{dataset.captioned} 已打标</span>
           <span className={styles.metaDot} />
@@ -331,13 +439,23 @@ function DatasetCard({
         <div className={styles.cardFooter}>
           <span>{formatDate(dataset.mtime)}</span>
           <div className={styles.cardActions}>
-            {dataset.live && dataset.stage_status === 'review' && (
+            {dataset.type === 'i2i' && !dataset.built && (
+              <Button size="sm" variant="accent" onClick={onOpen}>{i2iStage === 'pairs' ? (i2iPairs > 0 ? '完成配对' : '去配对') : i2iStage === 'caption' ? '去打标' : '去组装'}</Button>
+            )}
+            {dataset.type !== 'i2i' && dataset.empty && (
+              <Button size="sm" variant="accent" onClick={onOpen}>开始</Button>
+            )}
+            {!dataset.empty && dataset.live && dataset.stage_status === 'review' && (
               <Button size="sm" variant="accent" onClick={onContinueReview}>{dataset.parked ? '继续审核' : '立即审核'}</Button>
+            )}
+            {dataset.type !== 'i2i' && !dataset.empty && !dataset.live && !dataset.built && dataset.has_raw && (
+              <Button size="sm" variant="accent" onClick={onOpen}>去审核</Button>
             )}
             {!dataset.live && dataset.built && (
               <Button size="sm" onClick={onOpen}>打开</Button>
             )}
-            {dataset.built && (
+            <IconButton icon="settings" label="数据集配置" onClick={onConfigure} />
+            {(dataset.built || dataset.type === 'i2i' || dataset.empty) && (
               <IconButton icon="trash" label="删除数据集" onClick={onDelete} />
             )}
           </div>

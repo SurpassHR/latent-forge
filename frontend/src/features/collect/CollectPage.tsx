@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type { JobEvent, JobStatus, JobStage } from '../../api/types';
 import { SOURCE_DEFINITIONS } from '../../api/sources';
@@ -7,10 +8,10 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
-import { CommandBar } from '../../components/CommandBar';
-import { Badge, Button, Field, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { useStudioStore } from '../../store/studio';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { Badge, Button, Field, Input, InspectorSection, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
 import { stageLabel } from '../../lib/project';
 import styles from './CollectPage.module.css';
 
@@ -28,13 +29,17 @@ interface LiveRun {
 }
 
 export function CollectPage() {
+  const [searchParams] = useSearchParams();
+  const presetName = searchParams.get('name') || '';
+  const presetTrigger = searchParams.get('trigger') || '';
+  const presetMode = (searchParams.get('mode') || '') as CollectMode | '';
   const navigate = useWorkspaceNavigate();
   const source = useStudioSource();
   const client = useQueryClient();
   const settingsQuery = useSettings();
   const jobsQuery = useJobs();
   const serverQuery = useServerStatus();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [selectedSources, setSelectedSources] = useState<string[]>(['danbooru']);
   const [sourceTags, setSourceTags] = useState<Record<string, string>>({});
   const [limit, setLimit] = useState(20);
@@ -57,12 +62,21 @@ export function CollectPage() {
       if (saved.sourceTags) setSourceTags(saved.sourceTags);
       if (saved.limit) setLimit(saved.limit);
       if (saved.ratings !== undefined) setRatings(saved.ratings);
-      if (saved.mode) setMode(saved.mode);
-      if (saved.trigger !== undefined) setTrigger(saved.trigger);
-      if (saved.name !== undefined) setName(saved.name);
+      if (saved.mode && !presetMode) setMode(saved.mode);
+      if (saved.trigger !== undefined && !presetTrigger) setTrigger(saved.trigger);
+      if (saved.name !== undefined && !presetName) setName(saved.name);
       if (typeof saved.upscale === 'boolean') setUpscale(saved.upscale);
     }
-  }, [settingsQuery.data]);
+  }, [settingsQuery.data, presetName, presetTrigger, presetMode]);
+
+  useEffect(() => {
+    if (presetName) setName(presetName);
+  }, [presetName]);
+
+  useEffect(() => {
+    if (presetTrigger) setTrigger(presetTrigger);
+    if (presetMode) setMode(presetMode);
+  }, [presetTrigger, presetMode]);
 
   useEffect(() => {
     if (!live) return;
@@ -227,12 +241,9 @@ export function CollectPage() {
       onNavigate={(stage) => {
         if (stage === 'library') navigate('/library');
         else if (stage === 'collect') return;
-        else if (live) {
-          if (stage === 'curate') navigate(`/project/${encodeURIComponent(live.name)}/curate`);
-          else if (stage === 'caption') navigate(`/project/${encodeURIComponent(live.name)}/caption`);
-          else if (stage === 'upscale') navigate(`/project/${encodeURIComponent(live.name)}/upscale`);
-          else navigate(`/project/${encodeURIComponent(live.name)}/package`);
-        }
+        else if (stage === 'queue') navigate('/train');
+        else if (stage === 'workflows') navigate('/workflows');
+        else if (stage === 'settings') navigate('/settings');
       }}
       inspectorTitle="采集公式"
       inspectorEyebrow="COLLECT"
@@ -246,29 +257,26 @@ export function CollectPage() {
             <span>→</span>
             <strong>{mode === 'long' ? '自然语言' : mode === 'casual' ? '口语' : mode === 'booru' ? 'Booru 标签' : 'SD Prompt'}</strong>
           </div>
-          <div className={styles.inspectorSection}>
-            <span className={styles.inspectorLabel}>工作方式</span>
+          <InspectorSection title="工作方式">
             <p>多源会并行抓取并跨源去重。抓取完成后停在审核阶段；确认前必须先看一遍裁剪步骤。</p>
-          </div>
-          <div className={styles.inspectorSection}>
-            <span className={styles.inspectorLabel}>自动化的边界</span>
+          </InspectorSection>
+          <InspectorSection title="自动化的边界">
             <div className={styles.rule}>
               <span className={styles.ruleIndex}>01</span>
               <p><b>采集</b>自动进行，可实时查看日志。</p>
             </div>
             <div className={styles.rule}>
               <span className={styles.ruleIndex}>02</span>
-              <p><b>审核与裁剪</b>始终暂停，等你做决定。</p>
+              <p><b>人工审核</b>始终暂停，等你决定保留项；随后再放大、裁剪。</p>
             </div>
             <div className={styles.rule}>
               <span className={styles.ruleIndex}>03</span>
               <p><b>打标 / 放大 / 组装</b>可在同一项目里继续。</p>
             </div>
-          </div>
-          <div className={styles.inspectorSection}>
-            <span className={styles.inspectorLabel}>触发词提示</span>
+          </InspectorSection>
+          <InspectorSection title="触发词提示">
             <p>触发词会放在每条 caption 开头；它不会被当作采集关键词写进描述。</p>
-          </div>
+          </InspectorSection>
         </div>
       }
       commandBar={
@@ -292,14 +300,12 @@ export function CollectPage() {
         />
       }
     >
-      <div className={styles.page}>
-        <div className={styles.pageHeader}>
-          <div>
-            <span className={styles.kicker}>NEW COLLECTION</span>
-            <h1>建立一个新的图像批次</h1>
-            <p>把想训练的视觉语义拆成来源、数量和标注方式。抓取开始后，这一页会变成实时工作台。</p>
-          </div>
-          {activeJob && !live && (
+      <Page>
+        <PageHeader
+          kicker="NEW COLLECTION"
+          title="建立一个新的图像批次"
+          description="把想训练的视觉语义拆成来源、数量和标注方式。抓取开始后，这一页会变成实时工作台。"
+          actions={activeJob && !live ? (
             <button type="button" className={styles.resumeBanner} onClick={() => {
               setLive({ id: activeJob.id, name: activeJob.name, status: activeJob.status, stage: activeJob.stage, progress: activeJob.progress, logs: [] });
             }}>
@@ -307,8 +313,8 @@ export function CollectPage() {
               接回进行中的「{activeJob.name}」
               <span>{Math.round(activeJob.progress * 100)}%</span>
             </button>
-          )}
-        </div>
+          ) : undefined}
+        />
 
         {live ? (
           <LiveRunPanel
@@ -346,7 +352,7 @@ export function CollectPage() {
                 {sourceRows.map((entry) => (
                   <label className={styles.tagRow} key={entry.id}>
                     <span>{entry.label}</span>
-                    <input
+                    <Input
                       value={sourceTags[entry.id] ?? entry.defaultTags}
                       onChange={(event) => setSourceTags((current) => ({ ...current, [entry.id]: event.target.value }))}
                       placeholder={entry.defaultTags}
@@ -361,7 +367,7 @@ export function CollectPage() {
               <SectionHead index="02" title="质量与数量" subtitle="采样范围和训练目标" />
               <div className={styles.formGrid}>
                 <Field label="目标数量" hint="合计">
-                  <input className={styles.input} type="number" min={1} max={500} value={limit} onChange={(event) => setLimit(Number(event.target.value) || 1)} />
+                  <Input type="number" min={1} max={500} value={limit} onChange={(event) => setLimit(Number(event.target.value) || 1)} />
                 </Field>
                 <Field label="内容分级">
                   <Select value={ratings} onChange={(event) => setRatings(event.target.value)}>
@@ -378,7 +384,7 @@ export function CollectPage() {
                     <option value="sd">短 SD Prompt</option>
                   </Select>
                 </Field>
-                <Field label="训练底座" hint="之后选择">
+                <Field label="训练底座" hint="之后选择" asGroup>
                   <div className={styles.fixedValue}><Icon name="package" size={14} /> 审核阶段再决定</div>
                 </Field>
               </div>
@@ -388,10 +394,10 @@ export function CollectPage() {
               <SectionHead index="03" title="产出方式" subtitle="命名、触发词与后处理" />
               <div className={styles.formGrid}>
                 <Field label="任务 / 数据集名" hint="本地目录名">
-                  <input className={styles.input} value={name} onChange={(event) => setName(event.target.value)} placeholder={`run_${new Date().toISOString().slice(5, 10).replace('-', '')}`} />
+                  <Input value={name} onChange={(event) => setName(event.target.value)} placeholder={`run_${new Date().toISOString().slice(5, 10).replace('-', '')}`} />
                 </Field>
                 <Field label="触发词" hint="可选">
-                  <input className={styles.input} value={trigger} onChange={(event) => setTrigger(event.target.value)} placeholder="例如 miku" />
+                  <Input value={trigger} onChange={(event) => setTrigger(event.target.value)} placeholder="例如 miku" />
                 </Field>
               </div>
               <label className={styles.toggleRow}>
@@ -406,7 +412,7 @@ export function CollectPage() {
             {validation && <div className={styles.validation}><Icon name="warning" size={14} /> {validation}</div>}
           </div>
         )}
-      </div>
+      </Page>
     </AppShell>
   );
 }

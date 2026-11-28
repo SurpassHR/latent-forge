@@ -6,3 +6,6 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
 mcp>=2.3,<3
+beautifulsoup4>=4.12
+cryptography>=42
+xclienttransaction>=1.0.3

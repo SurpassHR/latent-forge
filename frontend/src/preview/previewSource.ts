@@ -1,25 +1,65 @@
 import type {
+  AgentContext,
+  AgentModel,
+  AgentModelSelection,
+  AgentModelSettings,
+  AgentMessage,
+  AgentProvider,
+  AgentProviderInput,
+  AgentSession,
+  AgentSessionSummary,
+  AgentStatus,
+  AgentStreamEvent,
   ComfyStatus,
+  ComfyUIConfig,
+  CropStatus,
   CaptionMode,
   CropSaveResult,
   DatasetDetail,
   DatasetItem,
   DatasetSummary,
+  FizgigConnectionInput,
+  FizgigOutputRun,
+  FizgigState,
+  FizgigTrainInput,
+  FizgigTrainResult,
   ImportResult,
+  I2iImportResult,
   JobEvent,
   JobSnapshot,
   JobSummary,
+  ModalRuntimeInput,
+  ModalRuntimeStatus,
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RawImportResult,
   RawListing,
   ReviewItem,
   ReviewSession,
+  SamplePromptResult,
+  SamplePromptsInput,
   StageStartResponse,
+  TrainingApproveInput,
+  TrainingArtifact,
+  TrainingContinueInput,
+  TrainingEnqueueInput,
+  TrainingQueueJob,
+  TrainingQueueSummary,
+  TrainingRecoverInput,
+  TrainingRecoverResult,
+  TrainingSample,
   UiSettings,
   UpscaleStatus,
+  Workflow,
+  WorkflowStartInput,
+  WorkflowStatus,
+  WorkflowStep,
+  WorkflowStepKey,
+  WorkflowStepStatus,
 } from '../api/types';
 import type { CreateJobInput, JobStream, JobStreamHandlers, StudioDataSource } from '../api/source';
+import type { AgentStreamHandlers } from '../api/source';
 
 const PALETTES = [
   ['#0b1220', '#1d3762', '#5ab6a6', '#f2c9a3'],
@@ -99,6 +139,83 @@ function nowSeconds() {
   return Date.now() / 1000;
 }
 
+const WORKFLOW_STEPS: Array<[WorkflowStepKey, string]> = [
+  ['collect', '采集'], ['review', '人工审核'], ['dataset', '数据准备'],
+  ['modal', 'Modal / Fizgig'], ['test_train', '测试训练'],
+  ['test_approval', '人工确认'], ['formal_train', '正式训练'],
+  ['artifacts', '产物归档'], ['release', '资源释放'],
+];
+
+function wfStep(key: WorkflowStepKey, label: string, status: WorkflowStepStatus,
+  detail: string, action = ''): WorkflowStep {
+  return { key, label, status, detail, action, started: null, ended: null };
+}
+
+function makeWorkflow(
+  id: string, name: string, status: WorkflowStatus,
+  state: Partial<Record<WorkflowStepKey, [WorkflowStepStatus, string, string?]>>,
+  created: number, artifacts: Workflow['artifacts'] = [], error = '',
+  queue: Workflow['queue'] = {},
+): Workflow {
+  const steps = WORKFLOW_STEPS.map(([key, label]) => {
+    const [stepStatus = 'pending', detail = '', action = ''] = state[key] || [];
+    return wfStep(key, label, stepStatus, detail, action);
+  });
+  const current = steps.find((step) => !['done', 'skipped'].includes(step.status));
+  return {
+    id, name, mode: 'existing', status, current_step: current?.key || 'done',
+    steps,
+    config: { family: 'krea2', formal_epochs: 12, formal_megapixels: '1.0' },
+    created, updated: created + 300, error, queue, artifacts, events: [],
+    links: {
+      project: `#/preview/project/${encodeURIComponent(name)}/curate`,
+      review: `#/preview/project/${encodeURIComponent(name)}/curate`,
+      train: `#/preview/project/${encodeURIComponent(name)}/train`,
+      queue: '#/preview/train', workflow: `#/preview/workflows/${id}`,
+    },
+  };
+}
+
+const PREVIEW_PROVIDERS: AgentProvider[] = [
+  {
+    id: 'command_code', name: 'Command Code', base_url: 'http://127.0.0.1:10100/v1',
+    wire_api: 'responses', source: 'codex', editable: false, has_token: true,
+    auth_kind: 'config', manual_models: [], allow_unverified: false,
+    is_codex_default: true, compatible: true,
+  },
+  {
+    id: 'studio_local', name: 'Local Responses', base_url: 'http://127.0.0.1:1234/v1',
+    wire_api: 'responses', source: 'studio', editable: true, has_token: true,
+    auth_kind: 'studio', manual_models: ['local/manual-model'], allow_unverified: true,
+    is_codex_default: false, compatible: true,
+  },
+];
+
+const PREVIEW_MODELS: Record<string, AgentModel[]> = {
+  command_code: [
+    ['gpt-5.6-terra', 'GPT-5.6-Terra'],
+    ['gpt-6-sol', 'GPT-6-Sol'],
+    ['commandcode/deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
+    ['google-antigravity/claude-sonnet-4-6', 'Claude Sonnet 4.6'],
+  ].map(([id, name]) => ({
+    id, display_name: name, provider_id: 'command_code', source: 'discovered',
+    available: true, verification: 'valid', description: 'Preview model',
+    context_window: 272000, reasoning_levels: ['low', 'medium', 'high'],
+  })),
+  studio_local: [
+    {
+      id: 'local/vision-agent', display_name: 'Local Vision Agent', provider_id: 'studio_local',
+      source: 'discovered', available: true, verification: 'valid',
+      context_window: 131072, reasoning_levels: ['low', 'medium'],
+    },
+    {
+      id: 'local/manual-model', display_name: 'Local Manual Model', provider_id: 'studio_local',
+      source: 'manual', available: true, verification: 'unverified',
+      description: '手工添加，未通过 Provider 模型发现验证',
+    },
+  ],
+};
+
 class PreviewDataSource implements StudioDataSource {
   readonly mode = 'preview' as const;
   private settings: UiSettings = {
@@ -150,34 +267,253 @@ class PreviewDataSource implements StudioDataSource {
   ];
   private recentEvents = new Map<string, JobEvent[]>();
   private builtProjects = new Set(['ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet']);
+  private projectOrder = ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3'];
+  private triggerOverrides = new Map<string, string>();
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
+  private agentSessions = new Map<string, AgentSession>();
+  private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
+  private agentTimers = new Map<string, number[]>();
+  private fizgig: FizgigState = {
+    connected: true,
+    detail: 'Fizgig 已连接 · NVIDIA L4',
+    url: 'https://demo--modal-fizgig-fizgigui-ui.us-east.modal.run',
+    has_proxy_token: true,
+    family: 'krea2',
+    preset: 'Krea 2 · 1024',
+    epochs: 12,
+    megapixels: '0.25',
+    lora_name: 'miku_stage_02',
+    sample_prompt: 'miku_stage, a portrait in soft light',
+    sample_prompts: [
+      'miku_stage, a portrait in soft light',
+      'miku_stage, full body on a rooftop at dusk',
+      'miku_stage, close-up, laughing in the rain',
+    ],
+    stats: { device_name: 'NVIDIA L4 · 24 GB', vram: [8.4, 24], ram: [18, 64] },
+    schema: {
+      order: ['krea2', 'sdxl'],
+      families: [
+        {
+          key: 'krea2', display_name: 'Krea 2', gui_label: 'Krea 2', media: ['photo'],
+          presets: [{ name: 'Krea 2 · 1024', values: { DATASET_MEGAPIXELS: '0.25', NETWORK_DIM: '8' } }],
+        },
+        {
+          key: 'sdxl', display_name: 'SDXL', gui_label: 'SDXL', media: ['photo'],
+          presets: [{ name: 'SDXL · 1024', values: { DATASET_MEGAPIXELS: '0.5', NETWORK_DIM: '8' } }],
+        },
+      ],
+    },
+    run: { state: 'idle', stage: '', progress: null, running: false },
+    datasets: { root: '/mnt/fizgig/datasets', datasets: [], total: 0 },
+    outputs: {
+      folders: ['/mnt/fizgig/output_loras'],
+      runs: [{
+        name: 'miku_stage_02', folder: '/mnt/fizgig/output_loras', samples: 12, time: nowSeconds() - 3600,
+        files: [{
+          name: 'miku_stage_02.safetensors', path: '/mnt/fizgig/output_loras/miku_stage_02.safetensors',
+          size: 48_000_000, epoch: null, kind: 'lora',
+          download: 'data:text/plain,preview-lora',
+        }],
+      }],
+    },
+  };
+  private modalRuntime: ModalRuntimeStatus = {
+    phase: 'ready',
+    detail: 'Fizgig 已就绪 · NVIDIA L4',
+    error: '',
+    owned: true,
+    logs: ['部署 modal-fizgig · GPU L4->A10G', 'Fizgig endpoint: demo modal.run', 'Fizgig 已就绪'],
+    project_dir: '/Users/demo/Projects/modal-fizgig',
+    app_file: 'app.py',
+    cli_path: '',
+    app_file_resolved: '/Users/demo/Projects/modal-fizgig/app.py',
+    cli_resolved: '/Users/demo/Projects/modal-fizgig/.venv/bin/modal',
+    cli_found: true,
+    project_exists: true,
+    app_file_exists: true,
+    configured: true,
+    app_name: 'modal-fizgig',
+    profile: '',
+    environment: '',
+    gpu: 'L4->A10G',
+    min_containers: 1,
+    scaledown_seconds: 3600,
+    prefetch_models: false,
+    auto_proxy_token: true,
+    auto_stop: true,
+    stop_grace_seconds: 90,
+    startup_timeout_seconds: 1200,
+    auto_stopped: false,
+    auto_stop_wait: null,
+    fizgig_url: 'https://demo--modal-fizgig-fizgigui-ui.us-east.modal.run',
+    has_proxy_token: true,
+    started_at: nowSeconds() - 3600,
+    ready_at: nowSeconds() - 3300,
+    stopped_at: null,
+    queue: { jobs: 1, busy: false, pending_approval: 1, queued: 0 },
+  };
+  private workflows: Workflow[] = [
+    makeWorkflow('wf_miku_test', 'miku_stage_02', 'waiting_test_approval', {
+      collect: ['skipped', '使用已有数据集'],
+      review: ['skipped', '已审核'],
+      dataset: ['done', '18 张 · caption 18/18'],
+      modal: ['done', 'Fizgig 已就绪 · NVIDIA L4'],
+      test_train: ['done', '低分辨率测试完成'],
+      test_approval: ['waiting', '查看测试样例并确认正式训练', 'test_approval'],
+    }, nowSeconds() - 2400, [], '', { test: 'tq_miku_test' }),
+    makeWorkflow('wf_moonlit_review', 'moonlit_anime', 'waiting_review', {
+      collect: ['done', '采集完成 · 24 张候选'],
+      review: ['waiting', '等待人工审核、裁剪与确认', 'review'],
+    }, nowSeconds() - 420),
+    makeWorkflow('wf_ayaka_done', 'ayaka_portrait', 'completed', {
+      collect: ['skipped', '使用已有数据集'],
+      review: ['skipped', '已审核'],
+      dataset: ['done', '12 张 · caption 12/12'],
+      modal: ['done', 'Fizgig 已就绪'],
+      test_train: ['done', '测试完成'],
+      test_approval: ['done', '测试已通过'],
+      formal_train: ['done', '正式训练完成'],
+      artifacts: ['done', '已拉回 2 个文件'],
+      release: ['done', 'Modal 已停止，GPU 已释放'],
+    }, nowSeconds() - 7200, [
+      { name: 'ayaka_portrait.safetensors', path: 'train_outputs/wf_ayaka_done/ayaka_portrait.safetensors',
+        size: 48_000_000, url: makeImage(9) },
+    ]),
+    makeWorkflow('wf_kaede_error', 'kaede_v3', 'failed', {
+      collect: ['skipped', '使用已有数据集'],
+      review: ['skipped', '已审核'],
+      dataset: ['failed', 'caption 仍缺 2 张', 'retry'],
+    }, nowSeconds() - 1200, [], 'caption 仍缺 2 张'),
+  ];
+  private agentProviders: AgentProvider[] = structuredClone(PREVIEW_PROVIDERS);
+  private agentSelection: AgentModelSelection = {
+    provider_id: 'command_code', model_id: 'google-antigravity/gemini-4-argon',
+  };
+  private trainingQueue: TrainingQueueJob[] = [
+    {
+      id: 'tq_miku_test', name: 'miku_stage_02', strategy: 'test', status: 'waiting_approval',
+      family: 'krea2', target_lora: 'miku_stage_02', lora_name: 'miku_stage_02_test',
+      epochs: 2, megapixels: '0.25', formal_epochs: 12, formal_megapixels: '1.0',
+      preset: 'Krea 2 · 1024', sample_prompt: 'miku_stage, portrait, soft light',
+      sample_prompts: ['miku_stage, portrait, soft light', 'miku_stage, close up'],
+      force: false, created: nowSeconds() - 900, started: nowSeconds() - 840, ended: nowSeconds() - 360,
+      error: '', warnings: [], problems: [], progress: { epoch: 2, total_epochs: 2, percent: 100, speed: '5.1 s/it' },
+      run: { state: 'completed', lora: 'miku_stage_02_test', history_id: 'fr_miku_test',
+        started_at: nowSeconds() - 840, training_at: nowSeconds() - 810, ended_at: nowSeconds() - 360 },
+      samples: [
+        { name: 'miku_stage_02_test_e000001_01.jpg', path: '/out/sample/test-01.jpg', epoch: 1, time: nowSeconds() - 500, prompt: 'miku_stage, portrait' },
+        { name: 'miku_stage_02_test_e000002_01.jpg', path: '/out/sample/test-02.jpg', epoch: 2, time: nowSeconds() - 380, prompt: 'miku_stage, portrait' },
+        { name: 'miku_stage_02_test_e000002_02.jpg', path: '/out/sample/test-03.jpg', epoch: 2, time: nowSeconds() - 370, prompt: 'miku_stage, close up' },
+      ],
+    },
+    {
+      id: 'tq_moonlit_formal', name: 'moonlit_anime', strategy: 'formal', status: 'running',
+      family: 'krea2', target_lora: 'moonlit_anime', lora_name: 'moonlit_anime',
+      epochs: 12, megapixels: '1.0', formal_epochs: 12, formal_megapixels: '1.0',
+      preset: 'Krea 2 · 1024', sample_prompt: 'moonlit, anime key visual',
+      sample_prompts: ['moonlit, anime key visual', 'moonlit, cinematic wide shot'],
+      force: false, created: nowSeconds() - 1600, started: nowSeconds() - 1500, ended: null,
+      error: '', warnings: [], problems: [],
+      progress: { epoch: 3, total_epochs: 12, step: 240, total_steps: 960, percent: 25, eta: '2h 40m', loss: '0.47', speed: '2.4 s/it' },
+      run: { state: 'running', lora: 'moonlit_anime', history_id: 'fr_moonlit',
+        started_at: nowSeconds() - 1500, training_at: nowSeconds() - 1470, ended_at: null }, samples: [],
+    },
+    {
+      id: 'tq_ayaka_test', name: 'ayaka_portrait', strategy: 'test', status: 'queued',
+      family: 'sdxl', target_lora: 'ayaka_portrait', lora_name: 'ayaka_portrait_test',
+      epochs: 2, megapixels: '0.25', formal_epochs: 12, formal_megapixels: '1.0',
+      preset: 'SDXL · 1024', sample_prompt: 'ayaka, portrait',
+      sample_prompts: ['ayaka, portrait', 'ayaka, full body in a garden'],
+      force: false, created: nowSeconds() - 120, started: null, ended: null,
+      error: '', warnings: [], problems: [], progress: null, run: { state: 'idle' }, samples: [],
+    },
+    {
+      id: 'tq_chibi_done', name: 'chibi_sprite_sheet', strategy: 'formal', status: 'completed',
+      family: 'krea2', target_lora: 'chibi_sprite_sheet', lora_name: 'chibi_sprite_sheet',
+      epochs: 8, megapixels: '1.0', formal_epochs: 8, formal_megapixels: '1.0',
+      preset: 'Krea 2 · 1024', sample_prompt: 'chibi, sprite sheet, soft light',
+      force: false, created: nowSeconds() - 7200, started: nowSeconds() - 6800, ended: nowSeconds() - 3600,
+      error: '', warnings: [], problems: [],
+      progress: { epoch: 8, total_epochs: 8, step: 120, total_steps: 120, percent: 100, speed: '3.2 s/it' },
+      run: { state: 'completed', lora: 'chibi_sprite_sheet', output_dir: '/out', history_id: 'fr_chibi',
+        started_at: nowSeconds() - 6800, training_at: nowSeconds() - 6750, ended_at: nowSeconds() - 3600 },
+      samples: [], artifacts: [],
+    },
+  ];
 
   private summary(name: string): DatasetSummary {
     const items = this.itemsByProject[name] ?? [];
-    if (name === 'miku_stage_02') {
+    const defaultTrigger = name === 'miku_stage_02' ? 'miku_stage'
+      : name === 'kaede_v3' ? 'kaede'
+        : name === 'ayaka_portrait' ? 'ayaka'
+          : name === 'moonlit_anime' ? 'moonlit' : 'chibi';
+    const trigger = this.triggerOverrides.get(name) ?? defaultTrigger;
+    const liveJob = this.jobs.find((job) => job.name === name
+      && ['queued', 'running', 'review'].includes(job.status));
+    if (liveJob) {
       return {
-        name, images: 18, captioned: 0, trigger: 'miku_stage', cover: items[0]?.url || '',
-        built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180, live: true, kind: 'pipeline',
-        stage: 'fetch', stage_status: 'review', progress: 0.3, parked: false,
+        name, images: items.length, captioned: items.filter((item) => item.captioned).length,
+        trigger, cover: items[0]?.url || '',
+        built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180,
+        live: true, kind: liveJob.kind, stage: liveJob.stage,
+        stage_status: liveJob.status === 'review' ? 'review' : 'running',
+        progress: liveJob.progress, parked: Boolean(liveJob.parked),
+        hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     if (name === 'kaede_v3') {
       return {
-        name, images: 9, captioned: 0, trigger: 'kaede', cover: items[0]?.url || '',
+        name, images: 9, captioned: 0, trigger, cover: items[0]?.url || '',
         built: false, has_raw: true, mtime: nowSeconds() - 86400 * 3, orphan: true, note: '已放弃',
+        hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     const captioned = items.filter((item) => item.captioned).length;
     return {
-      name, images: items.length, captioned, trigger: name === 'ayaka_portrait' ? 'ayaka' : name === 'moonlit_anime' ? 'moonlit' : 'chibi',
+      name, images: items.length, captioned, trigger,
       cover: items[0]?.url || '', built: this.builtProjects.has(name), has_raw: true,
       mtime: nowSeconds() - ({ ayaka_portrait: 3600, moonlit_anime: 86400 * 2, chibi_sprite_sheet: 86400 * 8 }[name] ?? 0),
+      hr_src: items.length, hr: items.length, crop_done: true, reviewed: true,
     };
   }
 
   async listDatasets() {
-    return ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3']
+    return this.projectOrder
       .map((name) => this.summary(name));
+  }
+
+  async updateDatasetConfig(name: string, input: { name?: string; trigger?: string }) {
+    const old = name;
+    const oldSummary = this.summary(old);
+    const next = (input.name ?? old).trim();
+    if (!next) throw new Error('数据集名不能为空');
+    if (next !== old) {
+      if (this.itemsByProject[next]) throw new Error(`名称「${next}」已被占用`);
+      this.itemsByProject[next] = this.itemsByProject[old] || [];
+      delete this.itemsByProject[old];
+      if (this.builtProjects.delete(old)) this.builtProjects.add(next);
+      this.projectOrder = this.projectOrder.map((item) => item === old ? next : item);
+      this.jobs = this.jobs.map((job) => job.name === old ? { ...job, name: next } : job);
+      this.trainingQueue = this.trainingQueue.map((job) => job.name === old ? { ...job, name: next } : job);
+      this.workflows = this.workflows.map((flow) => flow.name === old ? { ...flow, name: next } : flow);
+      if (this.triggerOverrides.has(old)) {
+        this.triggerOverrides.set(next, this.triggerOverrides.get(old) || '');
+        this.triggerOverrides.delete(old);
+      }
+    }
+    const newTrigger = (input.trigger ?? oldSummary.trigger).trim();
+    this.triggerOverrides.set(next, newTrigger);
+    return {
+      ok: true,
+      old_name: old,
+      name: next,
+      trigger: newTrigger,
+      renamed: next !== old,
+      trigger_changed: newTrigger !== oldSummary.trigger,
+      captions_updated: newTrigger !== oldSummary.trigger
+        ? (this.itemsByProject[next] || []).filter((item) => item.captioned).length : 0,
+      queue_jobs_updated: next !== old ? 1 : 0,
+    };
   }
 
   async getDataset(name: string): Promise<DatasetDetail> {
@@ -189,13 +525,56 @@ class PreviewDataSource implements StudioDataSource {
       trigger: summary.trigger,
       built: summary.built,
       has_raw: summary.has_raw,
-      recoverable: name === 'kaede_v3',
+      recoverable: Boolean(summary.orphan),
       preset: name === 'moonlit_anime' ? 'krea2' : name === 'ayaka_portrait' ? 'sdxl' : '',
       cfg: { mode: 'long', preset: name === 'moonlit_anime' ? 'krea2' : 'sdxl' },
       live: summary.live,
       stage: summary.stage,
       progress: summary.progress,
+      hr_src: summary.hr_src,
+      hr: summary.hr,
+      crop_done: summary.crop_done,
+      reviewed: summary.reviewed,
     };
+  }
+  async createI2iDataset(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持新建 i2i 数据集');
+  }
+  async createT2iDataset(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持新建 t2i 数据集');
+  }
+  async createI2iFromCollections(): Promise<DatasetDetail & { warnings?: string[] }> {
+    throw new Error('预览模式不支持新建 i2i 数据集');
+  }
+  async addI2iCollections(): Promise<DatasetDetail & { warnings?: string[] }> {
+    throw new Error('预览模式不支持 i2i 采集');
+  }
+  async importIntoDataset(): Promise<ImportResult> {
+    throw new Error('预览模式不支持导入到数据集');
+  }
+  async importI2iSide(): Promise<I2iImportResult> {
+    throw new Error('预览模式不支持 i2i 导入');
+  }
+  async removeI2iInbox(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 导入');
+  }
+  async addI2iPair(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 配对');
+  }
+  async removeI2iPair(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 配对');
+  }
+  async finalizeI2i(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 配对');
+  }
+  async startI2iCaption(): Promise<StageStartResponse> {
+    throw new Error('预览模式不支持 i2i 打标');
+  }
+  async buildI2i(): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 组装');
+  }
+  thumbUrl(url: string) {
+    return url;
   }
 
   async listJobs() { return [...this.jobs]; }
@@ -234,7 +613,7 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async getServerStatus() { return { running: true }; }
-  async getVersion() { return { version: '0.10.0-preview' }; }
+  async getVersion() { return { version: '0.15.0-preview' }; }
 
   async createJob(input: CreateJobInput) {
     const id = 'preview-collect';
@@ -289,10 +668,9 @@ class PreviewDataSource implements StudioDataSource {
     const job = this.jobs.find((entry) => entry.id === jobId);
     if (!job) return;
     if (action === 'approve') {
-      job.status = 'done'; job.progress = 1; job.stage = 'build';
-      this.builtProjects.add('miku_stage_02');
-      const items = this.itemsByProject.miku_stage_02;
-      items.forEach((item, index) => { item.caption = CAPTIONS[index % CAPTIONS.length]; item.captioned = true; });
+      job.status = 'review'; job.progress = 0.45; job.stage = 'crop';
+      job.crop_done = false;
+      this.review.crop_done = false;
     } else {
       this.review.round += 1;
       this.review.crop_done = false;
@@ -302,7 +680,7 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async parkJob(jobId: string) { const job = this.jobs.find((entry) => entry.id === jobId); if (job) job.parked = true; }
-  async cancelJob() { this.jobs = this.jobs.filter((job) => job.id !== 'preview-review'); }
+  async cancelJob(jobId: string) { this.jobs = this.jobs.filter((job) => job.id !== jobId); }
   async extractEvenFrames(_jobId: string, _file: string, count: number) { return Array.from({ length: count }, (_, index) => `frame_${index + 1}.jpg`); }
 
   async getRawListing(name: string): Promise<RawListing> {
@@ -325,6 +703,10 @@ class PreviewDataSource implements StudioDataSource {
         };
       }),
     };
+  }
+
+  async importRawImages(name: string, _files: File[], _origin: 'picker' | 'drop' | 'paste'): Promise<RawImportResult> {
+    return { ok: true, name, imported: 0, files: [], skipped: {} };
   }
 
   async cropRawItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
@@ -388,7 +770,7 @@ class PreviewDataSource implements StudioDataSource {
 
   async getUpscaleStatus(name: string): Promise<UpscaleStatus> {
     const items = this.itemsByProject[name] ?? [];
-    return { name, preset: 'sdxl', summary: {}, hr_files: Math.floor(items.length * 0.45), total: items.length, needed: Math.ceil(items.length * 0.55), pending: Math.ceil(items.length * 0.35), files: [], failures: [] };
+    return { name, preset: 'sdxl', summary: {}, hr_files: Math.floor(items.length * 0.45), hr_src_files: Math.floor(items.length * 0.45), crop_done: false, total: items.length, needed: Math.ceil(items.length * 0.55), pending: Math.ceil(items.length * 0.35), files: [], failures: [] };
   }
 
   async startUpscale(name: string, _input: { preset?: string; base_url?: string; workflow?: string; force?: boolean }): Promise<StageStartResponse> {
@@ -398,6 +780,74 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async getComfyStatus(_url: string): Promise<ComfyStatus> { return { reachable: true, detail: 'ComfyUI 0.3.68 · CUDA/MPS ready' }; }
+  async getComfyConfig(): Promise<ComfyUIConfig> {
+    return {
+      url: 'https://preview--seedvr2.modal.run', workflow: '', color_correction: 'wavelet',
+      max_short_edge: 1280, max_resolution: 2048, has_proxy_token: true,
+      endpoints: [{
+        id: 'ep_preview', name: 'preview--seedvr2.modal.run',
+        url: 'https://preview--seedvr2.modal.run', has_proxy_token: true,
+        created: 0, updated: 0,
+      }],
+    };
+  }
+  async saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig> {
+    return { ...(await this.getComfyConfig()), ...input, has_proxy_token: input.proxy_token ? true : (await this.getComfyConfig()).has_proxy_token };
+  }
+  async testComfyConfig(_input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus> {
+    return { reachable: true, detail: 'T4 · 16GB · SeedVR2 3B ready' };
+  }
+  async createComfyEndpoint(_input: { name?: string; url: string; proxy_token?: string | null }): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async updateComfyEndpoint(_endpointId: string, _input: { name?: string; url?: string; proxy_token?: string | null }): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async deleteComfyEndpoint(_endpointId: string): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async selectComfyEndpoint(_endpointId: string): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async getCropStatus(name: string): Promise<CropStatus> {
+    const items = this.itemsByProject[name] ?? [];
+    const job = this.jobs.find((entry) => entry.name === name && entry.stage === 'crop');
+    const done = Boolean(job?.crop_done);
+    return {
+      name, done, total: items.length, cropped: done ? items.length : 0, skipped: 0,
+      preset: 'sdxl', preset_label: 'SDXL · 1024', upscale_needed: 0,
+      items: items.map((item) => ({
+        file: item.file, source_url: item.url, url: item.url,
+        final_url: item.url, source_variant: 'hr_src',
+        source_size: (item.size as [number, number]) || [1024, 1024],
+        width: item.width || 1024, height: item.height || 1024,
+        cropped: false, skipped: false, has_final: true, cropV: 0,
+      })),
+    };
+  }
+  async cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
+    return this.cropRawItem(name, file, box);
+  }
+  async restoreUpscaledCrop(name: string, file: string) {
+    return this.restoreRawCrop(name, file);
+  }
+  async skipUpscaledCrop(_name: string, _file: string) {}
+  async finishCrop(_name: string) {
+    const job = this.jobs.find((entry) => entry.name === _name && entry.stage === 'crop');
+    if (job) {
+      job.crop_done = true;
+      job.status = 'done';
+      job.stage = 'build';
+      job.progress = 1;
+      this.builtProjects.add(_name);
+      const items = this.itemsByProject[_name] ?? [];
+      items.forEach((item, index) => {
+        item.caption = CAPTIONS[index % CAPTIONS.length];
+        item.captioned = true;
+      });
+    }
+    return { ok: true, done: true, files: (this.itemsByProject[_name] ?? []).length };
+  }
 
   async normalizeDataset(_name: string, preset: string): Promise<NormalizeResponse> {
     return { preset, long_edge_cap: 2048, normalized: 12, unchanged: 4, cached: 2, failed: 0, total: 18, note: '预览数据：没有修改本地文件。' };
@@ -408,13 +858,714 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async rebuildDataset() {}
-  async recoverDataset(_name: string, _trigger: string): Promise<StageStartResponse> { return { job_id: 'preview-recover' }; }
+  async recoverDataset(name: string, _trigger: string): Promise<StageStartResponse> {
+    const id = `preview-recover-${Date.now()}`;
+    const items = makeReviewItems(9).map((item, index) => ({
+      ...item,
+      file: `recover_${String(index + 1).padStart(3, '0')}.jpg`,
+      url: makeImage(index + 40),
+    }));
+    this.jobs.push({ id, name, status: 'review', stage: 'fetch', progress: 0.3, kind: 'recover', crop_done: false });
+    this.review = {
+      job_id: id,
+      status: 'review',
+      round: 0,
+      can_refetch: false,
+      items,
+      crop_done: false,
+      preset: 'sdxl',
+      upscale: false,
+      rejected: [],
+    };
+    return { job_id: id };
+  }
   async deleteDataset() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }
 
   async importDataset(_files: File[], name: string, _trigger: string): Promise<ImportResult> {
     return { name: name || 'imported_preview', imported: 8, captioned: 8, skipped: {}, near_duplicates: [] };
+  }
+
+  async getAgentStatus(): Promise<AgentStatus> {
+    return {
+      available: true, codex_path: 'preview-agent', error: null,
+      running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length,
+      model_selection: structuredClone(this.agentSelection),
+    };
+  }
+
+  private agentSettingsFor(providerId = ''): AgentModelSettings {
+    const activeId = providerId || this.agentSelection.provider_id || this.agentProviders[0]?.id || '';
+    const provider = this.agentProviders.find((item) => item.id === activeId) || null;
+    const models = structuredClone(PREVIEW_MODELS[activeId] || []);
+    const matching = this.agentSelection.provider_id === activeId
+      && models.some((model) => model.id === this.agentSelection.model_id && model.available);
+    return {
+      providers: structuredClone(this.agentProviders),
+      provider: provider ? structuredClone(provider) : null,
+      models,
+      models_status: 'ok',
+      models_detail: '',
+      models_cached: false,
+      selection: structuredClone(this.agentSelection),
+      validation: matching
+        ? { status: 'valid', detail: '模型在 Provider 的可用列表中', checked_at: nowSeconds(), suggestions: [] }
+        : {
+            status: 'invalid',
+            detail: this.agentSelection.provider_id === activeId
+              ? `Provider 的模型列表中没有 ${this.agentSelection.model_id}`
+              : '当前默认模型属于另一个 Provider',
+            checked_at: nowSeconds(),
+            suggestions: models.filter((model) => model.available).map((model) => model.id).slice(0, 5),
+          },
+      codex_home: '~/.codex',
+    };
+  }
+
+  async getAgentSettings(providerId = '', _refresh = false): Promise<AgentModelSettings> {
+    return this.agentSettingsFor(providerId);
+  }
+
+  async saveAgentSettings(selection: AgentModelSelection): Promise<AgentModelSettings> {
+    this.agentSelection = structuredClone(selection);
+    return this.agentSettingsFor(selection.provider_id);
+  }
+
+  async listAgentProviders(): Promise<AgentProvider[]> {
+    return structuredClone(this.agentProviders);
+  }
+
+  async createAgentProvider(input: AgentProviderInput): Promise<AgentProvider> {
+    const provider: AgentProvider = {
+      id: `studio_preview_${Date.now()}`,
+      name: input.name || 'Studio Provider',
+      base_url: input.base_url || '',
+      wire_api: 'responses', source: 'studio', editable: true,
+      has_token: Boolean(input.api_key), auth_kind: 'studio',
+      manual_models: input.manual_models || [],
+      allow_unverified: Boolean(input.allow_unverified),
+      is_codex_default: false, compatible: true,
+    };
+    this.agentProviders.push(provider);
+    PREVIEW_MODELS[provider.id] = (provider.manual_models || []).map((id) => ({
+      id, display_name: id, provider_id: provider.id, source: 'manual',
+      available: provider.allow_unverified, verification: 'unverified',
+    }));
+    return structuredClone(provider);
+  }
+
+  async updateAgentProvider(providerId: string, input: AgentProviderInput): Promise<AgentProvider> {
+    const provider = this.agentProviders.find((item) => item.id === providerId);
+    if (!provider) throw new Error('预览 Provider 不存在');
+    Object.assign(provider, {
+      name: input.name || provider.name,
+      base_url: input.base_url || provider.base_url,
+      has_token: input.api_key ? true : provider.has_token,
+      manual_models: input.manual_models || provider.manual_models,
+      allow_unverified: input.allow_unverified ?? provider.allow_unverified,
+    });
+    return structuredClone(provider);
+  }
+
+  async deleteAgentProvider(providerId: string): Promise<void> {
+    this.agentProviders = this.agentProviders.filter((item) => item.id !== providerId || item.source === 'codex');
+  }
+
+  async testAgentProvider(providerId: string) {
+    const provider = this.agentProviders.find((item) => item.id === providerId);
+    if (!provider) throw new Error('预览 Provider 不存在');
+    return {
+      ok: true, provider: structuredClone(provider),
+      models: structuredClone(PREVIEW_MODELS[providerId] || []),
+      status: 'ok', provider_id: providerId, detail: '预览连接成功', fetched_at: nowSeconds(),
+    };
+  }
+
+  async setAgentSessionModel(sessionId: string, selection: AgentModelSelection) {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    session.model_selection = structuredClone(selection);
+    this.emitAgent(session);
+    return structuredClone(session);
+  }
+
+  async listAgentSessions(limit = 20): Promise<AgentSessionSummary[]> {
+    return [...this.agentSessions.values()]
+      .sort((a, b) => b.updated - a.updated)
+      .slice(0, limit)
+      .map((session) => ({
+        id: session.id,
+        title: session.title,
+        created: session.created,
+        updated: session.updated,
+        status: session.status,
+        message_count: session.messages.length,
+        preview: [...session.messages].reverse().find((message) => message.role === 'assistant')?.text.slice(0, 120) || '尚无消息',
+      }));
+  }
+
+  async createAgentSession(context: AgentContext, title = ''): Promise<AgentSession> {
+    const now = nowSeconds();
+    const session: AgentSession = {
+      id: `preview-agent-${Date.now().toString(36)}`,
+      title: title || (context.project ? `${context.project} · 任务助手` : '新任务'),
+      created: now,
+      updated: now,
+      status: 'idle',
+      thread_id: null,
+      context,
+      messages: [],
+    };
+    this.agentSessions.set(session.id, session);
+    return structuredClone(session);
+  }
+
+  async getAgentSession(sessionId: string): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    return structuredClone(session);
+  }
+
+  private emitAgent(session: AgentSession) {
+    session.updated = nowSeconds();
+    const snapshot = structuredClone(session);
+    this.agentSubscribers.get(session.id)?.forEach((handler) => handler({ type: 'session', session: snapshot }));
+  }
+
+  private appendAgentMessage(session: AgentSession, message: AgentMessage) {
+    const existing = session.messages.findIndex((item) => item.id === message.id);
+    if (existing >= 0) session.messages[existing] = message;
+    else session.messages.push(message);
+    this.emitAgent(session);
+  }
+
+  async sendAgentMessage(sessionId: string, text: string, context: AgentContext): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    if (session.status === 'running') throw new Error('Agent 正在执行上一条任务');
+    session.context = context;
+    session.status = 'running';
+    const userMessage: AgentMessage = { id: `user-${Date.now()}`, role: 'user', text, ts: nowSeconds() };
+    session.messages.push(userMessage);
+    this.emitAgent(session);
+    const timers: number[] = [];
+    const toolId = `tool-${Date.now()}`;
+    const fetchRequested = /采集|抓取|fetch/i.test(text);
+    const toolName = fetchRequested ? 'ldp_fetch' : 'ldp_list_datasets';
+    const toolArgs = fetchRequested
+      ? { sources: ['danbooru'], tags: 'hatsune_miku', name: 'preview_collection', limit: 30 }
+      : {};
+    timers.push(window.setTimeout(() => {
+      this.appendAgentMessage(session, {
+        id: toolId,
+        role: 'tool',
+        item_id: toolId,
+        server: 'lora-dataset-studio',
+        tool: toolName,
+        arguments: toolArgs,
+        status: 'in_progress',
+        ts: nowSeconds(),
+      });
+    }, 350));
+    timers.push(window.setTimeout(() => {
+      this.appendAgentMessage(session, {
+        id: toolId,
+        role: 'tool',
+        item_id: toolId,
+        server: 'lora-dataset-studio',
+        tool: toolName,
+        arguments: toolArgs,
+        status: 'completed',
+        result_preview: fetchRequested
+          ? '{"added":30,"total":30,"name":"preview_collection","note":"设计预览不会下载真实图片"}'
+          : '{"datasets":5,"needs_review":1,"partial_caption":1,"ready":2}',
+        ts: nowSeconds(),
+      });
+    }, 1100));
+    timers.push(window.setTimeout(() => {
+      const reply = fetchRequested
+        ? '设计预览里已模拟完成采集：候选任务 `preview_collection`，30 张，下一步会停在审核阶段。\n\n真实页面里我会通过 `ldp_fetch` 或 `studio_create_job` 执行。'
+        : `### 工作区检查\n\n${context.project ? `项目 \`${context.project}\` 可用。` : ''}\n\n- **待审核**：1 个项目\n- **待补打标**：1 个项目\n\n建议先处理待审核批次，再补齐 \`caption\`。`;
+      this.appendAgentMessage(session, { id: `assistant-${Date.now()}`, role: 'assistant', text: reply, ts: nowSeconds() });
+      session.status = 'idle';
+      this.emitAgent(session);
+    }, 1700));
+    this.agentTimers.set(sessionId, timers);
+    return structuredClone(session);
+  }
+
+  async cancelAgentTurn(sessionId: string): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    (this.agentTimers.get(sessionId) || []).forEach((timer) => window.clearTimeout(timer));
+    this.agentTimers.delete(sessionId);
+    session.status = 'idle';
+    session.messages.push({ id: `cancel-${Date.now()}`, role: 'error', text: '任务已停止（预览）。', ts: nowSeconds() });
+    this.emitAgent(session);
+    return structuredClone(session);
+  }
+
+  async getFizgig(): Promise<FizgigState> {
+    return structuredClone(this.fizgig);
+  }
+
+  async saveFizgig(input: FizgigConnectionInput): Promise<FizgigState> {
+    if (input.url !== undefined) this.fizgig.url = input.url;
+    if (input.proxy_token) this.fizgig.has_proxy_token = true;
+    if (input.family !== undefined) this.fizgig.family = input.family;
+    if (input.preset !== undefined) this.fizgig.preset = input.preset;
+    if (input.epochs !== undefined) this.fizgig.epochs = input.epochs;
+    if (input.megapixels !== undefined) this.fizgig.megapixels = input.megapixels;
+    if (input.lora_name !== undefined) this.fizgig.lora_name = input.lora_name;
+    if (input.sample_prompt !== undefined) this.fizgig.sample_prompt = input.sample_prompt;
+    if (input.sample_prompts !== undefined) {
+      this.fizgig.sample_prompts = [...input.sample_prompts];
+      this.fizgig.sample_prompt = input.sample_prompts.join('\n');
+    }
+    this.fizgig.connected = true;
+    this.fizgig.detail = 'Fizgig 已连接 · NVIDIA L4';
+    return structuredClone(this.fizgig);
+  }
+
+  async getModalRuntime(): Promise<ModalRuntimeStatus> {
+    return structuredClone(this.modalRuntime);
+  }
+
+  async saveModalRuntime(input: ModalRuntimeInput): Promise<ModalRuntimeStatus> {
+    const { fizgig_url: url, proxy_token: token, ...config } = input;
+    this.modalRuntime = {
+      ...this.modalRuntime,
+      ...config,
+      project_exists: Boolean(config.project_dir ?? this.modalRuntime.project_dir),
+      app_file_exists: true,
+      cli_found: true,
+      configured: Boolean(config.project_dir ?? this.modalRuntime.project_dir),
+      ...(url ? { fizgig_url: url } : {}),
+      ...(token ? { has_proxy_token: true } : {}),
+    };
+    if (url) this.fizgig.url = url;
+    if (token) this.fizgig.has_proxy_token = true;
+    return structuredClone(this.modalRuntime);
+  }
+
+  async startModalRuntime(): Promise<ModalRuntimeStatus> {
+    if (!this.modalRuntime.configured) throw new Error('Modal 启动配置不完整');
+    this.modalRuntime = {
+      ...this.modalRuntime,
+      phase: 'deploying',
+      detail: '正在部署 Modal 应用（预览）',
+      error: '',
+      owned: false,
+      logs: ['部署 modal-fizgig · GPU L4->A10G', '正在构建镜像…'],
+    };
+    window.setTimeout(() => {
+      this.modalRuntime = {
+        ...this.modalRuntime,
+        phase: 'starting_fizgig',
+        detail: '正在启动 Fizgig GPU 容器（预览）',
+        logs: [...this.modalRuntime.logs, 'Modal 部署完成', '正在唤醒 Fizgig…'],
+      };
+    }, 700);
+    window.setTimeout(() => {
+      this.modalRuntime = {
+        ...this.modalRuntime,
+        phase: 'ready',
+        detail: 'Fizgig 已就绪 · NVIDIA L4（预览）',
+        owned: true,
+        ready_at: nowSeconds(),
+        logs: [...this.modalRuntime.logs, 'Fizgig 已就绪 · NVIDIA L4'],
+      };
+    }, 1500);
+    return structuredClone(this.modalRuntime);
+  }
+
+  async stopModalRuntime(): Promise<ModalRuntimeStatus> {
+    this.modalRuntime = {
+      ...this.modalRuntime,
+      phase: 'stopping',
+      detail: '正在停止 Modal 应用并释放 GPU（预览）',
+      auto_stopped: false,
+    };
+    window.setTimeout(() => {
+      this.modalRuntime = {
+        ...this.modalRuntime,
+        phase: 'stopped',
+        owned: false,
+        stopped_at: nowSeconds(),
+        detail: 'Modal 应用已停止，GPU 资源已释放；Volume 中的模型和产物保留',
+      };
+    }, 550);
+    return structuredClone(this.modalRuntime);
+  }
+
+  async listWorkflows(): Promise<Workflow[]> {
+    return structuredClone(this.workflows);
+  }
+
+  async getWorkflow(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    return structuredClone(workflow);
+  }
+
+  async startWorkflow(input: WorkflowStartInput): Promise<Workflow> {
+    const workflow = makeWorkflow(
+      `wf_preview_${Date.now()}`, input.name, input.confirm_spend ? 'running' : 'waiting_spend', {
+        ...(input.mode === 'collect'
+          ? { collect: ['done', '采集任务已创建'], review: ['waiting', '等待人工审核', 'review'] }
+          : { collect: ['skipped', '使用已有数据集'] }),
+        ...(!input.mode || input.mode === 'existing'
+          ? { review: ['skipped', '已审核'], dataset: ['done', '数据准备完成'] } : {}),
+        ...(!input.confirm_spend ? { modal: ['waiting', '需要确认启动付费 GPU', 'spend'] } : {}),
+      } as Partial<Record<WorkflowStepKey, [WorkflowStepStatus, string, string?]>>,
+      nowSeconds(), [], '',
+    );
+    this.workflows.unshift(workflow);
+    return structuredClone(workflow);
+  }
+
+  async resumeWorkflow(workflowId: string, confirmSpend = false): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    if (workflow.status === 'waiting_spend' && confirmSpend) {
+      workflow.status = 'running';
+      const modal = workflow.steps.find((step) => step.key === 'modal');
+      if (modal) { modal.status = 'running'; modal.detail = '正在启动 Modal 与 Fizgig'; }
+    } else if (workflow.status === 'waiting_review') {
+      workflow.status = 'running';
+    }
+    return structuredClone(workflow);
+  }
+
+  async approveWorkflowTest(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    workflow.status = 'running';
+    const approval = workflow.steps.find((step) => step.key === 'test_approval');
+    const formal = workflow.steps.find((step) => step.key === 'formal_train');
+    if (approval) { approval.status = 'done'; approval.detail = '测试已通过'; }
+    if (formal) { formal.status = 'running'; formal.detail = '正式高分辨率训练中'; }
+    return structuredClone(workflow);
+  }
+
+  async cancelWorkflow(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    workflow.status = 'canceled';
+    return structuredClone(workflow);
+  }
+
+  async retryWorkflow(workflowId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    const failed = workflow.steps.find((step) => step.status === 'failed');
+    if (failed) { failed.status = 'running'; failed.detail = '正在重试'; failed.action = ''; }
+    workflow.status = 'running';
+    workflow.error = '';
+    return structuredClone(workflow);
+  }
+
+  async uploadFizgigDataset(name: string) {
+    const current = this.fizgig.datasets?.datasets ?? [];
+    if (!current.some((dataset) => dataset.name === name)) {
+      current.push({
+        name, path: `/mnt/fizgig/datasets/${name}`, pictures: 18, clips: 0, songs: 0,
+        captioned: 18, time: nowSeconds(),
+      });
+      this.fizgig.datasets = { ...(this.fizgig.datasets || { root: '/mnt/fizgig/datasets' }), datasets: current, total: current.length };
+    }
+    return { ok: true, name, folder: `/mnt/fizgig/datasets/${name}` };
+  }
+
+  async startFizgigTraining(input: FizgigTrainInput): Promise<FizgigTrainResult> {
+    await this.uploadFizgigDataset(input.name);
+    const family = input.family || this.fizgig.family;
+    const lora = input.lora_name || this.fizgig.lora_name || input.name;
+    const run = {
+      state: 'running', stage: 'Training', lora, family,
+      image_folder: `/mnt/fizgig/datasets/${input.name}`, running: true,
+      progress: {
+        epoch: 1, total_epochs: input.epochs || this.fizgig.epochs, step: 12,
+        total_steps: 960, percent: 1.25, speed: '13.2s/it', loss: '0.54', eta: '3h 18m',
+        note: '',
+      },
+    };
+    this.fizgig.run = run;
+    const outputs = this.fizgig.outputs?.runs ?? [];
+    if (!outputs.some((item) => item.name === lora)) {
+      outputs.unshift({
+        name: lora, folder: '/mnt/fizgig/output_loras', samples: 0, time: nowSeconds(),
+        files: [{
+          name: `${lora}.safetensors`, path: `/mnt/fizgig/output_loras/${lora}.safetensors`,
+          size: 48_000_000, epoch: null, kind: 'lora',
+          download: 'data:text/plain,preview-lora',
+        }],
+      });
+      this.fizgig.outputs = { ...(this.fizgig.outputs || { folders: [] }), runs: outputs };
+    }
+    window.setTimeout(() => {
+      if (this.fizgig.run?.running) {
+        this.fizgig.run = {
+          ...this.fizgig.run,
+          progress: { ...(this.fizgig.run.progress || {}), epoch: 3, step: 240, percent: 25, loss: '0.47' },
+        };
+      }
+    }, 1600);
+    return { ok: true, family, run, warnings: [], uploaded: { folder: `/mnt/fizgig/datasets/${input.name}` } };
+  }
+
+  async getFizgigRun(since = 0) {
+    return { run: structuredClone(this.fizgig.run), logs: [], next: since };
+  }
+
+  async stopFizgigTraining() {
+    if (this.fizgig.run) this.fizgig.run = { ...this.fizgig.run, state: 'stopped', running: false };
+  }
+
+  async getFizgigOutputs(): Promise<{ runs: FizgigOutputRun[]; folders: string[] }> {
+    const outputs = this.fizgig.outputs ?? { runs: [], folders: [] };
+    return structuredClone(outputs);
+  }
+
+  fizgigDownloadUrl(path: string) {
+    return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview checkpoint: ${path}`)}`;
+  }
+
+  private queueSummary(): TrainingQueueSummary {
+    const jobs = structuredClone([...this.trainingQueue].sort((a, b) => a.created - b.created));
+    const counts: TrainingQueueSummary['counts'] = {};
+    for (const job of jobs) counts[job.status] = (counts[job.status] || 0) + 1;
+    const active = jobs.find((job) => ['uploading', 'starting', 'running'].includes(job.status)) ?? null;
+    return { jobs, counts, active };
+  }
+
+  async getTrainingQueue(): Promise<TrainingQueueSummary> {
+    return this.queueSummary();
+  }
+
+  async generateSamplePrompts(input: SamplePromptsInput): Promise<SamplePromptResult> {
+    await new Promise((resolve) => window.setTimeout(resolve, 450));
+    const summary = this.summary(input.dataset);
+    const trigger = input.trigger?.trim() || summary.trigger || input.dataset;
+    const scenes = [
+      'portrait in soft window light',
+      'full body on a rooftop at dusk',
+      'close-up, laughing in the rain',
+      'sitting in a sunlit cafe, candid',
+      'dramatic rim light against a dark studio backdrop',
+      'wide shot in a neon-lit street at night',
+      'three-quarter view, gentle breeze, cherry blossoms',
+      'cinematic still, shallow depth of field',
+    ];
+    const count = Math.max(1, Math.min(8, input.count || 4));
+    const prompts = Array.from({ length: count }, (_, index) => {
+      const scene = index === 0 && input.direction?.trim()
+        ? input.direction.trim()
+        : scenes[index % scenes.length];
+      return `${trigger}, ${scene}`;
+    });
+    return {
+      prompts,
+      dataset: input.dataset,
+      trigger,
+      provider_id: 'preview',
+      model_id: 'design-preview',
+    };
+  }
+
+  async enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary> {
+    const strategy = input.strategy || 'test';
+    const target = input.lora_name || input.name;
+    const test = strategy === 'test';
+    const formalEpochs = input.epochs || 12;
+    const formalMegapixels = input.megapixels || '1.0';
+    const id = `tq_preview_${Date.now()}`;
+    const prompts = input.sample_prompts?.length
+      ? [...input.sample_prompts]
+      : (input.sample_prompt || this.fizgig.sample_prompt)
+        .split('\n').map((line) => line.trim()).filter(Boolean);
+    const job: TrainingQueueJob = {
+      id, name: input.name, strategy, status: test ? 'running' : 'queued',
+      family: input.family || this.fizgig.family,
+      target_lora: target,
+      lora_name: test ? `${target}_test` : target,
+      epochs: test ? (input.test_epochs || 2) : formalEpochs,
+      megapixels: test ? (input.test_megapixels || '0.25') : formalMegapixels,
+      formal_epochs: input.formal_epochs || formalEpochs,
+      formal_megapixels: input.formal_megapixels || formalMegapixels,
+      preset: input.preset || this.fizgig.preset,
+      sample_prompt: prompts.join('\n'),
+      sample_prompts: prompts,
+      force: Boolean(input.force), created: nowSeconds(), started: nowSeconds(), ended: null,
+      error: '', warnings: [], problems: [], progress: { epoch: 1, total_epochs: test ? 2 : formalEpochs, percent: 8 },
+      run: { state: 'running', lora: test ? `${target}_test` : target }, samples: [],
+    };
+    this.trainingQueue.push(job);
+    if (test) {
+      window.setTimeout(() => {
+        const current = this.trainingQueue.find((entry) => entry.id === id);
+        if (!current || current.status !== 'running') return;
+        current.status = 'waiting_approval';
+        current.progress = { epoch: 2, total_epochs: 2, percent: 100 };
+        current.ended = nowSeconds();
+        current.run = { state: 'completed', lora: current.lora_name };
+        current.samples = [0, 1, 2].map((index) => ({
+          name: `${current.lora_name}_e000002_0${index + 1}.jpg`,
+          path: `/out/sample/${current.lora_name}-${index + 1}.jpg`,
+          epoch: 2, time: nowSeconds() - index * 10,
+          prompt: current.sample_prompts?.[0] || current.sample_prompt,
+        }));
+      }, 1200);
+    }
+    return this.queueSummary();
+  }
+
+  async approveTraining(jobId: string, input: TrainingApproveInput = {}): Promise<TrainingQueueSummary> {
+    const test = this.trainingQueue.find((job) => job.id === jobId);
+    if (test && test.status === 'waiting_approval') {
+      test.status = 'approved';
+      const formal: TrainingQueueJob = {
+        id: `tq_preview_${Date.now()}`,
+        name: test.name, strategy: 'formal', status: 'queued',
+        family: test.family, target_lora: test.target_lora, lora_name: test.target_lora,
+        epochs: input.epochs || test.formal_epochs,
+        megapixels: input.megapixels || test.formal_megapixels,
+        formal_epochs: test.formal_epochs, formal_megapixels: test.formal_megapixels,
+        preset: test.preset, sample_prompt: test.sample_prompt,
+        sample_prompts: test.sample_prompts ? [...test.sample_prompts] : undefined,
+        force: false,
+        created: nowSeconds(), started: null, ended: null, error: '', warnings: [], problems: [],
+        progress: null, run: { state: 'idle' }, samples: [], parent_test: test.id,
+      };
+      test.approved_job = formal.id;
+      this.trainingQueue.push(formal);
+    }
+    return this.queueSummary();
+  }
+
+  async continueTraining(jobId: string, input: TrainingContinueInput): Promise<TrainingQueueSummary> {
+    const parent = this.trainingQueue.find((job) => job.id === jobId);
+    if (!parent) throw new Error('训练队列项不存在');
+    if (parent.strategy === 'test') throw new Error('测试任务不能续训');
+    const target = Math.max(1, Number(input.target_epochs) || 0);
+    if (target < parent.epochs) throw new Error(`续训目标不能小于当前 ${parent.epochs} epochs`);
+    if (input.mode === 'now' && ['uploading', 'starting', 'running'].includes(parent.status)) {
+      if (!input.confirm_stop) throw new Error('立即续训需要确认停止当前任务');
+      parent.status = 'stopped';
+      parent.ended = nowSeconds();
+    }
+    const child: TrainingQueueJob = {
+      ...parent,
+      id: `tq_preview_${Date.now()}`,
+      strategy: 'continue',
+      status: 'queued',
+      epochs: target,
+      formal_epochs: target,
+      target_epochs: target,
+      continue_mode: input.mode || 'after_current',
+      parent_job: parent.id,
+      parent_test: null,
+      created: nowSeconds(),
+      started: null,
+      ended: null,
+      error: '',
+      waiting_for_runtime: false,
+      warnings: [],
+      problems: [],
+      progress: null,
+      run: { state: 'idle' },
+      samples: [],
+    };
+    this.trainingQueue.push(child);
+    return this.queueSummary();
+  }
+
+  async stopTraining(jobId: string): Promise<TrainingQueueSummary> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    if (job) {
+      job.status = 'stopped';
+      job.ended = nowSeconds();
+    }
+    return this.queueSummary();
+  }
+
+  async retryTraining(jobId: string): Promise<TrainingQueueSummary> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    if (job) {
+      job.status = 'queued';
+      job.error = '';
+      job.progress = null;
+      job.run = { state: 'idle' };
+      job.ended = null;
+    }
+    return this.queueSummary();
+  }
+
+  async removeTraining(jobId: string): Promise<TrainingQueueSummary> {
+    this.trainingQueue = this.trainingQueue.filter((entry) => entry.id !== jobId);
+    return this.queueSummary();
+  }
+
+  async getTrainingSamples(jobId: string): Promise<{ job_id: string; items: TrainingSample[] }> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    return {
+      job_id: jobId,
+      items: (job?.samples || []).map((sample) => ({
+        ...sample,
+        url: this.trainingSampleUrl(jobId, sample.path),
+      })),
+    };
+  }
+
+  async recoverTraining(jobId: string, _input: TrainingRecoverInput = {}): Promise<TrainingRecoverResult> {
+    const job = this.trainingQueue.find((entry) => entry.id === jobId);
+    if (!job) throw new Error('训练队列项不存在');
+    if (['uploading', 'starting', 'running'].includes(job.status)) {
+      throw new Error('训练还在进行；完成后再恢复产物');
+    }
+    const samples: TrainingSample[] = job.samples?.length ? job.samples : [0, 1, 2].map((index) => ({
+      name: `${job.lora_name}_e000012_0${index + 1}.png`,
+      path: `/out/sample/recovered-${jobId}-${index}.png`,
+      epoch: job.progress?.epoch ?? job.epochs,
+      time: nowSeconds() - index * 30,
+      prompt: job.sample_prompt,
+    }));
+    const artifacts: TrainingArtifact[] = job.artifacts?.length ? job.artifacts : [{
+      name: `${job.lora_name}.safetensors`,
+      path: `train_outputs/${jobId}/${job.lora_name}.safetensors`,
+      size: 74_486_248,
+      url: `data:text/plain;charset=utf-8,${encodeURIComponent(`preview LoRA: ${job.lora_name}`)}`,
+    }];
+    job.samples = samples;
+    job.artifacts = artifacts;
+    return {
+      ok: true,
+      job: structuredClone(job),
+      samples: structuredClone(samples),
+      artifacts: structuredClone(artifacts),
+    };
+  }
+
+  trainingSampleUrl(jobId: string, path: string) {
+    const index = Math.abs([...(`${jobId}${path}`)].reduce((sum, char) => sum + char.charCodeAt(0), 0));
+    return makeImage(index % 48);
+  }
+
+  openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream {
+    const listener = (event: AgentStreamEvent) => handlers.onEvent(event);
+    const set = this.agentSubscribers.get(sessionId) || new Set();
+    set.add(listener);
+    this.agentSubscribers.set(sessionId, set);
+    handlers.onState?.('open');
+    const session = this.agentSessions.get(sessionId);
+    if (session) handlers.onEvent({ type: 'session', session: structuredClone(session) });
+    return {
+      close() {
+        set.delete(listener);
+        handlers.onState?.('closed');
+      },
+    };
   }
 
   openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream {
@@ -442,8 +1593,17 @@ class PreviewDataSource implements StudioDataSource {
       [0.22, 0.48, 0.74].forEach((progress, index) => timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'caption', progress }), 500 + index * 550)));
       timers.push(window.setTimeout(() => { job.status = 'done'; job.progress = 1; emit({ type: 'done', message: '打标完成（预览）' }); }, 2300));
     } else if (job.kind === 'upscale') {
-      timers.push(window.setTimeout(() => emit({ type: 'log', message: 'ComfyUI 已接受 12 张图片…' }), 180));
+      const items = this.itemsByProject[job.name] ?? [];
+      timers.push(window.setTimeout(() => emit({
+        type: 'upscale_start', total: Math.min(6, items.length), dataset: job.name,
+        message: 'ComfyUI 已接受放大批次…',
+      }), 180));
       [0.3, 0.62, 0.9].forEach((progress, index) => timers.push(window.setTimeout(() => emit({ type: 'progress', stage: 'upscale', progress }), 500 + index * 500)));
+      items.slice(0, 3).forEach((item, index) => timers.push(window.setTimeout(() => emit({
+        type: 'upscale_image', done: index + 1, total: Math.min(6, items.length),
+        file: item.file, status: 'ok', url: item.url, size: [1536, 1536],
+        seconds: 12.4 + index, v: Date.now(),
+      }), 700 + index * 420)));
       timers.push(window.setTimeout(() => { job.status = 'done'; job.progress = 1; emit({ type: 'done', message: '放大完成（预览）' }); }, 2100));
     }
     return { close() { timers.forEach((timer) => window.clearTimeout(timer)); handlers.onState?.('closed'); } };

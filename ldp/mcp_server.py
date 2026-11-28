@@ -9,9 +9,11 @@ Two layers of tools:
   views of ``data/``. Needs nothing but this project's venv, and has no review
   step: it is the right layer for unattended, full-auto runs.
 * ``studio_*`` — the running web backend's job API: the same review-gated
-  pipeline the browser drives (create a job, watch live progress, approve or
-  refetch at the gate, re-run one stage). Registered at startup only when the
-  API answers, so an agent is never handed tools that cannot work.
+  pipeline the browser drives (create a job, watch live progress, inspect the
+  review batch, refetch replacements, re-run one stage). The final approve and
+  the crop-done mark stay human-only in the browser; they are deliberately not
+  exposed as agent tools. Registered at startup only when the API answers, so
+  an agent is never handed tools that cannot work.
 
 The transport is stdio, so stdout carries protocol frames only; progress and
 diagnostics go to stderr.
@@ -32,6 +34,7 @@ from PIL import Image
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.types import Image as MCPImage
 
 from . import __version__, labels as labels_mod, workspace
 from .build import build_dataset
@@ -44,6 +47,7 @@ from .frames import extract as extract_frames, probe_dir
 from .ingest import import_dataset, import_dir
 from .normalize import normalize_dir
 from .presets import DEFAULT_PRESET, is_known, preset_list, resolve as resolve_preset
+from .restore import reject_files, restore_files
 from .sheet import build as build_sheet
 from .sources import SOURCES
 from .studio import DEFAULT_STUDIO_URL, StudioClient, StudioError
@@ -58,17 +62,44 @@ START_STUDIO_HINT = (".venv/bin/python -m uvicorn server:app --host 127.0.0.1 "
 INSTRUCTIONS = (
     "本地 LoRA 训练集工具链。两种用法：\n"
     "1) 全自动（无需 web 服务）：ldp_fetch 采集 → ldp_caption 本地打标 → "
-    "ldp_normalize 几何整理 → ldp_upscale 放大 → ldp_build 组装 → ldp_pack 生成 kohya 配置。"
+    "ldp_normalize 几何整理 → ldp_upscale 放大到 _hr_src → 用户在 Crop 页裁剪到 _hr → "
+    "ldp_build 组装 → ldp_pack 生成 kohya 配置。"
     "每个工具都返回受影响数据集的当前状态（stage/images/captioned）。\n"
     "1b) 本地视频路线（动画截图）：ldp_frames 抽帧 → ldp_label 逐张审核标注 → "
     "ldp_curate 按配额挑选 → ldp_normalize → ldp_caption → ldp_build → ldp_pack；"
     "ldp_contact_sheet 出 12 张/屏的联系表（JPG + HTML）供审图，ldp_import 导入本地截图，"
     "ldp_import_dataset 导入别处做好的 jpg+txt 成对数据集（导入即可继续裁剪/放大/打标/打包）。\n"
-    "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：studio_create_job 建任务，"
-    "任务会停在审核门；studio_review 看本轮图片，人工在浏览器里过目后 "
-    "studio_mark_crop_done → studio_submit_review(approve) 才会继续打标与组装。\n"
+    "1c) 视觉筛选：booru tag 命中不等于画面对题。需要判断表情/构图/是否分镜时，"
+    "必须调用 ldp_contact_sheet(inline=True) 查看实际图像，再用 ldp_label 标记 keep/reject，"
+    "最后 ldp_curate 落盘；不要只凭 meta.jsonl 的标签下结论。这条只用于离线全自动路线；"
+    "Studio 采集的最终保留/排除由用户在审核页完成，agent 不要代替人工审核。\n"
+    "1d) 误删撤回：离线数据集直接 ldp_restore；Web 审核批次用 studio_restore_review。"
+    "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
+    "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：用户说采集/抓取/收集/补图时，"
+    "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
+    "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
+    "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
+    "3) 训练：连接 Modal 上的 Fizgig 后用 studio_fizgig_* / studio_train_* 控制。"
+    "默认先入全局队列做低分辨率 test（0.25MP / 2 epochs）；test 完成停在 waiting_approval，"
+    "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
+    "开始训练会产生 GPU 费用；连接地址和 Modal 代理令牌只在 Web 连接弹窗里填，不要向用户索要密码；"
+    "Fizgig 没有单独的登录密码，认证由 Modal 代理完成。\n"
+    "4) 全流程：studio_workflow_start 可从新采集或已有数据集创建持久工作流；"
+    "studio_modal_start 和 workflow 的 Modal 启动节点必须传 confirm_spend=true，"
+    "因为会启动付费 GPU。人工审核、裁剪仍必须由用户在 Web 完成；测试训练完成后的"
+    "人工确认也不可跳过，只有用户明确同意后才能 studio_workflow_approve_test 或 "
+    "studio_train_approve。\n"
     "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
 )
+
+
+def _comfy_config() -> dict:
+    data_dir = Path(os.environ.get("LDP_DATA_DIR") or (ROOT / "data"))
+    try:
+        data = json.loads((data_dir / "comfyui.json").read_text())
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
 
 
 # --------------------------------------------------------------- settings
@@ -194,7 +225,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
     # -- workspace views -------------------------------------------------
     @tool("列出 data/ 下的采集与数据集：名称、阶段（已采集/待审核/已打标/已组装）、"
-                             "张数、已打标数、_norm/_hr 衍生图数、记录的训练底座与触发词。只读，不需要 Studio。")
+                             "张数、已打标数、_norm/_hr_src/_hr 衍生图数、记录的训练底座与触发词。只读，不需要 Studio。")
     def ldp_list_datasets() -> dict:
         return {"data_dir": str(data_root), "datasets": workspace.overview_all(data_root)}
 
@@ -249,7 +280,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
     # -- offline pipeline stages -----------------------------------------
     @tool("采集：把数据源的图片下载到 data/raw/<name>。多源并行、数量均分不足互补、"
                              "跨源去重（dhash），断点续抓（已抓过的帖子跳过）。"
-                             "sources 取 danbooru/gelbooru/rule34xxx/bing/google，tags 为搜索标签或关键词"
+                             "sources 取 danbooru/gelbooru/rule34xxx/bing/google/x，tags 为搜索标签或关键词"
                              "（booru 元标签如 rating:general 写在 tags 里即可做 SFW 过滤；搜索词不会进 caption）。"
                              "tags_by_source 可给某个源单独的关键词。返回本轮新增张数与目录现状。")
     def ldp_fetch(sources: list[str], tags: str, name: str, limit: int = 30,
@@ -334,7 +365,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "warnings": report["warnings"], "dataset": card(name)}
 
     @tool("等比放大：把短边低于训练分辨率的图提交给 ComfyUI（SeedVR2）放大，产物落 "
-                             "raw/<name>/_hr/，组装时自动优先选用。需要一台可达的 ComfyUI（comfy_url 为空时用 "
+                             "raw/<name>/_hr_src/，等待人工裁剪到 _hr/；组装时使用 _hr。需要一台可达的 ComfyUI（comfy_url 为空时用 "
                              "$COMFYUI_BASE_URL 或 http://127.0.0.1:8188）；workflow 可以是一条 API 格式的 "
                              "ComfyUI 工作流 .json（导出的自定义图谱，只有 LoadImage 会被替换成待处理的图，"
                              "其余原样提交，用于内置图跑不动/要换放大器的场景）；plan_only=True 只报告哪些图"
@@ -350,14 +381,23 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     "target_short_edge": base.upscale_short_edge,
                     "planned": plan["needed"], "plan": plan}
         template = WorkflowTemplate.load(workflow) if workflow else None
-        comfy = ComfyUIClient(comfy_url or DEFAULT_COMFYUI_URL)
+        config = _comfy_config()
+        comfy = ComfyUIClient(comfy_url or config.get("url") or DEFAULT_COMFYUI_URL,
+                              proxy_token=str(config.get("proxy_token") or ""))
         ok, detail = comfy.reachable()
         if not ok:
             raise ValueError(
                 f"ComfyUI 不可达（{comfy.base_url}）：{detail}。启动 ComfyUI，或用 comfy_url / "
                 "$COMFYUI_BASE_URL 指向运行中的实例（需要在 ComfyUI 里装好 SeedVR2 节点与模型）")
-        summary = upscale_dir(raw, base, client=comfy, force=force,
-                              options=UpscaleOptions(), workflow=template, progress=_log)
+        summary = upscale_dir(
+            raw, base, client=comfy, force=force,
+            options=UpscaleOptions(
+                color_correction=str(config.get("color_correction") or "wavelet"),
+                max_short_edge=int(config.get("max_short_edge") or 1280),
+                max_resolution=int(config.get("max_resolution") or 2048),
+            ),
+            workflow=template, progress=_log,
+        )
         failures = [e for e in summary.get("entries", []) if e.get("status") == "failed"]
         return {"ok": True, "name": name, "preset": base.id,
                 "target_short_edge": base.upscale_short_edge,
@@ -466,15 +506,36 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "crops": [crop_fractions(raw, f, x, y, w, h) for f in files],
                 "dataset": card(name)}
 
+    @tool("把明确列出的原图移入 _rejected/（单步撤销用 ldp_restore，不需要自己 shell mv）。"
+                             "files 必须是文件名，不会覆盖已有 _rejected/ 同名文件。")
+    def ldp_reject(name: str, files: list[str], dry_run: bool = False) -> dict:
+        raw = raw_of(name)
+        return {**reject_files(raw, files, dry_run=dry_run), "dataset": card(name)}
+
+    @tool("单步撤回误删：把 _rejected/（或 _reserve/）里的图片移回 data/raw/<name>/。"
+                             "files 省略或空列表=恢复整个 side 目录；不会覆盖已存在的活动图。"
+                             "source 取 rejected/reserve。恢复 rejected 时把已有 review label 的 verdict 改回 keep；"
+                             "dry_run=True 只报告。")
+    def ldp_restore(name: str, files: list[str] | None = None,
+                    source: str = "rejected", dry_run: bool = False) -> dict:
+        raw = raw_of(name)
+        return {**restore_files(raw, files, source=source, dry_run=dry_run),
+                "dataset": card(name)}
+
     @tool("联系表：把 raw / _probe / _rejected / _reserve 里的图拼成 12 张一屏的带序号网格，"
                              "写 data/review/<name>/sheet-*.jpg + .html，返回图与同序文件名。"
-                             "审图时用它一次看一屏，比逐张打开快一个数量级。")
+                             "inline=True 时还会把 JPEG 作为 image content 返回；视觉筛选时用这个模式，"
+                             "不要只凭 booru 标签判断画面。")
     def ldp_contact_sheet(name: str, source: str = "raw", video: str = "",
-                          page: int = 1, per_page: int = 12) -> dict:
+                          page: int = 1, per_page: int = 12,
+                          inline: bool = False):
         raw = raw_of(name)
         sheet = build_sheet(raw, data_root, name, source=source, video=video,
                             page=page, per_page=per_page)
-        return {"ok": True, "name": name, **sheet}
+        result = {"ok": True, "name": name, **sheet}
+        if inline:
+            return [result, MCPImage(path=sheet["sheet"])]
+        return result
 
     @tool("按配额挑选：读 meta.jsonl 的标签与 labels.json 的审核结论，"
                              "按构图/角度/背景配额挑到 target 张；尺寸过小、比例极端、标签命中 "
@@ -504,8 +565,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             "hint": (f"Studio 未运行：在项目根目录执行 {START_STUDIO_HINT}，"
                      "然后重启 MCP 客户端以加载 studio_* 工具")
             if not studio_up else
-            "Studio 可用：任务会停在审核门，人工在浏览器审核后调用 "
-            "studio_mark_crop_done + studio_submit_review(approve) 才会继续",
+            "Studio 可用：任务会停在审核门，裁剪与最终确认只能由人工在浏览器完成；"
+            "agent 不提供 approve / crop-done 工具",
         }
 
     if studio_up:
@@ -528,7 +589,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "upscale": upscale, "min_size": min_size,
             })
             return {**result, "name": name,
-                    "next": "轮询 studio_job_status；状态到 review 后调用 studio_review"}
+                    "next": "轮询 studio_job_status；状态到 review 后调用 studio_review "
+                            "把清单交给用户，并在浏览器里完成裁剪与最终确认；"
+                            "agent 不要 approve 或标记 crop-done"}
 
         @tool("进行中的任务列表（id / 名称 / 阶段 / 状态）。")
         def studio_list_jobs() -> list[dict]:
@@ -540,25 +603,231 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             return client.job(job_id, since=since)
 
         @tool("审核门当前这一轮的图片清单：文件名、尺寸、是否已裁剪、分级与标签，"
-                                 "以及裁剪门状态（crop_done）。人工在浏览器里看大图并删/裁，agent 也可以用 "
-                                 "studio_submit_review 的 rejected 列表提交删除（文件会移入 _rejected/）。")
+                                 "以及裁剪门状态（crop_done）和 rejected。人工在浏览器里看图、裁剪并"
+                                 "最终确认；agent 可以辅助 studio_reject_review / studio_restore_review，"
+                                 "但不能 approve 或跳过裁剪门。")
         def studio_review(job_id: str) -> dict:
             return {"job_id": job_id, **client.review(job_id)}
 
-        @tool("标记本轮裁剪完成（服务端门禁：approve 之前必须有这一步）。"
-                                 "含义是「这一轮图我看过了」，不要求逐张都裁。补抓的新一批会重新上锁。")
-        def studio_mark_crop_done(job_id: str) -> dict:
-            return {"job_id": job_id, **client.mark_crop_done(job_id)}
+        @tool("批量排除当前审核轮次的图片：files 为文件名列表。服务端会校验整批后移入 "
+                                 "_rejected/；需要撤回时直接调 studio_restore_review。")
+        def studio_reject_review(job_id: str, files: list[str]) -> dict:
+            if not files:
+                raise ValueError("files 不能为空")
+            return {"job_id": job_id, **client.reject_review(job_id, files)}
 
-        @tool("提交审核决定：action=\"approve\" 确认本轮图片、进入打标（裁剪未标记时服务端返回 "
-                                 "400）；action=\"refetch\" 按 rejected 数量补抓替换并再走一轮审核。rejected 是"
-                                 "要删除/排除的文件名列表（补抓模式下同时补齐数量）。")
-        def studio_submit_review(job_id: str, action: str = "approve",
-                                 rejected: list[str] | None = None) -> dict:
-            if action not in {"approve", "refetch"}:
-                raise ValueError("action 只能是 approve 或 refetch")
+        @tool("撤回当前审核轮次误删的图片。files 省略/空=恢复该轮全部 rejected；"
+                                 "只允许恢复 job.deleted 中记录的文件，不会覆盖活动文件。")
+        def studio_restore_review(job_id: str, files: list[str] | None = None) -> dict:
+            review = client.review(job_id)
+            target = files or review.get("rejected") or []
+            result = client.restore_review(job_id, target)
+            return {"job_id": job_id, "requested": target, **result}
+
+        @tool("补齐当前审核批次：保留已审核文件，按已排除数量重新抓取替换并再次停在审核门。"
+                                 "不提供 approve / crop-done；最终确认必须由人工在 Web 界面完成。")
+        def studio_refetch_review(job_id: str) -> dict:
             return {"job_id": job_id,
-                    **client.submit_review(job_id, action=action, rejected=rejected)}
+                    **client.submit_review(job_id, action="refetch")}
+
+        @tool("检查 Modal Fizgig 训练连接：是否已连接、GPU、当前 run、远端训练文件夹与输出。"
+                                 "连接信息只在 Web 训练页的连接弹窗里配置；此工具不会返回代理令牌。")
+        def studio_fizgig_status() -> dict:
+            return client.fizgig()
+
+        @tool("把已组装的 Studio 数据集打包上传到已连接的 Fizgig。name 是本地数据集名。")
+        def studio_fizgig_upload(name: str) -> dict:
+            return client.upload_fizgig_dataset(name)
+
+        @tool("读取 Fizgig 当前训练 run 的状态和增量日志（since 传上次返回的 next）。")
+        def studio_fizgig_run(since: int = 0) -> dict:
+            return client.fizgig_run(since)
+
+        @tool("停止 Fizgig 当前训练 run（已保存的 epoch/state 保留）。")
+        def studio_fizgig_stop() -> dict:
+            return client.stop_fizgig()
+
+        @tool("列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint（含下载 URL）。")
+        def studio_fizgig_outputs() -> dict:
+            return client.fizgig_outputs()
+
+        @tool("查看 Modal/Fizgig 运行时：配置是否完整、部署阶段、Fizgig 就绪状态、自动释放与 workflow hold。")
+        def studio_modal_status() -> dict:
+            return client.modal_status()
+
+        @tool("启动 Modal 部署并唤醒 Fizgig。会占用付费 GPU，必须由用户明确要求且 "
+              "confirm_spend=true；缺少确认时拒绝启动。")
+        def studio_modal_start(confirm_spend: bool = False) -> dict:
+            if not confirm_spend:
+                raise ValueError("启动 Modal 会产生 GPU 费用；用户明确同意后传 confirm_spend=true")
+            return client.start_modal()
+
+        @tool("停止 Modal 应用并释放 GPU；Modal Volume 中的模型、数据集和输出保留。")
+        def studio_modal_stop() -> dict:
+            return client.stop_modal()
+
+        @tool("查看全局训练队列：所有数据集共享一个队列，一次只跑一个 GPU run。"
+                                 "测试 run 完成后停在 waiting_approval，需用户看样例后确认。")
+        def studio_train_queue() -> dict:
+            return client.train_queue()
+
+        @tool("用 Studio 设置里选择的 Provider/模型，根据数据集 caption 生成多条 Fizgig 采样 prompt。"
+              "返回 prompts 列表；不会启动 GPU 训练。")
+        def studio_train_sample_prompts(dataset: str, count: int = 4,
+                                        trigger: str = "", mode: str = "test",
+                                        direction: str = "") -> dict:
+            return client.generate_sample_prompts({
+                "dataset": dataset, "count": count, "trigger": trigger,
+                "mode": mode, "direction": direction,
+            })
+
+        @tool("把数据集加入全局训练队列。默认 strategy=test（低分辨率 0.25MP / 2 epochs，"
+                                 "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。")
+        def studio_train_enqueue(name: str, strategy: str = "test",
+                                 family: str = "", lora_name: str = "",
+                                 epochs: int = 0, megapixels: str = "",
+                                 test_epochs: int = 0, test_megapixels: str = "",
+                                 preset: str = "", sample_prompt: str = "",
+                                 sample_prompts: list[str] | None = None,
+                                 formal_epochs: int = 0,
+                                 formal_megapixels: str = "") -> dict:
+            body = {"name": name, "strategy": strategy, "family": family,
+                    "lora_name": lora_name, "megapixels": megapixels,
+                    "test_megapixels": test_megapixels,
+                    "preset": preset, "sample_prompt": sample_prompt,
+                    "sample_prompts": sample_prompts,
+                    "formal_megapixels": formal_megapixels}
+            if epochs:
+                body["epochs"] = epochs
+            if test_epochs:
+                body["test_epochs"] = test_epochs
+            if formal_epochs:
+                body["formal_epochs"] = formal_epochs
+            return client.enqueue_training(body)
+
+        @tool("通过一个 waiting_approval 的测试 run，安排正式高分辨率训练。"
+                                 "只有用户看过测试生成结果并明确同意后，传 "
+                                 "confirm_user_approval=true 才能调用。")
+        def studio_train_approve(job_id: str, epochs: int = 0,
+                                 megapixels: str = "",
+                                 confirm_user_approval: bool = False) -> dict:
+            if not confirm_user_approval:
+                raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
+            body = {"megapixels": megapixels}
+            if epochs:
+                body["epochs"] = epochs
+            return client.approve_training(job_id, body)
+
+        @tool("续训一个正式训练 run：target_epochs 是续训后的总 epochs（不是新增量），"
+              "从 Fizgig 最新保存的 checkpoint 继续。mode=after_current 等当前 run 完成后再开始；"
+              "mode=now 会先停止当前 run，必须由用户明确确认并传 confirm_stop=true。"
+              "不会原地修改正在运行任务的 epochs，而是新增一个 continue 队列项。")
+        def studio_train_continue(job_id: str, target_epochs: int,
+                                  mode: str = "after_current",
+                                  confirm_stop: bool = False) -> dict:
+            if mode not in ("after_current", "now"):
+                raise ValueError("mode 只能是 after_current 或 now")
+            if mode == "now" and not confirm_stop:
+                raise ValueError("立即续训会中止当前 run；用户明确确认后传 confirm_stop=true")
+            return client.continue_training(job_id, {
+                "target_epochs": target_epochs,
+                "mode": mode,
+                "confirm_stop": confirm_stop,
+            })
+
+        @tool("停止全局队列中的某个训练 run（已保存的 epoch/state 保留）。")
+        def studio_train_stop(job_id: str) -> dict:
+            return client.stop_training(job_id)
+
+        @tool("重试队列中失败/中断/被停止的 run（会带 force 重新检查并启动）。")
+        def studio_train_retry(job_id: str) -> dict:
+            return client.retry_training(job_id)
+
+        @tool("读取测试/正式 run 的生成样例（Fizgig sample 图片 URL）。")
+        def studio_train_samples(job_id: str) -> dict:
+            return client.training_samples(job_id)
+
+        @tool("把已完成正式训练的 .safetensors 下载到本机 data/train_outputs/<job_id>/，"
+              "返回本地路径和下载 URL。")
+        def studio_train_download_outputs(job_id: str) -> dict:
+            return client.download_training_outputs(job_id)
+
+        @tool("重建已组装数据集的图片与 caption 配对（从记录的 raw 目录重新组装）。")
+        def studio_dataset_rebuild(name: str, trigger: str = "") -> dict:
+            return client.rebuild(name, {"trigger": trigger})
+
+        @tool("把已组装数据集导出为 zip 到本机 data/exports/，返回路径。")
+        def studio_dataset_export(name: str, trigger: str = "") -> dict:
+            filename = f"{workspace.safe_name(name)}.zip"
+            destination = data_root / "exports" / filename
+            path = client.download_dataset_export(name, trigger, destination)
+            return {"ok": True, "name": name, "path": str(path),
+                    "url": f"/data/exports/{filename}"}
+
+        @tool("列出 Agent 工作流：全局、跨数据集的状态、当前步骤、人工等待点和训练队列关联。")
+        def studio_workflow_list() -> list[dict]:
+            return client.list_workflows()
+
+        @tool("启动端到端工作流。mode=collect 从采集开始并停在人工审核；mode=existing "
+              "使用已有数据集。confirm_spend=true 才允许在需要时启动 Modal GPU。")
+        def studio_workflow_start(
+            name: str, mode: str = "existing",
+            sources: list[str] | None = None, tags: str = "",
+            tags_by_source: dict[str, str] | None = None,
+            limit: int = 30, ratings: str = "g,s", min_size: int = 512,
+            caption_mode: str = "long", trigger: str = "", preset: str = "",
+            normalize: bool = False, upscale: bool = False,
+            family: str = "krea2", lora_name: str = "", sample_prompt: str = "",
+            sample_prompts: list[str] | None = None,
+            test_epochs: int = 2, test_megapixels: str = "0.25",
+            formal_epochs: int = 12, formal_megapixels: str = "1.0",
+            repeats: int = 10, batch_size: int = 1, tag_dropout: float = 0.0,
+            no_shuffle: bool = False, download_artifacts: bool = True,
+            confirm_spend: bool = False,
+        ) -> dict:
+            specs = [{"name": item, "tags": (tags_by_source or {}).get(item) or tags}
+                     for item in (sources or [])]
+            return client.create_workflow({
+                "name": name, "mode": mode, "sources": specs, "limit": limit,
+                "ratings": ratings, "min_size": min_size, "caption_mode": caption_mode,
+                "trigger": trigger, "preset": preset, "normalize": normalize,
+                "upscale": upscale, "family": family, "lora_name": lora_name,
+                "sample_prompt": sample_prompt, "sample_prompts": sample_prompts,
+                "test_epochs": test_epochs,
+                "test_megapixels": test_megapixels, "formal_epochs": formal_epochs,
+                "formal_megapixels": formal_megapixels, "repeats": repeats,
+                "batch_size": batch_size, "tag_dropout": tag_dropout,
+                "no_shuffle": no_shuffle, "download_artifacts": download_artifacts,
+                "confirm_spend": confirm_spend,
+            })
+
+        @tool("读取单个工作流的完整步骤、事件、队列关联、人工等待原因和产物。")
+        def studio_workflow_status(workflow_id: str) -> dict:
+            return client.workflow(workflow_id)
+
+        @tool("立即推进并恢复工作流；卡在 Modal 费用门时可传 confirm_spend=true（仅用户明确同意后）。")
+        def studio_workflow_resume(workflow_id: str, confirm_spend: bool = False) -> dict:
+            return client.resume_workflow(workflow_id, confirm_spend=confirm_spend)
+
+        @tool("用户查看测试样例并明确同意后，通过工作流测试并安排正式训练。"
+              "必须由用户当轮明确确认并传 confirm_user_approval=true，不得自动调用。")
+        def studio_workflow_approve_test(workflow_id: str, epochs: int = 0,
+                                         megapixels: str = "",
+                                         confirm_user_approval: bool = False) -> dict:
+            if not confirm_user_approval:
+                raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
+            body = {"megapixels": megapixels}
+            if epochs:
+                body["epochs"] = epochs
+            return client.approve_workflow_test(workflow_id, body)
+
+        @tool("停止工作流：停止其活动训练、释放 workflow hold，并在由流程启动时停止 Modal。")
+        def studio_workflow_cancel(workflow_id: str) -> dict:
+            return client.cancel_workflow(workflow_id)
+
+        @tool("重试工作流失败步骤；训练失败项走队列 retry，不会重复入队。")
+        def studio_workflow_retry(workflow_id: str) -> dict:
+            return client.retry_workflow(workflow_id)
 
         @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
                                  "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "

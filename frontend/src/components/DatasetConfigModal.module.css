@@ -1,0 +1,5 @@
+.form { display: grid; gap: 13px; }
+.intro { margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.65; }
+.notice { display: flex; align-items: flex-start; gap: 7px; padding: 8px 9px; border: 1px solid color-mix(in srgb, var(--studio-crop) 28%, transparent); border-radius: 5px; background: var(--studio-crop-soft); color: var(--studio-crop); font-size: var(--studio-font-size-micro); line-height: 1.55; }
+.notice svg { flex: none; margin-top: 1px; }
+.error { margin: 0; padding: 7px 8px; border: 1px solid color-mix(in srgb, var(--studio-danger) 30%, transparent); border-radius: 5px; background: var(--studio-danger-soft); color: var(--studio-danger); font-size: var(--studio-font-size-micro); line-height: 1.55; }

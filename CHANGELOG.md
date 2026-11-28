@@ -1,6 +1,188 @@
 # Changelog
 
-## v0.10.0 (unreleased)
+## Unreleased
+
+- 新增 i2i（start/end 配对）数据集模块：数据集库「新建」先选 T2I / I2I 创建空数据集，
+  采集与导入不在新建时选择。T2I 的开始页可随时采集或导入；I2I 配对页左右导入，
+  或从两个已有采集按同名文件配对。左右面板分别粘贴/拖入/文件夹导入，
+  点击两侧图片后配对（Enter 同效），已配对图从面板移除并进入候选栏，可取消配对或移除未配对图；
+  完成配对写出 `start/` 与 `end/`，两侧内容打标，组装为 end 训练集 + `_control` 控制集。
+  Fizgig 训练过滤 Edit LoRA 系列，上传两个文件夹并把 start 作为 Originals folder。
+- Agent 交互改为页面底部悬浮胶囊：hover 从胶囊带动画展开为临时会话输入框，不再加载历史；运行时的
+  思考、工具调用和命令折叠在输入框内刷新，最终总结从输入框上方展开。顶栏 Agent 入口移除，
+  `⌘J` 仍可展开；`+` 随时开始新的临时会话；输入框 focus 使用中性描边，不再显示绿色边框。
+  Agent dock 挂载在应用布局层而非页面内，切换数据集/阶段不会卸载，临时会话、运行中的
+  turn 和总结会跨页面保留；只有开始新会话或刷新页面才重新开始。
+- Agent dock 胶囊改为真正的形状动画：66×34 按钮在 0.44s 弹性曲线中展开为输入框，宽高
+  连续变化，内容由容器裁切；收起时沿反向曲线缩回按钮，并带轻微回弹。开启「减少动态效果」
+  时仍保留该形状过渡（全局 reduced-motion reset 会把它压到 0.01ms，因此这里显式覆盖），
+  不再退化为淡入淡出。
+- 训练队列按数据集分组展示：每个数据集一个区域，显示训练中、待确认、排队、已完成和需处理
+  数量；组内继续按状态与创建时间排序，命令栏改为显示队列中实际涉及的数据集数量。
+- 新增训练续训能力：`POST /api/train/queue/{id}/continue` 与 MCP
+  `studio_train_continue` 从 Fizgig 最新保存的 state 继续到更大的总 epochs；不修改运行中
+  任务本身，默认等当前 run 完成后续训，`mode=now` 需明确确认后才停止当前 run。
+- 修复 Studio 重启/错过完成轮询后，已完成训练没有样例图和 LoRA 文件的问题：队列会校正
+  在 Studio 关闭期间完成的 run，并从 Modal Volume 直接恢复预览图和最终 `.safetensors`；
+  队列卡片新增「恢复产物」和 LoRA 下载链接，MCP 的 samples/download 工具也会走 Volume 回退。
+- 采样 prompt 入队时自动读取数据集触发词并移到每条 prompt 开头；原本只出现在末尾或缺失的
+  prompt 不会再漏掉 trigger。训练页会提示当前数据集的触发词。
+- 续训启动后会为运行中的 Fizgig run 应用 live sample override，把当前队列里的采样 prompt
+  （含已校正到开头的 trigger）用于后续 epoch；历史已生成样例不重绘。
+- 训练运行中会持续拉取 Fizgig 每个 epoch 的样例并显示在队列卡片缩略图中（「实时查看」）；
+  第一批样例尚未生成时显示等待提示，不再需要等训练结束才能看到预览。
+- 训练队列任务卡现在可点击打开详情：Modal 最近启动耗时/就绪时间、排队等待、Fizgig run
+  开始、训练开始与结束时间、训练/总耗时、s/it 与换算后的 it/s、epoch/step/loss/LR/ETA、
+  run ID、输出目录和样例/LoRA 产物。
+- 训练样例支持点击查看图片详情：队列缩略图、任务详情和样例总览中的图片都能打开大图，
+  并显示实际分辨率、epoch、文件名、任务/LoRA、采样 prompt、缓存路径和下载入口。
+- 修复续训共用 Fizgig run 时，旧队列任务重新打开样例会把后续 epoch 的新图混入旧任务的
+  问题；完成任务现在保留自己的样例快照，Modal Volume 恢复也按任务目标 epoch 截断。
+- LoRA 归档文件名现在包含 rank 和 epoch/checkpoint：最终文件如
+  `<lora>_r16_e24.safetensors`，epoch checkpoint 如 `<lora>-000024_r16.safetensors`；
+  已有旧文件会在启动时自动迁移，下载链接同步更新。
+- 新增数据集配置：项目流水线右上角和数据集卡片提供「数据集配置」，可同时修改数据集名称和
+  触发词；重命名会移动 dataset/raw 目录并更新引用，触发词会重写已完成数据集的 caption、
+  后续采样 prompt、训练队列和工作流配置。运行中的任务会阻止修改。
+- 训练页的采样 prompt 从单输入改为多行编辑器：每行一条，Fizgig 会为每条 prompt
+  生成预览图；批量入队时按换行传给 `SAMPLE_PROMPT`，旧单条字段仍兼容。
+- 新增「AI 生成 4 条」：服务端用设置里选定的 Provider/模型读取数据集 caption、触发词
+  与标签，生成多样化预览 prompt；模型不可用时返回 409 和候选模型，凭据不出服务端。
+- 训练队列显示每个任务的 prompt 数量；MCP 新增 `studio_train_sample_prompts`，
+  `studio_train_enqueue` / `studio_workflow_start` 接受 `sample_prompts` 列表。
+
+## v0.16.0 (2026-11-23)
+
+- 新增 `@xmsthc/studio-ui` 本地 workspace 包：命名空间主题令牌、Provider、基础表单控件、
+  Badge/Progress/MetricGrid、Modal/ConfirmDialog/Toast/CommandPalette 和通用 `WorkbenchShell`。
+- 当前工作台全量迁移到组件库；页面头、筛选、输入、统计块、检查器分区和命令栏不再保留重复实现。
+- 保留暗房结构并完成可读性升级：主题变量统一加 `--studio-` 前缀，正文/控件字号提升，
+  弱文字对比度提高，危险/警告/强调色改为语义令牌或 `color-mix()`。
+- 新增组件展厅、明暗主题与 1440/390 截图基线、SSR 导入测试、`npm pack` 安装冒烟和
+  React 18.3 兼容冒烟；组件库保持无 Router/Zustand/React Query 依赖。
+- 前端与流水线版本更新到 v0.16.0。
+- 修正打标完成后的下一步入口（进入组装而不是放大）、窄屏顶栏命令入口文字换行、打标检查器
+  批量补打按钮与复选框重叠，以及命令面板搜索框的原生 focus ring 溢出。
+- 组装页按 `_hr` > `_norm` > 原图显示实际生效的预览尺寸；高清图尚未重建时显示
+  「高清待重建」并暂时禁用训练/导出，避免训练包继续使用旧像素。
+
+## v0.15.0 (2026-11-23)
+
+- 流水线改为「审核 → SeedVR2 放大 → 裁剪 → 打标 → 组装 → 训练」。Curate 只负责保留/排除；
+  新增独立 Crop 阶段，裁剪 `_hr_src` 放大图写入 `_hr`，raw 原图不变。
+- 新增专用 `lora-seedvr2` Modal T4 App：headless ComfyUI、SeedVR2 3B FP8、VAE tiling、
+  proxy auth、5 分钟空闲缩容；部署和连接说明见 `docs/seedvr2-modal.md`。
+- 内置 SeedVR2 工作流精简为 5 个节点，移除 TTP 分块、SimpleMath、ResizeImageMask、
+  FastFilmGrain 和 rgthree 节点。
+- 旧 `ui_settings.upscaleWorkflow` 不再自动迁移到新连接器；避免旧 TTP 工作流在
+  专用 App 中报 `missing_node_type`。内置工作流不需要额外 node pack。
+- Studio 新增 `data/comfyui.json`（0600）保存 ComfyUI URL/代理令牌；`ComfyUIClient` 支持
+  Bearer auth、401/404/冷启动可读错误。
+- `_hr_src` / `_hr` / `crop_state.json` 新数据模型；旧 `_hr` 懒迁移为 `_hr_src` 并保留
+  已完成状态，不删除旧图。Caption 改为描述最终 `_hr` 像素，Caption 启动前检查裁剪门禁。
+- 打标输入按 `LDS_CAPTION_MAX_EDGE`（默认 768px）等比降采样后再交给 JoyCaption；训练图仍是
+  完整 `_hr`，避免放大图增加本地 8B 模型的显存和耗时。
+- 测试样例、Modal 代理绕过、Agent 停止/thread writer 修复一并保留。
+
+## v0.14.0 (2026-11-23)
+
+- 新增 `#/settings` Provider / Models 设置中心：导入 Codex Provider、管理 Studio 本地
+  OpenAI Responses Provider、自动发现 `/v1/models`、手工模型、默认模型与连接测试。
+- 顶栏新增 Provider/Model 健康胶囊；Agent 面板增加当前会话模型下拉与模型设置入口。
+- Studio 默认 Provider/Model 保存在 `data/agent_settings.json`；每个会话可独立覆盖，不重置
+  Codex thread，模型失效的旧对话可以切换模型后继续。
+- 检测 Codex 的跨 Provider resume 限制：无法 resume 时自动携带最近对话上下文开启新 thread；
+  同 Provider 内模型切换继续复用原 thread，并在消息流显示切换提示。
+- 发送前校验模型是否在 Provider 模型列表中；无效模型阻止发送并返回候选模型，Codex 403
+  `No usable ... account lists the model` 会归一化为简短错误和“切换模型”动作。
+- Codex 执行使用 Studio 局部 `-c model/model_provider` 覆盖，不修改 `~/.codex/config.toml`；
+  自定义 Provider 密钥通过子进程环境注入，不进入 argv、日志或 API 响应。
+- Agent 不再使用 `--approve-for-me`：自动审批固定依赖 `codex-auto-review`，第三方 Provider
+  没有该模型时所有 MCP 调用都会失败。Studio MCP 工具改为预授权，Codex 保持在
+  `workspace-write` 沙箱；MCP 自身的花费确认与人工审核门禁不变。
+- 停止 Agent 时先发 SIGINT 让 Codex 保存中断状态，再升级到 SIGTERM/SIGKILL；`turn.failed`
+  不再提前把会话标成 idle，避免进程仍在运行但界面已经隐藏停止按钮。
+- `turn.completed` 不再提前释放会话：等 Codex 进程真正退出后才允许下一轮，避免旧进程仍持有
+  thread writer lock 时 resume 报 `already has an active writer`。检测到该冲突会等待锁释放并
+  自动重试一次；取消时也会等待 worker 收尾。
+- 为第三方 Provider 的短模型 ID 生成 catalog 别名（`data/agent/model_catalog.json`），通过
+  `model_catalog_json` 注入 Codex，恢复真实上下文窗口与能力元数据，消除 fallback metadata 警告。
+- Modal CLI 子进程自动追加 `NO_PROXY=api.modal.com,modal.com,.modal.com,.modal.run`，避免
+  本机 Clash/Surge 系统代理卡住 Modal gRPC 后误报 `Could not connect to the Modal server`；
+  代理令牌、deploy、app stop 共用这套环境，停止命令也能正常确认结果。
+- 测试样例在 run 完成时自动下载到 `data/train_samples/<job>/`，不再依赖仍存活的 Fizgig
+  容器；容器已停止时通过 `modal volume get` 从持久 Volume 恢复。样例接口优先返回本地文件，
+  打开样例弹窗时会主动刷新一次，避免 GPU 释放后出现破图。
+- 新增可交互 Demo `#/preview/settings`，覆盖无效模型、Provider 切换、模型搜索与保存默认。
+
+## v0.13.0 (2026-11-22)
+
+- 新增持久化 Agent 工作流：从新采集或已有数据集依次完成人工审核、数据准备、Modal/Fizgig、
+  测试训练、人工确认、正式训练、LoRA 归档与资源释放，状态保存在 `data/workflows.json`。
+- 新增 `studio_workflow_*` MCP 工具和 `GET/POST /api/workflows` API；工作流可跨页面刷新和
+  Studio 重启恢复，失败步骤可原地重试，不重复入队。
+- 新增 `studio_modal_status/start/stop`；Agent 启动付费 GPU 必须传 `confirm_spend=true`，
+  没有确认时工作流停在 `waiting_spend`。
+- 正式训练完成后先把 `.safetensors` 拉到 `data/train_outputs/<workflow-id>/` 再释放 Modal；
+  新增 workflow runtime hold，防止产物归档期间被训练队列自动停止。
+- 新增 `studio_train_download_outputs`、`studio_dataset_rebuild`、`studio_dataset_export`。
+- 左轨新增「工作流」：全局列表和九节点 SVG 流程图，支持审核跳转、测试样例确认、GPU 授权、
+  重试、停止和查看本地产物；新增 `#/preview/workflows` 可点击演示。
+- 审核 approve / crop-done 仍不暴露给 Agent；测试通过也必须由用户明确确认。
+
+## v0.12.0 (2026-11-22)
+
+- 新增 Modal 启动配置与生命周期管理：Studio 直接驱动本机 `modal-fizgig` checkout 的
+  `modal deploy`，自动准备 Modal 代理令牌、发现 Fizgig URL，并轮询到 Fizgig schema 就绪。
+- 训练队列新增 `GET/PUT /api/modal`、`POST /api/modal/start`、`POST /api/modal/stop`；
+  启动配置保存在 `data/modal.json`，不返回代理令牌。
+- 训练队列与 Modal 就绪状态联动：Modal 未启动时任务保持排队并显示原因，启动就绪后自动继续。
+- 队列排空后自动 `modal app stop` 释放 GPU；待确认测试、暂停/中断项会保活以避免误杀或丢失
+  样例，Modal Volume 中的模型、数据集和 LoRA 不删除。
+- 训练队列与项目训练页新增「Modal 运行时」卡片和启动配置弹窗，可查看部署阶段、Fizgig 状态、
+  启动日志、GPU 配置和手动停止状态。
+- 新增 `tests/test_modal_runtime.py` 与 `ModalRuntimeCard` / `ModalRuntimeModal` 前端测试，
+  覆盖部署命令、令牌生成、Fizgig 唤醒、自动释放门禁和配置表单。
+
+## v0.11.0 (2026-11-21)
+
+- 前端新增 Agent 任务面板（`Agent` / `⌘J`）：通过 Codex CLI + 项目 MCP 工具执行数据集任务，
+  流式显示工具调用，支持停止、历史会话与本地持久化。
+- Agent 回复支持完整 Markdown（GFM：标题、列表、代码块、表格、引用和链接），原始 HTML 不执行。
+- `ldp_contact_sheet(inline=True)` 可把联系表 JPEG 作为 MCP image content 返回；Agent 的视觉判断
+  必须先看图，不得只凭 booru 标签下结论。
+- 新增单步 `ldp_reject` / `ldp_restore` 与 `studio_reject_review` / `studio_restore_review`；
+  误删撤回不再需要 agent 读源码或手拼 shell 命令。
+- Agent 采集默认走 Studio 人工审核门：MCP 不再向 agent 暴露 approve / crop-done；
+  只有用户明确要求全自动时才允许 `ldp_fetch` 绕过审核。
+- 打标页对「已采集但未组装、也未经人工审核」的项目提供「返回人工审核」；
+  数据集库打开这类项目时直接进入审核工作区，不再只藏在「恢复组装」里。
+- 审核联系表支持直接点卡片左上角圆点累加多选（不再必须按 Shift / ⌘），
+  保留 Shift 连选与 ⌘/Ctrl 点选，并在底部加入「清空选择」。
+- 打标页在数据集尚未组装或审核批次仍在 review 时禁用「开始打标」，
+  引导回审核/组装；服务端对未组装数据集的 caption 阶段返回可读的 409 而不是裸 404。
+- 审核预览、组装图片编辑器和打标检查器在图片下方直接显示 `宽 × 高 px`；
+  元数据缺失时从图片解码后读取，视频从 `loadedmetadata` 读取。
+- 新增亮/暗主题切换（顶栏太阳/月亮按钮、`⌘K` 命令），偏好写入本地并在刷新后保持；
+  亮色主题使用独立语义令牌，图像画布、日志和代码块保留低对比背景。
+- 新增全局训练队列（`#/train`）：所有数据集共享一个 GPU 队列，项目页只负责入队；
+  默认先跑 0.25 MP / 2 epochs 测试，样例确认后才由人工/agent 排正式高分辨率训练。
+- 左轨收敛为数据集库 / 采集 / 训练队列三项；在数据集库打开数据集后，右侧数据集页
+  内部显示该项目的审核、打标、放大、组装和训练流水线。
+- 图像密集页面改用缩略图：新增 `/api/thumb`（WebP、磁盘缓存、按 mtime/宽度失效），
+  数据集库封面、审核联系表、打标网格和组装网格不再加载原图；配合 `loading=lazy`、
+  `decoding=async` 与 `content-visibility`，80 张数据集滚动明显更轻。
+- 新增 `studio_train_*` MCP 工具与 `/api/train/queue*` 接口；队列持久化到
+  `data/train_queue.json`，支持停止、重试、移除、样例代理和测试通过后的正式入队。
+- 新增「训练」阶段：连接 Modal 上部署的 Fizgig，上传已组装数据集、选择模型系列/预设/
+  epochs/MP、启动与停止训练、读取进度与日志，并代理下载 LoRA/epoch checkpoint。
+- 新增 `POST/GET /api/fizgig/*` 与 `studio_fizgig_*` MCP 工具；Agent 可检查连接、上传、
+  训练、轮询和停止。Modal 代理令牌只保存在本机 `data/fizgig.json`，工具不返回秘密。
+  Fizgig 不再使用单独的 Web 密码，认证完全由 Modal proxy auth 负责。
+- Agent API 仅允许本机访问；每个 Codex 会话使用 `data/agent/workspaces/<id>` 作为独立工作目录，
+  后续消息 resume 同一 thread。
+
+## v0.10.0 (2026-11-21)
 
 - 新前端：React 19 + TypeScript + Vite，暗色数字暗房工作台、左流水线轨道、右侧检查器与上下文命令栏。
 - 审核与裁剪合并为 Curate 工作区；批量排除/恢复、乐观更新、`J/K/X/C/Space` 快捷键、直接解锁打标。

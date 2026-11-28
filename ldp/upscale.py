@@ -30,6 +30,7 @@ import copy
 import io
 import json
 import os
+import shutil
 import time
 
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ import requests
 
 from PIL import Image
 
+from .crop import read_crop_state
 from .presets import BasePreset, upscale_decision
 
 DEFAULT_COMFYUI_URL = os.environ.get("COMFYUI_BASE_URL", "http://127.0.0.1:8188")
@@ -68,6 +70,9 @@ class UpscaleOptions:
     timeout: float = 900.0  # per image, generous: a 3B model on a small GPU is slow
     poll_interval: float = 2.0
     tiled: bool = True  # VAE tiling keeps large inputs from OOMing
+    blocks_to_swap: int = 0
+    max_short_edge: int = 1280  # T4 16GB profile; 1536 is opt-in
+    max_resolution: int = 2048
 
 
 class WorkflowTemplate:
@@ -171,7 +176,8 @@ def compose_workflow(image_name: str, target_short_edge: int, *,
     return {
         "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
         "2": {"class_type": "SeedVR2LoadDiTModel", "inputs": {
-            "model": opt.dit_model, "device": opt.device, "blocks_to_swap": 0,
+            "model": opt.dit_model, "device": opt.device,
+            "blocks_to_swap": int(opt.blocks_to_swap),
             "swap_io_components": False, "offload_device": opt.offload_device,
             "cache_model": "sdpa", "attention_mode": "sdpa",
         }},
@@ -184,8 +190,9 @@ def compose_workflow(image_name: str, target_short_edge: int, *,
             "offload_device": opt.offload_device, "cache_model": False,
         }},
         "4": {"class_type": "SeedVR2VideoUpscaler", "inputs": {
-            "seed": opt.seed, "resolution": int(target_short_edge),
-            "max_resolution": int(max_resolution), "batch_size": 1,
+            "seed": opt.seed,
+            "resolution": min(int(target_short_edge), int(opt.max_short_edge)),
+            "max_resolution": int(max_resolution or opt.max_resolution), "batch_size": 1,
             "uniform_batch_size": False, "color_correction": opt.color_correction,
             "temporal_overlap": 0, "prepend_frames": 0,
             "input_noise_scale": 0, "latent_noise_scale": 0,
@@ -201,17 +208,38 @@ def compose_workflow(image_name: str, target_short_edge: int, *,
 class ComfyUIClient:
     """The four ComfyUI endpoints this pipeline needs, with timeouts."""
 
-    def __init__(self, base_url: str = DEFAULT_COMFYUI_URL, *, timeout: float = 30.0):
+    def __init__(self, base_url: str = DEFAULT_COMFYUI_URL, *, timeout: float = 30.0,
+                 proxy_token: str = ""):
         self.base_url = (base_url or DEFAULT_COMFYUI_URL).rstrip("/")
         self.timeout = timeout
+        token = str(proxy_token or "").strip()
+        if token and not token.lower().startswith("bearer "):
+            token = f"Bearer {token}"
+        self.headers = {"Authorization": token} if token else {}
 
     # ---- health -------------------------------------------------------
     def ping(self) -> dict:
         """Return /system_stats; raises ComfyUIError when unreachable."""
         try:
-            r = requests.get(f"{self.base_url}/system_stats", timeout=self.timeout)
+            r = requests.get(f"{self.base_url}/system_stats",
+                             headers=self.headers, timeout=self.timeout)
             r.raise_for_status()
             return r.json()
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else 0
+            if status in (401, 403):
+                raise ComfyUIError(
+                    f"ComfyUI 拒绝访问（HTTP {status}）：Modal 代理令牌无效或缺失"
+                ) from exc
+            if status == 404:
+                raise ComfyUIError(
+                    f"ComfyUI 地址不存在（HTTP 404）：检查 Modal App 是否已部署、URL 是否过期"
+                ) from exc
+            raise ComfyUIError(f"ComfyUI 不可达（{self.base_url}）: {exc}") from exc
+        except requests.Timeout as exc:
+            raise ComfyUIError(
+                f"ComfyUI 连接超时（{self.base_url}）：Modal T4 可能正在冷启动"
+            ) from exc
         except Exception as exc:  # noqa: BLE001 - surface a readable reason
             raise ComfyUIError(f"ComfyUI 不可达（{self.base_url}）: {exc}") from exc
 
@@ -235,6 +263,7 @@ class ComfyUIClient:
                     f"{self.base_url}/upload/image",
                     files={"image": (path.name, fh, "application/octet-stream")},
                     data={"overwrite": "true", "subfolder": subfolder},
+                    headers=self.headers,
                     timeout=max(self.timeout, 120.0))
             r.raise_for_status()
             body = r.json()
@@ -247,7 +276,8 @@ class ComfyUIClient:
     def queue(self, workflow: dict) -> str:
         try:
             r = requests.post(f"{self.base_url}/prompt",
-                              json={"prompt": workflow}, timeout=self.timeout)
+                              json={"prompt": workflow}, headers=self.headers,
+                              timeout=self.timeout)
             if r.status_code >= 400:
                 raise ComfyUIError(f"ComfyUI 拒绝了这个工作流（HTTP {r.status_code}）: "
                                    f"{r.text[:400]}")
@@ -265,7 +295,8 @@ class ComfyUIClient:
 
     def history(self, prompt_id: str) -> dict:
         try:
-            r = requests.get(f"{self.base_url}/history/{prompt_id}", timeout=self.timeout)
+            r = requests.get(f"{self.base_url}/history/{prompt_id}",
+                             headers=self.headers, timeout=self.timeout)
             r.raise_for_status()
             return r.json() or {}
         except Exception as exc:  # noqa: BLE001
@@ -298,6 +329,7 @@ class ComfyUIClient:
                   "type": image.get("type", "output")}
         try:
             r = requests.get(f"{self.base_url}/view", params=params,
+                             headers=self.headers,
                              timeout=max(self.timeout, 120.0))
             r.raise_for_status()
             return r.content
@@ -381,10 +413,14 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                 force: bool = False, options: UpscaleOptions | None = None,
                 workflow: "WorkflowTemplate | dict | str | Path | None" = None,
                 progress=None) -> dict:
-    """Upscale the gated images into ``<raw>/_hr/`` and journal the run.
+    """Upscale the gated images into ``<raw>/_hr_src/`` and journal the run.
 
-    Idempotent: an existing ``_hr/<file>`` is reused unless ``force`` is set, so
+    Idempotent: an existing ``_hr_src/<file>`` is reused unless ``force`` is set, so
     a run interrupted half-way (or a whole server restart) resumes cleanly.
+
+    ``_hr/`` is the final, human-cropped variant.  A fresh upscale copies each
+    result to ``_hr/`` only when no final variant exists (or ``force`` is set);
+    the Crop stage later replaces ``_hr/`` from ``_hr_src/`` without touching raw.
 
     ``workflow`` swaps the built-in SeedVR2 graph for a caller-supplied
     API-format export (path or parsed dict); the preset still decides *which*
@@ -395,7 +431,7 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
     template = None if workflow in (None, "") else WorkflowTemplate.load(workflow)
     plan = plan_upscale(raw_dir, preset, files=files)
     targets = [e for e in plan["entries"] if e["needed"]]
-    out_dir = raw_dir / "_hr"
+    out_dir = raw_dir / "_hr_src"
     manifest_path = out_dir / "manifest.json"
     manifest: dict = {"preset": preset.id, "files": {}}
     if template is None:
@@ -424,17 +460,27 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                "planned": plan["needed"], "entries": []}
     if progress:
         progress({"type": "upscale_start", "total": len(targets),
-                  "preset": preset.id, "target_short_edge": preset.upscale_short_edge})
+                  "dataset": raw_dir.name, "preset": preset.id,
+                  "target_short_edge": preset.upscale_short_edge})
     for idx, entry in enumerate(targets, 1):
         name = entry["file"]
         dest = out_dir / name
         source, src_variant = upscale_source(raw_dir, name)
         if dest.is_file() and not force:
             summary["skipped"] += 1
-            summary["entries"].append({**entry, "status": "cached"})
+            cached_size = None
+            try:
+                with Image.open(dest) as im:
+                    cached_size = [im.width, im.height]
+            except Exception:  # noqa: BLE001
+                pass
+            cached_url = f"/data/raw/{raw_dir.name}/_hr_src/{name}"
+            summary["entries"].append({**entry, "status": "cached",
+                                       "url": cached_url, "size": cached_size})
             if progress:
                 progress({"type": "upscale_image", "done": idx, "total": len(targets),
-                          "file": name, "status": "cached"})
+                          "file": name, "status": "cached", "url": cached_url,
+                          "size": cached_size, "v": int(dest.stat().st_mtime)})
             continue
         started = time.time()
         record = {"src_size": entry.get("size"), "src_variant": src_variant,
@@ -461,16 +507,24 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
             raw = comfy.view(images[0])
             out_dir.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(_reencode(raw, source.suffix))
+            final = raw_dir / "_hr" / name
+            crop_entry = (read_crop_state(raw_dir).get("files") or {}).get(name) or {}
+            preserve_final = bool(crop_entry.get("cropped") or crop_entry.get("migrated"))
+            if force or not final.is_file() or not preserve_final:
+                final.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, final)
             with Image.open(dest) as im:
                 record["size"] = [im.width, im.height]
             record.update({"status": "ok", "prompt_id": prompt_id,
                            "seconds": round(time.time() - started, 1)})
             summary["upscaled"] += 1
+            result_url = f"/data/raw/{raw_dir.name}/_hr_src/{name}"
             manifest["files"][name] = record
             if progress:
                 progress({"type": "upscale_image", "done": idx, "total": len(targets),
                           "file": name, "status": "ok",
-                          "size": record.get("size"), "seconds": record["seconds"]})
+                          "url": result_url, "size": record.get("size"),
+                          "v": int(dest.stat().st_mtime), "seconds": record["seconds"]})
         except ComfyUIError as exc:
             record.update({"status": "failed", "error": str(exc),
                            "seconds": round(time.time() - started, 1)})
@@ -481,12 +535,16 @@ def upscale_dir(raw_dir: Path, preset: BasePreset, *,
                 progress({"type": "upscale_image", "done": idx, "total": len(targets),
                           "file": name, "status": "failed", "error": str(exc)})
             continue
-        summary["entries"].append({**entry, "status": "ok"})
+        summary["entries"].append({**entry, "status": "ok", "url": result_url})
 
     manifest["finished"] = time.time()
     manifest["summary"] = {k: summary[k] for k in ("total", "upscaled", "skipped", "failed")}
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    # Keep the legacy manifest location readable for older Studio builds.
+    legacy_manifest = raw_dir / "_hr" / "manifest.json"
+    legacy_manifest.parent.mkdir(parents=True, exist_ok=True)
+    legacy_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     summary["manifest"] = str(manifest_path)
     if progress:
         progress({"type": "upscale_done", **{k: summary[k] for k in

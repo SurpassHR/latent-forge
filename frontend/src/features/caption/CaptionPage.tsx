@@ -7,10 +7,13 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { useStudioStore } from '../../store/studio';
+import { Badge, Button, Checkbox, EmptyState, Field, InspectorSection, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
+import { canReopenReview } from '../../lib/project';
+import { I2iCaptionPanel } from '../i2i/I2iCaptionPanel';
+import { formatResolution, useImageSize } from '../../lib/image';
 import styles from './CaptionPage.module.css';
 
 type CaptionMode = 'long' | 'casual' | 'booru' | 'sd';
@@ -22,7 +25,7 @@ export function CaptionPage() {
   const client = useQueryClient();
   const datasetQuery = useDataset(name);
   const jobsQuery = useJobs();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [activeFile, setActiveFile] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -33,13 +36,25 @@ export function CaptionPage() {
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [recaptioning, setRecaptioning] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const saveTimer = useRef<number | undefined>(undefined);
   const lastSavedRef = useRef('');
   const dataset = datasetQuery.data;
   const items = dataset?.items ?? [];
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
+  const activeSize = useImageSize(activeItem?.url || '', activeItem?.width, activeItem?.height);
   const missing = items.filter((item) => !item.captioned).length;
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'caption' && ['queued', 'running'].includes(job.status));
+  const reviewJob = jobsQuery.data?.find((job) => job.name === name
+    && job.status === 'review' && job.stage !== 'crop');
+  const liveJob = jobsQuery.data?.find((job) => job.name === name && ['queued', 'running', 'review'].includes(job.status));
+  const canStartReview = canReopenReview(dataset, jobsQuery.data ?? []);
+  const needsReview = Boolean(reviewJob)
+    || Boolean(dataset && dataset.built === false && dataset.has_raw && !dataset.crop_done);
+  const cropPending = Boolean(dataset && dataset.crop_done === false
+    && (dataset.hr_src || (dataset.built === false && dataset.reviewed)));
+  const upscalePending = Boolean(dataset && dataset.built === false
+    && dataset.reviewed && !dataset.hr_src);
   const currentRunId = runId || activeJob?.id || null;
 
   useEffect(() => {
@@ -105,6 +120,15 @@ export function CaptionPage() {
   }, [activeJob?.id, activeJob?.progress]);
 
   const startCaption = async () => {
+    if (cropPending) {
+      pushToast({ message: '请先在「裁剪」页完成放大图裁剪，再开始打标', tone: 'danger' });
+      navigate(`/project/${encodeURIComponent(name)}/crop`);
+      return;
+    }
+    if (needsReview) {
+      pushToast({ message: '数据集还没组装完成，先完成人工审核与组装，再开始打标' });
+      return;
+    }
     try {
       const result = await source.startCaption(name, mode, force);
       setRunId(result.job_id);
@@ -114,6 +138,29 @@ export function CaptionPage() {
       await client.invalidateQueries({ queryKey: queryKeys.jobs });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '无法启动打标', tone: 'danger' });
+    }
+  };
+
+  const enterReview = async () => {
+    if (!dataset || reopening) return;
+    if (!canStartReview) {
+      navigate(`/project/${encodeURIComponent(name)}/${dataset.has_raw ? 'curate' : 'package'}`);
+      return;
+    }
+    setReopening(true);
+    try {
+      await source.recoverDataset(name, dataset.trigger || '');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.jobs }),
+        client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      ]);
+      pushToast({ message: '已提交人工审核，请确认这一批保留项', tone: 'success' });
+      navigate(`/project/${encodeURIComponent(name)}/curate`);
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '无法回到人工审核', tone: 'danger' });
+    } finally {
+      setReopening(false);
     }
   };
 
@@ -135,6 +182,10 @@ export function CaptionPage() {
 
   const captionCoverage = items.length ? items.filter((item) => item.captioned).length / items.length : 0;
 
+  if (dataset?.type === 'i2i') {
+    return <I2iCaptionPanel name={name} dataset={dataset} />;
+  }
+
   return (
     <ProjectWorkspace
       name={name}
@@ -146,23 +197,24 @@ export function CaptionPage() {
           {activeItem ? (
             <>
               <div className={styles.previewImage}>
-                <img src={activeItem.url} alt={activeItem.file} />
+                <img src={activeItem.url} alt={activeItem.file} onLoad={activeSize.onLoad} />
+                <span className={styles.imageResolution}>{formatResolution(activeSize.size)}</span>
               </div>
-              <section className={styles.inspectorSection}>
+              <InspectorSection>
                 <div className={styles.itemHead}>
                   <div><strong>{activeItem.file}</strong><span>{activeItem.tags.length} 个来源标签</span></div>
                   <Badge tone={activeItem.captioned ? 'accent' : 'warn'}>{activeItem.captioned ? '已打标' : '未打标'}</Badge>
                 </div>
                 {activeItem.tags.length > 0 && <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
-              </section>
-              <section className={styles.inspectorSection}>
+              </InspectorSection>
+              <InspectorSection>
                 <div className={styles.captionHead}>
                   <span>自然语言标注</span>
                   <span className={`${styles.saveState} ${styles[saveState]}`}>
                     {saveState === 'saving' ? '保存中…' : saveState === 'saved' ? '已保存' : saveState === 'error' ? '保存失败' : '自动保存'}
                   </span>
                 </div>
-                <textarea
+                <Textarea
                   className={styles.captionEditor}
                   value={caption}
                   onChange={(event) => setCaption(event.target.value)}
@@ -181,12 +233,12 @@ export function CaptionPage() {
                     await client.invalidateQueries({ queryKey: queryKeys.dataset(name) });
                   }}>立即保存</Button>
                 </div>
-              </section>
+              </InspectorSection>
             </>
           ) : (
             <EmptyState icon="caption" title="选择一张图片">在联系表里点选卡片，编辑它的描述。</EmptyState>
           )}
-          <section className={styles.inspectorSection}>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>批量运行</span>
             <Field label="打标模式">
               <Select value={mode} onChange={(event) => setMode(event.target.value as CaptionMode)}>
@@ -196,48 +248,85 @@ export function CaptionPage() {
                 <option value="sd">短 SD Prompt</option>
               </Select>
             </Field>
-            <label className={styles.checkRow}>
-              <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
-              <span>全部重跑，覆盖已有描述</span>
-            </label>
-            <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={Boolean(currentRunId) || (!force && missing === 0)}>
-              {currentRunId ? '打标运行中' : force ? '重跑全部打标' : `补打 ${missing} 张`}
-            </Button>
-          </section>
+            <Checkbox label="全部重跑，覆盖已有描述" checked={force} onChange={(event) => setForce(event.target.checked)} />
+            <div className={styles.batchAction}>
+              <Button variant="accent" icon="sparkles" onClick={startCaption} disabled={needsReview || Boolean(currentRunId) || (!force && missing === 0)}>
+                {currentRunId ? '打标运行中' : force ? '重跑全部打标' : `补打 ${missing} 张`}
+              </Button>
+            </div>
+          </InspectorSection>
         </div>
       }
       commandBar={
         <CommandBar
           left={<span className={styles.barMeta}>{items.length} 张 · {items.length - missing} 已打标</span>}
-          center={<span>{currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
-          progress={currentRunId ? progress : captionCoverage}
+          center={<span>{needsReview ? (liveJob ? '等待人工审核' : '尚未组装') : currentRunId ? `运行中 · ${Math.round(progress * 100)}%` : missing ? `${missing} 张需要标注` : '全部已打标'}</span>}
+          progress={needsReview ? 0 : currentRunId ? progress : captionCoverage}
           actions={
             <>
               <Button icon="list" onClick={() => setShowLogs((value) => !value)}>日志</Button>
-              {missing > 0 && !currentRunId ? (
+              {needsReview ? (
+                <Button variant="primary" icon="restore" onClick={enterReview} disabled={reopening}>
+                  {reopening ? '正在提交…' : canStartReview ? '返回人工审核' : '去审核'}
+                </Button>
+              ) : upscalePending ? (
+                <Button variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>去放大</Button>
+              ) : cropPending ? (
+                <Button variant="accent" icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/crop`)}>去裁剪</Button>
+              ) : missing > 0 && !currentRunId ? (
                 <Button variant="primary" icon="sparkles" onClick={startCaption}>开始打标</Button>
               ) : currentRunId ? (
                 <Button variant="primary" disabled>本地模型运行中</Button>
               ) : (
-                <Button variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>进入放大</Button>
+                <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>进入组装</Button>
               )}
             </>
           }
         />
       }
     >
-      <div className={styles.page}>
-        <div className={styles.pageHeader}>
-          <div>
-            <span className={styles.kicker}>LOCAL CAPTIONING</span>
-            <h1>打标</h1>
-            <p>每张图约 10 秒。点选图片后可直接修改描述；批量运行只补未打标，勾选后才会全部重跑。</p>
-          </div>
-          <div className={styles.coverage}>
+      <Page>
+        <PageHeader
+          kicker="LOCAL CAPTIONING"
+          title="打标"
+          description="打标读取裁剪后的 _hr 像素；每张图约 10 秒。点选图片后可直接修改描述。"
+          actions={
+            <div className={styles.coverage}>
             <span className={styles.coverageValue}>{Math.round(captionCoverage * 100)}<small>%</small></span>
             <span>{items.length - missing} / {items.length} 已打标</span>
+            </div>
+          }
+        />
+
+        {needsReview && (
+          <div className={styles.reviewNotice}>
+            <Icon name="warning" size={16} />
+            <div>
+              <strong>{reviewJob
+                ? '这批素材正在等待人工审核'
+                : canStartReview ? '这批素材还没有经过人工审核' : '这批素材还没有组装完成'}</strong>
+              <span>{reviewJob
+                ? '审核、放大与裁剪完成后，打标才会解锁。'
+                : canStartReview
+                  ? '采集结果现在只在原图目录里。先回审核确认保留项，再放大和裁剪。'
+                  : '先完成审核、放大与裁剪，再开始打标。'}</span>
+            </div>
+            <Button size="sm" variant="accent" icon="restore" onClick={enterReview} disabled={reopening}>
+              {reopening ? '正在提交…' : canStartReview ? '去审核' : '去审核'}
+            </Button>
           </div>
-        </div>
+        )}
+
+        {!needsReview && (upscalePending || cropPending) && (
+          <div className={styles.reviewNotice}>
+            <Icon name={upscalePending ? 'upscale' : 'crop'} size={16} />
+            <div>
+              <strong>{upscalePending ? '还没有 SeedVR2 放大' : '放大图还没有裁剪'}</strong>
+              <span>{upscalePending ? '先完成放大，再裁剪最终像素。' : '先完成裁剪遍，打标才会描述最终训练像素。'}</span>
+            </div>
+            <Button size="sm" variant="accent" icon={upscalePending ? 'upscale' : 'crop'} onClick={() => navigate(`/project/${encodeURIComponent(name)}/${upscalePending ? 'upscale' : 'crop'}`)}>{upscalePending ? '去放大' : '去裁剪'}</Button>
+          </div>
+        )}
 
         <div className={styles.batchBar}>
           <div className={styles.batchCopy}>
@@ -257,7 +346,7 @@ export function CaptionPage() {
         ) : (
           <div className={styles.gallery}>
             {items.map((item, index) => (
-              <CaptionTile key={item.file} item={item} index={index} active={item.file === activeItem?.file} onClick={() => setActiveFile(item.file)} />
+              <CaptionTile key={item.file} item={item} index={index} active={item.file === activeItem?.file} thumb={source.thumbUrl(item.url, dataset?.mtime)} onClick={() => setActiveFile(item.file)} />
             ))}
           </div>
         )}
@@ -270,16 +359,16 @@ export function CaptionPage() {
             </div>
           </div>
         )}
-      </div>
+      </Page>
     </ProjectWorkspace>
   );
 }
 
-function CaptionTile({ item, index, active, onClick }: { item: DatasetItem; index: number; active: boolean; onClick: () => void }) {
+function CaptionTile({ item, index, active, thumb, onClick }: { item: DatasetItem; index: number; active: boolean; thumb: string; onClick: () => void }) {
   return (
     <button type="button" className={`${styles.tile} ${active ? styles.tileActive : ''}`} onClick={onClick}>
       <div className={styles.thumb}>
-        <img src={item.url} alt={item.file} loading="lazy" />
+        <img src={thumb} alt={item.file} loading="lazy" decoding="async" />
         <span className={styles.tileIndex}>{String(index + 1).padStart(3, '0')}</span>
         {!item.captioned && <span className={styles.missingBadge}>未打标</span>}
       </div>

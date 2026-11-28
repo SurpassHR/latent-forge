@@ -11,8 +11,12 @@ import base64
 import hashlib
 import io
 import json
+import mimetypes
+import os
+import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,26 +26,46 @@ import uuid
 import zipfile
 
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
+from PIL import Image, ImageOps
 
 from ldp import fetch
+from ldp import i2i as i2i_store
+from ldp.agent import AgentManager
+from ldp.agent_models import (AgentModelError, CodexModelRegistry,
+                              ModelUnavailableError)
 from ldp.build import append_to_dataset, build_dataset, compose_txt
 from ldp.caption import caption_dir
-from ldp.crop import crop_fractions, read_journal as read_crops
-from ldp.crop import restore_image
+from ldp.crop import (crop_fractions, crop_status as upscaled_crop_status,
+                      crop_upscaled_fractions, ensure_crop_layout,
+                      mark_upscaled_crop_done, read_crop_state,
+                      read_journal as read_crops, reset_crop_done,
+                      restore_image,
+                      restore_upscaled_crop, skip_upscaled_crop)
 from ldp.filters import Deduper
-from ldp.ingest import import_dataset as import_dataset_dir
+from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
+                        family_by_key, load_config, make_upload_zip,
+                        public_config, save_config)
+from ldp.ingest import import_dataset as import_dataset_dir, import_dir as import_raw_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
-from ldp.normalize import normalize_dir, variant_counts
+from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
+from ldp.normalize import normalize_dir, variant_counts, variant_for
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
 from ldp.serve import LlamaServer, find_models, models_dir
+from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
+                                ensure_trigger, generate_sample_prompts,
+                                normalise_prompts, prompt_for_sample,
+                                prompts_for_trigger,
+                                retarget_trigger)
 from ldp.trainpack import bucket_fit, write_pack
+from ldp.trainqueue import TrainingQueue
+from ldp.workflows import WorkflowManager
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
                          WorkflowTemplate)
 from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
@@ -50,6 +74,17 @@ from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+agent_model_registry = CodexModelRegistry(lambda: DATA_DIR)
+agent_manager = AgentManager(ROOT, lambda: DATA_DIR, model_registry=agent_model_registry)
+training_queue = TrainingQueue(
+    lambda: DATA_DIR / "train_queue.json",
+    client_factory=lambda: _fizgig_client(),
+    dataset_check=lambda name: _dataset_dir(name) is not None,
+    upload_dataset=lambda name: _fizgig_upload(name),
+    ready_check=lambda: modal_runtime.ready_state(),
+    samples_dir=lambda: DATA_DIR / "train_samples",
+    sample_fallback=lambda path, target: modal_runtime.fetch_volume_file(path, target),
+)
 # ./models, or a sibling pipeline checkout that already downloaded them;
 # the rule lives in ldp/serve.py so every caption-service starter agrees
 MODELS_DIR = models_dir(ROOT)
@@ -90,6 +125,7 @@ STAGE_RANGES = {
     "topup": {"fetch": (0.0, 0.6), "caption": (0.6, 0.95), "build": (0.95, 1.0)},
     "recover": {"fetch": (0.0, 0.3), "caption": (0.3, 0.9), "build": (0.9, 1.0)},
     "caption": {"caption": (0.0, 1.0)},
+    "i2i_caption": {"caption": (0.0, 1.0)},
 }
 
 # jobs that also run the pipeline's upscale step squeeze the caption/build
@@ -300,6 +336,8 @@ class JobManager:
                 continue
             if data.get("status") not in ACTIVE_STATUSES:
                 continue
+            if data.get("kind") == "i2i_caption":
+                continue  # i2i caption runs are not resumable pipeline jobs
             name = data.get("name") or d.name
             if any(_job_name(j) == name for j in self.jobs.values()):
                 continue
@@ -375,7 +413,7 @@ class JobManager:
         The address is a control setting (data/ui_settings.json), shared with
         the 「放大」页; env COMFYUI_BASE_URL / the built-in default fallback.
         """
-        return _saved_setting("comfyuiUrl") or DEFAULT_COMFYUI_URL
+        return _load_comfyui_config()["url"] or DEFAULT_COMFYUI_URL
 
     def _comfy_workflow(self) -> str:
         """Optional custom API-format workflow for the automatic upscale step.
@@ -383,7 +421,15 @@ class JobManager:
         Same control setting the 「放大」页 writes (data/ui_settings.json,
         ``upscaleWorkflow``); empty means the built-in SeedVR2 graph.
         """
-        return _saved_setting("upscaleWorkflow")
+        return _load_comfyui_config()["workflow"]
+
+    def _upscale_options(self) -> UpscaleOptions:
+        config = _load_comfyui_config()
+        return UpscaleOptions(
+            color_correction=config["color_correction"],
+            max_short_edge=config["max_short_edge"],
+            max_resolution=config["max_resolution"],
+        )
 
     def _progress_fn(self, job: Job, raw_dir: Path):
         """Map per-stage events into the job's overall 0..1 progress."""
@@ -425,6 +471,9 @@ class JobManager:
         try:
             if job.kind == "caption":
                 self._run_caption_stage(job)
+                return
+            if job.kind == "i2i_caption":
+                self._run_i2i_caption(job)
                 return
             if job.kind == "upscale":
                 self._run_upscale_stage(job)
@@ -500,6 +549,7 @@ class JobManager:
                 # a fresh batch means fresh pixels: the crop step must be done
                 # again for this round (a resume with skip_fetch keeps the flag)
                 job.crop_done = False
+                reset_crop_done(raw_dir)
 
             new_files = sorted(_media_names(raw_dir) - job.baseline)
             job.review_files = new_files if job.kind == "topup" else None
@@ -633,7 +683,7 @@ class JobManager:
                       f"（短边 ≥ {preset.resolution}px），跳过"})
             return
         base_url = self._comfy_base_url()
-        client = ComfyUIClient(base_url)
+        client = _comfy_client(base_url)
         ok, why = client.reachable()
         if not ok:
             job.emit({"type": "log", "message":
@@ -652,7 +702,7 @@ class JobManager:
                   + (f"，自定义工作流 {template.describe()}" if template else "")})
         try:
             summary = upscale_dir(raw_dir, preset, client=client, files=files,
-                                  options=UpscaleOptions(), workflow=template,
+                                  options=self._upscale_options(), workflow=template,
                                   progress=self._progress_fn(job, raw_dir))
         except ComfyUIError as exc:
             job.emit({"type": "log", "message":
@@ -661,23 +711,35 @@ class JobManager:
             return
         job.emit({"type": "log", "message":
                   f"等比放大完成：新生成 {summary['upscaled']} 张 · 复用 {summary['skipped']} 张 · "
-                  f"失败 {summary['failed']} 张 -> data/raw/{job.name}/_hr/"})
+                  f"失败 {summary['failed']} 张 -> data/raw/{job.name}/_hr_src/"})
 
     def _caption_and_build(self, job: Job):
         cfg = job.cfg
         raw_dir = DATA_DIR / "raw" / cfg.name
         out_dir = DATA_DIR / "dataset" / cfg.name
         preset = resolve_preset(cfg.preset) if cfg.preset else None
-        if preset:
-            self._normalize_before_caption(job, raw_dir, preset)
+        derivatives_ready = bool(job.params.get("derivatives_ready"))
+        if not derivatives_ready:
+            if preset:
+                self._normalize_before_caption(job, raw_dir, preset)
+            if self._wants_upscale(job):
+                self._upscale_before_build(job, raw_dir, preset)
+            job.params["derivatives_ready"] = True
+            job.save()
+        if not job.crop_done:
+            job.stage = "crop"
+            job.status = "review"
+            job.parked = False
+            job.emit({"type": "review", "dataset": cfg.name,
+                      "message": "SeedVR2 放大完成；请先完成裁剪，再继续打标"})
+            job.save()
+            return
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
-        if self._wants_upscale(job):
-            self._upscale_before_build(job, raw_dir, preset)
         build_dataset(raw_dir, out_dir, trigger=cfg.trigger,
                       progress=self._progress_fn(job, raw_dir))
         info_path = out_dir / "dataset_info.json"
@@ -695,6 +757,19 @@ class JobManager:
                   "message": f"数据集就绪: data/dataset/{cfg.name}（{n} 张）"})
         job.status = "done"
         job.save()
+
+    def resume_crop(self, job: Job) -> None:
+        """Resume a pipeline paused at the crop gate after human confirmation."""
+        if job.status != "review" or job.stage != "crop":
+            return
+        job.status = "running"
+        job.stage = "caption"
+        job.parked = False
+        job.save()
+        target = self._finish_topup if job.kind in {"topup", "recover"} else self._caption_and_build
+        thread = threading.Thread(target=target, args=(job,),
+                                  name=f"lds-resume-crop-{job.id}", daemon=True)
+        thread.start()
 
     def _finish_recover(self, job: Job):
         """Resume an unregistered/aborted fetch: caption what's there and build."""
@@ -750,16 +825,28 @@ class JobManager:
         # the final pixels (the review gate may have just picked a preset; the
         # full set is one 「几何整理」 away on the dataset page)
         preset = resolve_preset(cfg.preset) if cfg.preset else None
-        if preset:
-            self._normalize_before_caption(job, raw_dir, preset, files=new_files)
+        derivatives_ready = bool(job.params.get("derivatives_ready"))
+        if not derivatives_ready:
+            if preset:
+                self._normalize_before_caption(job, raw_dir, preset, files=new_files)
+            if self._wants_upscale(job):
+                self._upscale_before_build(job, raw_dir, preset, files=new_files)
+            job.params["derivatives_ready"] = True
+            job.save()
+        if not job.crop_done:
+            job.stage = "crop"
+            job.status = "review"
+            job.parked = False
+            job.emit({"type": "review", "dataset": cfg.name,
+                      "message": "SeedVR2 放大完成；请先完成新批次的裁剪，再继续打标"})
+            job.save()
+            return
         url = self.ensure_server(job.emit)
         try:
             caption_dir(raw_dir, url, mode=cfg.mode,
                         progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
-        if self._wants_upscale(job):
-            self._upscale_before_build(job, raw_dir, preset, files=new_files)
         if out_dir.is_dir():
             # append only the newcomers: manual edits in items.json survive
             info = json.loads((out_dir / "dataset_info.json").read_text()) \
@@ -857,6 +944,59 @@ class JobManager:
                              + (f"，{failed} 张失败可再次重跑" if failed else "")})
         job.save()
 
+    def _run_i2i_caption(self, job: Job):
+        name = job.params["name"]
+        raw_dir = DATA_DIR / "raw" / name
+        if not i2i_store.is_i2i(raw_dir):
+            raise RuntimeError("i2i 数据集不存在")
+        state = i2i_store.state(raw_dir)
+        if not state.get("finalized"):
+            raise RuntimeError("先完成配对并写入 start/end")
+        requested = str(job.params.get("side") or "both")
+        sides = ["start", "end"] if requested == "both" else [requested]
+        if any(side not in {"start", "end"} for side in sides):
+            raise RuntimeError("side 只能是 both/start/end")
+        mode = job.params.get("mode") or state.get("caption_mode") or "long"
+        force = bool(job.params.get("force"))
+        job.status = "running"
+        job.stage = "caption"
+        job.emit({"type": "log",
+                  "message": f"i2i 打标: {name}（{'+'.join(sides)}，模式 {mode}，"
+                             f"{'覆盖全部' if force else '仅补未打标'}）"})
+        url = self.ensure_server(job.emit)
+
+        def side_progress(ev: dict, index: int, side: str):
+            ev = dict(ev)
+            ev["side"] = side
+            if ev.get("type") == "caption_image":
+                frac = (index + ev["done"] / max(1, ev["total"])) / len(sides)
+            elif ev.get("type") == "caption_start":
+                frac = index / len(sides)
+            else:
+                frac = (index + 1) / len(sides)
+            job.progress = round(frac, 3)
+            job.emit(ev)
+
+        try:
+            for index, side in enumerate(sides):
+                folder = raw_dir / side
+                if not folder.is_dir():
+                    raise RuntimeError(f"缺少 {side}/ 目录")
+                caption_dir(folder, url, mode=mode, overwrite=force,
+                            progress=lambda ev, index=index, side=side:
+                            side_progress(ev, index, side))
+        finally:
+            self.release_server()
+        state = i2i_store.state(raw_dir)
+        job.progress = 1.0
+        job.status = "done"
+        job.emit({"type": "done", "dataset": name,
+                  "message": f"i2i 打标完成：start {state['sides']['start']['captioned']}/"
+                             f"{state['sides']['start']['finalized']}，end "
+                             f"{state['sides']['end']['captioned']}/"
+                             f"{state['sides']['end']['finalized']}"})
+        job.save()
+
     def _run_upscale_stage(self, job: Job):
         """Drive a remote ComfyUI: proportional upscale into raw/<name>/_hr/."""
         name = job.params["name"]
@@ -869,11 +1009,10 @@ class JobManager:
         base_url = job.params.get("base_url") or DEFAULT_COMFYUI_URL
         workflow_path = (job.params.get("workflow") or "").strip()
         template = WorkflowTemplate.load(workflow_path) if workflow_path else None
-        options = UpscaleOptions(
-            dit_model=job.params.get("dit_model") or UpscaleOptions.dit_model,
-            vae_model=job.params.get("vae_model") or UpscaleOptions.vae_model,
-            device=job.params.get("device") or UpscaleOptions.device,
-        )
+        options = self._upscale_options()
+        options.dit_model = job.params.get("dit_model") or options.dit_model
+        options.vae_model = job.params.get("vae_model") or options.vae_model
+        options.device = job.params.get("device") or options.device
         job.status = "running"
         plan = plan_upscale(raw_dir, preset)
         job.emit({"type": "log", "message":
@@ -881,7 +1020,7 @@ class JobManager:
                   f"需处理 {plan['needed']}/{plan['total']} 张（ComfyUI {base_url}）"
                   + (f"，工作流 {template.describe()}" if template else "")})
         job.save()
-        summary = upscale_dir(raw_dir, preset, client=ComfyUIClient(base_url),
+        summary = upscale_dir(raw_dir, preset, client=_comfy_client(base_url),
                               force=force, options=options, workflow=template,
                               progress=lambda ev: job.emit(ev))
         if summary.get("total") == 0:
@@ -1048,19 +1187,16 @@ def review_images(job_id: str):
 
 @app.post("/api/jobs/{job_id}/crop-done")
 def mark_crop_done(job_id: str):
-    """The 「裁剪」页's 「✂ 裁剪完成，返回审核」: unlock 确认开始打标.
-
-    审核门禁（用户要求「得等裁剪完毕之后才可以打标」）：审核页的确认按钮在
-    这一步之前不可用，服务端同样拦截 approve；每来一批新图（补抓/重抓）标记
-    会被清掉，新像素要重新过一遍裁剪。裁剪本身不是必须逐张做的——裁剪页的
-    「跳过」就是明确选择不裁，标记本体只表示「这一轮我看过了」。
-    """
+    """Mark the upscaled crop pass complete and resume a paused pipeline."""
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
     if job.status != "review":
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
                             status_code=400)
+    raw_dir = DATA_DIR / "raw" / job.name
+    if raw_dir.is_dir():
+        mark_upscaled_crop_done(raw_dir)
     changed = not job.crop_done
     job.crop_done = True
     if changed:
@@ -1068,6 +1204,8 @@ def mark_crop_done(job_id: str):
                   "message": "裁剪完成：可回审核页「确认，开始打标」"
                              + (f"（第 {job.round + 1} 轮）" if job.round else "")})
     job.save()
+    if job.stage == "crop":
+        manager.resume_crop(job)
     return {"ok": True, "crop_done": True, "round": job.round}
 
 
@@ -1089,11 +1227,6 @@ def submit_review(job_id: str, body: ReviewBody):
         return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"}, status_code=400)
     if body.action not in {"approve", "refetch"}:
         return JSONResponse({"error": "action 必须是 approve 或 refetch"}, status_code=400)
-    if body.action == "approve" and not job.crop_done:
-        return JSONResponse(
-            {"error": "请先在「裁剪」页完成本轮裁剪（可逐张裁或跳过），"
-                      "点「✂ 裁剪完成，返回审核」后再确认开始打标"},
-            status_code=400)
     if job.dormant:
         # parked (or restart-recovered): no thread is waiting on the gate, so
         # setting the event alone would leave a stale decision that the next
@@ -1704,6 +1837,37 @@ async def job_ws(ws: WebSocket, job_id: str):
         pass
 
 
+@app.websocket("/ws/agent/{session_id}")
+async def agent_ws(ws: WebSocket, session_id: str):
+    """Stream one agent transcript. Reconnects always receive a full snapshot."""
+    if not _agent_request_allowed(ws.client.host if ws.client else None):
+        await ws.close(code=4403)
+        return
+    session = _agent_session(session_id)
+    if session is None:
+        await ws.close(code=4404)
+        return
+    try:
+        listener = agent_manager.subscribe(session_id)
+    except (KeyError, ValueError):
+        await ws.close(code=4404)
+        return
+    await ws.accept()
+    try:
+        await ws.send_json({"type": "session", "session": session})
+        while True:
+            try:
+                event = await asyncio.to_thread(listener.get, True, 15.0)
+            except queue.Empty:
+                await ws.send_json({"type": "ping"})
+                continue
+            await ws.send_json(event)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        agent_manager.unsubscribe(session_id, listener)
+
+
 # ---------------- dataset gallery CRUD ----------------
 
 from fastapi import UploadFile, File, Form
@@ -1739,6 +1903,60 @@ def _load_items(d: Path) -> list[dict]:
         items.append({"file": img.name, "src": None, "tags": [],
                       "caption": caption, "captioned": bool(caption)})
     return items
+
+
+def _dataset_trigger(name: str) -> str:
+    """The dataset's trigger word, including legacy datasets without info."""
+    d = _dataset_dir(name)
+    if d is not None:
+        try:
+            info = json.loads((d / "dataset_info.json").read_text())
+        except (OSError, ValueError):
+            info = {}
+        if isinstance(info, dict):
+            cfg = info.get("cfg") if isinstance(info.get("cfg"), dict) else {}
+            trigger = str(info.get("trigger") or cfg.get("trigger") or "").strip()
+            if trigger:
+                return trigger
+        for item in _load_items(d):
+            caption = str(item.get("caption") or "")
+            first = re.split(r"[,，\n]", caption, maxsplit=1)[0].strip()
+            if first:
+                return first
+    raw = DATA_DIR / "raw" / name
+    try:
+        job = json.loads((raw / "job.json").read_text())
+    except (OSError, ValueError):
+        job = {}
+    cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+    trigger = str(cfg.get("trigger") or "").strip()
+    if trigger:
+        return trigger
+    try:
+        raw_info = json.loads((raw / "dataset_info.json").read_text())
+    except (OSError, ValueError):
+        raw_info = {}
+    if isinstance(raw_info, dict):
+        raw_cfg = raw_info.get("cfg") if isinstance(raw_info.get("cfg"), dict) else {}
+        trigger = str(raw_info.get("trigger") or raw_cfg.get("trigger") or "").strip()
+        if trigger:
+            return trigger
+    return ""
+
+
+def _with_dataset_trigger(body: dict) -> dict:
+    """Make every training preview prompt start with the dataset trigger."""
+    name = str(body.get("name") or body.get("dataset") or "")
+    trigger = _dataset_trigger(name)
+    if not trigger:
+        return body
+    raw = body.get("sample_prompts")
+    if raw is None:
+        raw = body.get("sample_prompt")
+    prompts = prompts_for_trigger(raw, trigger)
+    if not prompts:
+        return body
+    return {**body, "sample_prompt": "\n".join(prompts), "sample_prompts": prompts}
 
 
 def _save_items(d: Path, items: list[dict]):
@@ -1779,9 +1997,74 @@ def version():
     return {"version": __version__}
 
 
+@app.get("/api/thumb")
+def thumbnail(path: str, w: int = 360):
+    """Small cached WebP for grids; full images keep using /data/..."""
+    from pathlib import PurePosixPath
+
+    rel = PurePosixPath(path or "")
+    if (not rel.parts or rel.is_absolute() or ".." in rel.parts
+            or len(rel.parts) < 3 or rel.parts[0] not in {"dataset", "raw"}
+            or rel.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    target = DATA_DIR.joinpath(*rel.parts)
+    try:
+        if not target.is_file() or not target.resolve().is_relative_to(DATA_DIR.resolve()):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        stat = target.stat()
+    except OSError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    width = max(160, min(800, int(w or 360)))
+    key = hashlib.sha1(
+        f"{rel}|{stat.st_mtime_ns}|{stat.st_size}|{width}".encode()
+    ).hexdigest()
+    cache_dir = DATA_DIR / ".thumbs"
+    for suffix, media in ((".webp", "image/webp"), (".jpg", "image/jpeg")):
+        cache = cache_dir / f"{key}{suffix}"
+        if cache.is_file():
+            return Response(cache.read_bytes(), media_type=media,
+                            headers={"Cache-Control": "public, max-age=86400",
+                                     "ETag": key})
+    try:
+        with Image.open(target) as source:
+            if source.format == "JPEG":
+                source.draft("RGB", (width * 2, width * 2))
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((width, width), Image.Resampling.LANCZOS)
+            transparent = image.mode in {"RGBA", "LA"} or "transparency" in image.info
+            image = image.convert("RGBA" if transparent else "RGB")
+            buf = io.BytesIO()
+            try:
+                image.save(buf, "WEBP", quality=82, method=4)
+                suffix, media = ".webp", "image/webp"
+            except OSError:
+                buf = io.BytesIO()
+                if image.mode == "RGBA":
+                    bg = Image.new("RGB", image.size, (255, 255, 255))
+                    bg.paste(image, mask=image.getchannel("A"))
+                    image = bg
+                else:
+                    image = image.convert("RGB")
+                image.save(buf, "JPEG", quality=84, optimize=True)
+                suffix, media = ".jpg", "image/jpeg"
+    except (OSError, ValueError):
+        return JSONResponse({"error": "无法生成缩略图"}, status_code=400)
+    body = buf.getvalue()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache = cache_dir / f"{key}{suffix}"
+        temp = cache.with_suffix(cache.suffix + ".tmp")
+        temp.write_bytes(body)
+        temp.replace(cache)
+    except OSError:
+        pass
+    return Response(body, media_type=media,
+                    headers={"Cache-Control": "public, max-age=86400", "ETag": key})
+
+
 # ---------------- persisted UI settings (server-side, not localStorage) ----------------
 
-VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing", "google"}
+VALID_SOURCES = {"danbooru", "gelbooru", "rule34xxx", "rule34world", "bing", "google", "x"}
 
 
 class UiSettings(BaseModel):
@@ -1802,6 +2085,1053 @@ class UiSettings(BaseModel):
     comfyuiUrl: str | None = Field(default=None, max_length=200)
     # optional API-format workflow for the upscale stage ("" = built-in SeedVR2 graph)
     upscaleWorkflow: str | None = Field(default=None, max_length=400)
+
+
+COMFYUI_CONFIG_FILE = "comfyui.json"
+
+
+class ComfyUIConfigBody(BaseModel):
+    url: str | None = Field(default=None, max_length=300)
+    proxy_token: str | None = None
+    workflow: str | None = Field(default=None, max_length=400)
+    color_correction: str | None = Field(default=None, max_length=16)
+    max_short_edge: int | None = Field(default=None, ge=512, le=2048)
+    max_resolution: int | None = Field(default=None, ge=0, le=4096)
+
+
+class ComfyEndpointBody(BaseModel):
+    name: str = Field(default="", max_length=80)
+    url: str = Field(min_length=1, max_length=300)
+    proxy_token: str | None = None
+
+
+class ComfyEndpointPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    url: str | None = Field(default=None, min_length=1, max_length=300)
+    proxy_token: str | None = None
+
+
+def _comfyui_path() -> Path:
+    return DATA_DIR / COMFYUI_CONFIG_FILE
+
+
+def _load_comfyui_config() -> dict:
+    path = _comfyui_path()
+    data: dict = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+        except ValueError:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not data:
+        # one-time migration from the old UI settings
+        try:
+            old = json.loads(_settings_path().read_text()) if _settings_path().exists() else {}
+        except ValueError:
+            old = {}
+        data = {
+            "url": str(old.get("comfyuiUrl") or ""),
+            # The v0.15 built-in graph intentionally replaced the old tiled
+            # TTP/rgthree workflow; do not migrate a stale custom path that
+            # the dedicated Modal App cannot execute.
+            "workflow": "",
+        }
+    url = _normalise_comfy_url(data.get("url"))
+    token = str(data.get("proxy_token") or "")
+    endpoints = _normalise_comfy_endpoints(data.get("endpoints"))
+    if "endpoints" not in data and url:
+        endpoints = [{
+            "id": "ep_current", "name": _comfy_endpoint_name("", url), "url": url,
+            "proxy_token": token, "created": 0.0, "updated": 0.0,
+        }]
+    return {
+        "url": url,
+        "proxy_token": token,
+        "workflow": str(data.get("workflow") or ""),
+        "color_correction": str(data.get("color_correction") or "wavelet"),
+        "max_short_edge": int(data.get("max_short_edge") or 1280),
+        "max_resolution": int(data.get("max_resolution") or 2048),
+        "endpoints": endpoints,
+    }
+
+
+def _normalise_comfy_url(url: object) -> str:
+    return str(url or "").strip().rstrip("/")
+
+
+def _comfy_endpoint_name(name: object, url: str) -> str:
+    value = str(name or "").strip()
+    return (value or urlparse(url).netloc or url)[:80]
+
+
+def _normalise_comfy_endpoints(raw: object) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    endpoints = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        url = _normalise_comfy_url(item.get("url"))
+        if not url:
+            continue
+        endpoints.append({
+            "id": str(item.get("id") or f"ep_legacy_{index + 1}"),
+            "name": _comfy_endpoint_name(item.get("name"), url),
+            "url": url,
+            "proxy_token": str(item.get("proxy_token") or ""),
+            "created": float(item.get("created") or 0),
+            "updated": float(item.get("updated") or 0),
+        })
+    return endpoints
+
+
+def _public_comfyui_config() -> dict:
+    config = _load_comfyui_config()
+    return {
+        "url": config["url"],
+        "workflow": config["workflow"],
+        "color_correction": config["color_correction"],
+        "max_short_edge": config["max_short_edge"],
+        "max_resolution": config["max_resolution"],
+        "has_proxy_token": bool(config["proxy_token"]),
+        "endpoints": [{
+            "id": endpoint["id"], "name": endpoint["name"], "url": endpoint["url"],
+            "has_proxy_token": bool(endpoint["proxy_token"]),
+            "created": endpoint["created"], "updated": endpoint["updated"],
+        } for endpoint in config["endpoints"]],
+    }
+
+
+def _save_comfyui_config(patch: dict) -> dict:
+    config = _load_comfyui_config()
+    for key in ("url", "workflow", "color_correction"):
+        if key in patch and patch[key] is not None:
+            config[key] = (_normalise_comfy_url(patch[key]) if key == "url"
+                           else str(patch[key]).strip())
+    if "proxy_token" in patch and patch["proxy_token"] is not None:
+        config["proxy_token"] = str(patch["proxy_token"]).strip()
+    for key in ("max_short_edge", "max_resolution"):
+        if key in patch and patch[key] is not None:
+            config[key] = int(patch[key])
+    _write_comfyui_config(config)
+    return config
+
+
+def _write_comfyui_config(config: dict) -> None:
+    path = _comfyui_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=1) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _comfy_client(url: str = "", *, timeout: float = 300.0) -> ComfyUIClient:
+    config = _load_comfyui_config()
+    return ComfyUIClient(url or config["url"] or DEFAULT_COMFYUI_URL,
+                         timeout=timeout, proxy_token=config["proxy_token"])
+
+
+class AgentCreateBody(BaseModel):
+    title: str = Field(default="", max_length=120)
+    context: dict = Field(default_factory=dict)
+
+
+class AgentMessageBody(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    context: dict = Field(default_factory=dict)
+
+
+class AgentProviderBody(BaseModel):
+    name: str = Field(default="", max_length=120)
+    base_url: str = Field(default="", max_length=400)
+    api_key: str | None = None
+    manual_models: list[str] = Field(default_factory=list)
+    allow_unverified: bool = False
+
+
+class AgentSelectionBody(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=64)
+    model_id: str = Field(min_length=1, max_length=240)
+
+
+class AgentSessionModelBody(AgentSelectionBody):
+    pass
+
+
+_AGENT_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+def _agent_session(session_id: str):
+    if not _AGENT_SESSION_RE.match(session_id or ""):
+        return None
+    try:
+        return agent_manager.get_session(session_id)
+    except (KeyError, ValueError):
+        return None
+
+
+def _agent_request_allowed(host: str | None) -> bool:
+    """The agent can execute tools, so keep it loopback-only by default."""
+    if os.environ.get("LDS_AGENT_ALLOW_REMOTE", "").lower() in {"1", "true", "yes"}:
+        return True
+    return not host or host in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _agent_forbidden(request: Request):
+    if _agent_request_allowed(request.client.host if request.client else None):
+        return None
+    return JSONResponse({"error": "agent API 仅允许本机访问"}, status_code=403)
+
+
+@app.get("/api/agent/status")
+def agent_status():
+    """Local Codex CLI availability for the in-app task assistant."""
+    return agent_manager.status()
+
+
+def _agent_model_error(exc: Exception):
+    if isinstance(exc, ModelUnavailableError):
+        return JSONResponse(exc.as_payload(), status_code=409)
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": "Agent 会话不存在"}, status_code=404)
+    if isinstance(exc, (AgentModelError, ValueError)):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/agent/settings")
+def get_agent_settings(request: Request, provider_id: str = "", refresh: bool = False):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.settings_payload(
+            provider_id=provider_id or None, refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.put("/api/agent/settings")
+def save_agent_settings(body: AgentSelectionBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        selection = agent_model_registry.save_default(body.provider_id, body.model_id)
+        return {**agent_model_registry.settings_payload(
+            provider_id=body.provider_id), "selection": selection}
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.get("/api/agent/providers")
+def list_agent_providers(request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_model_registry.provider_public_list()
+
+
+@app.post("/api/agent/providers")
+def create_agent_provider(body: AgentProviderBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.create_provider(body.model_dump(exclude_none=True))
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.put("/api/agent/providers/{provider_id}")
+def update_agent_provider(provider_id: str, body: AgentProviderBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.update_provider(provider_id, body.model_dump(exclude_none=True))
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.delete("/api/agent/providers/{provider_id}")
+def delete_agent_provider(provider_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        agent_model_registry.delete_provider(provider_id)
+        return {"ok": True}
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.get("/api/agent/providers/{provider_id}/models")
+def agent_provider_models(provider_id: str, request: Request, refresh: bool = False):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_model_registry.list_models(provider_id, refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.post("/api/agent/providers/{provider_id}/test")
+def test_agent_provider(provider_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        listing = agent_model_registry.list_models(provider_id, refresh=True)
+        return {"ok": listing.get("status") == "ok", **listing}
+    except Exception as exc:  # noqa: BLE001
+        return _agent_model_error(exc)
+
+
+@app.get("/api/agent/sessions")
+def agent_sessions(request: Request, limit: int = 20):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_manager.list_sessions(max(1, min(limit, 100)))
+
+
+@app.post("/api/agent/sessions")
+def create_agent_session(body: AgentCreateBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_manager.create_session(context=body.context, title=body.title.strip())
+
+
+@app.get("/api/agent/sessions/{session_id}")
+def get_agent_session(session_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    session = _agent_session(session_id)
+    if session is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    return session
+
+
+@app.post("/api/agent/sessions/{session_id}/messages")
+def send_agent_message(session_id: str, body: AgentMessageBody, request: Request):
+    """Start one agent turn. The transcript streams over ``WS /ws/agent/{id}``."""
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.send_message(
+            session_id,
+            body.text.strip(),
+            context=body.context,
+            studio_url=str(request.base_url).rstrip("/"),
+        )
+    except ModelUnavailableError as exc:
+        return JSONResponse(exc.as_payload(), status_code=409)
+    except AgentModelError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.put("/api/agent/sessions/{session_id}/model")
+def set_agent_session_model(session_id: str, body: AgentSessionModelBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.set_session_model(
+            session_id, body.provider_id, body.model_id)
+    except ModelUnavailableError as exc:
+        return JSONResponse(exc.as_payload(), status_code=409)
+    except AgentModelError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/agent/sessions/{session_id}/cancel")
+def cancel_agent_turn(session_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.cancel(session_id)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------- Modal Fizgig training ----------------
+
+class FizgigConnectionBody(BaseModel):
+    url: str = ""
+    proxy_token: str | None = None
+    family: str | None = None
+    preset: str | None = None
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str | None = None
+    lora_name: str | None = None
+    sample_prompt: str | None = None
+    sample_prompts: list[str] | None = None
+
+
+class FizgigUploadBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class FizgigTrainBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    family: str = ""
+    lora_name: str = ""
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+    test_epochs: int | None = Field(default=None, ge=1, le=50)
+    test_megapixels: str = ""
+    preset: str = ""
+    sample_prompt: str = ""
+    sample_prompts: list[str] | None = None
+    edit_instruction: str = ""
+    upload: bool = True
+    force: bool = False
+    overrides: dict = Field(default_factory=dict)
+
+
+_fizgig_lock = threading.Lock()
+_fizgig_client_cache: FizgigClient | None = None
+_fizgig_client_signature: tuple[str, str] | None = None
+
+
+def _fizgig_client() -> FizgigClient:
+    """One cookie/session-aware client per saved connection."""
+    global _fizgig_client_cache, _fizgig_client_signature
+    cfg = load_config(DATA_DIR)
+    if not cfg["url"]:
+        raise FizgigError("尚未连接 Fizgig：先在训练页填写地址和 Modal 代理令牌")
+    signature = (cfg["url"], cfg["proxy_token"])
+    with _fizgig_lock:
+        if _fizgig_client_cache is None or _fizgig_client_signature != signature:
+            _fizgig_client_cache = FizgigClient(cfg["url"], cfg["proxy_token"])
+            _fizgig_client_signature = signature
+        return _fizgig_client_cache
+
+
+def _reset_fizgig_client() -> None:
+    global _fizgig_client_cache, _fizgig_client_signature
+    with _fizgig_lock:
+        _fizgig_client_cache = None
+        _fizgig_client_signature = None
+
+
+def _save_fizgig_connection(patch: dict) -> None:
+    save_config(DATA_DIR, patch)
+    _reset_fizgig_client()
+
+
+modal_runtime = ModalRuntime(
+    lambda: DATA_DIR,
+    queue_summary=lambda: training_queue.summary(),
+    fizgig_config=lambda: load_config(DATA_DIR),
+    save_fizgig=_save_fizgig_connection,
+)
+
+
+def _fizgig_payload() -> dict:
+    cfg = load_config(DATA_DIR)
+    public = public_config(cfg)
+    if not cfg["url"]:
+        return {**public, "connected": False,
+                "detail": "尚未连接 Fizgig：部署 modal-fizgig 后，在这里填入 Web URL 和 Modal 代理令牌"}
+    try:
+        client = _fizgig_client()
+        schema = client.schema()
+        stats = client.stats()
+        run = client.run()
+        datasets = client.datasets()
+        outputs = client.outputs()
+        return {**public, "connected": True,
+                "detail": f"Fizgig 已连接 · {stats.get('device_name') or 'GPU'}",
+                "schema": schema, "stats": stats, "run": run,
+                "datasets": datasets, "outputs": outputs}
+    except FizgigError as exc:
+        return {**public, "connected": False, "detail": str(exc)}
+
+
+def _fizgig_error(exc: FizgigError, *, status: int = 502):
+    return JSONResponse({"error": str(exc)}, status_code=status)
+
+
+def _fizgig_upload(name: str) -> dict:
+    dataset_dir = _dataset_dir(name)
+    if not dataset_dir:
+        raise FizgigError("数据集尚未组装：先在「组装与导出」生成成对图片和 caption")
+    zip_path = make_upload_zip(dataset_dir)
+    try:
+        uploaded = _fizgig_client().upload_dataset(zip_path, name)
+    finally:
+        zip_path.unlink(missing_ok=True)
+    remote = _fizgig_client().datasets()
+    dataset = next((item for item in remote.get("datasets", [])
+                    if item.get("name") == name), None)
+    control = None
+    raw_dir = DATA_DIR / "raw" / name
+    if i2i_store.is_i2i(raw_dir):
+        control_dir = dataset_dir / "_control"
+        if not control_dir.is_dir():
+            raise FizgigError("i2i 数据集缺少 _control（start）目录，重新组装后再上传")
+        control_zip = make_upload_zip(control_dir)
+        try:
+            control_uploaded = _fizgig_client().upload_dataset(
+                control_zip, f"{name}_start")
+        finally:
+            control_zip.unlink(missing_ok=True)
+        remote = _fizgig_client().datasets()
+        control = next((item for item in remote.get("datasets", [])
+                        if item.get("name") == f"{name}_start"), None)
+        if not control or not control.get("path"):
+            raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录")
+    return {"uploaded": uploaded, "dataset": dataset, "control_dataset": control,
+            "files": uploaded.get("saved") or [],
+            "folder": uploaded.get("folder") or ""}
+
+
+def _fizgig_remote_dataset(name: str) -> dict | None:
+    remote = _fizgig_client().datasets()
+    return next((item for item in remote.get("datasets", [])
+                 if item.get("name") == name), None)
+
+
+@app.get("/api/fizgig")
+def fizgig_state():
+    return _fizgig_payload()
+
+
+@app.put("/api/fizgig")
+def update_fizgig_connection(body: FizgigConnectionBody):
+    patch = body.model_dump(exclude_none=True)
+    url = str(patch.get("url") or "").strip()
+    if url and not url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "Fizgig 地址必须以 http:// 或 https:// 开头"},
+                            status_code=400)
+    save_config(DATA_DIR, patch)
+    _reset_fizgig_client()
+    return _fizgig_payload()
+
+
+@app.post("/api/fizgig/upload")
+def upload_fizgig_dataset(body: FizgigUploadBody):
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        return {"ok": True, "name": name, **_fizgig_upload(name)}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.post("/api/fizgig/train")
+def start_fizgig_training(body: FizgigTrainBody):
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    cfg = load_config(DATA_DIR)
+    try:
+        uploaded = None
+        dataset = _fizgig_remote_dataset(name)
+        is_i2i = i2i_store.is_i2i(DATA_DIR / "raw" / name)
+        if body.upload:
+            uploaded = _fizgig_upload(name)
+            dataset = uploaded.get("dataset")
+        if not dataset or not dataset.get("path"):
+            raise FizgigError("Fizgig 上找不到这个训练文件夹；先上传数据集")
+        control = (uploaded or {}).get("control_dataset")
+        if is_i2i and not control:
+            control = _fizgig_remote_dataset(f"{name}_start")
+        if is_i2i and (not control or not control.get("path")):
+            raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录；先上传数据集")
+        family_key = body.family or cfg["family"]
+        lora_name = body.lora_name or cfg["lora_name"] or name
+        epochs = body.epochs or cfg["epochs"]
+        megapixels = body.megapixels or cfg["megapixels"]
+        preset = body.preset if body.preset else cfg["preset"]
+        sample_prompts = (body.sample_prompts if body.sample_prompts is not None
+                          else (body.sample_prompt or cfg["sample_prompts"]))
+        trigger = _dataset_trigger(name)
+        if trigger:
+            triggered = prompts_for_trigger(sample_prompts, trigger)
+            if triggered:
+                sample_prompts = triggered
+        schema = _fizgig_client().schema()
+        family, values = build_train_values(
+            schema, family_key, lora_name=lora_name, epochs=epochs,
+            megapixels=megapixels, preset=preset,
+            sample_prompt=sample_prompts,
+            train_mode="i2i" if is_i2i else "t2i",
+            edit_instruction=(body.edit_instruction or _i2i_edit_instruction(name)),
+            edit_dir=str(control.get("path")) if control else "",
+            overrides=body.overrides,
+        )
+        image_folder = str(dataset["path"])
+        plan = _fizgig_client().plan(family_key, values, image_folder)
+        problems = plan.get("problems") or []
+        warnings = plan.get("warnings") or []
+        if problems:
+            return {"ok": False, "error": "Fizgig 无法启动这个训练",
+                    "problems": problems, "plan": plan, "values": values}
+        if warnings and not body.force:
+            return {"ok": False, "error": "Fizgig 启动检查有警告",
+                    "warnings": warnings, "plan": plan, "values": values}
+        result = _fizgig_client().start(family_key, values, image_folder,
+                                        anyway=body.force)
+        if result.get("error") or result.get("problems"):
+            return {"ok": False,
+                    "error": result.get("error") or "Fizgig 无法启动训练",
+                    "problems": result.get("problems") or [],
+                    "warnings": result.get("warnings") or [],
+                    "plan": plan, "values": values}
+        if result.get("warnings") and not body.force:
+            return {"ok": False, "error": "Fizgig 启动检查有警告",
+                    "warnings": result.get("warnings") or [],
+                    "plan": plan, "values": values}
+        save_config(DATA_DIR, {"family": family_key, "preset": preset,
+                              "epochs": epochs, "megapixels": megapixels,
+                              "lora_name": lora_name,
+                              "sample_prompts": sample_prompts})
+        return {"ok": True, "uploaded": uploaded, "dataset": dataset,
+                "family": family_key, "values": values, "plan": plan,
+                "warnings": warnings, "start": result,
+                "run": _fizgig_client().run()}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.get("/api/fizgig/run")
+def fizgig_run(since: int = 0):
+    try:
+        client = _fizgig_client()
+        run = client.run()
+        logs = client.log_lines(since=since, wait=1.5)
+        return {"run": run, "logs": logs.get("lines") or [],
+                "next": logs.get("next") or since}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.post("/api/fizgig/stop")
+def stop_fizgig_training():
+    try:
+        return {"ok": True, "result": _fizgig_client().stop()}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.get("/api/fizgig/outputs")
+def fizgig_outputs():
+    try:
+        outputs = _fizgig_client().outputs()
+        for run in outputs.get("runs", []):
+            for item in run.get("files", []):
+                item["download"] = ("/api/fizgig/download?path="
+                                     + quote(str(item.get("path") or ""), safe=""))
+        return outputs
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+
+@app.get("/api/fizgig/download")
+def download_fizgig_output(path: str):
+    """Proxy one LoRA checkpoint so the browser never sees Modal/Fizgig auth."""
+    try:
+        outputs = _fizgig_client().outputs()
+        allowed = {item.get("path") for run in outputs.get("runs", [])
+                   for item in run.get("files", [])}
+        if path not in allowed or not str(path).lower().endswith(".safetensors"):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        upstream = _fizgig_client().open_download(path)
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+
+    def chunks():
+        try:
+            yield from upstream.iter_content(chunk_size=1 << 20)
+        finally:
+            upstream.close()
+
+    filename = Path(path).name
+    return StreamingResponse(
+        chunks(), media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+class ModalRuntimeBody(BaseModel):
+    project_dir: str | None = None
+    app_file: str | None = None
+    cli_path: str | None = None
+    app_name: str | None = None
+    profile: str | None = None
+    environment: str | None = None
+    gpu: str | None = None
+    min_containers: int | None = Field(default=None, ge=0, le=1)
+    scaledown_seconds: int | None = Field(default=None, ge=60, le=3600)
+    prefetch_models: bool | None = None
+    auto_proxy_token: bool | None = None
+    auto_stop: bool | None = None
+    stop_grace_seconds: int | None = Field(default=None, ge=0, le=3600)
+    startup_timeout_seconds: int | None = Field(default=None, ge=60, le=7200)
+    fizgig_url: str | None = None
+    proxy_token: str | None = None
+
+
+@app.get("/api/modal")
+def modal_runtime_state():
+    try:
+        return modal_runtime.status()
+    except Exception as exc:  # noqa: BLE001 - configuration stays inspectable
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.put("/api/modal")
+def update_modal_runtime(body: ModalRuntimeBody):
+    patch = body.model_dump(exclude_none=True)
+    url = str(patch.pop("fizgig_url", "") or "").strip().rstrip("/")
+    proxy_token = patch.pop("proxy_token", None)
+    if url and not url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "Fizgig URL 必须以 http:// 或 https:// 开头"},
+                            status_code=400)
+    try:
+        state = modal_runtime.save(patch)
+        fizgig_patch: dict = {}
+        if url:
+            fizgig_patch["url"] = url
+        if proxy_token is not None:
+            fizgig_patch["proxy_token"] = str(proxy_token).strip()
+        if fizgig_patch:
+            _save_fizgig_connection(fizgig_patch)
+            state = modal_runtime.status()
+        return state
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/modal/start")
+def start_modal_runtime():
+    try:
+        return modal_runtime.start()
+    except ModalRuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.post("/api/modal/stop")
+def stop_modal_runtime():
+    try:
+        return modal_runtime.stop()
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+class TrainingQueueBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    strategy: str = "test"
+    family: str = ""
+    lora_name: str = ""
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+    preset: str = ""
+    sample_prompt: str = ""
+    sample_prompts: list[str] | None = None
+    formal_epochs: int | None = Field(default=None, ge=1, le=500)
+    formal_megapixels: str = ""
+    train_mode: str = "t2i"
+    edit_instruction: str = ""
+    force: bool = False
+    overrides: dict = Field(default_factory=dict)
+
+
+class TrainingApproveBody(BaseModel):
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+
+
+class TrainingContinueBody(BaseModel):
+    target_epochs: int = Field(ge=1, le=500)
+    mode: str = "after_current"
+    confirm_stop: bool = False
+
+
+class TrainingRecoverBody(BaseModel):
+    include_checkpoints: bool = False
+
+
+class SamplePromptsBody(BaseModel):
+    dataset: str = Field(min_length=1, max_length=64)
+    count: int = Field(default=4, ge=1, le=8)
+    trigger: str = Field(default="", max_length=160)
+    mode: str = "test"
+    direction: str = Field(default="", max_length=500)
+    provider_id: str = Field(default="", max_length=64)
+    model_id: str = Field(default="", max_length=240)
+
+
+def _queue_error(exc: Exception):
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+    if isinstance(exc, ValueError):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if isinstance(exc, FizgigError):
+        return _fizgig_error(exc)
+    return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/train/queue")
+def training_queue_state():
+    try:
+        return training_queue.summary()
+    except Exception as exc:  # noqa: BLE001 - queue remains inspectable
+        return _queue_error(exc)
+
+
+@app.post("/api/train/sample-prompts")
+def generate_train_sample_prompts(body: SamplePromptsBody):
+    """Use the configured agent provider/model to draft preview prompts."""
+    dataset_dir = _dataset_dir(body.dataset.strip())
+    if dataset_dir is None:
+        return JSONResponse({"error": "数据集不存在"}, status_code=404)
+    mode = body.mode if body.mode in {"test", "formal"} else "test"
+    selection = agent_model_registry.default_selection()
+    provider_id = body.provider_id.strip() or str(selection.get("provider_id") or "")
+    model_id = body.model_id.strip() or str(selection.get("model_id") or "")
+    if not provider_id or not model_id:
+        return JSONResponse({
+            "error": "还没有选择生成用的 Provider / 模型；先在设置里选择",
+            "settings_route": "#/settings",
+        }, status_code=400)
+    context = dataset_prompt_context(dataset_dir)
+    trigger = body.trigger.strip() or str(context.get("trigger") or "")
+    if not context["captions"] and not context["tags"] and not trigger:
+        return JSONResponse({
+            "error": "这个数据集还没有 caption 或标签，无法推断采样提示词",
+        }, status_code=400)
+    try:
+        agent_model_registry.require_available(provider_id, model_id)
+        provider = agent_model_registry.provider_connection(provider_id)
+        prompts = generate_sample_prompts(
+            base_url=str(provider.get("base_url") or ""),
+            token=str(provider.get("token") or ""),
+            model_id=model_id,
+            trigger=trigger,
+            captions=context["captions"],
+            tags=context["tags"],
+            count=body.count,
+            mode=mode,
+            direction=body.direction,
+        )
+        return {
+            "prompts": prompts,
+            "dataset": body.dataset.strip(),
+            "trigger": trigger,
+            "provider_id": provider_id,
+            "model_id": model_id,
+        }
+    except ModelUnavailableError as exc:
+        return JSONResponse(exc.as_payload(), status_code=409)
+    except AgentModelError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except SamplePromptError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.post("/api/train/queue")
+def enqueue_training(body: TrainingQueueBody):
+    try:
+        payload = _with_dataset_trigger(body.model_dump(exclude_none=True))
+        job = training_queue.enqueue(payload)
+        if payload.get("sample_prompts") is not None or payload.get("sample_prompt"):
+            save_config(DATA_DIR, {"sample_prompts": (
+                payload.get("sample_prompts") if payload.get("sample_prompts") is not None
+                else payload.get("sample_prompt"))})
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/approve")
+def approve_training(job_id: str, body: TrainingApproveBody):
+    try:
+        job = training_queue.approve(
+            job_id, epochs=body.epochs,
+            megapixels=body.megapixels.strip(),
+        )
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/continue")
+def continue_training(job_id: str, body: TrainingContinueBody):
+    try:
+        job = training_queue.continue_job(
+            job_id,
+            target_epochs=body.target_epochs,
+            mode=body.mode,
+            confirm_stop=body.confirm_stop,
+        )
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/recover")
+def recover_training_artifacts(job_id: str, body: TrainingRecoverBody):
+    """Recover previews/LoRA files from the Modal Volume while Fizgig is stopped."""
+    job = next((item for item in training_queue.summary().get("jobs", [])
+                if item.get("id") == job_id), None)
+    if job is None:
+        return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+    if job.get("status") in {"queued", "uploading", "starting", "running"}:
+        return JSONResponse({"error": "训练还在进行；完成后再恢复产物"}, status_code=400)
+    try:
+        samples, artifacts = _recover_job_from_volume(
+            job, include_samples=True, include_artifacts=True,
+            include_checkpoints=body.include_checkpoints,
+        )
+        if not (samples or artifacts):
+            raise ValueError("Modal Volume 里没有找到这次训练的样例或 .safetensors 文件")
+        updated = training_queue.apply_recovery(job_id, samples=samples, artifacts=artifacts)
+        return {"ok": True, "job": updated, "samples": samples or [], "artifacts": artifacts or []}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/train/queue/{job_id}/stop")
+def stop_training(job_id: str):
+    try:
+        job = training_queue.stop(job_id)
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.post("/api/train/queue/{job_id}/retry")
+def retry_training(job_id: str):
+    try:
+        job = training_queue.retry(job_id)
+        return {"ok": True, "job": job, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.delete("/api/train/queue/{job_id}")
+def remove_training(job_id: str):
+    try:
+        training_queue.remove(job_id)
+        return {"ok": True, **training_queue.summary()}
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.get("/api/train/queue/{job_id}/samples")
+def training_samples(job_id: str):
+    try:
+        payload = training_queue.samples(job_id)
+        if not payload.get("items"):
+            job = next((item for item in training_queue.summary().get("jobs", [])
+                        if item.get("id") == job_id), None)
+            if job and job.get("status") not in {"queued", "uploading", "starting", "running"}:
+                try:
+                    samples, _artifacts = _recover_job_from_volume(
+                        job, include_samples=True, include_artifacts=False,
+                    )
+                    if samples:
+                        training_queue.apply_recovery(job_id, samples=samples)
+                        payload = training_queue.samples(job_id)
+                except (ValueError, OSError):
+                    pass
+        for item in payload.get("items", []):
+            item["url"] = (f"/api/train/queue/{quote(job_id, safe='')}/sample?path="
+                           + quote(str(item.get("path") or ""), safe=""))
+        return payload
+    except Exception as exc:  # noqa: BLE001
+        return _queue_error(exc)
+
+
+@app.get("/api/train/queue/{job_id}/sample")
+def training_sample(job_id: str, path: str):
+    try:
+        local = training_queue.sample_file(job_id, path)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, (KeyError, ValueError)):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return _queue_error(exc)
+    if local is not None:
+        return FileResponse(
+            local,
+            media_type=mimetypes.guess_type(local.name)[0] or "image/png",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+    try:
+        upstream = training_queue.sample_response(job_id, path)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return _queue_error(exc)
+
+    def chunks():
+        try:
+            yield from upstream.iter_content(chunk_size=1 << 20)
+        finally:
+            upstream.close()
+
+    return StreamingResponse(
+        chunks(),
+        media_type=upstream.headers.get("Content-Type") or "image/png",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@app.post("/api/train/queue/{job_id}/download-outputs")
+def download_training_outputs(job_id: str):
+    """Archive a completed run's safetensors into data/train_outputs."""
+    try:
+        summary = training_queue.summary()
+        job = next((item for item in summary.get("jobs", [])
+                    if item.get("id") == job_id), None)
+        if job is None:
+            return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+        if job.get("status") != "completed":
+            return JSONResponse({"error": "训练尚未完成，不能下载产物"}, status_code=400)
+        samples = None
+        try:
+            artifacts = _archive_job_outputs(job, DATA_DIR / "train_outputs" / job_id)
+        except (FizgigError, ValueError) as live_error:
+            try:
+                samples, artifacts = _recover_job_from_volume(
+                    job, include_samples=False, include_artifacts=True,
+                )
+            except ValueError:
+                raise live_error
+            if not artifacts:
+                raise ValueError("Fizgig 已停止，Modal Volume 里也没有找到 .safetensors 文件")
+        training_queue.apply_recovery(job_id, samples=samples, artifacts=artifacts)
+        return {"ok": True, "job_id": job_id, "artifacts": artifacts}
+    except FizgigError as exc:
+        return _fizgig_error(exc)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 def _settings_path() -> Path:
@@ -1871,8 +3201,11 @@ def list_datasets():
                 info = json.loads(info_path.read_text())
             cover = next((i["file"] for i in items
                           if (d / i["file"]).is_file()), None)
+            counts = _pipeline_counts(DATA_DIR / "raw" / d.name)
+            counts["reviewed"] = True
             out.append({
                 "name": d.name,
+                "type": info.get("type", "t2i"),
                 "images": len(items),
                 "captioned": sum(1 for i in items if i.get("captioned")),
                 "trigger": info.get("trigger", ""),
@@ -1880,6 +3213,11 @@ def list_datasets():
                 "built": True,
                 "has_raw": (DATA_DIR / "raw" / d.name).is_dir(),
                 "mtime": d.stat().st_mtime,
+                "i2i": (i2i_store.state(DATA_DIR / "raw" / d.name)
+                        if info.get("type") == "i2i"
+                        and i2i_store.is_i2i(DATA_DIR / "raw" / d.name) else None),
+                "edit_instruction": info.get("edit_instruction", ""),
+                **counts,
             })
     by_name = {c["name"]: c for c in out}
     for job in manager.jobs.values():
@@ -1901,7 +3239,8 @@ def list_datasets():
             card = {"name": name, "images": len(raws), "captioned": captioned,
                     "trigger": job.cfg.trigger if job.cfg else "",
                     "cover": f"/data/raw/{name}/{raws[0]}" if raws else "",
-                    "built": False, "mtime": time.time(), **live}
+                    "built": False, "mtime": time.time(),
+                    **_pipeline_counts(raw_dir), **live}
             out.append(card)
             by_name[name] = card
         else:
@@ -1917,8 +3256,47 @@ def list_datasets():
         for d in sorted(raw_root.iterdir(), key=lambda p: -p.stat().st_mtime):
             if not d.is_dir() or d.name in covered:
                 continue
+            if i2i_store.is_i2i(d):
+                state = i2i_store.state(d)
+                built = (DATA_DIR / "dataset" / d.name).is_dir()
+                end_dir = d / "end"
+                cover = ""
+                if end_dir.is_dir():
+                    cover_name = next((p.name for p in sorted(end_dir.iterdir())
+                                       if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                    if cover_name:
+                        cover = f"/data/raw/{d.name}/end/{cover_name}"
+                inbox_end = d / "_i2i" / "inbox" / "end"
+                if not cover and inbox_end.is_dir():
+                    cover_name = next((p.name for p in sorted(inbox_end.iterdir())
+                                       if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                    if cover_name:
+                        cover = f"/data/raw/{d.name}/_i2i/inbox/end/{cover_name}"
+                pairs = len(state.get("pairs") or [])
+                captioned = state["sides"]["end"]["captioned"]
+                out.append({
+                    "name": d.name, "type": "i2i", "images": pairs,
+                    "captioned": captioned,
+                    "trigger": state.get("trigger", ""),
+                    "cover": cover,
+                    "built": built, "has_raw": True, "mtime": d.stat().st_mtime,
+                    "i2i": state,
+                    "edit_instruction": state.get("edit_instruction", ""),
+                })
+                continue
             imgs = sorted(_raw_image_names(d))
             if not imgs:
+                if (d / "t2i.json").is_file():
+                    try:
+                        marker = json.loads((d / "t2i.json").read_text())
+                    except (OSError, ValueError):
+                        marker = {}
+                    out.append({
+                        "name": d.name, "type": "t2i", "images": 0,
+                        "captioned": 0, "trigger": str(marker.get("trigger") or ""),
+                        "cover": "", "built": False, "has_raw": True,
+                        "mtime": d.stat().st_mtime, "empty": True,
+                    })
                 continue
             jp = {}
             if (d / "job.json").exists():
@@ -1934,11 +3312,13 @@ def list_datasets():
             captioned = len(json.loads(caps_path.read_text())) \
                 if caps_path.exists() else 0
             out.append({
-                "name": d.name, "images": len(imgs), "captioned": captioned,
-                "trigger": "", "cover": f"/data/raw/{d.name}/{imgs[0]}",
-                "built": False,
+                "name": d.name, "type": "t2i", "images": len(imgs), "captioned": captioned,
+                "trigger": str((jp.get("cfg") or {}).get("trigger") or ""),
+                "cover": f"/data/raw/{d.name}/{imgs[0]}",
+                "built": False, "has_raw": True,
                 "mtime": d.stat().st_mtime,
                 "orphan": True, "note": note,
+                **_pipeline_counts(d),
             })
     out.sort(key=lambda c: (not c.get("live", False), -c["mtime"]))
     return out
@@ -1957,28 +3337,358 @@ def _recorded_preset(info: dict) -> str:
     return str(info.get("preset") or "")
 
 
+def _pipeline_counts(raw_dir: Path) -> dict:
+    if not raw_dir.is_dir():
+        return {"hr_src": 0, "hr": 0, "crop_done": False, "reviewed": False}
+    ensure_crop_layout(raw_dir)
+    def count(sub: str) -> int:
+        path = raw_dir / sub
+        return sum(1 for p in path.iterdir()
+                   if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if path.is_dir() else 0
+    reviewed = False
+    try:
+        job_data = json.loads((raw_dir / "job.json").read_text())
+        reviewed = (job_data.get("status") == "done"
+                    or (job_data.get("status") == "review" and job_data.get("stage") == "crop"))
+    except (OSError, ValueError):
+        pass
+    crop_state = read_crop_state(raw_dir)
+    reviewed = (reviewed or bool(crop_state.get("files")) or bool(crop_state.get("done"))
+                or count("_hr_src") > 0)
+    return {"hr_src": count("_hr_src"), "hr": count("_hr"),
+            "crop_done": bool(crop_state.get("done")),
+            "reviewed": reviewed}
+
+
+def _caption_gate(name: str, raw_dir: Path) -> JSONResponse | None:
+    if _dataset_dir(name):
+        return None
+    if not raw_dir.is_dir() or ensure_crop_layout(raw_dir).get("done"):
+        return None
+    preset_id = _raw_preset(name)
+    if preset_id:
+        plan = plan_upscale(raw_dir, resolve_preset(preset_id))
+        src = raw_dir / "_hr_src"
+        ready = sum(1 for p in src.iterdir()
+                    if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+        if plan["needed"] > ready:
+            return JSONResponse(
+                {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
+                 "code": "upscale_required",
+                 "route": f"#/project/{quote(name, safe='')}/upscale"},
+                status_code=409,
+            )
+    return JSONResponse(
+        {"error": "请先在「裁剪」页完成本轮裁剪，再开始打标",
+         "code": "crop_required",
+         "route": f"#/project/{quote(name, safe='')}/crop"},
+        status_code=409,
+    )
+
+
 def _live_info(job: Job) -> dict:
     return {"live": True, "kind": job.kind, "stage": job.stage,
             "stage_status": "review" if job.status == "review" else "running",
             "progress": job.progress}
 
 
+def _dataset_busy_reason(name: str) -> str:
+    job = next((item for item in manager.jobs.values()
+                if _job_name(item) == name and item.status in ACTIVE_STATUSES), None)
+    if job is not None:
+        return f"这个数据集还有 {job.status} 中的采集/打标任务"
+    busy = next((item for item in training_queue.summary().get("jobs", [])
+                 if item.get("name") == name
+                 and item.get("status") in {"queued", "uploading", "starting", "running"}), None)
+    if busy is not None:
+        return f"训练队列里还有这个数据集的 {busy.get('status')} 任务"
+    if workflow_manager.dataset_active(name):
+        return "还有运行中的工作流引用这个数据集"
+    return ""
+
+
+class DatasetConfigBody(BaseModel):
+    name: str | None = Field(default=None, max_length=64)
+    trigger: str | None = Field(default=None, max_length=160)
+    edit_instruction: str | None = Field(default=None, max_length=400)
+    caption_mode: str | None = Field(default=None, max_length=32)
+
+
+@app.patch("/api/datasets/{name}/config")
+def update_dataset_config(name: str, body: DatasetConfigBody):
+    """Rename a dataset and/or replace its trigger word in captions."""
+    old = name.strip()
+    if not _NAME_RE.fullmatch(old):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    dataset_dir = _dataset_dir(old)
+    raw_dir = DATA_DIR / "raw" / old
+    if dataset_dir is None and not raw_dir.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    reason = _dataset_busy_reason(old)
+    if reason:
+        return JSONResponse({"error": reason + "；完成或停止后再修改配置"}, status_code=409)
+    old_trigger = _dataset_trigger(old)
+    new_name = old if body.name is None else body.name.strip()
+    if not new_name or not _NAME_RE.fullmatch(new_name) or len(new_name) > 64:
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"}, status_code=400)
+    new_trigger = old_trigger if body.trigger is None else " ".join(body.trigger.split()).strip()
+    if "," in new_trigger or "，" in new_trigger:
+        return JSONResponse({"error": "触发词不能包含逗号"}, status_code=400)
+    renamed = new_name != old
+    if renamed:
+        if (DATA_DIR / "dataset" / new_name).exists() or (DATA_DIR / "raw" / new_name).exists():
+            return JSONResponse({"error": f"名称「{new_name}」已被占用"}, status_code=409)
+        try:
+            if dataset_dir is not None:
+                dataset_dir.rename(DATA_DIR / "dataset" / new_name)
+            if raw_dir.is_dir():
+                raw_dir.rename(DATA_DIR / "raw" / new_name)
+        except OSError as exc:
+            return JSONResponse({"error": f"重命名失败：{exc}"}, status_code=400)
+        dataset_dir = DATA_DIR / "dataset" / new_name if (DATA_DIR / "dataset" / new_name).is_dir() else None
+        raw_dir = DATA_DIR / "raw" / new_name
+    trigger_changed = new_trigger != old_trigger
+    if dataset_dir is not None:
+        info_path = dataset_dir / "dataset_info.json"
+        try:
+            info = json.loads(info_path.read_text())
+        except (OSError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        cfg = info.get("cfg") if isinstance(info.get("cfg"), dict) else {}
+        cfg["name"] = new_name
+        if trigger_changed:
+            cfg["trigger"] = new_trigger
+            info["trigger"] = new_trigger
+        info["cfg"] = cfg
+        if raw_dir.is_dir():
+            info["from"] = str(raw_dir)
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    if raw_dir.is_dir():
+        job_path = raw_dir / "job.json"
+        if job_path.is_file():
+            try:
+                job = json.loads(job_path.read_text())
+            except (OSError, ValueError):
+                job = {}
+            if isinstance(job, dict):
+                job["name"] = new_name
+                cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+                cfg["name"] = new_name
+                if trigger_changed:
+                    cfg["trigger"] = new_trigger
+                job["cfg"] = cfg
+                job_path.write_text(json.dumps(job, ensure_ascii=False, indent=1) + "\n")
+        elif trigger_changed and not i2i_store.is_i2i(raw_dir):
+            (raw_dir / "dataset_info.json").write_text(json.dumps({
+                "trigger": new_trigger,
+                "cfg": {"name": new_name, "trigger": new_trigger},
+            }, ensure_ascii=False, indent=2) + "\n")
+    for job in manager.jobs.values():
+        if _job_name(job) != old:
+            continue
+        if job.cfg is not None:
+            job.cfg.name = new_name
+            if trigger_changed:
+                job.cfg.trigger = new_trigger
+        if job.params.get("name") == old:
+            job.params["name"] = new_name
+        job.save()
+    queue_changed = training_queue.rename_dataset(
+        old, new_name, old_trigger=old_trigger, new_trigger=new_trigger,
+    )
+    workflow_manager.rename_dataset(
+        old, new_name, old_trigger=old_trigger, new_trigger=new_trigger,
+    )
+    if raw_dir.is_dir() and i2i_store.is_i2i(raw_dir):
+        patch = {"trigger": new_trigger}
+        if body.edit_instruction is not None:
+            patch["edit_instruction"] = body.edit_instruction.strip()
+        if body.caption_mode is not None:
+            patch["caption_mode"] = body.caption_mode.strip() or "long"
+        i2i_store.write_marker(raw_dir, **patch)
+        if dataset_dir is not None:
+            info_path = dataset_dir / "dataset_info.json"
+            try:
+                info = json.loads(info_path.read_text())
+            except (OSError, ValueError):
+                info = {}
+            if isinstance(info, dict):
+                info["trigger"] = new_trigger
+                info["edit_instruction"] = patch.get(
+                    "edit_instruction", info.get("edit_instruction", ""))
+                info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    t2i_marker = raw_dir / "t2i.json"
+    if raw_dir.is_dir() and t2i_marker.is_file():
+        try:
+            marker = json.loads(t2i_marker.read_text())
+        except (OSError, ValueError):
+            marker = {}
+        marker["name"] = new_name
+        marker["trigger"] = new_trigger
+        if body.caption_mode is not None:
+            marker["caption_mode"] = body.caption_mode.strip() or "long"
+        t2i_marker.write_text(json.dumps(marker, ensure_ascii=False, indent=2) + "\n")
+    captions_updated = 0
+    if trigger_changed:
+        for txt in dataset_dir.glob("*.txt") if dataset_dir is not None else []:
+            try:
+                text = txt.read_text(errors="replace")
+            except OSError:
+                continue
+            rest, _ = strip_trigger(text, old_trigger)
+            updated = compose_txt(new_trigger, rest)
+            if updated.strip() != text.strip():
+                txt.write_text(updated.rstrip() + "\n")
+                captions_updated += 1
+        cfg = load_config(DATA_DIR)
+        prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
+                   for prompt in (cfg.get("sample_prompts") or [])]
+        if prompts and prompts != cfg.get("sample_prompts"):
+            save_config(DATA_DIR, {"sample_prompts": prompts})
+    return {
+        "ok": True, "old_name": old, "name": new_name, "trigger": new_trigger,
+        "renamed": renamed, "trigger_changed": trigger_changed,
+        "captions_updated": captions_updated, "queue_jobs_updated": queue_changed,
+    }
+
+
+class I2iCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    type: str = "i2i"
+    trigger: str = Field(default="", max_length=160)
+    edit_instruction: str = Field(default="", max_length=400)
+    caption_mode: str = Field(default="long", max_length=32)
+
+
+class I2iPairBody(BaseModel):
+    start: str = Field(min_length=1, max_length=200)
+    end: str = Field(min_length=1, max_length=200)
+
+
+class I2iFromCollectionsBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    start: str = Field(min_length=1, max_length=64)
+    end: str = Field(min_length=1, max_length=64)
+    trigger: str = Field(default="", max_length=160)
+    edit_instruction: str = Field(default="", max_length=400)
+    caption_mode: str = Field(default="long", max_length=32)
+
+
+class I2iCaptionBody(BaseModel):
+    side: str = "both"
+    mode: str = "long"
+    force: bool = False
+
+
+def _i2i_raw(name: str) -> Path | None:
+    raw = DATA_DIR / "raw" / name
+    return raw if raw.is_dir() and i2i_store.is_i2i(raw) else None
+
+
+def _i2i_edit_instruction(name: str) -> str:
+    raw = _i2i_raw(name)
+    if raw is None:
+        return ""
+    instruction = str(i2i_store.read_marker(raw).get("edit_instruction") or "").strip()
+    if instruction:
+        return instruction
+    try:
+        captions = json.loads((raw / "end" / "captions.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    for row in captions.values():
+        text = str((row or {}).get("caption") or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _i2i_detail(name: str, raw_dir: Path) -> dict:
+    state = i2i_store.state(raw_dir)
+    d = DATA_DIR / "dataset" / name
+    info = {}
+    if d.is_dir() and (d / "dataset_info.json").is_file():
+        try:
+            info = json.loads((d / "dataset_info.json").read_text())
+        except ValueError:
+            info = {}
+    return {
+        "name": name, "type": "i2i", "built": d.is_dir(),
+        "has_raw": True, "mtime": raw_dir.stat().st_mtime,
+        "trigger": state.get("trigger", ""),
+        "edit_instruction": state.get("edit_instruction", ""),
+        "caption_mode": state.get("caption_mode", "long"),
+        "items": [], "i2i": state, "info": info,
+    }
+
+
+def _t2i_detail(name: str, raw_dir: Path) -> dict:
+    marker = raw_dir / "t2i.json"
+    data = {}
+    try:
+        data = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        data = {}
+    images = _raw_image_names(raw_dir)
+    return {
+        "name": name, "type": "t2i", "built": _dataset_dir(name) is not None,
+        "has_raw": True, "empty": not bool(images),
+        "mtime": raw_dir.stat().st_mtime,
+        "trigger": str(data.get("trigger") or ""),
+        "caption_mode": str(data.get("caption_mode") or "long"),
+        "items": [],
+    }
+
+
 @app.get("/api/datasets/{name}")
 def dataset_detail(name: str):
+    raw_dir = DATA_DIR / "raw" / name
+    if i2i_store.is_i2i(raw_dir) and _dataset_dir(name) is None:
+        return _i2i_detail(name, raw_dir)
+    is_i2i = i2i_store.is_i2i(raw_dir)
     d = _dataset_dir(name)
     job = _active_job_for(name)
     live = _live_info(job) if job else {}
+    if ((raw_dir / "t2i.json").is_file() and not _raw_image_names(raw_dir)
+            and not job and not d):
+        return _t2i_detail(name, raw_dir)
     if d:
         info = {}
         info_path = d / "dataset_info.json"
         if info_path.exists():
             info = json.loads(info_path.read_text())
         items = _load_items(d)
+        raw_dir = DATA_DIR / "raw" / name
         for item in items:
             item["url"] = f"/data/dataset/{name}/{item['file']}"
             item["built"] = True
+            if is_i2i:
+                continue
+            source_name = item.get("src") or item.get("file")
+            if raw_dir.is_dir() and source_name:
+                source_path, source_variant = variant_for(raw_dir, source_name)
+                if source_path.is_file():
+                    try:
+                        with Image.open(source_path) as im:
+                            effective = [im.width, im.height]
+                    except Exception:  # noqa: BLE001
+                        effective = None
+                    if effective:
+                        item["effective_variant"] = source_variant
+                        item["effective_width"] = effective[0]
+                        item["effective_height"] = effective[1]
+                        item["effective_url"] = (
+                            "/data/" + quote(source_path.relative_to(DATA_DIR).as_posix(), safe="/")
+                        )
+                        item["stale"] = (
+                            source_variant != item.get("variant")
+                            or effective != [item.get("width"), item.get("height")]
+                        )
         return {
             "name": name,
+            "type": "i2i" if is_i2i else "t2i",
             "trigger": info.get("trigger", ""),
             "preset": _recorded_preset(info),
             "cfg": info.get("cfg"),
@@ -1986,6 +3696,12 @@ def dataset_detail(name: str):
             "has_raw": (DATA_DIR / "raw" / name).is_dir(),
             "mtime": d.stat().st_mtime,
             "items": items,
+            "i2i": i2i_store.state(raw_dir) if is_i2i else None,
+            "edit_instruction": (i2i_store.read_marker(raw_dir).get("edit_instruction", "")
+                                 if is_i2i else ""),
+            "caption_mode": (i2i_store.read_marker(raw_dir).get("caption_mode", "long")
+                             if is_i2i else ""),
+            **{**_pipeline_counts(DATA_DIR / "raw" / name), "reviewed": True},
             **live,
         }
     # not assembled yet — show the fetch/caption stage view from the raw dir
@@ -2004,10 +3720,12 @@ def dataset_detail(name: str):
             "caption": cap, "captioned": bool(cap), "built": False,
             "url": f"/data/raw/{name}/{fname}",
         })
-    return {"name": name, "trigger": "", "built": False,
+    return {"name": name, "type": "t2i", "trigger": _dataset_trigger(name), "built": False,
+            "has_raw": raw_dir.is_dir(),
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
             "recoverable": job is None,
+            **_pipeline_counts(raw_dir),
             "items": items, **live}
 
 
@@ -2243,6 +3961,236 @@ async def import_dataset_upload(files: list[UploadFile] = File(...),
         shutil.rmtree(staged, ignore_errors=True)
 
 
+@app.post("/api/datasets")
+def create_i2i_dataset(body: I2iCreateBody):
+    """Create an empty i2i or t2i dataset; the dataset page then offers
+    collection or import."""
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"},
+                            status_code=400)
+    if (DATA_DIR / "raw" / name).exists() or (DATA_DIR / "dataset" / name).exists():
+        return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
+    if body.type == "t2i":
+        raw = DATA_DIR / "raw" / name
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "t2i.json").write_text(json.dumps({
+            "type": "t2i", "version": 1, "created": time.time(),
+            "trigger": body.trigger.strip(),
+            "caption_mode": body.caption_mode or "long",
+        }, ensure_ascii=False, indent=2) + "\n")
+        return {"ok": True, **_t2i_detail(name, raw)}
+    if body.type != "i2i":
+        return JSONResponse({"error": "type 只能是 t2i 或 i2i"}, status_code=400)
+    try:
+        i2i_store.create_i2i(DATA_DIR / "raw" / name, trigger=body.trigger,
+                             edit_instruction=body.edit_instruction,
+                             caption_mode=body.caption_mode)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **_i2i_detail(name, DATA_DIR / "raw" / name)}
+
+
+@app.get("/api/datasets/{name}/i2i")
+def i2i_state(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return _i2i_detail(name, raw)
+
+
+@app.post("/api/datasets/i2i/from-collections")
+def i2i_from_collections(body: I2iFromCollectionsBody):
+    """Create an i2i dataset by pairing two existing raw collections."""
+    name = body.name.strip()
+    if not _NAME_RE.match(name):
+        return JSONResponse({"error": "数据集名只允许字母、数字、下划线、连字符与中文"},
+                            status_code=400)
+    if (DATA_DIR / "raw" / name).exists() or (DATA_DIR / "dataset" / name).exists():
+        return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
+    start_dir = DATA_DIR / "raw" / body.start.strip()
+    end_dir = DATA_DIR / "raw" / body.end.strip()
+    if not start_dir.is_dir() or not end_dir.is_dir():
+        return JSONResponse({"error": "选择的 start/end 采集不存在"}, status_code=404)
+    try:
+        summary = i2i_store.from_collections(
+            DATA_DIR / "raw" / name, start_dir, end_dir,
+            trigger=body.trigger, edit_instruction=body.edit_instruction,
+            caption_mode=body.caption_mode,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **summary, **_i2i_detail(name, DATA_DIR / "raw" / name)}
+
+
+@app.post("/api/datasets/{name}/i2i/from-collections")
+def i2i_add_collections(name: str, body: I2iPairBody):
+    """Pair two existing raw collections into an existing empty i2i dataset."""
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    start_dir = DATA_DIR / "raw" / body.start.strip()
+    end_dir = DATA_DIR / "raw" / body.end.strip()
+    if not start_dir.is_dir() or not end_dir.is_dir():
+        return JSONResponse({"error": "选择的 start/end 采集不存在"}, status_code=404)
+    try:
+        summary = i2i_store.from_collections(
+            raw, start_dir, end_dir, append=True,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **summary, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/import")
+async def i2i_import(name: str, side: str, files: list[UploadFile] = File(...)):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if side not in i2i_store.SIDES:
+        return JSONResponse({"error": "side 只能是 start 或 end"}, status_code=400)
+    payload = []
+    for index, upload in enumerate(files):
+        data = await upload.read()
+        filename = upload.filename or f"{side}-{int(time.time())}-{index}.png"
+        payload.append((filename, data))
+    result = i2i_store.import_side(raw, side, payload)
+    return {"ok": True, "side": side, **result, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/import/upload")
+async def import_into_dataset(name: str, files: list[UploadFile] = File(...),
+                              trigger: str = Form("")):
+    """Import a folder/zip into an existing t2i dataset (the start page)."""
+    raw = DATA_DIR / "raw" / name
+    if not (raw / "t2i.json").is_file():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    picked = [f for f in files
+              if f.filename and not Path(f.filename).name.startswith(".")]
+    if not picked:
+        return JSONResponse({"error": "没有收到文件"}, status_code=400)
+    staged = Path(tempfile.mkdtemp(prefix="lds-import-"))
+    pre_skipped: dict[str, int] = {}
+    origin = "upload"
+    try:
+        if len(picked) == 1 and picked[0].filename.lower().endswith(".zip"):
+            upload = picked[0]
+            origin = f"zip:{Path(upload.filename).name}"
+            try:
+                with zipfile.ZipFile(io.BytesIO(await upload.read())) as z:
+                    for info in z.infolist():
+                        inner = info.filename.replace("\\", "/")
+                        base = Path(inner).name
+                        if (info.is_dir() or not base or base.startswith(".")
+                                or "__MACOSX" in Path(inner).parts):
+                            continue
+                        target = staged / base
+                        if target.exists():
+                            pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                            continue
+                        target.write_bytes(z.read(info))
+            except zipfile.BadZipFile:
+                return JSONResponse({"error": "这个 .zip 打不开"}, status_code=400)
+        else:
+            for upload in picked:
+                base = Path((upload.filename or "").replace("\\", "/")).name
+                if not base or base.startswith("."):
+                    continue
+                target = staged / base
+                if target.exists():
+                    pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                    continue
+                target.write_bytes(await upload.read())
+        if not any(p.suffix.lower() in _DATASET_EXTS for p in staged.iterdir()):
+            return JSONResponse({"error": "没有图片（支持 jpg / jpeg / png / webp）"}, status_code=400)
+        summary = import_dataset_dir(staged, raw, DATA_DIR / "dataset" / name,
+                                     trigger=trigger, origin=origin, append=True)
+        for reason, count in pre_skipped.items():
+            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+        return {"ok": True, "name": name, **summary}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+@app.delete("/api/datasets/{name}/i2i/inbox/{side}/{file}")
+def i2i_remove_inbox(name: str, side: str, file: str):
+    raw = _i2i_raw(name)
+    if raw is None or side not in i2i_store.SIDES or Path(file).name != file:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not i2i_store.remove_inbox(raw, side, file):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/pairs")
+def i2i_add_pair(name: str, body: I2iPairBody):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        pair = i2i_store.add_pair(raw, body.start, body.end)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "pair": pair, **_i2i_detail(name, raw)}
+
+
+@app.delete("/api/datasets/{name}/i2i/pairs/{pair_id}")
+def i2i_remove_pair(name: str, pair_id: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not i2i_store.remove_pair(raw, pair_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/finalize")
+def i2i_finalize(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        summary = i2i_store.finalize(raw)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **summary, **_i2i_detail(name, raw)}
+
+
+@app.post("/api/datasets/{name}/i2i/caption")
+def i2i_caption(name: str, body: I2iCaptionBody):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    state = i2i_store.state(raw)
+    if not state.get("finalized"):
+        return JSONResponse({"error": "先完成配对并写入 start/end"}, status_code=400)
+    if body.side not in {"both", "start", "end"}:
+        return JSONResponse({"error": "side 只能是 both/start/end"}, status_code=400)
+    busy = _active_job_for(name)
+    if busy:
+        return JSONResponse({"error": f"该数据集有进行中的任务（{busy.stage}）"},
+                            status_code=409)
+    mode = body.mode or state.get("caption_mode") or "long"
+    job = manager.create(None, kind="i2i_caption",
+                         params={"name": name, "side": body.side,
+                                 "mode": mode, "force": body.force})
+    return {"job_id": job.id, "side": body.side, "mode": mode, "force": body.force}
+
+
+@app.post("/api/datasets/{name}/i2i/build")
+def i2i_build(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        info = i2i_store.build_i2i(raw, DATA_DIR / "dataset" / name)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "info": info, **_i2i_detail(name, raw)}
+
+
 @app.get("/api/datasets/{name}/export")
 def export_dataset(name: str, trigger: str = ""):
     """Download the assembled dataset as a zip: every image + its .txt.
@@ -2305,7 +4253,19 @@ def delete_dataset(name: str, raw: bool = False):
     source images and cannot be recovered.
     """
     d = _dataset_dir(name)
+    raw_dir = DATA_DIR / "raw" / name
+    is_i2i = i2i_store.is_i2i(raw_dir)
+    empty_t2i = ((raw_dir / "t2i.json").is_file()
+                 and not _raw_image_names(raw_dir))
     if not d:
+        if is_i2i or empty_t2i:
+            busy = _active_job_for(name)
+            if busy:
+                return JSONResponse(
+                    {"error": f"该 i2i 数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
+                    status_code=400)
+            shutil.rmtree(raw_dir)
+            return {"ok": True, "raw_removed": True, "raw_dir": str(raw_dir)}
         if (DATA_DIR / "raw" / name).is_dir():
             return JSONResponse(
                 {"error": "该名称还没有组装好的数据集（只有原始采集），请用「丢弃采集」"},
@@ -2316,9 +4276,8 @@ def delete_dataset(name: str, raw: bool = False):
         return JSONResponse(
             {"error": f"该数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
             status_code=400)
-    raw_dir = DATA_DIR / "raw" / name
     raw_removed = False
-    if raw and raw_dir.is_dir():
+    if (raw or is_i2i) and raw_dir.is_dir():
         # only ever the canonical raw dir for this name, never a path recorded
         # in dataset_info.json ("from" can point anywhere)
         shutil.rmtree(raw_dir)
@@ -2342,6 +4301,12 @@ def rebuild_dataset(name: str, body: RebuildBody):
     raw_dir = Path(info.get("from") or "")
     if not raw_dir.is_dir():
         return JSONResponse({"error": "原始采集目录不存在，无法重建"}, status_code=400)
+    if i2i_store.is_i2i(raw_dir):
+        try:
+            new_info = i2i_store.build_i2i(raw_dir, d, trigger=body.trigger or info.get("trigger", ""))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"ok": True, "info": new_info}
     build_dataset(raw_dir, d, trigger=body.trigger or info.get("trigger", ""))
     new_info = json.loads((d / "dataset_info.json").read_text())
     if info.get("cfg"):
@@ -2382,6 +4347,16 @@ def rerun_stage(name: str, stage: str, body: StageBody):
     """
     d = _dataset_dir(name)
     if not d:
+        if stage == "caption" and _NAME_RE.match(name or "") \
+                and (DATA_DIR / "raw" / name).is_dir():
+            raw_dir = DATA_DIR / "raw" / name
+            gate = _caption_gate(name, raw_dir)
+            if gate is not None:
+                return gate
+            mode = body.mode or "long"
+            job = manager.create(None, kind="caption",
+                                 params={"name": name, "mode": mode, "force": body.force})
+            return {"job_id": job.id, "mode": mode, "force": body.force}
         return JSONResponse({"error": "not found"}, status_code=404)
     busy = _active_job_for(name)
     if busy:
@@ -2404,6 +4379,10 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         job = manager.create(cfg, kind="topup", params={"count": count})
         return {"job_id": job.id, "count": count}
     if stage == "caption":
+        raw_dir = DATA_DIR / "raw" / name
+        gate = _caption_gate(name, raw_dir)
+        if gate is not None:
+            return gate
         mode = body.mode or (info.get("cfg") or {}).get("mode") or "long"
         job = manager.create(None, kind="caption",
                              params={"name": name, "mode": mode, "force": body.force})
@@ -2440,14 +4419,14 @@ def rerun_stage(name: str, stage: str, body: StageBody):
             return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
         preset = resolve_preset(body.preset or _recorded_preset(info))
         plan = plan_upscale(raw_dir, preset)
-        workflow_path = (body.workflow or _saved_setting("upscaleWorkflow")).strip()
+        workflow_path = (body.workflow or _load_comfyui_config()["workflow"]).strip()
         if workflow_path:
             try:  # fail before queueing a job that would only find out later
                 WorkflowTemplate.load(workflow_path)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
         done = [e for e in plan["entries"]
-                if e["needed"] and (raw_dir / "_hr" / e["file"]).is_file()]
+                if e["needed"] and (raw_dir / "_hr_src" / e["file"]).is_file()]
         pending = plan["needed"] - len(done)
         if not plan["needed"]:
             return {"ok": True, "stage": "upscale", "needed": 0, "pending": 0,
@@ -2455,7 +4434,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         if pending == 0 and not body.force:
             return {"ok": True, "stage": "upscale", "needed": plan["needed"],
                     "pending": 0, "cached": len(done),
-                    "message": f"{plan['needed']} 张需要放大的图都已有 _hr 结果，无需重复处理"
+                    "message": f"{plan['needed']} 张需要放大的图都已有 _hr_src 结果，无需重复处理"
                                f"（要重做：ldp upscale --force，或换更强的预设）"}
         job = manager.create(None, kind="upscale", params={
             "name": name, "preset": preset.id, "force": body.force,
@@ -2471,13 +4450,122 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         status_code=400)
 
 
+@app.get("/api/comfyui")
+def get_comfyui_config():
+    return _public_comfyui_config()
+
+
+@app.put("/api/comfyui")
+def put_comfyui_config(body: ComfyUIConfigBody):
+    _save_comfyui_config(body.model_dump(exclude_none=True))
+    return _public_comfyui_config()
+
+
+@app.get("/api/comfyui/endpoints")
+def list_comfyui_endpoints():
+    return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/endpoints")
+def create_comfyui_endpoint(body: ComfyEndpointBody):
+    config = _load_comfyui_config()
+    url = _normalise_comfy_url(body.url)
+    if not url:
+        return JSONResponse({"error": "ComfyUI 地址不能为空"}, status_code=400)
+    now = time.time()
+    endpoint = next((item for item in config["endpoints"] if item["url"] == url), None)
+    if endpoint is None:
+        endpoint = {
+            "id": f"ep_{uuid.uuid4().hex[:12]}",
+            "name": _comfy_endpoint_name(body.name, url),
+            "url": url,
+            "proxy_token": str(body.proxy_token or "").strip(),
+            "created": now,
+            "updated": now,
+        }
+        config["endpoints"].append(endpoint)
+    else:
+        if body.name.strip():
+            endpoint["name"] = _comfy_endpoint_name(body.name, url)
+        if body.proxy_token is not None:
+            endpoint["proxy_token"] = str(body.proxy_token).strip()
+        endpoint["updated"] = now
+    # Saving a connection means the user wants to use it now.
+    config["url"] = endpoint["url"]
+    config["proxy_token"] = endpoint["proxy_token"]
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.patch("/api/comfyui/endpoints/{endpoint_id}")
+def update_comfyui_endpoint(endpoint_id: str, body: ComfyEndpointPatch):
+    config = _load_comfyui_config()
+    endpoint = next((item for item in config["endpoints"] if item["id"] == endpoint_id), None)
+    if endpoint is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    was_active = config["url"] == endpoint["url"]
+    if body.url is not None:
+        url = _normalise_comfy_url(body.url)
+        if not url:
+            return JSONResponse({"error": "ComfyUI 地址不能为空"}, status_code=400)
+        duplicate = next((item for item in config["endpoints"]
+                          if item["id"] != endpoint_id and item["url"] == url), None)
+        if duplicate is not None:
+            return JSONResponse({"error": "这个 ComfyUI 地址已经在列表里"}, status_code=409)
+        endpoint["url"] = url
+    if body.name is not None:
+        endpoint["name"] = _comfy_endpoint_name(body.name, endpoint["url"])
+    if body.proxy_token is not None:
+        endpoint["proxy_token"] = str(body.proxy_token).strip()
+    endpoint["updated"] = time.time()
+    if was_active:
+        config["url"] = endpoint["url"]
+        config["proxy_token"] = endpoint["proxy_token"]
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.delete("/api/comfyui/endpoints/{endpoint_id}")
+def delete_comfyui_endpoint(endpoint_id: str):
+    config = _load_comfyui_config()
+    kept = [item for item in config["endpoints"] if item["id"] != endpoint_id]
+    if len(kept) == len(config["endpoints"]):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    config["endpoints"] = kept
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/endpoints/{endpoint_id}/select")
+def select_comfyui_endpoint(endpoint_id: str):
+    config = _load_comfyui_config()
+    endpoint = next((item for item in config["endpoints"] if item["id"] == endpoint_id), None)
+    if endpoint is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    config["url"] = endpoint["url"]
+    config["proxy_token"] = endpoint["proxy_token"]
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/test")
+def test_comfyui_config(body: ComfyUIConfigBody):
+    config = _load_comfyui_config()
+    url = (body.url or config["url"] or "").strip()
+    token = config["proxy_token"] if body.proxy_token is None else str(body.proxy_token)
+    client = ComfyUIClient(url or DEFAULT_COMFYUI_URL, timeout=300.0, proxy_token=token)
+    ok, detail = client.reachable()
+    return {"reachable": ok, "url": client.base_url, "detail": detail}
+
+
 @app.get("/api/comfyui/status")
 def comfyui_status(url: str = ""):
     """Is the ComfyUI that would run the upscale stage reachable right now?"""
-    client = ComfyUIClient(url or DEFAULT_COMFYUI_URL, timeout=4.0)
+    client = _comfy_client(url, timeout=300.0)
     ok, detail = client.reachable()
     return {"reachable": ok, "url": client.base_url, "detail": detail,
-            "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model}
+            "dit_model": UpscaleOptions.dit_model, "vae_model": UpscaleOptions.vae_model,
+            "config": _public_comfyui_config()}
 
 
 @app.get("/api/datasets/{name}/stages/upscale")
@@ -2491,11 +4579,17 @@ def upscale_status(name: str):
     raw = DATA_DIR / "raw" / name
     if not raw.is_dir():
         return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
-    hr = raw / "_hr"
+    ensure_crop_layout(raw)
+    hr = raw / "_hr_src"
+    legacy_hr = raw / "_hr"
+    if not hr.is_dir() and legacy_hr.is_dir():
+        hr = legacy_hr
     done = [p.name for p in sorted(hr.iterdir())
             if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES] if hr.is_dir() else []
     manifest: dict = {}
     mp = hr / "manifest.json"
+    if not mp.is_file() and (legacy_hr / "manifest.json").is_file():
+        mp = legacy_hr / "manifest.json"
     if mp.is_file():
         try:
             manifest = json.loads(mp.read_text())
@@ -2513,7 +4607,10 @@ def upscale_status(name: str):
             "workflow": manifest.get("workflow", ""),
             "finished": manifest.get("finished"),
             "summary": manifest.get("summary"),
-            "hr_files": len(done), "total": plan["total"], "needed": plan["needed"],
+            "hr_src_files": len(done), "hr_files": len([p for p in (raw / "_hr").iterdir()
+                                                       if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]) if (raw / "_hr").is_dir() else 0,
+            "crop_done": bool(ensure_crop_layout(raw).get("done")),
+            "total": plan["total"], "needed": plan["needed"],
             "pending": max(0, plan["needed"] - len(done)),
             "files": done, "failures": failures}
 
@@ -2559,6 +4656,136 @@ def _raw_file(name: str, file: str) -> Path | None:
         return None
     path = DATA_DIR / "raw" / name / file
     return path if path.is_file() else None
+
+
+def _crop_source_url(name: str, file: str, variant: str) -> str:
+    if variant == "hr_src":
+        return f"/data/raw/{name}/_hr_src/{file}"
+    if variant == "norm":
+        return f"/data/raw/{name}/_norm/{file}"
+    return f"/data/raw/{name}/{file}"
+
+
+@app.get("/api/datasets/{name}/crop")
+def crop_stage(name: str):
+    """The upscale-first crop workbench: source is _hr_src, final is _hr."""
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": f"没有原始目录 data/raw/{name}"}, status_code=404)
+    status = upscaled_crop_status(raw)
+    for item in status["items"]:
+        item["source_url"] = _crop_source_url(name, item["file"], item["source_variant"])
+        item["url"] = item["source_url"]
+        item["final_url"] = f"/data/raw/{name}/_hr/{item['file']}"
+    info_path = DATA_DIR / "dataset" / name / "dataset_info.json"
+    info = json.loads(info_path.read_text()) if info_path.exists() else {}
+    preset_id = _recorded_preset(info)
+    preset = resolve_preset(preset_id)
+    plan = plan_upscale(raw, preset) if preset_id else {"needed": 0}
+    plan_by_file = {entry["file"]: entry for entry in plan.get("entries", [])}
+    src = raw / "_hr_src"
+    ready = sum(1 for p in src.iterdir()
+                if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+    for item in status["items"]:
+        entry = plan_by_file.get(item["file"], {})
+        item["upscale_pending"] = bool(
+            entry.get("needed") and not (src / item["file"]).is_file()
+        )
+        item["upscale_target"] = entry.get("target_short_edge")
+        item["cropable"] = not item["upscale_pending"]
+    return {"name": name, **status, "preset": preset.id,
+            "preset_label": preset.label,
+            "upscale_needed": max(0, plan["needed"] - ready)}
+
+
+@app.post("/api/datasets/{name}/{file}/crop")
+def crop_stage_item(name: str, file: str, body: CropBody):
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        entry = crop_upscaled_fractions(raw, file, body.x, body.y, body.w, body.h)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, **entry}
+
+
+@app.delete("/api/datasets/{name}/{file}/crop")
+def restore_crop_stage_item(name: str, file: str):
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    try:
+        entry = restore_upscaled_crop(raw, file)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **entry}
+
+
+@app.post("/api/datasets/{name}/{file}/crop-skip")
+def skip_crop_stage_item(name: str, file: str):
+    """Keep this image uncropped but mark it reviewed for the crop pass."""
+    if not _NAME_RE.match(name or "") or not _FILE_RE.match(file or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    preset_id = _raw_preset(name)
+    if preset_id:
+        plan = plan_upscale(raw, resolve_preset(preset_id))
+        entry = next((item for item in plan["entries"] if item["file"] == file), None)
+        if entry and entry.get("needed") and not (raw / "_hr_src" / file).is_file():
+            return JSONResponse(
+                {"error": "这张图还在等待 SeedVR2 放大，完成后才能跳过裁剪",
+                 "code": "upscale_required",
+                 "route": f"#/project/{quote(name, safe='')}/upscale"},
+                status_code=409,
+            )
+    try:
+        entry = skip_upscaled_crop(raw, file)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **entry}
+
+
+@app.post("/api/datasets/{name}/crop-done")
+def finish_crop_stage(name: str):
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    preset_id = _raw_preset(name)
+    plan = plan_upscale(raw, resolve_preset(preset_id)) if preset_id else {"needed": 0}
+    src = raw / "_hr_src"
+    ready = sum(1 for p in src.iterdir()
+                if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+    if plan["needed"] > ready:
+        return JSONResponse(
+            {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
+             "code": "upscale_required",
+             "route": f"#/project/{quote(name, safe='')}/upscale"},
+            status_code=409,
+        )
+    state = mark_upscaled_crop_done(raw)
+    job = _active_job_for(name)
+    if job is not None:
+        job.crop_done = True
+        job.save()
+        if job.stage == "crop" and job.status == "review":
+            manager.resume_crop(job)
+    return {"ok": True, "done": True, "files": len(state.get("files") or {})}
+
+
+@app.get("/api/datasets/{name}/stages/crop")
+def crop_stage_status(name: str):
+    return crop_stage(name)
 
 
 def _raw_preset(name: str) -> str:
@@ -2625,6 +4852,51 @@ def raw_listing(name: str):
     return {"name": name, "preset": _raw_preset(name), "items": items}
 
 
+@app.post("/api/raw/{name}/import")
+async def import_raw_images(name: str, files: list[UploadFile] = File(...),
+                            origin: str = Form("upload")):
+    """Append pasted, dropped or picked images to an existing raw collection.
+
+    The upload is staged first so ``import_dir`` keeps its md5/dhash dedupe,
+    collision-safe names and ``meta.jsonl`` rows identical to every other
+    import path. The assembled dataset is intentionally left alone: new raw
+    images still go through the normal review / caption / build gates.
+    """
+    raw = DATA_DIR / "raw" / name
+    if not _NAME_RE.match(name or "") or not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    picked = [f for f in files
+              if f.filename and Path(f.filename).suffix.lower() in _DATASET_EXTS]
+    if not picked:
+        return JSONResponse({"error": "没有收到图片（支持 jpg / jpeg / png / webp）"},
+                            status_code=400)
+    staged = Path(tempfile.mkdtemp(prefix="lds-raw-import-"))
+    pre_skipped: dict[str, int] = {}
+    label = (origin or "upload").strip()[:40] or "upload"
+    try:
+        for upload in picked:
+            base = Path((upload.filename or "").replace("\\", "/")).name
+            if not base or base.startswith("."):
+                continue
+            target = staged / base
+            n = 1
+            while target.exists():
+                target = staged / f"{Path(base).stem}_{n}{Path(base).suffix}"
+                n += 1
+            try:
+                target.write_bytes(await upload.read())
+            except OSError:
+                pre_skipped["unreadable"] = pre_skipped.get("unreadable", 0) + 1
+        summary = import_raw_dir(staged, raw, recursive=False, origin=label)
+        for reason, count in pre_skipped.items():
+            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+        return {"ok": True, "name": name, **summary}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
 @app.post("/api/raw/{name}/{file}/crop")
 def crop_raw_item(name: str, file: str, body: CropBody):
     """Crop one raw file outside the review gate (imported/finished datasets).
@@ -2678,9 +4950,460 @@ def delete_raw_collection(name: str):
     return {"ok": True}
 
 
+class WorkflowBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    mode: str = "existing"
+    sources: list[SourceSpec] = Field(default_factory=list)
+    limit: int = Field(default=30, ge=1, le=500)
+    ratings: str = "g,s"
+    min_size: int = Field(default=512, ge=1)
+    caption_mode: str = "long"
+    trigger: str = ""
+    preset: str = ""
+    normalize: bool = False
+    upscale: bool = False
+    family: str = "krea2"
+    lora_name: str = ""
+    sample_prompt: str = ""
+    sample_prompts: list[str] | None = None
+    test_epochs: int = Field(default=2, ge=1, le=50)
+    test_megapixels: str = "0.25"
+    formal_epochs: int = Field(default=12, ge=1, le=500)
+    formal_megapixels: str = "1.0"
+    repeats: int = Field(default=10, ge=1, le=100)
+    batch_size: int = Field(default=1, ge=1, le=64)
+    tag_dropout: float = Field(default=0.0, ge=0.0, le=1.0)
+    no_shuffle: bool = False
+    download_artifacts: bool = True
+    confirm_spend: bool = False
+
+
+class WorkflowResumeBody(BaseModel):
+    confirm_spend: bool = False
+
+
+class WorkflowApproveBody(BaseModel):
+    epochs: int | None = Field(default=None, ge=1, le=500)
+    megapixels: str = ""
+
+
+def _api_payload(result):
+    """Call a route helper directly and surface its JSON error as ValueError."""
+    if isinstance(result, JSONResponse):
+        try:
+            body = json.loads(result.body)
+        except (TypeError, ValueError):
+            body = {}
+        raise ValueError(str(body.get("error") or body.get("detail") or "Studio 请求失败"))
+    return result
+
+
+def _workflow_create_job(body: dict) -> dict:
+    return _api_payload(create_job(JobConfig.model_validate(body)))
+
+
+def _workflow_job_status(job_id: str, since: int = 0) -> dict:
+    job = manager.jobs.get(job_id)
+    if job is None:
+        raise KeyError(job_id)
+    return job.snapshot(since)
+
+
+def _workflow_find_job(name: str) -> dict | None:
+    jobs = [job for job in manager.jobs.values() if _job_name(job) == name]
+    if not jobs:
+        return None
+    job = max(jobs, key=lambda item: item.created)
+    return {"id": job.id, "status": job.status, "stage": job.stage,
+            "error": job.error, "crop_done": job.crop_done}
+
+
+def _workflow_dataset_state(name: str) -> dict | None:
+    return next((card for card in list_datasets() if card.get("name") == name), None)
+
+
+def _workflow_stage(name: str, stage: str, body: dict) -> dict:
+    return _api_payload(rerun_stage(name, stage, StageBody.model_validate(body)))
+
+
+def _workflow_rebuild(name: str, body: dict) -> dict:
+    return _api_payload(rebuild_dataset(name, RebuildBody.model_validate(body)))
+
+
+def _workflow_queue_summary() -> dict:
+    return training_queue.summary()
+
+
+def _workflow_enqueue(body: dict) -> dict:
+    return training_queue.enqueue(_with_dataset_trigger(body))
+
+
+def _workflow_approve_training(job_id: str, body: dict) -> dict:
+    return training_queue.approve(
+        job_id, epochs=body.get("epochs"),
+        megapixels=str(body.get("megapixels") or ""),
+    )
+
+
+def _workflow_retry_training(job_id: str) -> dict:
+    return training_queue.retry(job_id)
+
+
+def _workflow_stop_training(job_id: str) -> None:
+    training_queue.stop(job_id)
+
+
+_SAMPLE_MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
+
+
+def _recover_job_from_volume(queue_job: dict, *, include_samples: bool = True,
+                             include_artifacts: bool = True,
+                             include_checkpoints: bool = False
+                             ) -> tuple[list[dict] | None, list[dict] | None]:
+    """Recover previews and safetensors from the Modal volume without the app."""
+    job_id = str(queue_job.get("id") or "").strip()
+    if not job_id:
+        raise ValueError("训练队列项没有 ID")
+    run = queue_job.get("run") or {}
+    output_dir = str(run.get("output_dir") or "/mnt/fizgig/output_loras").rstrip("/")
+    lora = str(run.get("lora") or queue_job.get("lora_name") or "").strip()
+    if not lora:
+        raise ValueError("这个训练队列项没有记录 LoRA 名称，无法恢复产物")
+    entries = modal_runtime.list_volume_dir(output_dir)
+    if not entries:
+        raise ValueError("Modal Volume 里读不到训练输出目录；请确认启动配置中的 Volume 名称")
+    artifacts = None
+    samples = None
+    if include_artifacts:
+        pattern = re.compile(rf"^{re.escape(lora)}(?:-(?:\d{{6}}|step\d{{7}}))?\.safetensors$", re.I)
+        files = [entry for entry in entries
+                 if entry.get("type") == "file" and pattern.fullmatch(str(entry.get("name") or ""))]
+        final = next((entry for entry in files
+                      if str(entry.get("name") or "").lower() == f"{lora.lower()}.safetensors"), None)
+        checkpoints = sorted(
+            (entry for entry in files if entry is not final),
+            key=lambda entry: str(entry.get("modified") or ""), reverse=True,
+        )
+        selected = ([final] if final else []) + (checkpoints if include_checkpoints else [])
+        if not selected and checkpoints:
+            selected = checkpoints[:1]
+        destination = DATA_DIR / "train_outputs" / job_id
+        artifacts = []
+        for entry in selected:
+            name = Path(str(entry.get("name") or "")).name
+            if not name.lower().endswith(".safetensors"):
+                continue
+            target = destination / name
+            if not target.is_file() or target.stat().st_size <= 0:
+                modal_runtime.fetch_volume_file(str(entry.get("path") or ""), target)
+            if not target.is_file() or target.stat().st_size <= 0:
+                continue
+            target = _finalize_artifact(destination, target, queue_job)
+            relative = target.relative_to(DATA_DIR).as_posix()
+            artifacts.append({
+                "name": target.name,
+                "path": relative,
+                "size": target.stat().st_size,
+                "url": "/data/" + quote(relative, safe="/"),
+            })
+    if include_samples:
+        sample_dir = output_dir + "/sample"
+        sample_entries = modal_runtime.list_volume_dir(sample_dir)
+        marker = re.compile(rf"^{re.escape(lora)}_e(\d+)_", re.I)
+        try:
+            epoch_limit = int(queue_job.get("epochs") or 0)
+        except (TypeError, ValueError):
+            epoch_limit = 0
+        candidates = []
+        for entry in sample_entries:
+            name = str(entry.get("name") or "")
+            if entry.get("type") != "file" or Path(name).suffix.lower() not in _SAMPLE_MEDIA_EXT:
+                continue
+            match = marker.match(name)
+            if match:
+                epoch = int(match.group(1))
+                # A continued Fizgig run keeps the same output directory.  An
+                # older job must not recover previews from later epochs.
+                if epoch_limit and epoch > epoch_limit:
+                    continue
+                candidates.append({**entry, "epoch": epoch})
+        candidates.sort(key=lambda entry: (entry["epoch"], str(entry.get("modified") or "")), reverse=True)
+        prompts = normalise_prompts(queue_job.get("sample_prompts")
+                                    or queue_job.get("sample_prompt"))
+        destination = DATA_DIR / "train_samples" / job_id
+        samples = []
+        for index, entry in enumerate(candidates[:32]):
+            name = Path(str(entry.get("name") or "")).name
+            clean = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "sample.png"
+            target = destination / f"{index:02d}_{clean[:150]}"
+            if not target.is_file() or target.stat().st_size <= 0:
+                modal_runtime.fetch_volume_file(str(entry.get("path") or ""), target)
+            if not target.is_file() or target.stat().st_size <= 0:
+                continue
+            samples.append({
+                "name": name,
+                "path": str(entry.get("path") or ""),
+                "epoch": entry["epoch"],
+                "time": 0,
+                "prompt": prompt_for_sample(name, prompts),
+                "local": target.name,
+            })
+    return samples, artifacts
+
+
+def _safetensors_metadata(path: Path) -> dict:
+    try:
+        with path.open("rb") as handle:
+            length = struct.unpack("<Q", handle.read(8))[0]
+            if not 0 < length < (64 << 20):
+                return {}
+            return json.loads(handle.read(length)).get("__metadata__") or {}
+    except (OSError, ValueError, struct.error):
+        return {}
+
+
+def _artifact_filename(original: str, path: Path, job: dict) -> str:
+    """Name an archived LoRA with its rank and epoch/checkpoint number."""
+    stem = Path(original).stem
+    if re.search(r"_r\d+(?:_e\d+)?$", stem, re.I):
+        return Path(original).name
+    meta = _safetensors_metadata(path)
+    run = job.get("run") or {}
+    values = run.get("values") if isinstance(run.get("values"), dict) else {}
+    if not values and isinstance(job.get("values"), dict):
+        values = job["values"]
+    try:
+        rank = int(meta.get("ss_network_dim") or values.get("NETWORK_DIM") or 0)
+    except (TypeError, ValueError):
+        rank = 0
+    try:
+        epoch = int(meta.get("ss_epoch") or 0)
+    except (TypeError, ValueError):
+        epoch = 0
+    if not epoch:
+        match = re.search(r"-(\d{6})(?:-state)?$", stem)
+        if match:
+            epoch = int(match.group(1))
+    if not epoch:
+        try:
+            epoch = int((job.get("progress") or {}).get("epoch") or job.get("epochs") or 0)
+        except (TypeError, ValueError):
+            epoch = 0
+    if not rank:
+        return Path(original).name
+    lora = str(run.get("lora") or job.get("lora_name") or "")
+    if epoch and (not lora or stem == lora):
+        return f"{stem}_r{rank}_e{epoch}.safetensors"
+    return f"{stem}_r{rank}.safetensors"
+
+
+def _finalize_artifact(destination: Path, target: Path, job: dict) -> Path:
+    name = _artifact_filename(target.name, target, job)
+    if name == target.name:
+        return target
+    renamed = destination / name
+    target.replace(renamed)
+    return renamed
+
+
+def _migrate_job_artifacts(job: dict) -> bool:
+    """Rename artifacts archived before rank/epoch naming existed."""
+    changed = False
+    for artifact in job.get("artifacts") or []:
+        relative = str(artifact.get("path") or "")
+        path = DATA_DIR / relative
+        if not relative or not path.is_file():
+            continue
+        new_name = _artifact_filename(path.name, path, job)
+        if new_name == path.name:
+            continue
+        target = path.with_name(new_name)
+        path.replace(target)
+        new_relative = target.relative_to(DATA_DIR).as_posix()
+        artifact.update({
+            "name": target.name,
+            "path": new_relative,
+            "size": target.stat().st_size,
+            "url": "/data/" + quote(new_relative, safe="/"),
+        })
+        changed = True
+    return changed
+
+
+def _archive_job_outputs(queue_job: dict, destination: Path) -> list[dict]:
+    """Archive one completed queue job's safetensors to a local folder."""
+    run = queue_job.get("run") or {}
+    output_dir = str(run.get("output_dir") or "").rstrip("/")
+    lora = str(run.get("lora") or queue_job.get("lora_name") or "")
+    outputs = _fizgig_client().outputs()
+    candidates = []
+    for output in outputs.get("runs", []):
+        folder = str(output.get("folder") or "").rstrip("/")
+        name = str(output.get("name") or "")
+        if (output_dir and folder == output_dir) or (lora and name == lora) \
+                or (lora and lora in folder):
+            candidates.append(output)
+    if not candidates:
+        raise ValueError("Fizgig 输出里找不到这次正式训练的目录")
+    files = [item for output in candidates for item in output.get("files", [])
+             if str(item.get("path") or "").lower().endswith(".safetensors")]
+    if not files:
+        raise ValueError("正式训练没有生成 .safetensors 文件")
+    destination.mkdir(parents=True, exist_ok=True)
+    client = _fizgig_client()
+    archived = []
+    for item in files:
+        source = str(item.get("path") or "")
+        filename = Path(source).name
+        if not filename or Path(filename).suffix.lower() != ".safetensors":
+            continue
+        target = destination / filename
+        expected = int(item.get("size") or 0)
+        if not target.is_file() or (expected and target.stat().st_size != expected):
+            upstream = client.open_download(source)
+            part = target.with_suffix(target.suffix + ".part")
+            try:
+                with part.open("wb") as handle:
+                    for chunk in upstream.iter_content(chunk_size=1 << 20):
+                        if chunk:
+                            handle.write(chunk)
+                part.replace(target)
+            finally:
+                upstream.close()
+                part.unlink(missing_ok=True)
+        target = _finalize_artifact(destination, target, queue_job)
+        relative = target.relative_to(DATA_DIR).as_posix()
+        archived.append({
+            "name": target.name,
+            "path": relative,
+            "size": target.stat().st_size,
+            "url": "/data/" + quote(relative, safe="/"),
+        })
+    if not archived:
+        raise ValueError("没有成功归档任何 .safetensors 文件")
+    return archived
+
+
+def _workflow_download_outputs(flow: dict) -> list[dict]:
+    """Archive a formal run's safetensors before Modal is released."""
+    formal_id = (flow.get("queue") or {}).get("formal")
+    if not formal_id:
+        raise ValueError("工作流没有正式训练队列项")
+    summary = training_queue.summary()
+    queue_job = next((job for job in summary.get("jobs", [])
+                      if job.get("id") == formal_id), None)
+    if queue_job is None:
+        raise ValueError("正式训练队列项不存在")
+    if queue_job.get("status") != "completed":
+        raise ValueError("正式训练尚未完成，不能归档产物")
+    return _archive_job_outputs(queue_job, DATA_DIR / "train_outputs" / str(flow["id"]))
+
+
+workflow_manager = WorkflowManager(
+    lambda: DATA_DIR / "workflows.json",
+    create_job=_workflow_create_job,
+    job_status=_workflow_job_status,
+    find_job=_workflow_find_job,
+    dataset_state=_workflow_dataset_state,
+    stage=_workflow_stage,
+    rebuild=_workflow_rebuild,
+    modal_status=lambda: modal_runtime.status(),
+    modal_start=lambda: modal_runtime.start(),
+    modal_stop=lambda: modal_runtime.stop(),
+    hold_runtime=lambda hold_id, reason: modal_runtime.hold_runtime(hold_id, reason),
+    release_runtime=lambda hold_id: modal_runtime.release_runtime(hold_id),
+    enqueue_training=_workflow_enqueue,
+    approve_training=_workflow_approve_training,
+    retry_training=_workflow_retry_training,
+    stop_training=_workflow_stop_training,
+    queue_summary=_workflow_queue_summary,
+    download_outputs=_workflow_download_outputs,
+)
+
+
+def _workflow_error(exc: Exception):
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": "工作流不存在"}, status_code=404)
+    if isinstance(exc, ValueError):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/workflows")
+def list_workflows():
+    return workflow_manager.list()
+
+
+@app.post("/api/workflows")
+def create_workflow(body: WorkflowBody):
+    try:
+        return workflow_manager.create(body.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.get("/api/workflows/{workflow_id}")
+def get_workflow(workflow_id: str):
+    try:
+        return workflow_manager.get(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/resume")
+def resume_workflow(workflow_id: str, body: WorkflowResumeBody = WorkflowResumeBody()):
+    try:
+        return workflow_manager.resume(workflow_id, confirm_spend=body.confirm_spend)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/approve-test")
+def approve_workflow_test(workflow_id: str, body: WorkflowApproveBody = WorkflowApproveBody()):
+    try:
+        return workflow_manager.approve_test(
+            workflow_id, epochs=body.epochs, megapixels=body.megapixels.strip())
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/cancel")
+def cancel_workflow(workflow_id: str):
+    try:
+        return workflow_manager.cancel(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/retry")
+def retry_workflow(workflow_id: str):
+    try:
+        return workflow_manager.retry(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
 @app.on_event("startup")
 def _load_interrupted_jobs():
     manager.load_orphans()  # revive jobs interrupted by a restart (parked at review)
+    training_queue.ensure_worker()  # resume the global queue after a restart
+    try:
+        for job in training_queue.summary().get("jobs", []):
+            if _migrate_job_artifacts(job):
+                training_queue.apply_recovery(job["id"], artifacts=job.get("artifacts") or [])
+    except Exception:  # noqa: BLE001 - old artifacts must never block startup
+        pass
+    workflow_manager.restore_holds()
+    workflow_manager.ensure_worker()
+    modal_runtime.ensure_monitor()  # release Modal once training work has drained
+
+
+@app.on_event("shutdown")
+def _stop_agent_turns():
+    agent_manager.close_all()
+    training_queue.stop_worker()
+    workflow_manager.stop_worker()
+    modal_runtime.stop_monitor()
 
 
 app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")

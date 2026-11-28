@@ -1,27 +1,74 @@
 import type {
+  AgentContext,
+  AgentSession,
+  AgentSessionSummary,
+  AgentStatus,
+  AgentStreamEvent,
+  AgentModelSelection,
+  AgentModelSettings,
+  AgentProvider,
+  AgentProviderInput,
   ComfyStatus,
+  ComfyUIConfig,
+  CropStatus,
   CropSaveResult,
   DatasetDetail,
+  DatasetConfigInput,
+  DatasetConfigResult,
   DatasetSummary,
+  FizgigConnectionInput,
+  FizgigOutputRun,
+  FizgigState,
+  FizgigTrainInput,
+  FizgigTrainResult,
   ImportResult,
+  I2iImportResult,
+  I2iFromCollectionsInput,
   JobEvent,
   JobSnapshot,
   JobSummary,
+  ModalRuntimeInput,
+  ModalRuntimeStatus,
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RawImportResult,
   RawListing,
   ReviewSession,
+  SamplePromptResult,
+  SamplePromptsInput,
   StageStartResponse,
+  TrainingApproveInput,
+  TrainingContinueInput,
+  TrainingEnqueueInput,
+  TrainingRecoverInput,
+  TrainingRecoverResult,
+  TrainingQueueSummary,
+  TrainingSample,
   UiSettings,
   UpscaleStatus,
+  Workflow,
+  WorkflowStartInput,
 } from './types';
 import type {
+  AgentStreamHandlers,
   CreateJobInput,
   JobStream,
   JobStreamHandlers,
   StudioDataSource,
 } from './source';
+
+export class StudioApiError extends Error {
+  status: number;
+  payload: Record<string, unknown>;
+
+  constructor(message: string, status: number, payload: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'StudioApiError';
+    this.status = status;
+    this.payload = payload;
+  }
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -30,10 +77,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     ? await response.json()
     : await response.text();
   if (!response.ok) {
-    const message = typeof body === 'object' && body && 'error' in body
-      ? String(body.error)
+    const payload = typeof body === 'object' && body ? body as Record<string, unknown> : {};
+    const message = payload.error
+      ? String(payload.error)
       : `请求失败（${response.status}）`;
-    throw new Error(message);
+    throw new StudioApiError(message, response.status, payload);
   }
   return body as T;
 }
@@ -58,6 +106,77 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getDataset(name: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}`);
+  }
+  createI2iDataset(input: { name: string; trigger?: string; edit_instruction?: string; caption_mode?: string }) {
+    return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 'i2i' });
+  }
+  createT2iDataset(input: { name: string; trigger?: string; caption_mode?: string }) {
+    return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 't2i' });
+  }
+  createI2iFromCollections(input: I2iFromCollectionsInput) {
+    return json<DatasetDetail & { warnings?: string[] }>(
+      '/api/datasets/i2i/from-collections', 'POST', input,
+    );
+  }
+  addI2iCollections(name: string, start: string, end: string) {
+    return json<DatasetDetail & { warnings?: string[] }>(
+      `/api/datasets/${pathPart(name)}/i2i/from-collections`, 'POST', { start, end },
+    );
+  }
+  async importIntoDataset(name: string, files: File[], trigger: string) {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file,
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name));
+    form.append('trigger', trigger);
+    return request<ImportResult>(`/api/datasets/${pathPart(name)}/import/upload`, {
+      method: 'POST', body: form,
+    });
+  }
+  async importI2iSide(name: string, side: 'start' | 'end', files: File[]) {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file,
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name));
+    return request<I2iImportResult>(
+      `/api/datasets/${pathPart(name)}/i2i/import?side=${side}`,
+      { method: 'POST', body: form },
+    );
+  }
+  removeI2iInbox(name: string, side: 'start' | 'end', file: string) {
+    return request<DatasetDetail>(
+      `/api/datasets/${pathPart(name)}/i2i/inbox/${side}/${pathPart(file)}`,
+      { method: 'DELETE' },
+    );
+  }
+  addI2iPair(name: string, start: string, end: string) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/pairs`, 'POST', { start, end });
+  }
+  removeI2iPair(name: string, pairId: string) {
+    return request<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/pairs/${pathPart(pairId)}`,
+      { method: 'DELETE' });
+  }
+  finalizeI2i(name: string) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/finalize`, 'POST', {});
+  }
+  startI2iCaption(name: string, input: { side: 'both' | 'start' | 'end'; mode?: string; force?: boolean }) {
+    return json<StageStartResponse>(`/api/datasets/${pathPart(name)}/i2i/caption`, 'POST', input);
+  }
+  buildI2i(name: string) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/build`, 'POST', {});
+  }
+  updateDatasetConfig(name: string, input: DatasetConfigInput) {
+    return json<DatasetConfigResult>(`/api/datasets/${pathPart(name)}/config`, 'PATCH', input);
+  }
+  thumbUrl(url: string, version?: number | string, width = 360) {
+    if (!url.startsWith('/data/')) return url;
+    const [path, query = ''] = url.split('?');
+    const params = new URLSearchParams({
+      path: path.slice('/data/'.length),
+      w: String(width),
+    });
+    const existing = new URLSearchParams(query).get('v');
+    const stamp = version ?? existing;
+    if (stamp !== undefined && stamp !== null && stamp !== '') params.set('v', String(stamp));
+    return `/api/thumb?${params.toString()}`;
   }
   listJobs() {
     return request<JobSummary[]>('/api/jobs');
@@ -134,6 +253,14 @@ class ApiStudioDataSource implements StudioDataSource {
   getRawListing(name: string) {
     return request<RawListing>(`/api/raw/${pathPart(name)}`);
   }
+  async importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste') {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file, file.name));
+    form.append('origin', origin);
+    return request<RawImportResult>(`/api/raw/${pathPart(name)}/import`, {
+      method: 'POST', body: form,
+    });
+  }
   cropRawItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
     return json<CropSaveResult>(
       `/api/raw/${pathPart(name)}/${pathPart(file)}/crop`, 'POST', box,
@@ -185,6 +312,49 @@ class ApiStudioDataSource implements StudioDataSource {
       `/api/comfyui/status?url=${encodeURIComponent(url)}`,
     );
   }
+  getComfyConfig() {
+    return request<ComfyUIConfig>('/api/comfyui');
+  }
+  saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }) {
+    return json<ComfyUIConfig>('/api/comfyui', 'PUT', input);
+  }
+  createComfyEndpoint(input: { name?: string; url: string; proxy_token?: string | null }) {
+    return json<ComfyUIConfig>('/api/comfyui/endpoints', 'POST', input);
+  }
+  updateComfyEndpoint(endpointId: string, input: { name?: string; url?: string; proxy_token?: string | null }) {
+    return json<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}`, 'PATCH', input);
+  }
+  deleteComfyEndpoint(endpointId: string) {
+    return request<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}`, { method: 'DELETE' });
+  }
+  selectComfyEndpoint(endpointId: string) {
+    return json<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}/select`, 'POST', {});
+  }
+  testComfyConfig(input: { url?: string; proxy_token?: string | null }) {
+    return json<ComfyStatus>('/api/comfyui/test', 'POST', input);
+  }
+  getCropStatus(name: string) {
+    return request<CropStatus>(`/api/datasets/${pathPart(name)}/crop`);
+  }
+  cropUpscaledItem(name: string, file: string,
+                   box: { x: number; y: number; w: number; h: number }) {
+    return json<CropSaveResult>(
+      `/api/datasets/${pathPart(name)}/${pathPart(file)}/crop`, 'POST', box,
+    );
+  }
+  async restoreUpscaledCrop(name: string, file: string) {
+    await request(`/api/datasets/${pathPart(name)}/${pathPart(file)}/crop`, {
+      method: 'DELETE',
+    });
+  }
+  async skipUpscaledCrop(name: string, file: string) {
+    await json(`/api/datasets/${pathPart(name)}/${pathPart(file)}/crop-skip`, 'POST', {});
+  }
+  finishCrop(name: string) {
+    return json<{ ok: boolean; done: boolean; files: number }>(
+      `/api/datasets/${pathPart(name)}/crop-done`, 'POST', {},
+    );
+  }
   normalizeDataset(name: string, preset: string) {
     return json<NormalizeResponse>(
       `/api/datasets/${pathPart(name)}/stages/normalize`, 'POST', { preset },
@@ -222,6 +392,198 @@ class ApiStudioDataSource implements StudioDataSource {
       method: 'POST',
       body: form,
     });
+  }
+  getFizgig() {
+    return request<FizgigState>('/api/fizgig');
+  }
+  saveFizgig(input: FizgigConnectionInput) {
+    return json<FizgigState>('/api/fizgig', 'PUT', input);
+  }
+  uploadFizgigDataset(name: string) {
+    return json<{ ok: boolean; name: string; folder?: string; dataset?: unknown }>(
+      '/api/fizgig/upload', 'POST', { name },
+    );
+  }
+  startFizgigTraining(input: FizgigTrainInput) {
+    return json<FizgigTrainResult>('/api/fizgig/train', 'POST', input);
+  }
+  getFizgigRun(since = 0) {
+    return request<{ run: FizgigState['run']; logs: Array<{ line: number; text: string }>; next: number }>(
+      `/api/fizgig/run?since=${since}`,
+    );
+  }
+  async stopFizgigTraining() {
+    await json('/api/fizgig/stop', 'POST', {});
+  }
+  getFizgigOutputs() {
+    return request<{ runs: FizgigOutputRun[]; folders: string[] }>('/api/fizgig/outputs');
+  }
+  fizgigDownloadUrl(path: string) {
+    return `/api/fizgig/download?path=${encodeURIComponent(path)}`;
+  }
+  getModalRuntime() {
+    return request<ModalRuntimeStatus>('/api/modal');
+  }
+  saveModalRuntime(input: ModalRuntimeInput) {
+    return json<ModalRuntimeStatus>('/api/modal', 'PUT', input);
+  }
+  startModalRuntime() {
+    return json<ModalRuntimeStatus>('/api/modal/start', 'POST', {});
+  }
+  stopModalRuntime() {
+    return json<ModalRuntimeStatus>('/api/modal/stop', 'POST', {});
+  }
+  getTrainingQueue() {
+    return request<TrainingQueueSummary>('/api/train/queue');
+  }
+  enqueueTraining(input: TrainingEnqueueInput) {
+    return json<TrainingQueueSummary>('/api/train/queue', 'POST', input);
+  }
+  generateSamplePrompts(input: SamplePromptsInput) {
+    return json<SamplePromptResult>('/api/train/sample-prompts', 'POST', input);
+  }
+  approveTraining(jobId: string, input: TrainingApproveInput = {}) {
+    return json<TrainingQueueSummary>(
+      `/api/train/queue/${pathPart(jobId)}/approve`, 'POST', input,
+    );
+  }
+  continueTraining(jobId: string, input: TrainingContinueInput) {
+    return json<TrainingQueueSummary>(
+      `/api/train/queue/${pathPart(jobId)}/continue`, 'POST', input,
+    );
+  }
+  stopTraining(jobId: string) {
+    return json<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}/stop`, 'POST', {});
+  }
+  retryTraining(jobId: string) {
+    return json<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}/retry`, 'POST', {});
+  }
+  removeTraining(jobId: string) {
+    return request<TrainingQueueSummary>(`/api/train/queue/${pathPart(jobId)}`, { method: 'DELETE' });
+  }
+  getTrainingSamples(jobId: string) {
+    return request<{ job_id: string; items: TrainingSample[]; error?: string }>(
+      `/api/train/queue/${pathPart(jobId)}/samples`,
+    );
+  }
+  trainingSampleUrl(jobId: string, path: string) {
+    return `/api/train/queue/${pathPart(jobId)}/sample?path=${encodeURIComponent(path)}`;
+  }
+  recoverTraining(jobId: string, input: TrainingRecoverInput = {}) {
+    return json<TrainingRecoverResult>(
+      `/api/train/queue/${pathPart(jobId)}/recover`, 'POST', input,
+    );
+  }
+  listWorkflows() {
+    return request<Workflow[]>('/api/workflows');
+  }
+  getWorkflow(workflowId: string) {
+    return request<Workflow>(`/api/workflows/${pathPart(workflowId)}`);
+  }
+  startWorkflow(input: WorkflowStartInput) {
+    return json<Workflow>('/api/workflows', 'POST', input);
+  }
+  resumeWorkflow(workflowId: string, confirmSpend = false) {
+    return json<Workflow>(
+      `/api/workflows/${pathPart(workflowId)}/resume`, 'POST', { confirm_spend: confirmSpend },
+    );
+  }
+  approveWorkflowTest(workflowId: string, input: { epochs?: number; megapixels?: string } = {}) {
+    return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/approve-test`, 'POST', input);
+  }
+  cancelWorkflow(workflowId: string) {
+    return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/cancel`, 'POST', {});
+  }
+  retryWorkflow(workflowId: string) {
+    return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/retry`, 'POST', {});
+  }
+  getAgentStatus() {
+    return request<AgentStatus>('/api/agent/status');
+  }
+  listAgentSessions(limit = 20) {
+    return request<AgentSessionSummary[]>(`/api/agent/sessions?limit=${limit}`);
+  }
+  createAgentSession(context: AgentContext, title = '') {
+    return json<AgentSession>('/api/agent/sessions', 'POST', { context, title });
+  }
+  getAgentSession(sessionId: string) {
+    return request<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}`);
+  }
+  sendAgentMessage(sessionId: string, text: string, context: AgentContext) {
+    return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/messages`, 'POST', { text, context });
+  }
+  getAgentSettings(providerId = '', refresh = false) {
+    const params = new URLSearchParams();
+    if (providerId) params.set('provider_id', providerId);
+    if (refresh) params.set('refresh', 'true');
+    const query = params.toString();
+    return request<AgentModelSettings>(`/api/agent/settings${query ? `?${query}` : ''}`);
+  }
+  saveAgentSettings(selection: AgentModelSelection) {
+    return json<AgentModelSettings>('/api/agent/settings', 'PUT', selection);
+  }
+  listAgentProviders() {
+    return request<AgentProvider[]>('/api/agent/providers');
+  }
+  createAgentProvider(input: AgentProviderInput) {
+    return json<AgentProvider>('/api/agent/providers', 'POST', input);
+  }
+  updateAgentProvider(providerId: string, input: AgentProviderInput) {
+    return json<AgentProvider>(`/api/agent/providers/${pathPart(providerId)}`, 'PUT', input);
+  }
+  async deleteAgentProvider(providerId: string) {
+    await request(`/api/agent/providers/${pathPart(providerId)}`, { method: 'DELETE' });
+  }
+  testAgentProvider(providerId: string) {
+    return json<{ ok: boolean; [key: string]: unknown }>(
+      `/api/agent/providers/${pathPart(providerId)}/test`, 'POST', {},
+    );
+  }
+  setAgentSessionModel(sessionId: string, selection: AgentModelSelection) {
+    return json<AgentSession>(
+      `/api/agent/sessions/${pathPart(sessionId)}/model`, 'PUT', selection,
+    );
+  }
+  cancelAgentTurn(sessionId: string) {
+    return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/cancel`, 'POST', {});
+  }
+  openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream {
+    let socket: WebSocket | null = null;
+    let closed = false;
+    let tries = 0;
+    let timer: number | undefined;
+    const connect = () => {
+      if (closed) return;
+      const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+      socket = new WebSocket(`${protocol}://${location.host}/ws/agent/${pathPart(sessionId)}`);
+      socket.onopen = () => {
+        tries = 0;
+        handlers.onState?.('open');
+      };
+      socket.onmessage = (message) => {
+        try {
+          handlers.onEvent(JSON.parse(message.data) as AgentStreamEvent);
+        } catch {
+          handlers.onEvent({ type: 'error', message: '无法读取 Agent 事件' });
+        }
+      };
+      socket.onclose = () => {
+        if (closed) return;
+        tries += 1;
+        handlers.onState?.('reconnecting');
+        if (tries <= 20) timer = window.setTimeout(connect, Math.min(5000, 350 * tries));
+        else handlers.onState?.('closed');
+      };
+    };
+    connect();
+    return {
+      close() {
+        closed = true;
+        if (timer) window.clearTimeout(timer);
+        socket?.close();
+        handlers.onState?.('closed');
+      },
+    };
   }
   openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream {
     let socket: WebSocket | null = null;

@@ -1,0 +1,19 @@
+.pipeline { position: sticky; z-index: 6; top: 0; display: flex; align-items: center; gap: 14px; flex: none; min-height: 48px; padding: 6px 14px; border-bottom: 1px solid var(--studio-line); background: var(--studio-surface); }
+.pipelineHead { display: flex; flex-direction: column; gap: 2px; flex: none; min-width: 104px; }
+.pipelineLabel { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .08em; }
+.pipelineMeta { overflow: hidden; max-width: 180px; color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
+.pipelineTabs { display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.pipelineTabs::-webkit-scrollbar { display: none; }
+.pipelineConfig { flex: none; }
+.pipelineTab { display: inline-flex; align-items: center; gap: 5px; flex: none; min-height: 30px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--studio-radius-sm); background: transparent; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); cursor: pointer; }
+.pipelineTab:hover { border-color: var(--studio-line); background: var(--studio-surface-raised); color: var(--studio-text); }
+.pipelineTab small { display: grid; place-items: center; min-width: 16px; height: 15px; padding: 0 4px; border-radius: 99px; background: var(--studio-crop); color: var(--studio-on-crop); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.pipelineTab[data-state='done'] { color: var(--studio-accent); }
+.pipelineTab[data-state='done'] > svg:last-child { color: var(--studio-accent); }
+.pipelineTabActive { border-color: color-mix(in srgb, var(--studio-accent) 35%, transparent); background: var(--studio-accent-soft); color: var(--studio-accent); }
+.pipelineTabActive small { background: var(--studio-accent); color: var(--studio-accent-ink); }
+@media (max-width: 760px) {
+  .pipeline { align-items: flex-start; flex-direction: column; gap: 4px; padding: 5px 9px; }
+  .pipelineHead { flex-direction: row; align-items: center; gap: 8px; }
+  .pipelineMeta { max-width: none; }
+}

@@ -14,6 +14,12 @@ agent（Claude Code / Codex / Cursor 等）可以自己完成「采集 → 打�
 启动时探测一次 Studio：不可达就**只注册 `ldp_*` 工具**（并保留一个说明原因的 `studio_status`），
 不会把用不了的工具塞给 agent。
 
+Web 界面顶栏的 `Agent`（`⌘J`）已经内置这个桥接：后端在本机启动 Codex CLI，显式注入本项目的
+`lora-dataset-studio` MCP server，并把工具调用/命令/消息流式显示在对话面板里。会话记录保存在
+`data/agent/`；详细安全边界见 README 的「Agent 任务助手」。
+Provider / Model 由 Studio 的 `#/settings` 管理；MCP server 不接收模型凭据，Codex 子进程使用
+Studio 注入的局部 Provider/Model 覆盖，详见 [agent-models.md](agent-models.md)。
+
 ## 一次性准备
 
 ```bash
@@ -114,13 +120,15 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_normalize` | 几何整理：去边框、限长边（不放大）→ `_norm/`，幂等 |
 | `ldp_build` | 组装 kohya 数据集：`0000.jpg` + `0000.txt` 成对文件（取 `_hr` > `_norm` > 原图） |
 | `ldp_pack` | 生成 `train_network.toml`（含桶参数）与 `preflight.md/json` 自检报告 |
-| `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr/`；`plan_only` 只看计划不连 ComfyUI |
+| `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr_src/`；裁剪由用户在 Crop 页完成；`plan_only` 只看计划不连 ComfyUI |
 | `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |
 | `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径） |
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
 | `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
 | `ldp_crop` | 裁掉烧录字幕：`files` 里每张按 `bottom` 比例切掉底部一条（`0.11` = 底部 11%），或 `box=[x,y,w,h]` 指定裁剪框；原图备份进 `_original/`、记账到 `crops.json`、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
-| `ldp_contact_sheet` | 联系表：`source` 取 `raw`/`probe`/`rejected`/`reserve`，12 张一屏带序号，写 `data/review/<名>/sheet-*.jpg` + `.html`，审图一次看一屏 |
+| `ldp_reject` | 把明确列出的图移入 `_rejected/`，不覆盖同名文件；单步替代手写 `mv` |
+| `ldp_restore` | 单步撤回误删：把 `_rejected/`（或 `_reserve/`）整目录/指定文件移回原图目录；不覆盖活动文件，恢复 rejected 时把已有 verdict 改回 keep |
+| `ldp_contact_sheet` | 联系表：`source` 取 `raw`/`probe`/`rejected`/`reserve`，12 张一屏带序号，写 `data/review/<名>/sheet-*.jpg` + `.html`；`inline=True` 会把 JPEG 作为 MCP image content 返回，供视觉模型实际看图 |
 | `ldp_curate` | 按配额挑选：读 `meta.jsonl` 标签与 `labels.json`，按构图/角度/背景配额挑到 `target` 张；废图移 `_rejected/`、落选的合法图移 `_reserve/`；`dry_run` 只看报告，报告写 `curate_report.md/json` |
 
 ### Studio（web 后端在运行时才注册）
@@ -133,11 +141,38 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_list_jobs` | 进行中的任务列表 |
 | `studio_job_status` | 任务状态 + 增量事件日志（进度、错误原因） |
 | `studio_review` | 审核门当前这一轮的图片清单、裁剪门状态 |
-| `studio_mark_crop_done` | 标记本轮裁剪完成（服务端门禁：approve 之前必须这一步） |
-| `studio_submit_review` | 提交审核决定：`approve` 进入打标 / `refetch` 按删除数量补抓替换 |
+| `studio_reject_review` | 批量排除当前审核文件，服务端整批校验后移入 `_rejected/` |
+| `studio_restore_review` | 单步撤回当前审核轮次误删；省略 files 恢复该轮全部 rejected，不覆盖活动文件 |
+| `studio_refetch_review` | 补齐当前审核批次：按已排除数量补抓替换，并再次停在审核门 |
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
+| `studio_fizgig_status` | 检查 Modal Fizgig 连接、GPU、当前 run、远端训练文件夹与输出 |
+| `studio_fizgig_upload` | 把已组装的 Studio 数据集打包上传到 Fizgig |
+| `studio_fizgig_run` | 读取当前 run 状态与增量日志 |
+| `studio_fizgig_stop` | 停止当前训练（已保存的 epoch/state 保留） |
+| `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
+| `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
+| `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集 caption 生成多条采样 prompt |
+| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal |
+| `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
+| `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务 |
+| `studio_train_stop` | 停止队列中的某个 run |
+| `studio_train_retry` | 重试失败/中断/停止的队列项 |
+| `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL（优先本地缓存，容器停止后仍可查看） |
+| `studio_modal_status` | Modal/Fizgig 启动配置、阶段、自动释放与 workflow hold |
+| `studio_modal_start` | 启动 Modal 并唤醒 Fizgig；必须传 `confirm_spend=true` |
+| `studio_modal_stop` | 停止 Modal 应用并释放 GPU，Volume 内容保留 |
+| `studio_workflow_list` | 列出所有 Agent 工作流及当前步骤 |
+| `studio_workflow_start` | 从新采集或已有数据集创建持久工作流 |
+| `studio_workflow_status` | 读取工作流步骤、事件、队列关联和产物 |
+| `studio_workflow_resume` | 立即推进/恢复工作流，可确认 GPU 花费 |
+| `studio_workflow_approve_test` | 用户确认样例后通过工作流测试；需传 `confirm_user_approval=true` |
+| `studio_workflow_cancel` | 停止工作流活动训练、hold 与流程启动的 Modal |
+| `studio_workflow_retry` | 重试工作流失败步骤，不重复入队 |
+| `studio_train_download_outputs` | 把完成的正式训练 safetensors 拉回本机 |
+| `studio_dataset_rebuild` | 从记录的 raw 目录重建已组装数据集 |
+| `studio_dataset_export` | 把已组装数据集导出 zip 到 `data/exports/` |
 
-## 两条典型工作流
+## 几条典型工作流
 
 **1) 全自动（无人值守）**
 
@@ -163,8 +198,9 @@ agent 先 `ldp_frames(probe_only=True)` 出探测条（每集 12 帧，我看有
 
 agent 调 `studio_create_job`，轮询 `studio_job_status` 到 `review`，再 `studio_review`
 把这一轮图片列给你；你在浏览器（http://127.0.0.1:8000/#/review，自动跳到项目的审核与裁剪阶段）里放大查看、删除、裁剪，
-点「✂ 裁剪完成，返回审核」，然后让 agent 调 `studio_mark_crop_done` +
-`studio_submit_review(approve)` 继续打标与组装。
+点「✂ 裁剪完成，返回审核」，最后在浏览器里点「确认并开始打标」。
+最终确认是人工动作，agent 没有 approve / crop-done 工具；它只能在审核门外等待，
+或在你要求时用 `studio_refetch_review` 补齐批次。
 
 **4) 别人做好的数据集（kohya 成对目录）**
 
@@ -179,6 +215,46 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 「✂ 裁剪 → / 等比放大 →」；HTTP 侧另有 `POST /api/datasets/import/upload`（multipart）
 收浏览器上传，`POST /api/datasets/import`（JSON `source_dir`）收服务端路径。
 
+**5) Modal Fizgig 训练**
+
+> 把这个项目的 LoRA 放到 Modal 的 Fizgig 上训练 12 个 epoch。
+
+先在 Studio 的「训练队列 → 启动配置」里配置本机 `modal-fizgig` 项目并启动 Modal +
+Fizgig，或只保存已有部署的 URL 与 Modal proxy token。Modal 代理负责
+`requires_proxy_auth` 的 header 验证，Fizgig 没有单独的登录密码。连接配置只在
+本机的 `data/fizgig.json`，MCP 工具不会返回代理令牌。
+Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 工具暴露；启动云 GPU
+需要你在界面上明确点击。agent 只操作已经就绪的队列。
+之后 agent 可以调 `studio_fizgig_status` 检查连接，`studio_train_enqueue` 把项目加入
+全局训练队列。默认是低分辨率 test（0.25 MP / 2 epochs）；test 完成停在
+`waiting_approval`，先调 `studio_train_samples` 把样例给用户看，用户明确确认后再调
+`studio_train_approve` 排正式高分辨率训练。`studio_train_queue` 查看所有数据集的队列，
+`studio_train_stop` / `studio_train_retry` 控制单项，`studio_fizgig_outputs` 读取 LoRA 输出。
+需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集 caption 生成），
+把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
+如果训练中途发现步数不足，不要修改正在运行任务的 epochs：调用
+`studio_train_continue(job_id, target_epochs=18)` 会新增一个续训队列项，默认等当前 run
+完成后从 Fizgig 最新保存的 state 继续；`mode="now"` 会先停止当前 run，必须由用户确认并
+传 `confirm_stop=true`。
+训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意；不要自动 approve。
+
+**6) Agent 全流程工作流**
+
+> 用已有数据集训练一个 LoRA，测试后让我看图确认，完成后把 LoRA 拉回本地并释放 Modal。
+
+Agent 用 `studio_workflow_start` 创建持久工作流。`mode=existing` 使用已组装、已打标的数据集；
+`mode=collect` 从数据源开始，并停在现有审核门等待用户裁剪与确认。工作流会依次准备数据、
+部署/唤醒 Fizgig、跑测试训练、停在 `waiting_test_approval`、排正式训练、下载 `.safetensors`
+到 `data/train_outputs/<workflow>/`，最后停止由流程启动的 Modal。
+
+Modal GPU 启动受 `confirm_spend=true` 门禁；没有用户明确授权时工作流停在 `waiting_spend`。
+审核 approve / crop-done 仍不是 Agent 工具；测试确认也必须由用户看过样例后明确要求。
+`studio_workflow_resume` 可推进/修复暂停流程，`studio_workflow_cancel` 会停止活动训练并释放
+workflow hold，`studio_workflow_retry` 从失败步骤继续而不重复入队。
+
+`#/workflows` 页面用流程图展示相同状态；节点可直接进入审核页、查看测试样例、授权 GPU、
+确认正式训练或停止流程。
+
 ## 注意事项
 
 - **长任务超时**：采集 100 张、打标几十张（≈10s/张）都可能超过 MCP 客户端的默认工具超时
@@ -187,11 +263,15 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 - **打标服务随会话存活**：由本 MCP 会话拉起的 llama-server 会一直用到会话结束（模型只加载一次）；
   MCP 进程退出时它会跟着退出。想中途腾内存就调 `ldp_caption_service(stop)`。
 - **stdout 是协议通道**：日志与进度全在 stderr，别往 stdout 打东西。
-- **审核门不会绕过**：`studio_submit_review(approve)` 在 `studio_mark_crop_done` 之前会被服务端 400
-  拒绝（与界面上按钮禁用同一条规则）。
+- **审核门不会绕过**：MCP 不再向 agent 暴露 approve 或 crop-done 工具；
+  最终确认只能在 Web 界面完成。服务端的裁剪门仍然保留——
+  没有本轮的 `crop_done` 标记时 approve 返回 400。
+- **采集默认走人工审核**：用户说「采集 / 抓取 / 收集」时，agent 应使用
+  `studio_create_job`；只有用户明确要求「全自动 / 跳过人工审核 / 无人值守」时，
+  才使用 `ldp_fetch` 的离线全流程。
 - **放大不是必成**：需要一台可达的 ComfyUI 且装好 SeedVR2 节点/模型；不可达时工具会直接报错，
   而不是悄悄跳过。库路线没有「跳过继续」的语义，Studio 流水线里才有。
 - **数据源合规**：`rule34xxx` 以 NSFW 为主，请只用于合法合规用途；分级过滤用标签里的
   `rating:general`（danbooru）/ `--ratings g,s`（`ratings` 参数）控制。
-- **数据落盘位置**：`data/raw/<名>/`（原图、`meta.jsonl`、`captions.json`、`_norm/`、`_hr/`、
+- **数据落盘位置**：`data/raw/<名>/`（原图、`meta.jsonl`、`captions.json`、`_norm/`、`_hr_src/`、`_hr/`、`crop_state.json`、
   `_rejected/`）与 `data/dataset/<名>/`（组装好的成对文件与配置）。数据集中文名可用。

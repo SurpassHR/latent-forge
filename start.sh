@@ -42,7 +42,7 @@ need_frontend() {
 build_frontend() {
   need_frontend
   local stamp="$FRONTEND/dist/index.html"
-  if [ ! -f "$stamp" ] || find "$FRONTEND/src" "$FRONTEND/index.html" "$FRONTEND/package.json" \
+  if [ ! -f "$stamp" ] || find "$FRONTEND/src" "$FRONTEND/packages/studio-ui/src" "$FRONTEND/packages/studio-ui/package.json" "$FRONTEND/index.html" "$FRONTEND/package.json" \
       -type f -newer "$stamp" -print -quit 2>/dev/null | grep -q .; then
     say "构建前端…"
     (cd "$FRONTEND" && npm run build)
@@ -62,6 +62,7 @@ usage() {
                                     --name miku --limit 50 --trigger miku --mode long
                ./start.sh cli fetch --source bing --tags "1girl" --limit 20 --out data/raw/demo
   test       跑后端 + 前端测试
+  test-full  跑后端 + 前端/UI 单测、视觉回归、打包/React 18 冒烟和 E2E
   status     当前状态：Web / 打标服务 / ComfyUI / 模型目录 / 已有数据集
   setup      建 .venv 并安装依赖（首次）
   help       这份帮助
@@ -207,6 +208,11 @@ print(f"{mark(bool(cards))} 数据集      {len(cards)} 个" +
       (f"：{', '.join(c['name'] for c in cards[:5])}" +
        ("…" if len(cards) > 5 else "") if cards else "（还没采集过）"))
 EOF
+  if command -v codex >/dev/null 2>&1; then
+    say "✓ Agent       Codex CLI $(command -v codex)"
+  else
+    say "· Agent       未找到 Codex CLI（Web Agent 面板会显示不可用）"
+  fi
 }
 
 cmd_setup() {
@@ -246,7 +252,14 @@ main() {
       need_frontend
       build_frontend
       "$PY" -m pytest tests/ -q "$@"
-      (cd "$FRONTEND" && npm test)
+      (cd "$FRONTEND" && npm run test:all)
+      ;;
+    test-full)
+      need_venv
+      need_frontend
+      build_frontend
+      "$PY" -m pytest tests/ -q "$@"
+      (cd "$FRONTEND" && npm run test:full)
       ;;
     status)  cmd_status "$@" ;;
     setup)   cmd_setup "$@" ;;

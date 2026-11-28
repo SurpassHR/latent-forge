@@ -38,6 +38,7 @@ class _StubComfy(http.server.BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        _StubComfy.state.setdefault("auth", []).append(self.headers.get("Authorization"))
         if self.path.startswith("/system_stats"):
             return self._json({"devices": [{"name": "stub-gpu", "vram_total": 24 * 2**30}]})
         if self.path.startswith("/history/"):
@@ -158,14 +159,31 @@ class TestPlan:
         assert wf["2"]["class_type"] == "SeedVR2LoadDiTModel"
         assert wf["3"]["inputs"]["encode_tiled"] is True
 
+    def test_builtin_workflow_has_no_third_party_tiling_nodes(self):
+        wf = up_mod.compose_workflow("lds/a.png", 1536)
+        classes = {node["class_type"] for node in wf.values()}
+        assert classes == {"LoadImage", "SeedVR2LoadDiTModel",
+                           "SeedVR2LoadVAEModel", "SeedVR2VideoUpscaler",
+                           "SaveImage"}
+        assert not any(name.startswith("TTP_") for name in classes)
+        assert wf["4"]["inputs"]["resolution"] == 1280
+
 
 class TestWorker:
+    def test_modal_proxy_token_is_sent_as_bearer(self, stub_comfy):
+        url, state = stub_comfy
+        client = up_mod.ComfyUIClient(url, proxy_token="wk-test.ws-secret")
+        assert client.reachable()[0] is True
+        assert state["auth"][0] == "Bearer wk-test.ws-secret"
+
     def test_upload_queue_wait_view_save(self, tmp_path, stub_comfy):
         url, state = stub_comfy
         raw = tmp_path / "raw"
         _img(raw / "small.jpg", (400, 300))
+        events: list[dict] = []
         summary = up_mod.upscale_dir(raw, preset_mod.resolve("sdxl"),
-                                     client=up_mod.ComfyUIClient(url))
+                                     client=up_mod.ComfyUIClient(url),
+                                     progress=events.append)
         assert summary["upscaled"] == 1 and summary["failed"] == 0
         out = raw / "_hr" / "small.jpg"
         assert out.is_file()
@@ -174,6 +192,9 @@ class TestWorker:
         assert state["uploads"] == ["small.jpg"]
         assert state["resolution"] == 1280
         assert state["prefix"].startswith("lds_small")
+        image_event = next(e for e in events if e.get("type") == "upscale_image")
+        assert image_event["url"] == "/data/raw/raw/_hr_src/small.jpg"
+        assert image_event["size"] == [1280, 1280]
         manifest = json.loads((raw / "_hr" / "manifest.json").read_text())
         assert manifest["files"]["small.jpg"]["status"] == "ok"
         assert manifest["files"]["small.jpg"]["prompt_id"] == "p1"
@@ -425,7 +446,7 @@ class TestUpscaleApi:
         (tmp_path / "dataset" / "demo5").mkdir(parents=True)
         wf = tmp_path / "from-settings.json"
         wf.write_text(json.dumps(_tiled_workflow()))
-        client.put("/api/settings", json={"upscaleWorkflow": str(wf)})
+        client.put("/api/comfyui", json={"url": url, "workflow": str(wf)})
 
         r = client.post("/api/datasets/demo5/stages/upscale",
                         json={"preset": "sdxl", "base_url": url})

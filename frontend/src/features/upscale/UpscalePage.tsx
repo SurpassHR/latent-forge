@@ -1,16 +1,27 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useDataset, useJobStream, useJobs, usePresets, useSettings } from '../../api/hooks';
+import { useDataset, useJobStream, useJobs, usePresets } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, Field, Progress, Select } from '../../components/ui';
-import { Icon } from '../../components/Icon';
-import { CommandBar } from '../../components/CommandBar';
-import { useStudioStore } from '../../store/studio';
+import { Badge, Button, Checkbox, Field, IconButton, Input, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { InspectorSection } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
+import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
+import { useToast } from '@xmsthc/studio-ui';
+import type { ComfyEndpoint, ComfyUIConfig } from '../../api/types';
 import styles from './UpscalePage.module.css';
+
+interface UpscaleResult {
+  file: string;
+  url: string;
+  status: 'ok' | 'cached' | 'failed';
+  size?: [number, number] | null;
+  seconds?: number;
+  v?: number;
+}
 
 export function UpscalePage() {
   const { name = '' } = useParams();
@@ -19,19 +30,32 @@ export function UpscalePage() {
   const client = useQueryClient();
   const datasetQuery = useDataset(name);
   const presetsQuery = usePresets();
-  const settingsQuery = useSettings();
+  const configQuery = useQuery({
+    queryKey: queryKeys.comfyConfig,
+    queryFn: () => source.getComfyConfig(),
+    retry: 0,
+  });
   const jobsQuery = useJobs();
-  const pushToast = useStudioStore((state) => state.pushToast);
+  const { pushToast } = useToast();
   const [preset, setPreset] = useState('');
   const [comfyUrl, setComfyUrl] = useState('');
   const [workflow, setWorkflow] = useState('');
+  const [proxyToken, setProxyToken] = useState('');
+  const [maxShortEdge, setMaxShortEdge] = useState(1280);
   const [force, setForce] = useState(false);
   const [reachable, setReachable] = useState<boolean | null>(null);
   const [comfyDetail, setComfyDetail] = useState('');
   const [checking, setChecking] = useState(false);
+  const [endpointName, setEndpointName] = useState('');
+  const [endpointBusy, setEndpointBusy] = useState('');
+  const [editingEndpoint, setEditingEndpoint] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+  const [editToken, setEditToken] = useState('');
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
+  const [results, setResults] = useState<UpscaleResult[]>([]);
   const [starting, setStarting] = useState(false);
   const dataset = datasetQuery.data;
   const statusQuery = useQuery({
@@ -43,13 +67,15 @@ export function UpscalePage() {
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'upscale' && ['queued', 'running'].includes(job.status));
   const currentRunId = runId || activeJob?.id || null;
   const status = statusQuery.data;
+  const endpoints = configQuery.data?.endpoints ?? [];
 
   useEffect(() => {
-    if (settingsQuery.data) {
-      setComfyUrl((current) => current || settingsQuery.data?.comfyuiUrl || '');
-      setWorkflow((current) => current || settingsQuery.data?.upscaleWorkflow || '');
+    if (configQuery.data) {
+      setComfyUrl((current) => current || configQuery.data.url || '');
+      setWorkflow((current) => current || configQuery.data.workflow || '');
+      setMaxShortEdge(configQuery.data.max_short_edge || 1280);
     }
-  }, [settingsQuery.data]);
+  }, [configQuery.data]);
 
   useEffect(() => {
     const datasetPreset = dataset?.preset || (dataset?.cfg?.preset as string | undefined) || '';
@@ -63,6 +89,21 @@ export function UpscalePage() {
   }, [activeJob?.id, activeJob?.progress]);
 
   useJobStream(currentRunId, (event) => {
+    if (event.type === 'upscale_start') setResults([]);
+    if (event.type === 'upscale_image' && event.file) {
+      const size = Array.isArray(event.size) && event.size.length === 2
+        ? [Number(event.size[0]), Number(event.size[1])] as [number, number]
+        : null;
+      const result: UpscaleResult = {
+        file: String(event.file),
+        url: String(event.url || ''),
+        status: event.status === 'failed' ? 'failed' : event.status === 'cached' ? 'cached' : 'ok',
+        size,
+        seconds: typeof event.seconds === 'number' ? event.seconds : undefined,
+        v: typeof event.v === 'number' ? event.v : undefined,
+      };
+      setResults((current) => [...current.filter((item) => item.file !== result.file), result]);
+    }
     if (event.type === 'log' && event.message) setLogs((current) => [...current.slice(-80), event.message as string]);
     if (event.type === 'progress') setProgress(Number(event.progress ?? event.value ?? 0));
     if (event.type === 'done' || event.type === 'upscale_done') {
@@ -78,18 +119,108 @@ export function UpscalePage() {
     }
   });
 
-  const saveNetworkSettings = async (nextUrl = comfyUrl, nextWorkflow = workflow) => {
+  const saveNetworkSettings = async (nextUrl = comfyUrl, nextWorkflow = workflow, nextMax = maxShortEdge) => {
     try {
-      await source.saveSettings({ comfyuiUrl: nextUrl, upscaleWorkflow: nextWorkflow });
+      await source.saveComfyConfig({
+        url: nextUrl,
+        workflow: nextWorkflow,
+        max_short_edge: nextMax,
+        ...(proxyToken ? { proxy_token: proxyToken } : {}),
+      });
+      await client.invalidateQueries({ queryKey: queryKeys.comfyConfig });
     } catch {
       /* a dropped settings save must not block the upscale action */
+    }
+  };
+
+  const applyEndpointConfig = (config: ComfyUIConfig) => {
+    client.setQueryData(queryKeys.comfyConfig, config);
+    setComfyUrl(config.url);
+    setProxyToken('');
+    setReachable(null);
+    setComfyDetail('');
+  };
+
+  const saveEndpoint = async () => {
+    if (!comfyUrl.trim() || endpointBusy) return;
+    setEndpointBusy('new');
+    try {
+      const config = await source.createComfyEndpoint({
+        name: endpointName,
+        url: comfyUrl,
+        ...(proxyToken ? { proxy_token: proxyToken } : {}),
+      });
+      applyEndpointConfig(config);
+      setEndpointName('');
+      const endpoint = config.endpoints.find((item) => item.url === config.url);
+      pushToast({ message: `已保存并切换到「${endpoint?.name || config.url}」`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '保存 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
+    }
+  };
+
+  const selectEndpoint = async (endpointId: string) => {
+    if (endpointBusy) return;
+    setEndpointBusy(endpointId);
+    try {
+      const config = await source.selectComfyEndpoint(endpointId);
+      applyEndpointConfig(config);
+      const endpoint = config.endpoints.find((item) => item.id === endpointId);
+      pushToast({ message: `已切换到「${endpoint?.name || config.url}」`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '切换 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
+    }
+  };
+
+  const beginEditEndpoint = (endpoint: ComfyEndpoint) => {
+    setEditingEndpoint(endpoint.id);
+    setEditName(endpoint.name);
+    setEditUrl(endpoint.url);
+    setEditToken('');
+  };
+
+  const saveEndpointEdit = async (endpointId: string) => {
+    if (!editUrl.trim() || endpointBusy) return;
+    setEndpointBusy(endpointId);
+    try {
+      const config = await source.updateComfyEndpoint(endpointId, {
+        name: editName,
+        url: editUrl,
+        ...(editToken ? { proxy_token: editToken } : {}),
+      });
+      applyEndpointConfig(config);
+      setEditingEndpoint('');
+      pushToast({ message: 'ComfyUI 连接已更新', tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '更新 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
+    }
+  };
+
+  const deleteEndpoint = async (endpointId: string) => {
+    if (endpointBusy) return;
+    setEndpointBusy(endpointId);
+    try {
+      const config = await source.deleteComfyEndpoint(endpointId);
+      client.setQueryData(queryKeys.comfyConfig, config);
+      if (editingEndpoint === endpointId) setEditingEndpoint('');
+      pushToast({ message: '已从列表删除，当前连接保持不变', tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '删除 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
     }
   };
 
   const checkConnection = async () => {
     setChecking(true);
     try {
-      const result = await source.getComfyStatus(comfyUrl);
+      const result = await source.testComfyConfig({ url: comfyUrl, proxy_token: proxyToken || null });
       setReachable(result.reachable);
       setComfyDetail(result.detail);
       await saveNetworkSettings();
@@ -112,6 +243,7 @@ export function UpscalePage() {
       });
       setRunId(result.job_id);
       setProgress(0);
+      setResults([]);
       setLogs(['已提交等比放大批次…']);
       await saveNetworkSettings();
       await client.invalidateQueries({ queryKey: queryKeys.jobs });
@@ -123,10 +255,17 @@ export function UpscalePage() {
   };
 
   const total = status?.total ?? dataset?.items.length ?? 0;
-  const done = status?.hr_files ?? 0;
+  const done = status?.hr_src_files ?? status?.hr_files ?? 0;
   const needed = status?.needed ?? 0;
   const pending = status?.pending ?? 0;
   const coverage = total ? done / total : 0;
+  const displayResults: UpscaleResult[] = results.length
+    ? results
+    : (status?.files ?? []).map((file) => ({
+      file,
+      url: `/data/raw/${encodeURIComponent(name)}/_hr_src/${encodeURIComponent(file)}`,
+      status: 'cached' as const,
+    }));
 
   return (
     <ProjectWorkspace
@@ -136,41 +275,91 @@ export function UpscalePage() {
       inspectorEyebrow="COMFYUI"
       inspector={
         <div className={styles.inspector}>
-          <section className={styles.inspectorSection}>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>训练底座</span>
             <Select value={preset} onChange={(event) => setPreset(event.target.value)}>
               <option value="">沿用数据集记录</option>
               {presetsQuery.data?.presets.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
             </Select>
             <p>门控只在短边低于目标时提交，不放大已经足够大的图。</p>
-          </section>
-          <section className={styles.inspectorSection}>
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>ComfyUI 地址</span>
             <Field label="HTTP endpoint">
-              <input className={styles.input} value={comfyUrl} onChange={(event) => setComfyUrl(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="http://127.0.0.1:8188" />
+              <Input value={comfyUrl} onChange={(event) => setComfyUrl(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="http://127.0.0.1:8188" />
+            </Field>
+            <Field label="Modal 代理令牌" hint={configQuery.data?.has_proxy_token ? '已保存；留空保持不变' : 'Modal App 使用 requires_proxy_auth 时填写'}>
+              <Input type="password" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder={configQuery.data?.has_proxy_token ? 'wk-…ws-… 已保存' : 'wk-…ws-…'} />
+            </Field>
+            <div className={styles.endpointSave}>
+              <Field label="保存名称" hint="留空自动使用主机名">
+                <Input value={endpointName} onChange={(event) => setEndpointName(event.target.value)} placeholder="例如 Modal T4" />
+              </Field>
+              <Button size="sm" icon="plus" onClick={() => void saveEndpoint()} disabled={!comfyUrl.trim() || Boolean(endpointBusy)}>
+                {endpointBusy === 'new' ? '保存中…' : '保存到列表'}
+              </Button>
+            </div>
+            <div className={styles.endpointList}>
+              <div className={styles.endpointListHead}>
+                <span>已保存连接</span>
+                <span>{endpoints.length}</span>
+              </div>
+              {endpoints.length === 0 && <p className={styles.endpointEmpty}>还没有保存的 ComfyUI 连接。</p>}
+              {endpoints.map((endpoint) => {
+                const active = endpoint.url.replace(/\/+$/, '') === comfyUrl.replace(/\/+$/, '');
+                if (editingEndpoint === endpoint.id) {
+                  return (
+                    <div className={styles.endpointEdit} key={endpoint.id}>
+                      <Input aria-label="连接名称" value={editName} onChange={(event) => setEditName(event.target.value)} placeholder="连接名称" />
+                      <Input aria-label="ComfyUI 地址" value={editUrl} onChange={(event) => setEditUrl(event.target.value)} placeholder="https://…" />
+                      <Input aria-label="新代理令牌" type="password" value={editToken} onChange={(event) => setEditToken(event.target.value)} placeholder={endpoint.has_proxy_token ? '令牌已保存；留空保持不变' : '代理令牌（可选）'} />
+                      <div className={styles.endpointEditActions}>
+                        <Button size="sm" variant="primary" onClick={() => void saveEndpointEdit(endpoint.id)} disabled={Boolean(endpointBusy)}>保存</Button>
+                        <Button size="sm" variant="quiet" onClick={() => setEditingEndpoint('')} disabled={Boolean(endpointBusy)}>取消</Button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div className={`${styles.endpointRow} ${active ? styles.endpointActive : ''}`} key={endpoint.id}>
+                    <button type="button" className={styles.endpointPick} onClick={() => void selectEndpoint(endpoint.id)} disabled={Boolean(endpointBusy)} title={`使用 ${endpoint.url}`}>
+                      <strong>{endpoint.name}</strong>
+                      <span>{endpoint.url}</span>
+                    </button>
+                    <Badge tone={endpoint.has_proxy_token ? 'accent' : 'default'}>{endpoint.has_proxy_token ? '令牌' : '无令牌'}</Badge>
+                    <IconButton icon="settings" label={`编辑 ${endpoint.name}`} onClick={() => beginEditEndpoint(endpoint)} disabled={Boolean(endpointBusy)} />
+                    <IconButton icon="trash" label={`删除 ${endpoint.name}`} onClick={() => void deleteEndpoint(endpoint.id)} disabled={Boolean(endpointBusy)} />
+                  </div>
+                );
+              })}
+            </div>
+            <Field label="T4 短边上限" hint="1280 默认；1536 可能 OOM">
+              <Select value={String(maxShortEdge)} onChange={(event) => { const value = Number(event.target.value); setMaxShortEdge(value); void saveNetworkSettings(comfyUrl, workflow, value); }}>
+                <option value="1024">1024 · 最稳</option>
+                <option value="1280">1280 · 推荐</option>
+                <option value="1536">1536 · 高风险</option>
+              </Select>
             </Field>
             <Button size="sm" icon="server" onClick={checkConnection} disabled={checking}>{checking ? '检测中…' : '检测连接'}</Button>
+            <p>首次检测/放大会唤醒 T4，冷启动约 1–3 分钟并产生 GPU 费用。</p>
             {reachable !== null && (
               <div className={`${styles.connection} ${reachable ? styles.connected : styles.disconnected}`}>
                 <span />
                 <div><strong>{reachable ? 'ComfyUI 可达' : 'ComfyUI 不可达'}</strong><small>{comfyDetail || '没有更多细节'}</small></div>
               </div>
             )}
-          </section>
-          <section className={styles.inspectorSection}>
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>自定义工作流</span>
             <Field label="API 格式 .json" hint="留空使用内置 SeedVR2">
-              <input className={styles.input} value={workflow} onChange={(event) => setWorkflow(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="/path/to/workflow.json" />
+              <Input value={workflow} onChange={(event) => setWorkflow(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder="/path/to/workflow.json" />
             </Field>
-            <label className={styles.checkRow}>
-              <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
-              <span>强制处理已放大的图</span>
-            </label>
-          </section>
-          <section className={styles.inspectorSection}>
+            <Checkbox label="强制处理已放大的图" checked={force} onChange={(event) => setForce(event.target.checked)} />
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>注意</span>
             <p>产物写入 `_hr/`，不会覆盖原图。完成后回到“组装与导出”重建，训练集才会使用新像素。</p>
-          </section>
+          </InspectorSection>
         </div>
       }
       commandBar={
@@ -184,23 +373,21 @@ export function UpscalePage() {
               {currentRunId ? (
                 <Button variant="primary" disabled>{Math.round(progress * 100)}% · 放大中</Button>
               ) : (
-                <Button variant="primary" icon="upscale" onClick={start} disabled={starting || needed === 0}>{starting ? '正在提交…' : '开始等比放大'}</Button>
+                <Button variant="primary" icon="upscale" onClick={start} disabled={starting || pending === 0}>{starting ? '正在提交…' : '开始等比放大'}</Button>
               )}
-              <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>去组装</Button>
+              <Button variant="accent" icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/crop`)}>去裁剪</Button>
             </>
           }
         />
       }
     >
-      <div className={styles.page}>
-        <div className={styles.pageHeader}>
-          <div>
-            <span className={styles.kicker}>UPSCALE / SEEDVR2</span>
-            <h1>等比放大</h1>
-            <p>只处理短边不足训练底座的图片。Studio 把图片和私有工作流交给本机 ComfyUI，输出放回原始采集目录。</p>
-          </div>
-          <Badge tone={needed ? 'warn' : 'accent'} dot>{needed ? `${needed} 张待处理` : '无需放大'}</Badge>
-        </div>
+      <Page>
+        <PageHeader
+          kicker="UPSCALE / SEEDVR2"
+          title="等比放大"
+          description="只处理短边不足训练底座的图片。Studio 把图片交给 Modal T4 上的 headless SeedVR2，输出写入 _hr_src，等待裁剪。"
+          actions={<Badge tone={needed ? 'warn' : 'accent'} dot>{needed ? `${needed} 张待处理` : '无需放大'}</Badge>}
+        />
 
         <div className={styles.summaryGrid}>
           <SummaryCard label="图片总数" value={total} />
@@ -226,6 +413,9 @@ export function UpscalePage() {
               {status.failures.map((failure) => (
                 <div key={failure.file}><strong>{failure.file}</strong><span>{failure.error}</span></div>
               ))}
+              {status.failures.some((failure) => failure.error.includes('missing_node_type')) && (
+                <p>这些失败来自旧的自定义工作流。清空「自定义工作流」后重跑；内置 SeedVR2 不需要 TTP/rgthree 节点。</p>
+              )}
             </div>
           ) : (
             <div className={styles.emptyState}>
@@ -235,13 +425,49 @@ export function UpscalePage() {
           )}
         </div>
 
+        {(currentRunId || displayResults.length > 0) && (
+          <section className={styles.resultsPanel}>
+            <div className={styles.resultsHead}>
+              <div>
+                <span className={styles.inspectorLabel}>实时结果</span>
+                <strong>{displayResults.length} 张已产出</strong>
+              </div>
+              {currentRunId && <span className={styles.runningDot}>持续接收中</span>}
+            </div>
+            {displayResults.length ? (
+              <div className={styles.resultGrid}>
+                {displayResults.map((result) => (
+                  <figure key={result.file} className={styles.resultCard}>
+                    {result.status === 'failed' || !result.url ? (
+                      <div className={styles.resultFailed}><Icon name="warning" size={16} /><span>放大失败</span></div>
+                    ) : (
+                      <a href={result.url} target="_blank" rel="noreferrer">
+                        <img src={source.thumbUrl(result.url, result.v, 480)} alt={result.file} loading="lazy" />
+                      </a>
+                    )}
+                    <figcaption>
+                      <strong>{result.file}</strong>
+                      <span>
+                        {result.size ? `${result.size[0]} × ${result.size[1]}` : result.status === 'cached' ? '已有结果' : '等待尺寸'}
+                        {result.seconds != null ? ` · ${result.seconds.toFixed(1)}s` : ''}
+                      </span>
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+            ) : (
+              <div className={styles.emptyState}><span>等待第一张放大结果…</span></div>
+            )}
+          </section>
+        )}
+
         {logs.length > 0 && (
           <div className={styles.logPanel}>
             <div className={styles.logHead}><span>运行日志</span><span>{logs.length} 条</span></div>
             <div className={styles.logLines}>{logs.map((line, index) => <div key={`${index}-${line}`}>{line}</div>)}</div>
           </div>
         )}
-      </div>
+      </Page>
     </ProjectWorkspace>
   );
 }

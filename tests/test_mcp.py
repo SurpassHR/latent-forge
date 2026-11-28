@@ -235,6 +235,8 @@ class StubStudio:
             return {"version": "9.9.9"}
         if path.startswith("/api/server"):
             return {"caption": "ready"}
+        if path == "/api/workflows" and method == "GET":
+            return []
         if path == "/api/jobs" and method == "POST":
             return {"job_id": "job123"}
         if path.startswith("/api/jobs"):
@@ -548,8 +550,25 @@ def test_ldp_upscale_plan_only_needs_no_comfyui(tmp_path):
 
 def test_studio_tools_appear_when_the_api_answers(studio_server):
     studio_server.connect()
-    assert "studio_create_job" in studio_server.names()
-    assert "studio_submit_review" in studio_server.names()
+    names = set(studio_server.names())
+    assert {"studio_create_job", "studio_review", "studio_reject_review",
+            "studio_restore_review", "studio_refetch_review",
+            "studio_fizgig_status", "studio_fizgig_upload",
+            "studio_fizgig_run",
+            "studio_fizgig_stop", "studio_fizgig_outputs",
+            "studio_train_queue", "studio_train_enqueue",
+            "studio_train_approve", "studio_train_stop",
+            "studio_train_retry", "studio_train_samples",
+            "studio_modal_status", "studio_modal_start", "studio_modal_stop",
+            "studio_workflow_list", "studio_workflow_start", "studio_workflow_status",
+            "studio_workflow_resume", "studio_workflow_approve_test",
+            "studio_workflow_cancel", "studio_workflow_retry",
+            "studio_dataset_rebuild", "studio_dataset_export",
+            "studio_train_download_outputs"} <= names
+    # The human gate is not an agent-callable tool: the agent can inspect and
+    # refetch, but only the browser may mark the crop done and approve.
+    assert "studio_mark_crop_done" not in names
+    assert "studio_submit_review" not in names
 
 
 def test_studio_create_job_sends_the_recorded_fetch_config(studio_server, studio):
@@ -577,13 +596,48 @@ def test_studio_review_flow_hits_the_gate_endpoints(studio_server, studio):
     assert todo["status"] == "review"
     assert "/api/jobs/job123/review" in studio.paths()
 
-    studio_server.call_ok("studio_mark_crop_done", {"job_id": "job123"})
-    assert "/api/jobs/job123/crop-done" in studio.paths()
-
-    studio_server.call_ok("studio_submit_review", {"job_id": "job123", "action": "approve"})
+    studio_server.call_ok("studio_refetch_review", {"job_id": "job123"})
     body = [c for c in studio.calls if c["path"] == "/api/jobs/job123/review"
             and c["method"] == "POST"][0]["body"]
-    assert body == {"rejected": [], "action": "approve"}
+    assert body == {"rejected": [], "action": "refetch"}
+
+
+def test_studio_fizgig_tools_hit_the_training_endpoints(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_fizgig_status")
+    assert "/api/fizgig" in studio.paths()
+
+    studio_server.call_ok("studio_fizgig_upload", {"name": "demo"})
+    upload = [c for c in studio.calls if c["path"] == "/api/fizgig/upload"][0]
+    assert upload["body"] == {"name": "demo"}
+
+    studio_server.call_ok("studio_fizgig_stop")
+    assert "/api/fizgig/stop" in studio.paths()
+
+
+def test_studio_train_queue_tools_hit_the_queue_endpoints(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_queue")
+    assert "/api/train/queue" in studio.paths()
+
+    studio_server.call_ok("studio_train_enqueue", {
+        "name": "demo", "strategy": "test", "family": "krea2",
+        "epochs": 6, "megapixels": "1.0",
+    })
+    enqueue = [c for c in studio.calls if c["path"] == "/api/train/queue"
+               and c["method"] == "POST"][0]
+    assert enqueue["body"]["name"] == "demo"
+    assert enqueue["body"]["strategy"] == "test"
+    assert enqueue["body"]["epochs"] == 6
+
+    studio_server.call_ok("studio_train_approve", {
+        "job_id": "tq_1", "epochs": 8, "confirm_user_approval": True,
+    })
+    approve = [c for c in studio.calls if c["path"] == "/api/train/queue/tq_1/approve"][0]
+    assert approve["body"]["epochs"] == 8
+
+    studio_server.call_ok("studio_train_samples", {"job_id": "tq_1"})
+    assert "/api/train/queue/tq_1/samples" in studio.paths()
 
 
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):
@@ -593,6 +647,44 @@ def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):
     body = [c for c in studio.calls
             if c["path"] == "/api/datasets/demo/stages/upscale"][0]["body"]
     assert body["preset"] == "sdxl" and body["force"] is True
+
+
+def test_studio_workflow_and_modal_tools(studio_server, studio):
+    studio_server.connect()
+    started = studio_server.call_ok("studio_workflow_start", {
+        "name": "demo", "mode": "collect", "sources": ["danbooru"],
+        "tags": "miku", "confirm_spend": False,
+    })
+    assert started["ok"] is True
+    create = next(call for call in studio.calls if call["path"] == "/api/workflows")
+    assert create["body"]["sources"] == [{"name": "danbooru", "tags": "miku"}]
+    studio_server.call_ok("studio_workflow_list")
+    studio_server.call_ok("studio_workflow_status", {"workflow_id": "wf_1"})
+    studio_server.call_ok("studio_workflow_resume", {"workflow_id": "wf_1", "confirm_spend": True})
+    refused_approval = studio_server.call("studio_workflow_approve_test", {"workflow_id": "wf_1"})
+    assert refused_approval["result"]["isError"] is True
+    studio_server.call_ok("studio_workflow_approve_test", {
+        "workflow_id": "wf_1", "confirm_user_approval": True,
+    })
+    studio_server.call_ok("studio_workflow_cancel", {"workflow_id": "wf_1"})
+    studio_server.call_ok("studio_workflow_retry", {"workflow_id": "wf_1"})
+
+    before = len(studio.calls)
+    refused = studio_server.call("studio_modal_start", {})
+    assert refused["result"]["isError"] is True
+    assert len(studio.calls) == before
+    studio_server.call_ok("studio_modal_start", {"confirm_spend": True})
+    assert any(call["path"] == "/api/modal/start" for call in studio.calls)
+    studio_server.call_ok("studio_modal_stop")
+
+
+def test_studio_download_and_export_tools(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_download_outputs", {"job_id": "tq_1"})
+    studio_server.call_ok("studio_dataset_rebuild", {"name": "demo", "trigger": "miku"})
+    exported = studio_server.call_ok("studio_dataset_export", {"name": "demo"})
+    assert exported["path"].endswith("exports/demo.zip")
+    assert any(call["path"] == "/api/datasets/demo/export" for call in studio.calls)
 
 
 def test_studio_status_explains_how_to_get_the_job_tools(server):
@@ -653,7 +745,23 @@ def test_frame_route_tools_are_registered(server):
     server.connect()
     names = set(server.names())
     assert {"ldp_frames", "ldp_import", "ldp_label",
-            "ldp_contact_sheet", "ldp_curate"} <= names
+            "ldp_contact_sheet", "ldp_curate", "ldp_reject",
+            "ldp_restore"} <= names
+
+
+def test_reject_and_restore_are_single_step_mcp_calls(tmp_path, server):
+    server.connect()
+    data = tmp_path / "data"
+    write_collection(data / "raw" / "demo", ["a.jpg", "b.jpg", "c.jpg"])
+    rejected = server.call_ok("ldp_reject", {"name": "demo", "files": ["b.jpg"]})
+    assert rejected["moved"] == ["b.jpg"]
+    assert not (data / "raw" / "demo" / "b.jpg").exists()
+    assert (data / "raw" / "demo" / "_rejected" / "b.jpg").is_file()
+
+    restored = server.call_ok("ldp_restore", {"name": "demo", "files": ["b.jpg"]})
+    assert restored["restored"] == ["b.jpg"]
+    assert (data / "raw" / "demo" / "b.jpg").is_file()
+    assert not (data / "raw" / "demo" / "_rejected" / "b.jpg").exists()
 
 
 def test_label_curate_and_sheet_round_trip(tmp_path, server):
@@ -675,6 +783,26 @@ def test_label_curate_and_sheet_round_trip(tmp_path, server):
     sheet = server.call_ok("ldp_contact_sheet", {"name": "demo", "per_page": 12})
     assert sheet["total"] == 6 and len(sheet["files"]) == 6
     assert sheet["url"].endswith(".html")
+
+
+def test_contact_sheet_can_inline_the_rendered_image(tmp_path, server):
+    """A vision-capable agent can receive the sheet itself, not just its path."""
+    server.connect()
+    write_collection(tmp_path / "data" / "raw" / "demo", ["a.jpg", "b.jpg"])
+    msg = server.call("ldp_contact_sheet", {
+        "name": "demo", "per_page": 12, "inline": True,
+    })
+    result = msg["result"]
+    assert not result.get("isError"), result
+    blocks = result.get("content", [])
+    images = [block for block in blocks if block.get("type") == "image"]
+    assert len(images) == 1
+    assert images[0]["mimeType"] == "image/jpeg"
+    texts = [block for block in blocks if block.get("type") == "text"]
+    assert texts
+    payload = json.loads(texts[0]["text"])
+    assert payload["total"] == 2
+    assert payload["files"] == ["a.jpg", "b.jpg"]
 
 
 def test_curate_refuses_a_missing_collection(server):

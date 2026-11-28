@@ -144,6 +144,10 @@ def normalize_one(raw_dir: Path, name: str, preset: preset_mod.BasePreset,
         if stale_hr.is_file():
             stale_hr.unlink()
             entry["dropped_hr"] = True
+        stale_src = raw_dir / "_hr_src" / name
+        if stale_src.is_file():
+            stale_src.unlink()
+            entry["dropped_hr_src"] = True
         entry["variant"] = "norm"
         return entry
     except Exception as exc:  # noqa: BLE001 - one bad file must not stop the stage

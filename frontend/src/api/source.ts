@@ -1,20 +1,54 @@
 import type {
+  AgentContext,
+  AgentSession,
+  AgentSessionSummary,
+  AgentStatus,
+  AgentModelSelection,
+  AgentModelSettings,
+  AgentProvider,
+  AgentProviderInput,
+  AgentStreamEvent,
   ComfyStatus,
+  ComfyUIConfig,
+  CropStatus,
   CropSaveResult,
   DatasetDetail,
+  I2iImportResult,
+  I2iFromCollectionsInput,
+  DatasetConfigInput,
+  DatasetConfigResult,
   DatasetSummary,
+  FizgigConnectionInput,
+  FizgigOutputRun,
+  FizgigState,
+  FizgigTrainInput,
+  FizgigTrainResult,
   ImportResult,
   JobEvent,
   JobSnapshot,
   JobSummary,
+  ModalRuntimeInput,
+  ModalRuntimeStatus,
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RawImportResult,
   RawListing,
   ReviewSession,
+  SamplePromptResult,
+  SamplePromptsInput,
   StageStartResponse,
+  TrainingApproveInput,
+  TrainingContinueInput,
+  TrainingEnqueueInput,
+  TrainingRecoverInput,
+  TrainingRecoverResult,
+  TrainingQueueSummary,
+  TrainingSample,
   UiSettings,
   UpscaleStatus,
+  Workflow,
+  WorkflowStartInput,
 } from './types';
 
 export interface JobStream {
@@ -23,6 +57,11 @@ export interface JobStream {
 
 export interface JobStreamHandlers {
   onEvent(event: JobEvent): void;
+  onState?(state: 'open' | 'closed' | 'reconnecting'): void;
+}
+
+export interface AgentStreamHandlers {
+  onEvent(event: AgentStreamEvent): void;
   onState?(state: 'open' | 'closed' | 'reconnecting'): void;
 }
 
@@ -40,6 +79,20 @@ export interface StudioDataSource {
   readonly mode: 'api' | 'preview';
   listDatasets(): Promise<DatasetSummary[]>;
   getDataset(name: string): Promise<DatasetDetail>;
+  createI2iDataset(input: { name: string; trigger?: string; edit_instruction?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createT2iDataset(input: { name: string; trigger?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createI2iFromCollections(input: I2iFromCollectionsInput): Promise<DatasetDetail & { warnings?: string[] }>;
+  addI2iCollections(name: string, start: string, end: string): Promise<DatasetDetail & { warnings?: string[] }>;
+  importIntoDataset(name: string, files: File[], trigger: string): Promise<ImportResult>;
+  importI2iSide(name: string, side: 'start' | 'end', files: File[]): Promise<I2iImportResult>;
+  removeI2iInbox(name: string, side: 'start' | 'end', file: string): Promise<DatasetDetail>;
+  addI2iPair(name: string, start: string, end: string): Promise<DatasetDetail>;
+  removeI2iPair(name: string, pairId: string): Promise<DatasetDetail>;
+  finalizeI2i(name: string): Promise<DatasetDetail>;
+  startI2iCaption(name: string, input: { side: 'both' | 'start' | 'end'; mode?: string; force?: boolean }): Promise<StageStartResponse>;
+  buildI2i(name: string): Promise<DatasetDetail>;
+  updateDatasetConfig(name: string, input: DatasetConfigInput): Promise<DatasetConfigResult>;
+  thumbUrl(url: string, version?: number | string, width?: number): string;
   listJobs(): Promise<JobSummary[]>;
   getJob(jobId: string): Promise<JobSnapshot>;
   getReview(jobId: string): Promise<ReviewSession>;
@@ -67,6 +120,7 @@ export interface StudioDataSource {
   extractEvenFrames(jobId: string, file: string, count: number): Promise<string[]>;
 
   getRawListing(name: string): Promise<RawListing>;
+  importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste'): Promise<RawImportResult>;
   cropRawItem(
     name: string,
     file: string,
@@ -86,6 +140,18 @@ export interface StudioDataSource {
     input: { preset?: string; base_url?: string; workflow?: string; force?: boolean },
   ): Promise<StageStartResponse>;
   getComfyStatus(url: string): Promise<ComfyStatus>;
+  getComfyConfig(): Promise<ComfyUIConfig>;
+  saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig>;
+  createComfyEndpoint(input: { name?: string; url: string; proxy_token?: string | null }): Promise<ComfyUIConfig>;
+  updateComfyEndpoint(endpointId: string, input: { name?: string; url?: string; proxy_token?: string | null }): Promise<ComfyUIConfig>;
+  deleteComfyEndpoint(endpointId: string): Promise<ComfyUIConfig>;
+  selectComfyEndpoint(endpointId: string): Promise<ComfyUIConfig>;
+  testComfyConfig(input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus>;
+  getCropStatus(name: string): Promise<CropStatus>;
+  cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }): Promise<CropSaveResult>;
+  restoreUpscaledCrop(name: string, file: string): Promise<void>;
+  skipUpscaledCrop(name: string, file: string): Promise<void>;
+  finishCrop(name: string): Promise<{ ok: boolean; done: boolean; files: number }>;
   normalizeDataset(name: string, preset: string): Promise<NormalizeResponse>;
   createPack(name: string, preset: string): Promise<PackResponse>;
   rebuildDataset(name: string): Promise<void>;
@@ -94,6 +160,56 @@ export interface StudioDataSource {
   discardRaw(name: string): Promise<void>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
+
+  getFizgig(): Promise<FizgigState>;
+  saveFizgig(input: FizgigConnectionInput): Promise<FizgigState>;
+  uploadFizgigDataset(name: string): Promise<{ ok: boolean; name: string; folder?: string; dataset?: unknown }>;
+  startFizgigTraining(input: FizgigTrainInput): Promise<FizgigTrainResult>;
+  getFizgigRun(since?: number): Promise<{ run: FizgigState['run']; logs: Array<{ line: number; text: string }>; next: number }>;
+  stopFizgigTraining(): Promise<void>;
+  getFizgigOutputs(): Promise<{ runs: FizgigOutputRun[]; folders: string[] }>;
+  fizgigDownloadUrl(path: string): string;
+
+  getModalRuntime(): Promise<ModalRuntimeStatus>;
+  saveModalRuntime(input: ModalRuntimeInput): Promise<ModalRuntimeStatus>;
+  startModalRuntime(): Promise<ModalRuntimeStatus>;
+  stopModalRuntime(): Promise<ModalRuntimeStatus>;
+
+  getTrainingQueue(): Promise<TrainingQueueSummary>;
+  enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary>;
+  generateSamplePrompts(input: SamplePromptsInput): Promise<SamplePromptResult>;
+  approveTraining(jobId: string, input?: TrainingApproveInput): Promise<TrainingQueueSummary>;
+  continueTraining(jobId: string, input: TrainingContinueInput): Promise<TrainingQueueSummary>;
+  stopTraining(jobId: string): Promise<TrainingQueueSummary>;
+  retryTraining(jobId: string): Promise<TrainingQueueSummary>;
+  removeTraining(jobId: string): Promise<TrainingQueueSummary>;
+  getTrainingSamples(jobId: string): Promise<{ job_id: string; items: TrainingSample[]; error?: string }>;
+  trainingSampleUrl(jobId: string, path: string): string;
+  recoverTraining(jobId: string, input?: TrainingRecoverInput): Promise<TrainingRecoverResult>;
+
+  listWorkflows(): Promise<Workflow[]>;
+  getWorkflow(workflowId: string): Promise<Workflow>;
+  startWorkflow(input: WorkflowStartInput): Promise<Workflow>;
+  resumeWorkflow(workflowId: string, confirmSpend?: boolean): Promise<Workflow>;
+  approveWorkflowTest(workflowId: string, input?: { epochs?: number; megapixels?: string }): Promise<Workflow>;
+  cancelWorkflow(workflowId: string): Promise<Workflow>;
+  retryWorkflow(workflowId: string): Promise<Workflow>;
+
+  getAgentStatus(): Promise<AgentStatus>;
+  listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;
+  createAgentSession(context: AgentContext, title?: string): Promise<AgentSession>;
+  getAgentSession(sessionId: string): Promise<AgentSession>;
+  sendAgentMessage(sessionId: string, text: string, context: AgentContext): Promise<AgentSession>;
+  getAgentSettings(providerId?: string, refresh?: boolean): Promise<AgentModelSettings>;
+  saveAgentSettings(selection: AgentModelSelection): Promise<AgentModelSettings>;
+  listAgentProviders(): Promise<AgentProvider[]>;
+  createAgentProvider(input: AgentProviderInput): Promise<AgentProvider>;
+  updateAgentProvider(providerId: string, input: AgentProviderInput): Promise<AgentProvider>;
+  deleteAgentProvider(providerId: string): Promise<void>;
+  testAgentProvider(providerId: string): Promise<{ ok: boolean; [key: string]: unknown }>;
+  setAgentSessionModel(sessionId: string, selection: AgentModelSelection): Promise<AgentSession>;
+  cancelAgentTurn(sessionId: string): Promise<AgentSession>;
+  openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream;
 
   openJobStream(jobId: string, handlers: JobStreamHandlers): JobStream;
 }

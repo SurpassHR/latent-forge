@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, type ReactNode } from 'react';
+import {
+  Badge,
+  StudioIcon,
+  WorkbenchShell,
+  useStudioPreferences,
+  type CommandItem,
+  type IconName,
+} from '@xmsthc/studio-ui';
 import type { DatasetSummary, WorkspaceStage } from '../api/types';
-import { useStudioStore } from '../store/studio';
-import { Icon, type IconName } from './Icon';
-import { Badge, Button, IconButton } from './ui';
-import { CommandPalette } from './CommandPalette';
-import { ToastHost } from './ToastHost';
+import { useAgentStore } from '../store/agent';
+import { useAgentSettings } from '../api/hooks';
 import { usePreviewMode } from '../app/PreviewContext';
 import styles from './AppShell.module.css';
 
@@ -35,13 +40,23 @@ interface AppShellProps {
 const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }> = [
   { stage: 'library', label: '数据集库', icon: 'library' },
   { stage: 'collect', label: '采集', icon: 'collect' },
-  { stage: 'curate', label: '审核与裁剪', icon: 'curate' },
-  { stage: 'caption', label: '打标', icon: 'caption' },
-  { stage: 'upscale', label: '放大', icon: 'upscale' },
-  { stage: 'package', label: '组装与导出', icon: 'package' },
+  { stage: 'queue', label: '训练队列', icon: 'list' },
+  { stage: 'workflows', label: '工作流', icon: 'workflow' },
 ];
 
-const COLLECT_STAGES: WorkspaceStage[] = ['library', 'collect'];
+const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: string; projectOnly?: boolean }> = [
+  { stage: 'library', label: '前往数据集库', keywords: 'library gallery 数据集' },
+  { stage: 'collect', label: '开始新的采集', keywords: 'collect 采集 抓取' },
+  { stage: 'queue', label: '查看训练队列', keywords: 'train queue 训练 队列' },
+  { stage: 'workflows', label: '查看 Agent 工作流', keywords: 'workflow agent 自动化 流程' },
+  { stage: 'settings', label: 'Provider 与模型设置', keywords: 'provider model 模型 codex 设置' },
+  { stage: 'curate', label: '审核当前项目', keywords: 'review curate 审核', projectOnly: true },
+  { stage: 'caption', label: '打标当前项目', keywords: 'caption 打标', projectOnly: true },
+  { stage: 'upscale', label: '放大当前项目', keywords: 'upscale comfyui 放大', projectOnly: true },
+  { stage: 'crop', label: '裁剪当前项目', keywords: 'crop 裁剪 放大图', projectOnly: true },
+  { stage: 'package', label: '组装与导出当前项目', keywords: 'package export 打包 导出', projectOnly: true },
+];
+
 export function AppShell({
   activeStage,
   projectName,
@@ -62,237 +77,132 @@ export function AppShell({
 }: AppShellProps) {
   const inPreview = usePreviewMode();
   const showPreview = preview ?? inPreview;
-  const inspectorOpen = useStudioStore((state) => state.inspectorOpen);
-  const inspectorPinned = useStudioStore((state) => state.inspectorPinned);
-  const toggleInspector = useStudioStore((state) => state.toggleInspector);
-  const setInspectorPinned = useStudioStore((state) => state.setInspectorPinned);
-  const setInspectorOpen = useStudioStore((state) => state.setInspectorOpen);
-  const density = useStudioStore((state) => state.density);
-  const setDensity = useStudioStore((state) => state.setDensity);
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const agentOpen = useAgentStore((state) => state.open);
+  const toggleAgent = useAgentStore((state) => state.toggle);
+  const modelSettings = useAgentSettings().data;
+  const { theme, density, toggleTheme, toggleDensity } = useStudioPreferences();
+  const modelProvider = modelSettings?.provider;
+  const modelSelection = modelSettings?.selection;
+  const modelHealth = modelSettings?.validation.status;
+  const modelLabel = modelSelection?.model_id?.split('/').at(-1) || '选择模型';
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const typing = target?.matches('input, textarea, select, [contenteditable="true"]');
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j') {
         event.preventDefault();
-        setPaletteOpen(true);
-      } else if (!typing && event.key === '\\') {
-        event.preventDefault();
-        toggleInspector();
+        toggleAgent();
       }
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [toggleInspector]);
+  }, [toggleAgent]);
 
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const media = window.matchMedia('(max-width: 1180px)');
-    const collapseForNarrow = (matches: boolean) => {
-      if (matches && !inspectorPinned) setInspectorOpen(false);
-    };
-    collapseForNarrow(media.matches);
-    const onChange = (event: MediaQueryListEvent) => collapseForNarrow(event.matches);
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
-  }, [inspectorPinned, setInspectorOpen]);
-
-  useEffect(() => {
-    if (!inspectorPinned && !inspectorOpen) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && inspectorOpen && !inspectorPinned) setInspectorOpen(false);
-    };
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [inspectorOpen, inspectorPinned, setInspectorOpen]);
-
-  const visibleNav = useMemo(
-    () => NAV_ITEMS.filter((item) => COLLECT_STAGES.includes(item.stage) || projectName),
-    [projectName],
-  );
-  const projectStagesDisabled = !projectName;
+  const commands = useMemo<CommandItem[]>(() => {
+    const stages = STAGE_COMMANDS
+      .filter((command) => !command.projectOnly || Boolean(projectName))
+      .map((command) => ({
+        id: `stage-${command.stage}`,
+        label: command.label,
+        keywords: command.keywords,
+        group: '跳转',
+        icon: <StudioIcon name="arrow-right" size={15} />,
+        run: () => onNavigate(command.stage),
+      }));
+    const preferences: CommandItem[] = [
+      {
+        id: 'theme',
+        label: `切换为${theme === 'dark' ? '亮色' : '暗色'}主题`,
+        keywords: 'theme 主题 亮色 暗色',
+        group: '界面',
+        icon: <StudioIcon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />,
+        run: toggleTheme,
+      },
+      {
+        id: 'density',
+        label: `切换为${density === 'compact' ? '舒适' : '紧凑'}密度`,
+        keywords: 'density 密度 紧凑 舒适',
+        group: '界面',
+        icon: <StudioIcon name={density === 'compact' ? 'grid' : 'list'} size={15} />,
+        run: toggleDensity,
+      },
+      {
+        id: 'agent',
+        label: agentOpen ? '收起任务助手' : '打开任务助手',
+        keywords: 'agent codex 助手 ⌘J',
+        group: '操作',
+        icon: <StudioIcon name="sparkles" size={15} />,
+        run: toggleAgent,
+      },
+    ];
+    const projects = datasets.slice(0, 8).map((dataset) => ({
+      id: `project-${dataset.name}`,
+      label: dataset.name,
+      keywords: dataset.trigger,
+      group: '项目',
+      meta: `${dataset.images} 张 · ${dataset.captioned} 已打标`,
+      icon: <StudioIcon name="folder" size={15} />,
+      run: () => onOpenProject?.(dataset.name),
+    }));
+    return [...stages, ...preferences, ...projects];
+  }, [agentOpen, datasets, density, onNavigate, onOpenProject, projectName, theme, toggleAgent, toggleDensity, toggleTheme]);
 
   return (
-    <div className={`${styles.app} ${density === 'compact' ? styles.compact : ''}`}>
-      <header className={styles.header}>
-        <button type="button" className={styles.brand} onClick={() => onNavigate('library')} title="返回数据集库">
-          <span className={styles.brandMark} aria-hidden="true">
-            <span /><span />
-          </span>
-          <span className={styles.brandName}>LoRA Studio</span>
-          {showPreview && <Badge tone="accent">设计预览</Badge>}
-        </button>
-
-        <div className={styles.projectCrumb}>
-          {projectName ? (
-            <>
-              <span className={styles.crumbRoot}>项目</span>
-              <Icon name="chevron-right" size={12} />
-              <strong>{projectName}</strong>
-              {projectSubtitle && <span className={styles.projectSub}>{projectSubtitle}</span>}
-            </>
-          ) : (
-            <span className={styles.crumbMuted}>{showPreview ? '可点击的完整流程演示' : '本地数据集生产工作台'}</span>
-          )}
-        </div>
-
-        <div className={styles.headerActions}>
+    <WorkbenchShell
+      brand={{
+        name: 'LoRA Studio',
+        badge: showPreview ? <Badge tone="accent">设计预览</Badge> : undefined,
+        onClick: () => onNavigate('library'),
+      }}
+      breadcrumbs={projectName ? (
+        <>
+          <span className={styles.crumbRoot}>项目</span>
+          <StudioIcon name="chevron-right" size={13} />
+          <strong className={styles.crumbStrong}>{projectName}</strong>
+          {projectSubtitle && <span className={styles.projectSub}>{projectSubtitle}</span>}
+        </>
+      ) : (
+        <span className={styles.crumbMuted}>{showPreview ? '可点击的完整流程演示' : '本地数据集生产工作台'}</span>
+      )}
+      navItems={NAV_ITEMS.map((item) => ({
+        id: item.stage,
+        label: item.label,
+        icon: <StudioIcon name={item.icon} size={17} />,
+        badge: navState[item.stage]?.badge,
+        status: navState[item.stage]?.status,
+      }))}
+      activeNavId={activeStage}
+      onNavigate={(id) => onNavigate(id as WorkspaceStage)}
+      status={<span className={styles.serverStatus} title={statusText}><span className={`${styles.serverDot} ${serverOnline ? styles.serverOn : ''}`} />{serverOnline ? '打标在线' : '打标待启动'}</span>}
+      headerActions={
+        <>
+          <button
+            type="button"
+            className={`${styles.modelTrigger} ${modelHealth === 'invalid' ? styles.modelInvalid : ''}`}
+            onClick={() => { window.location.hash = showPreview ? '#/preview/settings' : '#/settings'; }}
+            title="Provider / Models 设置"
+            aria-label="Provider 与模型设置"
+          >
+            <span className={styles.modelDot} data-state={modelHealth || 'unknown'} />
+            <span className={styles.modelProvider}>{modelProvider?.name || modelSelection?.provider_id || '模型'}</span>
+            <span className={styles.modelName}>{modelLabel}</span>
+          </button>
           {showPreview && (
-            <button
-              type="button"
-              className={styles.previewExit}
-              onClick={() => { window.location.hash = '#/library'; }}
-            >
+            <button type="button" className={styles.previewExit} onClick={() => { window.location.hash = '#/library'; }}>
               退出预览
             </button>
           )}
-          <button type="button" className={styles.commandTrigger} onClick={() => setPaletteOpen(true)}>
-            <Icon name="search" size={14} />
-            <span>搜索与操作</span>
-            <kbd>⌘K</kbd>
-          </button>
-          <span className={`${styles.serverPill} ${serverOnline ? styles.serverOn : ''}`} title={statusText}>
-            <span className={styles.serverDot} />
-            {serverOnline ? '打标在线' : '打标待启动'}
-          </span>
-          <IconButton
-            icon={density === 'compact' ? 'list' : 'grid'}
-            label={density === 'compact' ? '切换为舒适密度' : '切换为紧凑密度'}
-            onClick={() => setDensity(density === 'compact' ? 'comfortable' : 'compact')}
-          />
-          <IconButton icon="settings" label="显示设置" active={inspectorOpen} onClick={() => setInspectorOpen(!inspectorOpen)} />
-        </div>
-      </header>
-
-      <div className={`${styles.workspace} ${inspectorOpen ? styles.withInspector : ''}`}>
-        <aside className={styles.rail} aria-label="流水线导航">
-          <div className={styles.railGroup}>
-            {visibleNav.slice(0, 2).map((item) => (
-              <RailButton
-                key={item.stage}
-                item={item}
-                active={activeStage === item.stage}
-                state={navState[item.stage]}
-                onClick={() => onNavigate(item.stage)}
-              />
-            ))}
-          </div>
-          <div className={styles.railRule} />
-          <div className={styles.railGroup}>
-            <span className={styles.railLabel}>当前项目</span>
-            {visibleNav.slice(2).map((item) => (
-              <RailButton
-                key={item.stage}
-                item={item}
-                active={activeStage === item.stage}
-                state={navState[item.stage]}
-                disabled={projectStagesDisabled}
-                onClick={() => onNavigate(item.stage)}
-              />
-            ))}
-          </div>
-          <div className={styles.railFooter}>
-            <span className={styles.railMeta}>LOCAL</span>
-            <span className={styles.railMeta}>v0.10</span>
-          </div>
-        </aside>
-
-        <main className={styles.main}>
-          <div className={styles.mainContent}>{children}</div>
-          {commandBar}
-        </main>
-
-        {inspectorOpen && (
-          <button
-            type="button"
-            className={styles.inspectorScrim}
-            aria-label="关闭检查器"
-            onClick={() => setInspectorOpen(false)}
-          />
-        )}
-        {inspectorOpen && (
-          <aside className={`${styles.inspector} ${styles.inspectorOpen}`} aria-label={inspectorTitle}>
-            <div className={styles.inspectorHeader}>
-              <div>
-                <span className={styles.inspectorEyebrow}>{inspectorEyebrow}</span>
-                <h2>{inspectorTitle}</h2>
-              </div>
-              <div className={styles.inspectorHeaderActions}>
-                {inspectorActions}
-                <IconButton
-                  icon="pin"
-                  label={inspectorPinned ? '取消固定检查器' : '固定检查器'}
-                  active={inspectorPinned}
-                  onClick={() => setInspectorPinned(!inspectorPinned)}
-                />
-                <IconButton icon="close" label="收起检查器" onClick={() => setInspectorOpen(false)} />
-              </div>
-            </div>
-            <div className={styles.inspectorBody}>{inspector}</div>
-          </aside>
-        )}
-        {!inspectorOpen && (
-          <button type="button" className={styles.inspectorHandle} onClick={() => setInspectorOpen(true)} title="打开检查器（\\）">
-            <Icon name="chevron-left" size={14} />
-            <span>检查器</span>
-          </button>
-        )}
-      </div>
-      <ToastHost />
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        datasets={datasets}
-        projectName={projectName}
-        onNavigate={(stage) => {
-          setPaletteOpen(false);
-          onNavigate(stage);
-        }}
-        onOpenProject={(name) => {
-          setPaletteOpen(false);
-          onOpenProject?.(name);
-        }}
-      />
-    </div>
-  );
-}
-
-function RailButton({
-  item,
-  active,
-  state,
-  disabled,
-  onClick,
-}: {
-  item: { stage: WorkspaceStage; label: string; icon: IconName };
-  active: boolean;
-  state?: StageNavState;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`${styles.railButton} ${active ? styles.railActive : ''} ${state?.status === 'attention' ? styles.railAttention : ''}`}
-      onClick={onClick}
-      disabled={disabled}
-      title={item.label}
-      aria-current={active ? 'page' : undefined}
+        </>
+      }
+      inspectorTitle={inspectorTitle}
+      inspectorEyebrow={inspectorEyebrow}
+      inspector={inspector}
+      inspectorActions={inspectorActions}
+      inspectorStorageKey="lora-studio-inspector"
+      commandBar={commandBar}
+      commands={commands}
+      railFooter={<><span>LOCAL</span><span>v0.16</span></>}
     >
-      <span className={styles.railIcon}><Icon name={item.icon} size={16} /></span>
-      <span className={styles.railText}>{item.label}</span>
-      {state?.badge !== undefined && state.badge !== 0 && (
-        <span className={styles.railBadge}>{state.badge}</span>
-      )}
-      {state?.status === 'done' && !state.badge && (
-        <span className={styles.railDone}><Icon name="check" size={12} /></span>
-      )}
-    </button>
+      {children}
+    </WorkbenchShell>
   );
-}
-
-export function ShellButton({ children, onClick, icon }: { children: ReactNode; onClick: () => void; icon?: IconName }) {
-  return <Button variant="ghost" icon={icon} onClick={onClick}>{children}</Button>;
 }

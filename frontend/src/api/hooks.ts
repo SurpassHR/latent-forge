@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useStudioSource } from '../app/DataSourceContext';
 import { queryKeys } from '../app/query';
 import type { JobEvent } from './types';
+import type { AgentStreamEvent } from './types';
 
 export function useDatasets() {
   const source = useStudioSource();
@@ -68,6 +69,61 @@ export function useVersion() {
   });
 }
 
+export function useFizgig() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.fizgig,
+    queryFn: () => source.getFizgig(),
+    retry: 0,
+  });
+}
+
+export function useTrainingQueue() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.trainingQueue,
+    queryFn: () => source.getTrainingQueue(),
+    refetchInterval: 3_000,
+    retry: 0,
+  });
+}
+
+export function useModalRuntime() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.modalRuntime,
+    queryFn: () => source.getModalRuntime(),
+    refetchInterval: (query) => {
+      const phase = query.state.data?.phase;
+      return phase && ['preparing', 'deploying', 'starting_fizgig', 'stopping'].includes(phase)
+        ? 2_000
+        : 8_000;
+    },
+    retry: 0,
+  });
+}
+
+export function useWorkflows() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: () => source.listWorkflows(),
+    refetchInterval: 4_000,
+    retry: 0,
+  });
+}
+
+export function useWorkflow(workflowId: string | undefined) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.workflow(workflowId || ''),
+    queryFn: () => source.getWorkflow(workflowId as string),
+    enabled: Boolean(workflowId),
+    refetchInterval: 2_000,
+    retry: 0,
+  });
+}
+
 export function useJobStream(jobId: string | null | undefined, onEvent: (event: JobEvent) => void) {
   const source = useStudioSource();
   const handler = useRef(onEvent);
@@ -78,4 +134,67 @@ export function useJobStream(jobId: string | null | undefined, onEvent: (event: 
       onEvent: (event) => handler.current(event),
     }).close;
   }, [jobId, source]);
+}
+
+export function useAgentStatus(enabled = true) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentStatus,
+    queryFn: () => source.getAgentStatus(),
+    enabled,
+    staleTime: 10_000,
+    retry: 0,
+  });
+}
+
+export function useAgentSettings(providerId = '', enabled = true) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentSettings(providerId),
+    queryFn: () => source.getAgentSettings(providerId),
+    enabled,
+    staleTime: 20_000,
+    retry: 0,
+  });
+}
+
+export function useAgentSessions(enabled = true) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentSessions,
+    queryFn: () => source.listAgentSessions(),
+    enabled,
+    staleTime: 2_000,
+    retry: 0,
+  });
+}
+
+export function useAgentSession(sessionId: string | null) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentSession(sessionId || ''),
+    queryFn: () => source.getAgentSession(sessionId as string),
+    enabled: Boolean(sessionId),
+    refetchInterval: (query) => query.state.data?.status === 'running' ? 2_500 : false,
+  });
+}
+
+export function useAgentStream(sessionId: string | null, onError?: (message: string) => void) {
+  const source = useStudioSource();
+  const client = useQueryClient();
+  const handler = useRef(onError);
+  handler.current = onError;
+  useEffect(() => {
+    if (!sessionId) return;
+    return source.openAgentStream(sessionId, {
+      onEvent: (event: AgentStreamEvent) => {
+        if (event.type === 'session' && event.session) {
+          client.setQueryData(queryKeys.agentSession(event.session.id), event.session);
+          void client.invalidateQueries({ queryKey: queryKeys.agentSessions });
+        } else if (event.type === 'error' && event.message) {
+          handler.current?.(event.message);
+        }
+      },
+    }).close;
+  }, [client, sessionId, source]);
 }

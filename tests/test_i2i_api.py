@@ -55,6 +55,7 @@ def test_create_import_pair_finalize_build(client):
     card = next(item for item in listing if item["name"] == "pairs")
     assert card["type"] == "i2i"
     assert card["i2i"]["sides"]["start"]["total"] == 1
+    assert card["cover"].endswith("/_i2i/inbox/end/b.png")
 
     r = client.post("/api/datasets/pairs/i2i/pairs", json={"start": "a.png", "end": "b.png"})
     assert r.status_code == 200, r.text
@@ -64,6 +65,9 @@ def test_create_import_pair_finalize_build(client):
     r = client.post("/api/datasets/pairs/i2i/finalize")
     assert r.status_code == 200, r.text
     assert r.json()["pairs"] == 1
+    card = next(item for item in client.get("/api/datasets").json()
+                if item["name"] == "pairs")
+    assert card["cover"].endswith("/raw/pairs/end/b.png")
 
     # build needs the end caption; write it the way the caption stage does
     end_caps = server_mod.DATA_DIR / "raw" / "pairs" / "end" / "captions.json"

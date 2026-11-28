@@ -50,7 +50,7 @@ describe('ModalRuntimeCard', () => {
     expect(screen.getByText('已停止')).toBeInTheDocument();
     expect(screen.getByText(/训练全部结束后自动停止/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /启动 Modal/ }));
-    await user.click(screen.getByRole('button', { name: '启动配置' }));
+    await user.click(screen.getByRole('button', { name: 'Modal 配置（可选）' }));
     expect(onStart).toHaveBeenCalledOnce();
     expect(onConfigure).toHaveBeenCalledOnce();
   });

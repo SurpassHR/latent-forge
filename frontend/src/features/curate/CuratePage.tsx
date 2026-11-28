@@ -343,8 +343,8 @@ export function CuratePage() {
   };
 
   const openCrop = (item: ReviewItem) => {
-    void item;
-    navigate(`/project/${encodeURIComponent(name)}/crop`);
+    setActiveFile(item.file);
+    setMode('crop');
   };
 
   const chooseItem = (item: ReviewItem, index: number, event: React.MouseEvent) => {
@@ -644,8 +644,8 @@ function ReviewTile({
     ? `/api/jobs/${encodeURIComponent(jobId || '')}/review/${encodeURIComponent(item.file)}/thumb`
     : item.url;
   return (
-    <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`} onDoubleClick={onCrop}>
-      <button type="button" className={styles.tileImage} aria-label={item.file} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onCrop(); }}>
+    <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}>
+      <button type="button" className={styles.tileImage} aria-label={`${item.file}，双击预览`} onClick={onSelect} onDoubleClick={(event) => { event.preventDefault(); onPreview(); }}>
         {item.media === 'video' ? (
           <>
             <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />

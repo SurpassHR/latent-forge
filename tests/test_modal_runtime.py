@@ -78,6 +78,24 @@ def test_modal_config_rejects_unsafe_resource_values(tmp_path):
     assert cfg["startup_timeout_seconds"] == 60
 
 
+def test_ready_state_allows_direct_fizgig_without_modal(tmp_path):
+    runtime = ModalRuntime(
+        lambda: tmp_path,
+        queue_summary=lambda: {"jobs": []},
+        fizgig_config=lambda: {"url": "https://example.modal.run"},
+        save_fizgig=lambda patch: None,
+        autostart=False,
+    )
+    runtime._config = lambda: {"configured": True}
+    runtime._phase = "stopped"
+    assert runtime.ready_state() == (True, "")
+
+    runtime._fizgig_config = lambda: {"url": ""}
+    ready, detail = runtime.ready_state()
+    assert ready is False
+    assert "Modal" in detail
+
+
 def test_modal_env_bypasses_local_proxy_without_dropping_entries(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "example.com")
     monkeypatch.delenv("no_proxy", raising=False)

@@ -1,4 +1,5 @@
-import { Button, Modal } from '@xmsthc/studio-ui';
+import { useEffect } from 'react';
+import { Button, Icon, Modal } from '@xmsthc/studio-ui';
 import type { TrainingQueueJob, TrainingSample } from '../../api/types';
 import { formatResolution, useImageSize } from '../../lib/image';
 import { promptForSample } from './samplePrompt';
@@ -8,14 +9,39 @@ export function SampleImageModal({
   sample,
   job,
   url,
+  onNavigate,
   onClose,
 }: {
   sample: TrainingSample | null;
   job: TrainingQueueJob | null;
   url: string;
+  onNavigate: (sample: TrainingSample) => void;
   onClose: () => void;
 }) {
   const imageSize = useImageSize(url);
+  const samples = job?.samples ?? [];
+  const index = sample ? samples.findIndex((item) => item.path === sample.path) : -1;
+  const previous = index > 0 ? samples[index - 1] : null;
+  const next = index >= 0 && index < samples.length - 1 ? samples[index + 1] : null;
+
+  useEffect(() => {
+    if (!sample || (!previous && !next)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.key === 'ArrowLeft' && previous) {
+        event.preventDefault();
+        onNavigate(previous);
+      } else if (event.key === 'ArrowRight' && next) {
+        event.preventDefault();
+        onNavigate(next);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [next, onNavigate, previous, sample]);
+
   if (!sample) return null;
 
   return (
@@ -28,8 +54,35 @@ export function SampleImageModal({
     >
       <div className={styles.detail}>
         <div className={styles.media}>
+          {samples.length > 1 && (
+            <>
+              <button
+                type="button"
+                className={`${styles.navButton} ${styles.navPrevious}`}
+                aria-label="上一张样例图"
+                disabled={!previous}
+                onClick={() => previous && onNavigate(previous)}
+              >
+                <Icon name="chevron-left" size={22} />
+              </button>
+              <button
+                type="button"
+                className={`${styles.navButton} ${styles.navNext}`}
+                aria-label="下一张样例图"
+                disabled={!next}
+                onClick={() => next && onNavigate(next)}
+              >
+                <Icon name="chevron-right" size={22} />
+              </button>
+            </>
+          )}
           <img src={url} alt={sample.name} onLoad={imageSize.onLoad} />
-          <span className={styles.resolution}>{formatResolution(imageSize.size)}</span>
+          <div className={styles.imageMeta}>
+            <span className={styles.resolution}>{formatResolution(imageSize.size)}</span>
+            {samples.length > 1 && index >= 0 && (
+              <span className={styles.navHint}>{index + 1} / {samples.length} · ← → 切换</span>
+            )}
+          </div>
         </div>
         <div className={styles.meta}>
           <div><span>分辨率</span><strong>{formatResolution(imageSize.size)}</strong></div>

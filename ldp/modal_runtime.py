@@ -490,11 +490,20 @@ class ModalRuntime:
         A Studio that has never been configured keeps the legacy behaviour and
         lets an independently deployed Fizgig handle the request.  Once launch
         management is configured, a stopped app is an explicit gate.
+
+        A saved Fizgig URL is authoritative: Modal is only one way to provide
+        that backend.  Direct Fizgig deployments must not be blocked just
+        because an old Modal launch profile still exists.
         """
         config = self._config()
+        fizgig = self._fizgig_config()
         with self._lock:
             phase = self._phase
             error = self._error
+        if str(fizgig.get("url") or "").strip():
+            if phase in ACTIVE_PHASES:
+                return False, "Modal/Fizgig 正在启动，训练会继续排队"
+            return True, ""
         if not config["configured"]:
             return True, ""
         if phase == "ready":

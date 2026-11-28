@@ -12,6 +12,7 @@ import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
 import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
+import { FizgigConnectCard } from '../../components/FizgigConnectCard';
 import { formatDate, nextProjectStage } from '../../lib/project';
 import type {
   ModalRuntimeInput, TrainingQueueJob, TrainingQueueStatus, TrainingSample,
@@ -372,7 +373,7 @@ export function TrainingQueuePage() {
       <AppShell
         activeStage="queue"
         serverOnline={Boolean(serverQuery.data?.running)}
-        statusText={runtime?.detail || fizgig?.detail || '训练队列'}
+        statusText={fizgig?.detail || runtime?.detail || '训练队列'}
         navState={{ queue: { badge: jobs.length, status: active ? 'active' : jobs.length ? 'attention' : 'idle' } }}
         onNavigate={(stage) => {
           if (stage === 'library') navigate('/library');
@@ -418,8 +419,8 @@ export function TrainingQueuePage() {
               {focusedName && (
                 <Button size="sm" icon="chevron-left" onClick={() => navigate('/train')}>返回训练队列</Button>
               )}
-              <Badge tone={runtime?.phase === 'ready' ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
-                {runtime?.phase === 'ready' ? 'Modal · Fizgig 就绪' : (focusedActive ?? active) ? 'GPU 训练中' : 'Modal 未就绪'}
+              <Badge tone={fizgig?.connected ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
+                {fizgig?.connected ? 'Fizgig 在线' : runtime?.phase === 'ready' ? 'Fizgig 唤醒中' : (focusedActive ?? active) ? 'GPU 训练中' : 'Fizgig 未连接'}
               </Badge>
               {fizgig?.stats?.device_name && <span className={styles.device}>{fizgig.stats.device_name}</span>}
               </div>
@@ -441,21 +442,14 @@ export function TrainingQueuePage() {
             ]}
           />
 
-          {runtime && runtime.phase !== 'ready' && (
-            <div className={styles.runtimeNotice}>
-              <div>
-                <strong>{runtime.configured ? 'Modal / Fizgig 尚未就绪' : '先配置 Modal 启动方式'}</strong>
-                <span>{runtime.detail || '队列会保留任务，直到 Modal 和 Fizgig 可以接收训练。'}</span>
-              </div>
-              <div className={styles.runtimeNoticeActions}>
-                <Button size="sm" icon="settings" onClick={() => setRuntimeOpen(true)}>启动配置</Button>
-                {runtime.configured && ['stopped', 'error', 'unconfigured'].includes(runtime.phase) && (
-                  <Button size="sm" variant="accent" icon="play" onClick={() => void startRuntime()} disabled={runtimeBusy}>
-                    启动 Modal + Fizgig
-                  </Button>
-                )}
-              </div>
-            </div>
+          {!fizgig?.connected && (
+            <FizgigConnectCard
+              compact
+              fizgig={fizgig}
+              runtime={runtime}
+              onConfigureModal={() => setRuntimeOpen(true)}
+              onStartModal={() => void startRuntime()}
+            />
           )}
 
           {queueQuery.isLoading ? (
@@ -552,6 +546,9 @@ export function TrainingQueuePage() {
         sample={sampleDetail?.sample ?? null}
         job={sampleDetail?.job ?? null}
         url={sampleDetail ? source.trainingSampleUrl(sampleDetail.job.id, sampleDetail.sample.path) : ''}
+        onNavigate={(sample) => setSampleDetail((current) => (
+          current ? { ...current, sample } : current
+        ))}
         onClose={() => setSampleDetail(null)}
       />
 

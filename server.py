@@ -2795,6 +2795,8 @@ class TrainingQueueBody(BaseModel):
     sample_prompts: list[str] | None = None
     formal_epochs: int | None = Field(default=None, ge=1, le=500)
     formal_megapixels: str = ""
+    train_mode: str = "t2i"
+    edit_instruction: str = ""
     force: bool = False
     overrides: dict = Field(default_factory=dict)
 
@@ -3197,21 +3199,25 @@ def list_datasets():
                 state = i2i_store.state(d)
                 built = (DATA_DIR / "dataset" / d.name).is_dir()
                 end_dir = d / "end"
-                cover_name = ""
+                cover = ""
                 if end_dir.is_dir():
                     cover_name = next((p.name for p in sorted(end_dir.iterdir())
                                        if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                    if cover_name:
+                        cover = f"/data/raw/{d.name}/end/{cover_name}"
                 inbox_end = d / "_i2i" / "inbox" / "end"
-                if not cover_name and inbox_end.is_dir():
+                if not cover and inbox_end.is_dir():
                     cover_name = next((p.name for p in sorted(inbox_end.iterdir())
                                        if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                    if cover_name:
+                        cover = f"/data/raw/{d.name}/_i2i/inbox/end/{cover_name}"
                 pairs = len(state.get("pairs") or [])
                 captioned = state["sides"]["end"]["captioned"]
                 out.append({
                     "name": d.name, "type": "i2i", "images": pairs,
                     "captioned": captioned,
                     "trigger": state.get("trigger", ""),
-                    "cover": (f"/data/raw/{d.name}/end/{cover_name}" if cover_name else ""),
+                    "cover": cover,
                     "built": built, "has_raw": True, "mtime": d.stat().st_mtime,
                     "i2i": state,
                     "edit_instruction": state.get("edit_instruction", ""),

@@ -6,10 +6,11 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, EmptyState, Field, Input, MetricGrid, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
+import { Badge, Button, Field, Input, MetricGrid, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
 import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
+import { FizgigConnectCard } from '../../components/FizgigConnectCard';
 import { ConfirmDialog } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
@@ -102,6 +103,13 @@ export function TrainPage() {
   const family = families.find((entry) => entry.key === familyKey) ?? families[0];
   const selectedFamily = familyKey || familyChoices[0]?.value || 'krea2';
   const presets = family?.presets ?? [];
+  const pairCount = i2i?.pairs.length ?? 0;
+  const endCaptioned = i2i?.sides.end.captioned ?? 0;
+  const captionDone = isI2i ? (pairCount > 0 && endCaptioned >= pairCount) : (items.length > 0 && captioned === items.length);
+  const dataReady = Boolean(dataset?.built) && captionDone;
+  const allFamilies = fizgig?.schema?.families ?? [];
+  const mossConfigured = allFamilies.some((entry) => entry.key === 'moss_image');
+  const mossEditBlocked = isI2i && mossConfigured && !families.some((entry) => entry.key === 'moss_image');
 
   useEffect(() => {
     if (!family) return;
@@ -268,96 +276,14 @@ export function TrainPage() {
       ? (i2i?.pairs.length ? Math.min(1, i2i.sides.end.captioned / i2i.pairs.length) : 0)
       : (items.length ? captioned / items.length : 0));
   const outputs = (fizgig?.outputs?.runs ?? []).slice(0, 6);
-  const runtimeStarting = Boolean(runtime?.phase && ['preparing', 'deploying', 'starting_fizgig', 'stopping'].includes(runtime.phase));
 
   const inspector = (
     <div className={styles.inspector}>
       <section className={styles.section}>
-        <ModalRuntimeCard
-          status={runtime}
-          busy={runtimeBusy}
-          onConfigure={() => setConnectOpen(true)}
-          onStart={() => void startRuntime()}
-          onStop={() => setStopRuntimeOpen(true)}
-        />
-      </section>
-
-      <section className={styles.section}>
-        <span className={styles.label}>训练参数</span>
-        <Field label="训练策略" hint="默认先低分辨率测试，看样例后再排正式训练">
-          <Select value={strategy} onChange={(event) => setStrategy(event.target.value as TrainingStrategy)}>
-            <option value="test">先测试（0.25 MP / 2 epochs）→ 确认后正式</option>
-            <option value="formal">直接正式训练（高分辨率）</option>
-          </Select>
-        </Field>
-        <Field label="训练系列" hint={familyChoices[0]?.pendingSchema ? '启动 Fizgig 后加载完整列表；当前使用默认系列' : undefined}>
-          <Select
-            value={selectedFamily}
-            disabled={familyChoices[0]?.pendingSchema}
-            onChange={(event) => { setFamilyKey(event.target.value); setPreset(''); }}
-          >
-            {familyChoices.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
-          </Select>
-        </Field>
-        {presets.length > 0 && (
-          <Field label="预设">
-            <Select value={preset} onChange={(event) => setPreset(event.target.value)}>
-              {presets.map((entry) => <option key={entry.name} value={entry.name}>{entry.name}</option>)}
-            </Select>
-          </Field>
-        )}
-        <Field label="LoRA 名称">
-          <Input value={loraName} onChange={(event) => setLoraName(event.target.value)} placeholder={name} />
-        </Field>
-        <div className={styles.pair}>
-          <Field label="正式 Epochs">
-            <Input type="number" min={1} max={100} value={epochs} onChange={(event) => setEpochs(Math.max(1, Number(event.target.value) || 1))} />
-          </Field>
-          <Field label="正式 MP">
-            <Select value={megapixels} onChange={(event) => setMegapixels(event.target.value)}>
-              {['0.25', '0.37', '0.5', '0.75', '1.0'].map((value) => <option key={value} value={value}>{value}</option>)}
-            </Select>
-          </Field>
-        </div>
-        {isI2i ? (
-          <Field label="Edit 指令" hint="只用于 Fizgig Edit 预览，不写入 caption；留空时用第一张 end caption">
-            <Textarea
-              value={editInstruction}
-              onChange={(event) => setEditInstruction(event.target.value)}
-              rows={3}
-              placeholder="例如 turn this into a photorealistic photo"
-            />
-          </Field>
-        ) : (
-          <SamplePromptEditor
-            value={samplePromptText}
-            onChange={updatePromptText}
-            onGenerate={generatePrompts}
-            generating={generatingPrompts}
-            error={promptError}
-            onOpenSettings={() => navigate('/settings')}
-            trigger={dataset?.trigger}
-          />
-        )}
-        <p className={styles.hint}>{strategy === 'test'
-          ? '测试阶段固定 2 epochs / 0.25 MP；通过后队列会按上面的正式参数安排高分辨率训练。'
-          : '直接正式训练会按上面的 Epochs / MP 排队；开始训练会占用 Modal GPU 并按分钟计费。'}</p>
-      </section>
-
-      <section className={styles.section}>
-        <span className={styles.label}>本地数据集</span>
-        <MetricGrid
-          columns={2}
-          items={[
-            { label: isI2i ? '配对数' : '图片', value: isI2i ? (i2i?.pairs.length ?? 0) : items.length },
-            { label: '已打标', value: isI2i ? (i2i?.sides.end.captioned ?? 0) : captioned, tone: (isI2i ? (i2i?.sides.end.captioned ?? 0) === (i2i?.pairs.length ?? 0) : captioned === items.length) ? 'accent' : 'warn' },
-            { label: '远端', value: remoteDataset ? '已上传' : '未上传' },
-            { label: '组装', value: dataset?.built ? '完成' : '未完成' },
-          ]}
-        />
-        <Button size="sm" icon="upload" onClick={upload} disabled={!connected || !dataset?.built || uploading}>
-          {uploading ? '上传中…' : '只上传，不训练'}
-        </Button>
+        <span className={styles.label}>训练控制台</span>
+        <p className={styles.hint}>训练参数、运行环境和本地数据集都已移到左侧主区域，侧栏只保留入口。</p>
+        <p className={styles.hint}>{connected ? 'Fizgig 已连接；训练配置在左侧「训练配置」。' : 'Fizgig 未连接；在左侧连接后端。'}</p>
+        <Button size="sm" icon="list" onClick={() => navigate('/train')}>打开训练队列</Button>
       </section>
     </div>
   );
@@ -373,13 +299,13 @@ export function TrainPage() {
         commandBar={
           <CommandBar
             left={<span className={styles.barMeta}>{items.length} 张 · {captioned} 已打标</span>}
-            center={<span>{running ? `训练中 · ${run?.progress?.epoch ?? 0}/${run?.progress?.total_epochs ?? epochs} epoch` : paused ? 'Fizgig 已暂停' : connected ? 'Fizgig 已连接' : runtime?.detail || '等待启动 Modal'}</span>}
+            center={<span>{running ? `训练中 · ${run?.progress?.epoch ?? 0}/${run?.progress?.total_epochs ?? epochs} epoch` : paused ? 'Fizgig 已暂停' : connected ? 'Fizgig 已连接' : fizgig?.detail || '等待连接 Fizgig'}</span>}
             progress={progress}
             actions={
               <>
                 <Button icon="refresh" onClick={refresh} disabled={fizgigQuery.isFetching}>刷新</Button>
                 <Button icon="list" onClick={() => navigate('/train')}>训练队列</Button>
-                <Button variant="primary" icon="plus" onClick={() => void start()} disabled={!(connected || runtime?.configured) || !dataset?.built || starting || uploading}>
+                <Button variant="primary" icon="plus" onClick={() => void start()} disabled={!(connected || runtime?.configured) || !dataReady || starting || uploading}>
                   {starting ? '加入中…' : strategy === 'test' ? '加入测试队列' : '加入正式队列'}
                 </Button>
               </>
@@ -389,13 +315,13 @@ export function TrainPage() {
       >
         <Page>
           <PageHeader
-            kicker="MODAL FIZGIG / TRAINING"
+            kicker="FIZGIG / TRAINING"
             title="训练"
-            description="把已经审核、打标、组装好的数据集交给 Modal 上的 Fizgig。训练是可选阶段；连接和费用都由你控制。"
+            description="把已经审核、打标、组装好的数据集交给 Fizgig 后端。Modal 只是可选的启动方式；连接和费用都由你控制。"
             actions={
               <div className={styles.headerStatus}>
               <Badge tone={connected ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
-                {connected ? 'Fizgig 在线' : runtime?.phase === 'ready' ? 'Fizgig 唤醒中' : 'Modal 未就绪'}
+                {connected ? 'Fizgig 在线' : runtime?.phase === 'ready' ? 'Fizgig 唤醒中' : 'Fizgig 未连接'}
               </Badge>
               {fizgig?.stats?.device_name && <span className={styles.device}>{fizgig.stats.device_name}</span>}
               </div>
@@ -404,29 +330,120 @@ export function TrainPage() {
 
           {!connected ? (
             <div className={styles.connectEmpty}>
-              <EmptyState
-                icon="server"
-                title={runtime?.phase === 'ready' ? 'Fizgig 正在唤醒' : runtime?.configured ? '启动 Modal 与 Fizgig' : '配置 Modal 启动方式'}
-                action={runtime?.phase === 'ready' ? (
-                  <Button icon="refresh" onClick={() => void refresh()}>刷新 Fizgig 状态</Button>
-                ) : runtime?.configured ? (
-                  <Button variant="accent" icon="play" onClick={() => void startRuntime()} disabled={runtimeBusy || runtimeStarting}>
-                    {runtimeStarting ? '正在启动…' : '一键启动 Modal + Fizgig'}
-                  </Button>
-                ) : (
-                  <Button variant="accent" icon="settings" onClick={() => setConnectOpen(true)}>打开启动配置</Button>
-                )}
-              >
-                在启动配置里指定本机的 modal-fizgig 目录、Modal CLI 和 GPU。Studio 会部署 Modal、创建或复用代理令牌，并主动唤醒 Fizgig；训练排空后可以自动停止应用释放 GPU。
-              </EmptyState>
+              <FizgigConnectCard
+                fizgig={fizgig}
+                runtime={runtime}
+                onConfigureModal={() => setConnectOpen(true)}
+                onStartModal={() => void startRuntime()}
+              />
               <div className={styles.helpGrid}>
-                <div><span>01</span><strong>配置 Modal 启动</strong><p>选择 modal-fizgig 项目、CLI、profile 和 GPU；不启动就不会产生 GPU 费用。</p></div>
-                <div><span>02</span><strong>启动并唤醒</strong><p>Studio 执行 deploy，自动生成缺失的代理令牌，再请求 Fizgig 直到 schema 就绪。</p></div>
-                <div><span>03</span><strong>训练后释放</strong><p>默认先测试再正式；队列无运行中或待确认任务后自动 <code>modal app stop</code>。</p></div>
+                <div><span>01</span><strong>已有 Fizgig</strong><p>直接填 Web URL 和代理令牌即可连接；不依赖 Modal，也不产生 Modal 部署费用。</p></div>
+                <div><span>02</span><strong>没有 Fizgig</strong><p>可选：在 Modal 配置里部署 modal-fizgig，Studio 会创建令牌并唤醒后端。</p></div>
+                <div><span>03</span><strong>训练与释放</strong><p>默认先测试再正式；如果后端由 Modal 启动，队列排空后可以自动停止释放 GPU。</p></div>
               </div>
             </div>
           ) : (
             <div className={styles.workspace}>
+              <section className={styles.setupPanel}>
+                <div className={styles.setupHead}>
+                  <div>
+                    <strong>训练配置</strong>
+                    <span>在这里选系列和参数，然后直接开始；完整参数仍在右侧检查器。</span>
+                  </div>
+                  <Badge tone={connected ? 'accent' : 'warn'} dot>{connected ? 'Fizgig 在线' : 'Fizgig 未连接'}</Badge>
+                </div>
+                <div className={styles.setupGrid}>
+                  <Field label="训练策略" hint="先测试，看样例后再正式">
+                    <Select value={strategy} onChange={(event) => setStrategy(event.target.value as TrainingStrategy)}>
+                      <option value="test">先测试（0.25 MP / 2 epochs）</option>
+                      <option value="formal">直接正式训练</option>
+                    </Select>
+                  </Field>
+                  <Field label="训练系列" hint={familyChoices[0]?.pendingSchema ? '启动 Fizgig 后加载完整列表；当前使用默认系列' : undefined}>
+                    <Select
+                      value={selectedFamily}
+                      disabled={familyChoices[0]?.pendingSchema}
+                      onChange={(event) => { setFamilyKey(event.target.value); setPreset(''); }}
+                    >
+                      {mossEditBlocked && <option value="moss_image" disabled>MOSS-Image（不支持 Edit/I2I）</option>}
+                      {familyChoices.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+                    </Select>
+                  </Field>
+                  {presets.length > 0 && (
+                    <Field label="预设">
+                      <Select value={preset} onChange={(event) => setPreset(event.target.value)}>
+                        {presets.map((entry) => <option key={entry.name} value={entry.name}>{entry.name}</option>)}
+                      </Select>
+                    </Field>
+                  )}
+                  <Field label="LoRA 名称">
+                    <Input value={loraName} onChange={(event) => setLoraName(event.target.value)} placeholder={name} />
+                  </Field>
+                  <Field label="正式 Epochs">
+                    <Input type="number" min={1} max={100} value={epochs} onChange={(event) => setEpochs(Math.max(1, Number(event.target.value) || 1))} />
+                  </Field>
+                  <Field label="正式 MP">
+                    <Select value={megapixels} onChange={(event) => setMegapixels(event.target.value)}>
+                      {['0.25', '0.37', '0.5', '0.75', '1.0'].map((value) => <option key={value} value={value}>{value}</option>)}
+                    </Select>
+                  </Field>
+                </div>
+                {isI2i ? (
+                  <Field label="Edit 指令" hint="只用于 Fizgig Edit 预览，不写入 caption；留空时用第一张 end caption">
+                    <Textarea
+                      value={editInstruction}
+                      onChange={(event) => setEditInstruction(event.target.value)}
+                      rows={3}
+                      placeholder="例如 turn this into a photorealistic photo"
+                    />
+                  </Field>
+                ) : (
+                  <details className={styles.advancedPanel}>
+                    <summary>样本提示词（可选）</summary>
+                    <SamplePromptEditor
+                      value={samplePromptText}
+                      onChange={updatePromptText}
+                      onGenerate={generatePrompts}
+                      generating={generatingPrompts}
+                      error={promptError}
+                      onOpenSettings={() => navigate('/settings')}
+                      trigger={dataset?.trigger}
+                    />
+                  </details>
+                )}
+                <div className={styles.setupActions}>
+                  <Button variant="primary" icon="play" onClick={() => void start()} disabled={!connected || !dataReady || starting || uploading}>
+                    {starting ? '加入中…' : strategy === 'test' ? '开始：加入测试队列' : '开始：加入正式队列'}
+                  </Button>
+                  <span className={styles.setupHint}>
+                    {dataReady ? '数据集已就绪；开始后会先上传到 Fizgig。' : '先完成组装和打标；训练页不会绕过这些门禁。'}
+                  </span>
+                </div>
+              </section>
+
+              {mossEditBlocked && (
+                <section className={styles.warningBanner}>
+                  <strong>当前是 I2I 数据集，但 MOSS-Image 不支持 Edit LoRA</strong>
+                  <span>
+                    Fizgig 的 MOSS 系列没有 edit_training，所以训练系列里 MOSS 只显示为禁用项，当前自动落到了其它 Edit 系列。
+                    要用已配置的 MOSS Base/SFT：请用 end 图建一个 T2I 风格 LoRA，推理时再用 img2img；
+                    要训练真正的 I2I Edit LoRA，需要下载 Flux 2 Klein / Flux 3 / Qwen Image 等支持 Edit 的底模。
+                    当前选中的 Edit 系列如果还没下载底模，开始会失败；请先在 Fizgig Preferences 下载。
+                  </span>
+                </section>
+              )}
+
+              <details className={styles.advancedPanel}>
+                <summary>运行环境 / Modal 启动（可选）</summary>
+                <ModalRuntimeCard
+                  status={runtime}
+                  busy={runtimeBusy}
+                  onConfigure={() => setConnectOpen(true)}
+                  onStart={() => void startRuntime()}
+                  onStop={() => setStopRuntimeOpen(true)}
+                />
+              </details>
+
               <div className={styles.runPanel}>
                 <div className={styles.runHead}>
                   <div>
@@ -457,10 +474,10 @@ export function TrainPage() {
               </div>
 
               <div className={styles.readyPanel}>
-                <div className={styles.sectionHead}><span className={styles.label}>开始前检查</span><Badge tone={dataset?.built && captioned === items.length ? 'accent' : 'warn'} dot>{dataset?.built && captioned === items.length ? '可训练' : '需补齐'}</Badge></div>
+                <div className={styles.sectionHead}><span className={styles.label}>开始前检查</span><Badge tone={dataReady ? 'accent' : 'warn'} dot>{dataReady ? '可训练' : '需补齐'}</Badge></div>
                 <div className={styles.checkList}>
                   <Check ok={Boolean(dataset?.built)} label="数据集已组装" detail="jpg + txt 成对文件" />
-                  <Check ok={items.length > 0 && captioned === items.length} label="caption 全覆盖" detail={`${captioned}/${items.length} 已打标`} />
+                  <Check ok={captionDone} label="caption 全覆盖" detail={isI2i ? `${endCaptioned}/${pairCount} end 已打标` : `${captioned}/${items.length} 已打标`} />
                   <Check ok={Boolean(remoteDataset)} label="已上传到 Fizgig" detail={remoteDataset?.path || '开始时会自动上传'} />
                   <Check
                     ok={Boolean(selectedFamily)}
@@ -468,9 +485,25 @@ export function TrainPage() {
                     detail={familyChoices.find((entry) => entry.value === selectedFamily)?.label || selectedFamily}
                   />
                 </div>
-                {(!dataset?.built || captioned < items.length) && (
+                {!dataReady && (
                   <p className={styles.hint}>先在「组装与导出」或「打标」补齐；训练页不会绕过这些门禁。</p>
                 )}
+              </div>
+
+              <div className={styles.datasetPanel}>
+                <div className={styles.sectionHead}><span className={styles.label}>本地数据集</span><span className={styles.hint}>{name}</span></div>
+                <MetricGrid
+                  columns={2}
+                  items={[
+                    { label: isI2i ? '配对数' : '图片', value: isI2i ? pairCount : items.length },
+                    { label: '已打标', value: isI2i ? endCaptioned : captioned, tone: captionDone ? 'accent' : 'warn' },
+                    { label: '远端', value: remoteDataset ? '已上传' : '未上传' },
+                    { label: '组装', value: dataset?.built ? '完成' : '未完成' },
+                  ]}
+                />
+                <Button size="sm" icon="upload" onClick={() => void upload()} disabled={!connected || !dataset?.built || uploading}>
+                  {uploading ? '上传中…' : '只上传，不训练'}
+                </Button>
               </div>
 
               <div className={styles.outputsPanel}>

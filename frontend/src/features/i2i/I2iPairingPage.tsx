@@ -44,6 +44,7 @@ export function I2iPairingPage() {
   const [collectOpen, setCollectOpen] = useState(false);
   const [collectStart, setCollectStart] = useState('');
   const [collectEnd, setCollectEnd] = useState('');
+  const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null);
   const startFolder = useRef<HTMLInputElement>(null);
   const endFolder = useRef<HTMLInputElement>(null);
   const startFiles = useRef<HTMLInputElement>(null);
@@ -177,6 +178,16 @@ export function I2iPairingPage() {
   const thumb = (side: Side, file: string) => (
     source.thumbUrl(inboxUrl(side, file), dataset?.mtime, 360)
   );
+  const fullUrl = (side: Side, file: string) => inboxUrl(side, file);
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPreview(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [preview]);
 
   const endCaptioned = state?.sides.end.captioned ?? 0;
   const pairCount = state?.pairs.length ?? 0;
@@ -349,9 +360,37 @@ export function I2iPairingPage() {
             ) : state.pairs.map((pair, index) => (
               <div className={styles.pairCard} key={pair.id}>
                 <span className={styles.pairIndex}>PAIR {String(index + 1).padStart(2, '0')}</span>
-                <img src={thumb('start', pair.start)} alt={pair.start} title={pair.start} />
+                <img
+                  src={thumb('start', pair.start)}
+                  alt={pair.start}
+                  title={`${pair.start} · 点击查看大图`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setPreview({ src: fullUrl('start', pair.start), alt: pair.start })}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setPreview({ src: fullUrl('start', pair.start), alt: pair.start });
+                    }
+                  }}
+                />
                 <span className={styles.pairArrow}>→</span>
-                <img src={thumb('end', pair.end)} alt={pair.end} title={pair.end} />
+                <img
+                  src={thumb('end', pair.end)}
+                  alt={pair.end}
+                  title={`${pair.end} · 点击查看大图`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setPreview({ src: fullUrl('end', pair.end), alt: pair.end })}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setPreview({ src: fullUrl('end', pair.end), alt: pair.end });
+                    }
+                  }}
+                />
                 <button type="button" className={styles.unpair} onClick={() => void unpair(pair.id)} disabled={Boolean(busy)}>取消</button>
               </div>
             ))}
@@ -361,6 +400,23 @@ export function I2iPairingPage() {
           <span>aspect 差 &gt; 2% 会被拒绝 · 未配对图可用右上角 × 移除</span>
           <span>Ctrl+V / 拖入 / 文件夹</span>
         </div>
+        {preview && (
+          <div
+            className={styles.lightbox}
+            role="dialog"
+            aria-modal="true"
+            aria-label={preview.alt}
+            onClick={() => setPreview(null)}
+          >
+            <button
+              type="button"
+              className={styles.lightboxClose}
+              aria-label="关闭预览"
+              onClick={() => setPreview(null)}
+            >×</button>
+            <img src={preview.src} alt={preview.alt} onClick={(event) => event.stopPropagation()} />
+          </div>
+        )}
       </Page>
       <input ref={startFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('start', files); }} />
       <input ref={endFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('end', files); }} />

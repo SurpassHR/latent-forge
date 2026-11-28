@@ -396,7 +396,7 @@ function DatasetCard({
     ? dataset.built
       ? { label: '可训练', tone: 'accent' as const }
       : i2iStage === 'pairs'
-        ? { label: '待配对', tone: 'warn' as const }
+        ? { label: i2iPairs > 0 ? '待完成配对' : '待配对', tone: 'warn' as const }
         : i2iStage === 'caption'
           ? { label: '待打标', tone: 'warn' as const }
           : { label: '待组装', tone: 'accent' as const }
@@ -440,7 +440,7 @@ function DatasetCard({
           <span>{formatDate(dataset.mtime)}</span>
           <div className={styles.cardActions}>
             {dataset.type === 'i2i' && !dataset.built && (
-              <Button size="sm" variant="accent" onClick={onOpen}>{i2iStage === 'pairs' ? '去配对' : i2iStage === 'caption' ? '去打标' : '去组装'}</Button>
+              <Button size="sm" variant="accent" onClick={onOpen}>{i2iStage === 'pairs' ? (i2iPairs > 0 ? '完成配对' : '去配对') : i2iStage === 'caption' ? '去打标' : '去组装'}</Button>
             )}
             {dataset.type !== 'i2i' && dataset.empty && (
               <Button size="sm" variant="accent" onClick={onOpen}>开始</Button>

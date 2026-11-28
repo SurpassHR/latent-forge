@@ -44,7 +44,7 @@ export function ModalRuntimeCard({
   if (!status) {
     return (
       <div className={styles.card}>
-        <div className={styles.head}><span className={styles.label}>MODAL 运行时</span><Badge dot>读取中</Badge></div>
+        <div className={styles.head}><span className={styles.label}>MODAL 启动（可选）</span><Badge dot>读取中</Badge></div>
         <p className={styles.hint}>正在读取 Modal 启动配置…</p>
       </div>
     );
@@ -55,7 +55,7 @@ export function ModalRuntimeCard({
   return (
     <div className={styles.card}>
       <div className={styles.head}>
-        <span className={styles.label}>MODAL 运行时</span>
+        <span className={styles.label}>MODAL 启动（可选）</span>
         <Badge tone={tone(phase)} dot>{LABEL[phase]}</Badge>
       </div>
       <p className={styles.detail}>{status.detail}</p>
@@ -95,7 +95,7 @@ export function ModalRuntimeCard({
             停止并释放
           </Button>
         )}
-        <Button size="sm" icon="settings" onClick={onConfigure} disabled={busy || active}>启动配置</Button>
+        <Button size="sm" icon="settings" onClick={onConfigure} disabled={busy || active}>Modal 配置（可选）</Button>
       </div>
       {status.logs.length > 0 && (
         <details className={styles.logs}>

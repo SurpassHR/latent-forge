@@ -694,14 +694,24 @@ class TestDatasetBatchActions:
         assert not (merged / "0004.jpg").exists()  # the old 5-image merge is gone
         assert (tmp_path / "dataset" / first / "0000.jpg").is_file()
 
-    def test_overwrite_refuses_sources_and_unbuilt_collections(self, client, tmp_path):
-        first = self.imported(client, tmp_path, "first", 1)
-        second = self.imported(client, tmp_path, "second", 1)
-        src = client.post("/api/datasets/merge", json={
+    def test_overwrite_can_target_one_of_the_sources(self, client, tmp_path):
+        """“把 B 并进 A” reads A before swapping it, so A itself is a legal target."""
+        first = self.imported(client, tmp_path, "first", 2)
+        second = self.imported(client, tmp_path, "second", 3)
+        r = client.post("/api/datasets/merge", json={
             "names": [first, second], "name": first, "overwrite": True,
         })
-        assert src.status_code == 400 and "源数据集" in src.json()["error"]
+        assert r.status_code == 200, r.text
+        assert r.json()["replaced"] is True and r.json()["images"] == 5
+        merged = tmp_path / "dataset" / first
+        assert [p.name for p in sorted(merged.glob("*.jpg"))] == [
+            "0000.jpg", "0001.jpg", "0002.jpg", "0003.jpg", "0004.jpg",
+        ]
+        assert (tmp_path / "dataset" / second / "0000.jpg").is_file()
 
+    def test_overwrite_refuses_an_unbuilt_collection(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 1)
         raw = tmp_path / "raw" / "rawonly"
         raw.mkdir(parents=True)
         (raw / "a.jpg").write_bytes(b"x")

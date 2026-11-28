@@ -4473,9 +4473,6 @@ def merge_datasets(body: MergeDatasetsBody):
     if (has_dataset or has_raw) and not body.overwrite:
         return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
     if body.overwrite:
-        if name in sources:
-            return JSONResponse({"error": "不能覆盖参与本次合并的源数据集"},
-                                status_code=400)
         if has_raw and not has_dataset:
             return JSONResponse({"error": f"「{name}」是未组装的采集，不能作为合并目标"},
                                 status_code=400)

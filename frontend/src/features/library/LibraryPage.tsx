@@ -421,7 +421,7 @@ export function LibraryPage() {
         )}
       >
         <div className={styles.importForm}>
-          <p>只合并已经组装完成、且类型相同的数据集。源数据集会保留，不会删除或修改。</p>
+          <p>只合并已经组装完成、且类型相同的数据集。源数据集默认保留；勾选覆盖时，同名数据集会被合并结果替换。</p>
           <div className={styles.mergeList}>
             {selectedDatasets.map((dataset) => (
               <div key={dataset.name}><strong>{dataset.name}</strong><span>{dataset.images} {dataset.type === 'i2i' ? '对' : '张'} · {dataset.type === 'i2i' ? 'I2I' : 'T2I'}</span></div>

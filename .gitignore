@@ -1,4 +1,6 @@
 .venv/
+node_modules/
+artifacts/
 models/*.gguf
 data/
 __pycache__/

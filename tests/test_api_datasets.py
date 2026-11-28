@@ -569,6 +569,50 @@ class TestRawCrop:
         assert client.post(f"/api/raw/{name}/nope.jpg/crop",
                            json={"x": 0, "y": 0, "w": 1, "h": 1}).status_code == 404
 
+    def test_import_pasted_images_into_raw(self, client, tmp_path):
+        name = self.imported(client, tmp_path)
+        raw = server_mod.DATA_DIR / "raw" / name
+        first = make_png((620, 620))
+        second = make_png((660, 640))
+        r = client.post(
+            f"/api/raw/{name}/import",
+            data={"origin": "paste"},
+            files=[
+                ("files", ("shot.png", first, "image/png")),
+                ("files", ("shot.png", second, "image/png")),
+            ],
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["imported"] == 2
+        assert body["files"] == ["shot.png", "shot_1.png"]
+        assert (raw / "shot.png").is_file()
+        assert (raw / "shot_1.png").is_file()
+        rows = [json.loads(line) for line in (raw / "meta.jsonl").read_text().splitlines()]
+        assert rows[-1]["origin"] == "paste/shot_1.png"
+
+        duplicate = client.post(
+            f"/api/raw/{name}/import",
+            data={"origin": "drop"},
+            files=[("files", ("again.png", first, "image/png"))],
+        )
+        assert duplicate.status_code == 200
+        assert duplicate.json()["imported"] == 0
+        assert duplicate.json()["skipped"]["md5 duplicate"] == 1
+
+    def test_raw_import_needs_images_and_an_existing_collection(self, client, tmp_path):
+        assert client.post(
+            "/api/raw/nope/import",
+            files=[("files", ("shot.png", make_png(), "image/png"))],
+        ).status_code == 404
+        name = self.imported(client, tmp_path)
+        r = client.post(
+            f"/api/raw/{name}/import",
+            files=[("files", ("notes.txt", b"not an image", "text/plain"))],
+        )
+        assert r.status_code == 400
+        assert "图片" in r.json()["error"]
+
 
 def zip_bytes(entries):
     """An in-memory .zip like the browser uploads (paths inside included)."""

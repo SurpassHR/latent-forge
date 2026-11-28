@@ -33,6 +33,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RawImportResult,
   RawListing,
   ReviewItem,
   ReviewSession,
@@ -704,6 +705,10 @@ class PreviewDataSource implements StudioDataSource {
     };
   }
 
+  async importRawImages(name: string, _files: File[], _origin: 'picker' | 'drop' | 'paste'): Promise<RawImportResult> {
+    return { ok: true, name, imported: 0, files: [], skipped: {} };
+  }
+
   async cropRawItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
     const item = this.itemsByProject[name]?.find((entry) => entry.file === file);
     const key = `${name}/${file}`;
@@ -776,13 +781,33 @@ class PreviewDataSource implements StudioDataSource {
 
   async getComfyStatus(_url: string): Promise<ComfyStatus> { return { reachable: true, detail: 'ComfyUI 0.3.68 · CUDA/MPS ready' }; }
   async getComfyConfig(): Promise<ComfyUIConfig> {
-    return { url: 'https://preview--seedvr2.modal.run', workflow: '', color_correction: 'wavelet', max_short_edge: 1280, max_resolution: 2048, has_proxy_token: true };
+    return {
+      url: 'https://preview--seedvr2.modal.run', workflow: '', color_correction: 'wavelet',
+      max_short_edge: 1280, max_resolution: 2048, has_proxy_token: true,
+      endpoints: [{
+        id: 'ep_preview', name: 'preview--seedvr2.modal.run',
+        url: 'https://preview--seedvr2.modal.run', has_proxy_token: true,
+        created: 0, updated: 0,
+      }],
+    };
   }
   async saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig> {
     return { ...(await this.getComfyConfig()), ...input, has_proxy_token: input.proxy_token ? true : (await this.getComfyConfig()).has_proxy_token };
   }
   async testComfyConfig(_input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus> {
     return { reachable: true, detail: 'T4 · 16GB · SeedVR2 3B ready' };
+  }
+  async createComfyEndpoint(_input: { name?: string; url: string; proxy_token?: string | null }): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async updateComfyEndpoint(_endpointId: string, _input: { name?: string; url?: string; proxy_token?: string | null }): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async deleteComfyEndpoint(_endpointId: string): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
+  }
+  async selectComfyEndpoint(_endpointId: string): Promise<ComfyUIConfig> {
+    return this.getComfyConfig();
   }
   async getCropStatus(name: string): Promise<CropStatus> {
     const items = this.itemsByProject[name] ?? [];

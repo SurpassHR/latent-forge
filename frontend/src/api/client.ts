@@ -32,6 +32,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RawImportResult,
   RawListing,
   ReviewSession,
   SamplePromptResult,
@@ -252,6 +253,14 @@ class ApiStudioDataSource implements StudioDataSource {
   getRawListing(name: string) {
     return request<RawListing>(`/api/raw/${pathPart(name)}`);
   }
+  async importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste') {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file, file.name));
+    form.append('origin', origin);
+    return request<RawImportResult>(`/api/raw/${pathPart(name)}/import`, {
+      method: 'POST', body: form,
+    });
+  }
   cropRawItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }) {
     return json<CropSaveResult>(
       `/api/raw/${pathPart(name)}/${pathPart(file)}/crop`, 'POST', box,
@@ -308,6 +317,18 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }) {
     return json<ComfyUIConfig>('/api/comfyui', 'PUT', input);
+  }
+  createComfyEndpoint(input: { name?: string; url: string; proxy_token?: string | null }) {
+    return json<ComfyUIConfig>('/api/comfyui/endpoints', 'POST', input);
+  }
+  updateComfyEndpoint(endpointId: string, input: { name?: string; url?: string; proxy_token?: string | null }) {
+    return json<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}`, 'PATCH', input);
+  }
+  deleteComfyEndpoint(endpointId: string) {
+    return request<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}`, { method: 'DELETE' });
+  }
+  selectComfyEndpoint(endpointId: string) {
+    return json<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}/select`, 'POST', {});
   }
   testComfyConfig(input: { url?: string; proxy_token?: string | null }) {
     return json<ComfyStatus>('/api/comfyui/test', 'POST', input);

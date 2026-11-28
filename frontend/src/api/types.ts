@@ -300,6 +300,16 @@ export interface ComfyUIConfig {
   max_short_edge: number;
   max_resolution: number;
   has_proxy_token: boolean;
+  endpoints: ComfyEndpoint[];
+}
+
+export interface ComfyEndpoint {
+  id: string;
+  name: string;
+  url: string;
+  has_proxy_token: boolean;
+  created: number;
+  updated: number;
 }
 
 export interface FizgigConnection {
@@ -787,6 +797,14 @@ export interface RawListing {
     src_size: [number, number] | null;
     cropV: number;
   }>;
+}
+
+export interface RawImportResult {
+  ok: boolean;
+  name: string;
+  imported: number;
+  files: string[];
+  skipped: Record<string, number>;
 }
 
 export interface SourceDefinition {

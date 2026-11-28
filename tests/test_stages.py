@@ -557,6 +557,8 @@ class TestRestartRecovery:
         card = next(c for c in cards if c["name"] == "orphan_a")
         assert card["orphan"] is True and card["images"] == 3
         assert card["note"] == "未登记"
+        assert card["has_raw"] is True
+        assert card["reviewed"] is False
 
         detail = client.get("/api/datasets/orphan_a").json()
         assert detail["recoverable"] is True and detail["built"] is False

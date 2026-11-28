@@ -46,7 +46,7 @@ def _safe_stem(name: str) -> str:
 
 
 def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
-               min_short: int = 0, dedupe: int = 4) -> dict:
+               min_short: int = 0, dedupe: int = 4, origin: str = "") -> dict:
     """Copy images in, one meta row each; returns counts and the kept names."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     deduper = Deduper(threshold=dedupe)
@@ -90,7 +90,8 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
                 "post_id": f"import:{digest}", "file": target.name, "url": "",
                 "tags": [], "rating": "", "md5": digest, "dhash": hash_hex,
                 "width": width, "height": height, "source": "import",
-                "media": "image", "origin": str(path),
+                "media": "image",
+                "origin": f"{origin.rstrip('/')}/{path.name}" if origin else str(path),
             }) + "\n")
         kept.append(target.name)
 

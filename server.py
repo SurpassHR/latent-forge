@@ -26,7 +26,7 @@ import uuid
 import zipfile
 
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -51,7 +51,7 @@ from ldp.filters import Deduper
 from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
                         family_by_key, load_config, make_upload_zip,
                         public_config, save_config)
-from ldp.ingest import import_dataset as import_dataset_dir
+from ldp.ingest import import_dataset as import_dataset_dir, import_dir as import_raw_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
 from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
 from ldp.normalize import normalize_dir, variant_counts, variant_for
@@ -2099,6 +2099,18 @@ class ComfyUIConfigBody(BaseModel):
     max_resolution: int | None = Field(default=None, ge=0, le=4096)
 
 
+class ComfyEndpointBody(BaseModel):
+    name: str = Field(default="", max_length=80)
+    url: str = Field(min_length=1, max_length=300)
+    proxy_token: str | None = None
+
+
+class ComfyEndpointPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    url: str | None = Field(default=None, min_length=1, max_length=300)
+    proxy_token: str | None = None
+
+
 def _comfyui_path() -> Path:
     return DATA_DIR / COMFYUI_CONFIG_FILE
 
@@ -2126,14 +2138,53 @@ def _load_comfyui_config() -> dict:
             # the dedicated Modal App cannot execute.
             "workflow": "",
         }
+    url = _normalise_comfy_url(data.get("url"))
+    token = str(data.get("proxy_token") or "")
+    endpoints = _normalise_comfy_endpoints(data.get("endpoints"))
+    if "endpoints" not in data and url:
+        endpoints = [{
+            "id": "ep_current", "name": _comfy_endpoint_name("", url), "url": url,
+            "proxy_token": token, "created": 0.0, "updated": 0.0,
+        }]
     return {
-        "url": str(data.get("url") or ""),
-        "proxy_token": str(data.get("proxy_token") or ""),
+        "url": url,
+        "proxy_token": token,
         "workflow": str(data.get("workflow") or ""),
         "color_correction": str(data.get("color_correction") or "wavelet"),
         "max_short_edge": int(data.get("max_short_edge") or 1280),
         "max_resolution": int(data.get("max_resolution") or 2048),
+        "endpoints": endpoints,
     }
+
+
+def _normalise_comfy_url(url: object) -> str:
+    return str(url or "").strip().rstrip("/")
+
+
+def _comfy_endpoint_name(name: object, url: str) -> str:
+    value = str(name or "").strip()
+    return (value or urlparse(url).netloc or url)[:80]
+
+
+def _normalise_comfy_endpoints(raw: object) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    endpoints = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        url = _normalise_comfy_url(item.get("url"))
+        if not url:
+            continue
+        endpoints.append({
+            "id": str(item.get("id") or f"ep_legacy_{index + 1}"),
+            "name": _comfy_endpoint_name(item.get("name"), url),
+            "url": url,
+            "proxy_token": str(item.get("proxy_token") or ""),
+            "created": float(item.get("created") or 0),
+            "updated": float(item.get("updated") or 0),
+        })
+    return endpoints
 
 
 def _public_comfyui_config() -> dict:
@@ -2145,6 +2196,11 @@ def _public_comfyui_config() -> dict:
         "max_short_edge": config["max_short_edge"],
         "max_resolution": config["max_resolution"],
         "has_proxy_token": bool(config["proxy_token"]),
+        "endpoints": [{
+            "id": endpoint["id"], "name": endpoint["name"], "url": endpoint["url"],
+            "has_proxy_token": bool(endpoint["proxy_token"]),
+            "created": endpoint["created"], "updated": endpoint["updated"],
+        } for endpoint in config["endpoints"]],
     }
 
 
@@ -2152,12 +2208,18 @@ def _save_comfyui_config(patch: dict) -> dict:
     config = _load_comfyui_config()
     for key in ("url", "workflow", "color_correction"):
         if key in patch and patch[key] is not None:
-            config[key] = str(patch[key]).strip()
+            config[key] = (_normalise_comfy_url(patch[key]) if key == "url"
+                           else str(patch[key]).strip())
     if "proxy_token" in patch and patch["proxy_token"] is not None:
         config["proxy_token"] = str(patch["proxy_token"]).strip()
     for key in ("max_short_edge", "max_resolution"):
         if key in patch and patch[key] is not None:
             config[key] = int(patch[key])
+    _write_comfyui_config(config)
+    return config
+
+
+def _write_comfyui_config(config: dict) -> None:
     path = _comfyui_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, ensure_ascii=False, indent=1) + "\n")
@@ -2165,7 +2227,6 @@ def _save_comfyui_config(patch: dict) -> dict:
         os.chmod(path, 0o600)
     except OSError:
         pass
-    return config
 
 
 def _comfy_client(url: str = "", *, timeout: float = 300.0) -> ComfyUIClient:
@@ -3254,7 +3315,7 @@ def list_datasets():
                 "name": d.name, "type": "t2i", "images": len(imgs), "captioned": captioned,
                 "trigger": str((jp.get("cfg") or {}).get("trigger") or ""),
                 "cover": f"/data/raw/{d.name}/{imgs[0]}",
-                "built": False,
+                "built": False, "has_raw": True,
                 "mtime": d.stat().st_mtime,
                 "orphan": True, "note": note,
                 **_pipeline_counts(d),
@@ -3291,9 +3352,11 @@ def _pipeline_counts(raw_dir: Path) -> dict:
                     or (job_data.get("status") == "review" and job_data.get("stage") == "crop"))
     except (OSError, ValueError):
         pass
-    reviewed = reviewed or bool(read_crop_state(raw_dir)) or count("_hr_src") > 0
+    crop_state = read_crop_state(raw_dir)
+    reviewed = (reviewed or bool(crop_state.get("files")) or bool(crop_state.get("done"))
+                or count("_hr_src") > 0)
     return {"hr_src": count("_hr_src"), "hr": count("_hr"),
-            "crop_done": bool(read_crop_state(raw_dir).get("done")),
+            "crop_done": bool(crop_state.get("done")),
             "reviewed": reviewed}
 
 
@@ -4398,6 +4461,93 @@ def put_comfyui_config(body: ComfyUIConfigBody):
     return _public_comfyui_config()
 
 
+@app.get("/api/comfyui/endpoints")
+def list_comfyui_endpoints():
+    return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/endpoints")
+def create_comfyui_endpoint(body: ComfyEndpointBody):
+    config = _load_comfyui_config()
+    url = _normalise_comfy_url(body.url)
+    if not url:
+        return JSONResponse({"error": "ComfyUI 地址不能为空"}, status_code=400)
+    now = time.time()
+    endpoint = next((item for item in config["endpoints"] if item["url"] == url), None)
+    if endpoint is None:
+        endpoint = {
+            "id": f"ep_{uuid.uuid4().hex[:12]}",
+            "name": _comfy_endpoint_name(body.name, url),
+            "url": url,
+            "proxy_token": str(body.proxy_token or "").strip(),
+            "created": now,
+            "updated": now,
+        }
+        config["endpoints"].append(endpoint)
+    else:
+        if body.name.strip():
+            endpoint["name"] = _comfy_endpoint_name(body.name, url)
+        if body.proxy_token is not None:
+            endpoint["proxy_token"] = str(body.proxy_token).strip()
+        endpoint["updated"] = now
+    # Saving a connection means the user wants to use it now.
+    config["url"] = endpoint["url"]
+    config["proxy_token"] = endpoint["proxy_token"]
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.patch("/api/comfyui/endpoints/{endpoint_id}")
+def update_comfyui_endpoint(endpoint_id: str, body: ComfyEndpointPatch):
+    config = _load_comfyui_config()
+    endpoint = next((item for item in config["endpoints"] if item["id"] == endpoint_id), None)
+    if endpoint is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    was_active = config["url"] == endpoint["url"]
+    if body.url is not None:
+        url = _normalise_comfy_url(body.url)
+        if not url:
+            return JSONResponse({"error": "ComfyUI 地址不能为空"}, status_code=400)
+        duplicate = next((item for item in config["endpoints"]
+                          if item["id"] != endpoint_id and item["url"] == url), None)
+        if duplicate is not None:
+            return JSONResponse({"error": "这个 ComfyUI 地址已经在列表里"}, status_code=409)
+        endpoint["url"] = url
+    if body.name is not None:
+        endpoint["name"] = _comfy_endpoint_name(body.name, endpoint["url"])
+    if body.proxy_token is not None:
+        endpoint["proxy_token"] = str(body.proxy_token).strip()
+    endpoint["updated"] = time.time()
+    if was_active:
+        config["url"] = endpoint["url"]
+        config["proxy_token"] = endpoint["proxy_token"]
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.delete("/api/comfyui/endpoints/{endpoint_id}")
+def delete_comfyui_endpoint(endpoint_id: str):
+    config = _load_comfyui_config()
+    kept = [item for item in config["endpoints"] if item["id"] != endpoint_id]
+    if len(kept) == len(config["endpoints"]):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    config["endpoints"] = kept
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/endpoints/{endpoint_id}/select")
+def select_comfyui_endpoint(endpoint_id: str):
+    config = _load_comfyui_config()
+    endpoint = next((item for item in config["endpoints"] if item["id"] == endpoint_id), None)
+    if endpoint is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    config["url"] = endpoint["url"]
+    config["proxy_token"] = endpoint["proxy_token"]
+    _write_comfyui_config(config)
+    return _public_comfyui_config()
+
+
 @app.post("/api/comfyui/test")
 def test_comfyui_config(body: ComfyUIConfigBody):
     config = _load_comfyui_config()
@@ -4700,6 +4850,51 @@ def raw_listing(name: str):
             "cropV": int(img.stat().st_mtime) if crop else 0,
         })
     return {"name": name, "preset": _raw_preset(name), "items": items}
+
+
+@app.post("/api/raw/{name}/import")
+async def import_raw_images(name: str, files: list[UploadFile] = File(...),
+                            origin: str = Form("upload")):
+    """Append pasted, dropped or picked images to an existing raw collection.
+
+    The upload is staged first so ``import_dir`` keeps its md5/dhash dedupe,
+    collision-safe names and ``meta.jsonl`` rows identical to every other
+    import path. The assembled dataset is intentionally left alone: new raw
+    images still go through the normal review / caption / build gates.
+    """
+    raw = DATA_DIR / "raw" / name
+    if not _NAME_RE.match(name or "") or not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    picked = [f for f in files
+              if f.filename and Path(f.filename).suffix.lower() in _DATASET_EXTS]
+    if not picked:
+        return JSONResponse({"error": "没有收到图片（支持 jpg / jpeg / png / webp）"},
+                            status_code=400)
+    staged = Path(tempfile.mkdtemp(prefix="lds-raw-import-"))
+    pre_skipped: dict[str, int] = {}
+    label = (origin or "upload").strip()[:40] or "upload"
+    try:
+        for upload in picked:
+            base = Path((upload.filename or "").replace("\\", "/")).name
+            if not base or base.startswith("."):
+                continue
+            target = staged / base
+            n = 1
+            while target.exists():
+                target = staged / f"{Path(base).stem}_{n}{Path(base).suffix}"
+                n += 1
+            try:
+                target.write_bytes(await upload.read())
+            except OSError:
+                pre_skipped["unreadable"] = pre_skipped.get("unreadable", 0) + 1
+        summary = import_raw_dir(staged, raw, recursive=False, origin=label)
+        for reason, count in pre_skipped.items():
+            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+        return {"ok": True, "name": name, **summary}
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
 
 
 @app.post("/api/raw/{name}/{file}/crop")

@@ -6,11 +6,12 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
-import { Badge, Button, Checkbox, Field, Input, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
+import { Badge, Button, Checkbox, Field, IconButton, Input, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
 import { InspectorSection } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
+import type { ComfyEndpoint, ComfyUIConfig } from '../../api/types';
 import styles from './UpscalePage.module.css';
 
 interface UpscaleResult {
@@ -45,6 +46,12 @@ export function UpscalePage() {
   const [reachable, setReachable] = useState<boolean | null>(null);
   const [comfyDetail, setComfyDetail] = useState('');
   const [checking, setChecking] = useState(false);
+  const [endpointName, setEndpointName] = useState('');
+  const [endpointBusy, setEndpointBusy] = useState('');
+  const [editingEndpoint, setEditingEndpoint] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+  const [editToken, setEditToken] = useState('');
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
@@ -60,6 +67,7 @@ export function UpscalePage() {
   const activeJob = jobsQuery.data?.find((job) => job.name === name && job.kind === 'upscale' && ['queued', 'running'].includes(job.status));
   const currentRunId = runId || activeJob?.id || null;
   const status = statusQuery.data;
+  const endpoints = configQuery.data?.endpoints ?? [];
 
   useEffect(() => {
     if (configQuery.data) {
@@ -122,6 +130,90 @@ export function UpscalePage() {
       await client.invalidateQueries({ queryKey: queryKeys.comfyConfig });
     } catch {
       /* a dropped settings save must not block the upscale action */
+    }
+  };
+
+  const applyEndpointConfig = (config: ComfyUIConfig) => {
+    client.setQueryData(queryKeys.comfyConfig, config);
+    setComfyUrl(config.url);
+    setProxyToken('');
+    setReachable(null);
+    setComfyDetail('');
+  };
+
+  const saveEndpoint = async () => {
+    if (!comfyUrl.trim() || endpointBusy) return;
+    setEndpointBusy('new');
+    try {
+      const config = await source.createComfyEndpoint({
+        name: endpointName,
+        url: comfyUrl,
+        ...(proxyToken ? { proxy_token: proxyToken } : {}),
+      });
+      applyEndpointConfig(config);
+      setEndpointName('');
+      const endpoint = config.endpoints.find((item) => item.url === config.url);
+      pushToast({ message: `已保存并切换到「${endpoint?.name || config.url}」`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '保存 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
+    }
+  };
+
+  const selectEndpoint = async (endpointId: string) => {
+    if (endpointBusy) return;
+    setEndpointBusy(endpointId);
+    try {
+      const config = await source.selectComfyEndpoint(endpointId);
+      applyEndpointConfig(config);
+      const endpoint = config.endpoints.find((item) => item.id === endpointId);
+      pushToast({ message: `已切换到「${endpoint?.name || config.url}」`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '切换 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
+    }
+  };
+
+  const beginEditEndpoint = (endpoint: ComfyEndpoint) => {
+    setEditingEndpoint(endpoint.id);
+    setEditName(endpoint.name);
+    setEditUrl(endpoint.url);
+    setEditToken('');
+  };
+
+  const saveEndpointEdit = async (endpointId: string) => {
+    if (!editUrl.trim() || endpointBusy) return;
+    setEndpointBusy(endpointId);
+    try {
+      const config = await source.updateComfyEndpoint(endpointId, {
+        name: editName,
+        url: editUrl,
+        ...(editToken ? { proxy_token: editToken } : {}),
+      });
+      applyEndpointConfig(config);
+      setEditingEndpoint('');
+      pushToast({ message: 'ComfyUI 连接已更新', tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '更新 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
+    }
+  };
+
+  const deleteEndpoint = async (endpointId: string) => {
+    if (endpointBusy) return;
+    setEndpointBusy(endpointId);
+    try {
+      const config = await source.deleteComfyEndpoint(endpointId);
+      client.setQueryData(queryKeys.comfyConfig, config);
+      if (editingEndpoint === endpointId) setEditingEndpoint('');
+      pushToast({ message: '已从列表删除，当前连接保持不变', tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '删除 ComfyUI 连接失败', tone: 'danger' });
+    } finally {
+      setEndpointBusy('');
     }
   };
 
@@ -199,6 +291,48 @@ export function UpscalePage() {
             <Field label="Modal 代理令牌" hint={configQuery.data?.has_proxy_token ? '已保存；留空保持不变' : 'Modal App 使用 requires_proxy_auth 时填写'}>
               <Input type="password" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} onBlur={() => void saveNetworkSettings()} placeholder={configQuery.data?.has_proxy_token ? 'wk-…ws-… 已保存' : 'wk-…ws-…'} />
             </Field>
+            <div className={styles.endpointSave}>
+              <Field label="保存名称" hint="留空自动使用主机名">
+                <Input value={endpointName} onChange={(event) => setEndpointName(event.target.value)} placeholder="例如 Modal T4" />
+              </Field>
+              <Button size="sm" icon="plus" onClick={() => void saveEndpoint()} disabled={!comfyUrl.trim() || Boolean(endpointBusy)}>
+                {endpointBusy === 'new' ? '保存中…' : '保存到列表'}
+              </Button>
+            </div>
+            <div className={styles.endpointList}>
+              <div className={styles.endpointListHead}>
+                <span>已保存连接</span>
+                <span>{endpoints.length}</span>
+              </div>
+              {endpoints.length === 0 && <p className={styles.endpointEmpty}>还没有保存的 ComfyUI 连接。</p>}
+              {endpoints.map((endpoint) => {
+                const active = endpoint.url.replace(/\/+$/, '') === comfyUrl.replace(/\/+$/, '');
+                if (editingEndpoint === endpoint.id) {
+                  return (
+                    <div className={styles.endpointEdit} key={endpoint.id}>
+                      <Input aria-label="连接名称" value={editName} onChange={(event) => setEditName(event.target.value)} placeholder="连接名称" />
+                      <Input aria-label="ComfyUI 地址" value={editUrl} onChange={(event) => setEditUrl(event.target.value)} placeholder="https://…" />
+                      <Input aria-label="新代理令牌" type="password" value={editToken} onChange={(event) => setEditToken(event.target.value)} placeholder={endpoint.has_proxy_token ? '令牌已保存；留空保持不变' : '代理令牌（可选）'} />
+                      <div className={styles.endpointEditActions}>
+                        <Button size="sm" variant="primary" onClick={() => void saveEndpointEdit(endpoint.id)} disabled={Boolean(endpointBusy)}>保存</Button>
+                        <Button size="sm" variant="quiet" onClick={() => setEditingEndpoint('')} disabled={Boolean(endpointBusy)}>取消</Button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div className={`${styles.endpointRow} ${active ? styles.endpointActive : ''}`} key={endpoint.id}>
+                    <button type="button" className={styles.endpointPick} onClick={() => void selectEndpoint(endpoint.id)} disabled={Boolean(endpointBusy)} title={`使用 ${endpoint.url}`}>
+                      <strong>{endpoint.name}</strong>
+                      <span>{endpoint.url}</span>
+                    </button>
+                    <Badge tone={endpoint.has_proxy_token ? 'accent' : 'default'}>{endpoint.has_proxy_token ? '令牌' : '无令牌'}</Badge>
+                    <IconButton icon="settings" label={`编辑 ${endpoint.name}`} onClick={() => beginEditEndpoint(endpoint)} disabled={Boolean(endpointBusy)} />
+                    <IconButton icon="trash" label={`删除 ${endpoint.name}`} onClick={() => void deleteEndpoint(endpoint.id)} disabled={Boolean(endpointBusy)} />
+                  </div>
+                );
+              })}
+            </div>
             <Field label="T4 短边上限" hint="1280 默认；1536 可能 OOM">
               <Select value={String(maxShortEdge)} onChange={(event) => { const value = Number(event.target.value); setMaxShortEdge(value); void saveNetworkSettings(comfyUrl, workflow, value); }}>
                 <option value="1024">1024 · 最稳</option>

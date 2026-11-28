@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReviewItem, ReviewSession } from '../../api/types';
@@ -40,6 +40,26 @@ const ASPECTS = [
   { value: 1.777778, label: '16:9 横长' },
 ];
 
+const RAW_IMAGE_FILE = /\.(jpe?g|png|webp)$/i;
+const SKIP_LABEL: Record<string, string> = {
+  'md5 duplicate': '重复',
+  md5_duplicate: '重复',
+  too_small: '文件过小',
+  unreadable: '无法读取',
+  not_image: '不是图片',
+};
+
+function rawImageFiles(files?: FileList | File[] | null): File[] {
+  return (files ? Array.from(files) : []).filter((file) => RAW_IMAGE_FILE.test(file.name));
+}
+
+function skippedText(skipped: Record<string, number>): string {
+  return Object.entries(skipped)
+    .filter(([, count]) => count > 0)
+    .map(([reason, count]) => `${SKIP_LABEL[reason] || reason} ${count}`)
+    .join('、');
+}
+
 export function CuratePage() {
   const { name = '' } = useParams();
   const navigate = useWorkspaceNavigate();
@@ -68,6 +88,10 @@ export function CuratePage() {
   const [refetchOpen, setRefetchOpen] = useState(false);
   const [parkOpen, setParkOpen] = useState(false);
   const [reopening, setReopening] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
   const liveJob = jobsQuery.data?.find((entry) => entry.name === name && ['queued', 'running', 'review'].includes(entry.status));
   const rawMode = !job && Boolean(datasetQuery.data?.has_raw) && !liveJob;
@@ -152,6 +176,56 @@ export function CuratePage() {
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   });
+
+  const importRawFiles = useCallback(async (
+    files: File[],
+    origin: 'picker' | 'drop' | 'paste',
+  ) => {
+    const images = rawImageFiles(files);
+    if (!rawMode || importing) return;
+    if (!images.length) {
+      pushToast({ message: '没有找到可导入的图片（jpg / png / webp）' });
+      return;
+    }
+    setImporting(true);
+    try {
+      const result = await source.importRawImages(name, images, origin);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.raw(name) }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      ]);
+      const skipped = skippedText(result.skipped);
+      if (result.imported) {
+        pushToast({
+          message: `已导入 ${result.imported} 张${skipped ? `，跳过 ${skipped}` : ''}${datasetQuery.data?.built ? '；数据集需重新组装' : ''}`,
+          tone: 'success',
+        });
+      } else {
+        pushToast({ message: skipped ? `没有新增图片：${skipped}` : '没有新增图片' });
+      }
+    } catch (error) {
+      pushToast({
+        message: error instanceof Error ? error.message : '导入图片失败',
+        tone: 'danger',
+      });
+    } finally {
+      setImporting(false);
+    }
+  }, [client, datasetQuery.data?.built, importing, name, pushToast, rawMode, source]);
+
+  useEffect(() => {
+    if (!rawMode) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const images = rawImageFiles(event.clipboardData?.files);
+      if (!images.length) return;
+      event.preventDefault();
+      void importRawFiles(images, 'paste');
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [importRawFiles, rawMode]);
 
   const updateReviewCache = (updater: (current: ReviewSession) => ReviewSession) => {
     if (!job) return;
@@ -378,6 +452,36 @@ export function CuratePage() {
   const cropBucket = activeItem && preset ? bucketFit(cropProjected[0], cropProjected[1], preset) : null;
   const cropRatio = activeItem ? aspectOfBox(cropBox, activeItem.width, activeItem.height) : 0;
 
+  const dragHasFiles = (event: React.DragEvent<HTMLElement>) => (
+    Array.from(event.dataTransfer.types).includes('Files')
+  );
+  const onDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDragActive(true);
+  };
+  const onDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragActive(false);
+  };
+  const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!rawMode || !dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDragActive(false);
+    const images = rawImageFiles(event.dataTransfer.files);
+    if (images.length) void importRawFiles(images, 'drop');
+    else pushToast({ message: '拖入的文件里没有图片（jpg / png / webp）' });
+  };
+
   const inspector = mode === 'crop' && activeItem ? (
     <CropInspector
       item={activeItem}
@@ -466,7 +570,12 @@ export function CuratePage() {
           />
         }
       >
-        <Page>
+        <Page
+          onDragEnter={onDragEnter}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
           <PageHeader
             kicker="CURATE / REVIEW"
             title="审核"
@@ -490,12 +599,30 @@ export function CuratePage() {
                   <span className={styles.count}><b>{items.length}</b> 张原图</span>
                 </>
               )}
+              {rawMode && (
+                <>
+                  <span className={styles.importHint}>支持拖入 / ⌘V 粘贴</span>
+                  <Button icon="upload" onClick={() => importInput.current?.click()} disabled={importing}>
+                    {importing ? '导入中…' : '导入图片'}
+                  </Button>
+                </>
+              )}
               <div className={styles.viewToggle}>
                 <button type="button" className={mode === 'grid' ? styles.viewActive : ''} onClick={() => setMode('grid')}><Icon name="grid" size={14} />联系表</button>
               </div>
               </div>
             }
           />
+
+          {rawMode && dragActive && (
+            <div className={styles.dropOverlay} role="status" aria-live="polite">
+              <div className={styles.dropCard}>
+                <Icon name="upload" size={30} />
+                <strong>松开导入图片</strong>
+                <span>JPG / PNG / WebP · 自动去重并按文件名冲突编号</span>
+              </div>
+            </div>
+          )}
 
           {reviewQuery.isLoading && job ? (
             <Loading label="正在加载审核批次…" />
@@ -612,6 +739,18 @@ export function CuratePage() {
       />
       <ConfirmDialog open={parkOpen} title="暂存这一批？" message="图片、审核进度和裁剪结果都会保留，可从数据集库继续审核。" confirmLabel="暂存" onClose={() => setParkOpen(false)} onConfirm={park} />
       <ConfirmDialog open={cancelOpen} title="放弃这个采集任务？" message="已抓取的原图会留在磁盘上，但本轮不会再自动进入打标。" confirmLabel="放弃任务" dangerous onClose={() => setCancelOpen(false)} onConfirm={cancel} />
+      <input
+        ref={importInput}
+        type="file"
+        multiple
+        hidden
+        accept="image/jpeg,image/png,image/webp"
+        onChange={(event) => {
+          const images = rawImageFiles(event.currentTarget.files);
+          event.currentTarget.value = '';
+          if (images.length) void importRawFiles(images, 'picker');
+        }}
+      />
     </>
   );
 }

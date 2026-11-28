@@ -38,5 +38,18 @@
 .connected { border-color: color-mix(in srgb, var(--studio-accent) 24%, transparent); }
 .connected > span { background: var(--studio-accent); }
 .disconnected { border-color: color-mix(in srgb, var(--studio-danger) 24%, transparent); }
+.endpointSave { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 9px; }
+.endpointList { display: flex; flex-direction: column; gap: 1px; margin-top: 10px; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-line); }
+.endpointListHead { display: flex; justify-content: space-between; padding: 6px 8px; background: var(--studio-panel-sunken); color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.endpointEmpty { margin: 0; padding: 10px 8px; background: var(--studio-surface); color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
+.endpointRow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px; padding: 5px; background: var(--studio-surface); }
+.endpointActive { background: color-mix(in srgb, var(--studio-accent) 7%, var(--studio-surface)); box-shadow: inset 2px 0 var(--studio-accent); }
+.endpointPick { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 4px 5px; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.endpointPick:disabled { cursor: default; opacity: .65; }
+.endpointPick strong { overflow: hidden; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.endpointPick span { overflow: hidden; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
+.endpointPick:hover strong { color: var(--studio-accent); }
+.endpointEdit { display: grid; gap: 6px; padding: 8px; background: var(--studio-surface); }
+.endpointEditActions { display: flex; gap: 6px; }
 .barMeta { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-meta); }
 @media (max-width: 800px) { .summaryGrid { grid-template-columns: 1fr 1fr; } .statusHead { grid-template-columns: 1fr; gap: 8px; } }

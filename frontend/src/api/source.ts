@@ -32,6 +32,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RawImportResult,
   RawListing,
   ReviewSession,
   SamplePromptResult,
@@ -119,6 +120,7 @@ export interface StudioDataSource {
   extractEvenFrames(jobId: string, file: string, count: number): Promise<string[]>;
 
   getRawListing(name: string): Promise<RawListing>;
+  importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste'): Promise<RawImportResult>;
   cropRawItem(
     name: string,
     file: string,
@@ -140,6 +142,10 @@ export interface StudioDataSource {
   getComfyStatus(url: string): Promise<ComfyStatus>;
   getComfyConfig(): Promise<ComfyUIConfig>;
   saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig>;
+  createComfyEndpoint(input: { name?: string; url: string; proxy_token?: string | null }): Promise<ComfyUIConfig>;
+  updateComfyEndpoint(endpointId: string, input: { name?: string; url?: string; proxy_token?: string | null }): Promise<ComfyUIConfig>;
+  deleteComfyEndpoint(endpointId: string): Promise<ComfyUIConfig>;
+  selectComfyEndpoint(endpointId: string): Promise<ComfyUIConfig>;
   testComfyConfig(input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus>;
   getCropStatus(name: string): Promise<CropStatus>;
   cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }): Promise<CropSaveResult>;

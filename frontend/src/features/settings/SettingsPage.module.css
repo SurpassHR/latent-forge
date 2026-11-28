@@ -1,4 +1,15 @@
 .kicker, .label { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .12em; }
+.panel { display: flex; flex-direction: column; gap: 12px; }
+.panelHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.panelHead h2 { margin: 5px 0 4px; font-size: 19px; font-weight: 570; letter-spacing: -.035em; }
+.panelHead p { max-width: 580px; margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.6; }
+.panelActions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.defaultBar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface-raised); }
+.defaultBar > div:first-child { display: grid; grid-template-columns: auto auto auto; align-items: center; gap: 5px 9px; min-width: 0; }
+.defaultBar > div:first-child .label { grid-column: 1 / -1; }
+.defaultBar strong { overflow: hidden; font-size: var(--studio-font-size-meta); text-overflow: ellipsis; white-space: nowrap; }
+.defaultBar code { overflow: hidden; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
+.defaultActions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
 .layout { display: grid; grid-template-columns: minmax(230px, .7fr) minmax(0, 1.3fr); gap: 10px; }
 .providerColumn, .modelColumn { min-width: 0; padding: 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
 .sectionHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
@@ -53,6 +64,8 @@
 .hint { margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.6; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
+  .panelHead, .defaultBar { flex-direction: column; align-items: stretch; }
+  .panelActions, .defaultActions { justify-content: flex-start; }
 }
 @media (max-width: 520px) {
   .search { width: 46%; }

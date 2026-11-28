@@ -18,8 +18,8 @@ import { useAgentSession, useAgentSettings, useAgentStatus, useAgentStream } fro
 import { StudioApiError } from '../api/client';
 import { useStudioSource } from '../app/DataSourceContext';
 import { queryKeys } from '../app/query';
+import { openWorkspaceSettings } from '../app/workspaceSettings';
 import { usePreviewMode } from '../app/PreviewContext';
-import { useWorkspaceNavigate } from '../app/useWorkspaceNavigate';
 import { useAgentStore } from '../store/agent';
 import { Icon, Select } from '@xmsthc/studio-ui';
 import styles from './AgentPanel.module.css';
@@ -111,7 +111,6 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const source = useStudioSource();
   const client = useQueryClient();
   const location = useLocation();
-  const navigate = useWorkspaceNavigate();
   const preview = usePreviewMode();
   const context = useMemo(() => contextFromLocation(location, preview), [location, preview]);
   const effectiveProject = projectName ?? context.project;
@@ -365,7 +364,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const openSettings = () => {
     setMenuOpen(false);
     setOpen(false);
-    navigate('/settings');
+    openWorkspaceSettings('providers');
   };
 
   return (

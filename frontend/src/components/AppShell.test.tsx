@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -24,15 +24,16 @@ function withProviders(node: ReactNode) {
 describe('AppShell', () => {
   beforeEach(() => localStorage.clear());
 
-  it('keeps only the global sections in the rail and toggles the inspector', async () => {
+  it('keeps global sections in the rail and puts stage settings inside the page', async () => {
     const user = userEvent.setup();
+    const onNavigate = vi.fn();
     render(
       withProviders(
         <AppShell
           activeStage="library"
           projectName="miku"
           serverOnline
-          onNavigate={vi.fn()}
+          onNavigate={onNavigate}
           inspectorTitle="审核检查器"
           inspector={<div>检查器内容</div>}
         >
@@ -46,13 +47,17 @@ describe('AppShell', () => {
     expect(screen.getByText('训练队列')).toBeInTheDocument();
     expect(screen.getByText('工作流')).toBeInTheDocument();
     expect(screen.queryByText('审核与裁剪')).not.toBeInTheDocument();
-    expect(screen.getByText('检查器内容')).toBeInTheDocument();
-
-    await user.click(within(screen.getByRole('complementary', { name: '审核检查器' })).getByRole('button', { name: '收起检查器' }));
+    expect(screen.getByRole('button', { name: '返回上一页' })).toBeInTheDocument();
     expect(screen.queryByText('检查器内容')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '显示设置' }));
+    await user.click(screen.getByRole('button', { name: /审核检查器/ }));
     expect(screen.getByText('检查器内容')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /审核检查器/ }));
+    expect(screen.queryByText('检查器内容')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '返回上一页' }));
+    expect(onNavigate).toHaveBeenCalledWith('library');
   });
 
   it('marks the preview mode visibly', () => {
@@ -71,5 +76,21 @@ describe('AppShell', () => {
     );
     expect(screen.getByText('设计预览')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '退出预览' })).toBeInTheDocument();
+  });
+
+  it('opens global settings without a separate provider header button', async () => {
+    const user = userEvent.setup();
+    render(
+      withProviders(
+        <AppShell activeStage="library" serverOnline onNavigate={vi.fn()}>
+          <div />
+        </AppShell>
+      ),
+    );
+
+    expect(screen.queryByRole('button', { name: 'Provider 与模型设置' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '工作台设置' }));
+    expect(screen.getByRole('dialog', { name: '工作台设置' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Provider & Models' })).toBeInTheDocument();
   });
 });

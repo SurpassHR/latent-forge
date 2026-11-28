@@ -5,17 +5,14 @@ import { useDataset, useFizgig, useModalRuntime } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
+import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { Badge, Button, Field, Input, MetricGrid, Page, PageHeader, Progress, Select, Textarea } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
-import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
-import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
-import { FizgigConnectCard } from '../../components/FizgigConnectCard';
-import { ConfirmDialog } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { trainingFamilyOptions } from '../../lib/training';
-import type { FizgigRun, ModalRuntimeInput, TrainingStrategy } from '../../api/types';
+import type { FizgigRun, TrainingStrategy } from '../../api/types';
 import { SamplePromptEditor } from './SamplePromptEditor';
 import { appendPrompts, parsePrompts } from './samplePromptText';
 import styles from './TrainPage.module.css';
@@ -72,9 +69,6 @@ export function TrainPage() {
   const [generatingPrompts, setGeneratingPrompts] = useState(false);
   const [promptError, setPromptError] = useState('');
   const [strategy, setStrategy] = useState<TrainingStrategy>('test');
-  const [connectOpen, setConnectOpen] = useState(false);
-  const [stopRuntimeOpen, setStopRuntimeOpen] = useState(false);
-  const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
@@ -160,45 +154,6 @@ export function TrainPage() {
       client.invalidateQueries({ queryKey: queryKeys.modalRuntime }),
       client.invalidateQueries({ queryKey: queryKeys.datasets }),
     ]);
-  };
-
-  const saveRuntime = async (input: ModalRuntimeInput) => {
-    const state = await source.saveModalRuntime(input);
-    client.setQueryData(queryKeys.modalRuntime, state);
-    await client.invalidateQueries({ queryKey: queryKeys.fizgig });
-    pushToast({
-      message: state.configured ? 'Modal 启动配置已保存' : '配置已保存，但启动路径尚未通过检查',
-      tone: state.configured ? 'success' : 'danger',
-    });
-    return state;
-  };
-
-  const startRuntime = async () => {
-    setRuntimeBusy(true);
-    try {
-      const state = await source.startModalRuntime();
-      client.setQueryData(queryKeys.modalRuntime, state);
-      pushToast({ message: 'Modal 部署已开始；Fizgig 就绪后即可加入训练', tone: 'success' });
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '无法启动 Modal', tone: 'danger' });
-    } finally {
-      setRuntimeBusy(false);
-    }
-  };
-
-  const stopRuntime = async () => {
-    setStopRuntimeOpen(false);
-    setRuntimeBusy(true);
-    try {
-      const state = await source.stopModalRuntime();
-      client.setQueryData(queryKeys.modalRuntime, state);
-      pushToast({ message: '已停止 Modal，GPU 资源正在释放', tone: 'success' });
-      await refresh();
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '停止 Modal 失败', tone: 'danger' });
-    } finally {
-      setRuntimeBusy(false);
-    }
   };
 
   const upload = async () => {
@@ -330,16 +285,17 @@ export function TrainPage() {
 
           {!connected ? (
             <div className={styles.connectEmpty}>
-              <FizgigConnectCard
-                fizgig={fizgig}
-                runtime={runtime}
-                onConfigureModal={() => setConnectOpen(true)}
-                onStartModal={() => void startRuntime()}
-              />
+              <section className={styles.backendPrompt}>
+                <div>
+                  <strong>Fizgig 未连接</strong>
+                  <span>Fizgig 地址、代理令牌和 Modal 启动配置都在全局设置中管理。</span>
+                </div>
+                <Button variant="accent" icon="server" onClick={() => openWorkspaceSettings('backend')}>打开训练后端设置</Button>
+              </section>
               <div className={styles.helpGrid}>
-                <div><span>01</span><strong>已有 Fizgig</strong><p>直接填 Web URL 和代理令牌即可连接；不依赖 Modal，也不产生 Modal 部署费用。</p></div>
-                <div><span>02</span><strong>没有 Fizgig</strong><p>可选：在 Modal 配置里部署 modal-fizgig，Studio 会创建令牌并唤醒后端。</p></div>
-                <div><span>03</span><strong>训练与释放</strong><p>默认先测试再正式；如果后端由 Modal 启动，队列排空后可以自动停止释放 GPU。</p></div>
+                <div><span>01</span><strong>连接已有 Fizgig</strong><p>在「工作台设置 → 训练后端」填 Web URL 和代理令牌。</p></div>
+                <div><span>02</span><strong>或用 Modal 启动</strong><p>Modal 是可选方式，Studio 会部署、唤醒并在需要时释放 GPU。</p></div>
+                <div><span>03</span><strong>返回训练</strong><p>后端就绪后关闭设置，当前页会恢复训练配置与队列入口。</p></div>
               </div>
             </div>
           ) : (
@@ -348,7 +304,7 @@ export function TrainPage() {
                 <div className={styles.setupHead}>
                   <div>
                     <strong>训练配置</strong>
-                    <span>在这里选系列和参数，然后直接开始；完整参数仍在右侧检查器。</span>
+                    <span>在这里选系列和参数，然后直接开始；完整参数在步骤设置里。</span>
                   </div>
                   <Badge tone={connected ? 'accent' : 'warn'} dot>{connected ? 'Fizgig 在线' : 'Fizgig 未连接'}</Badge>
                 </div>
@@ -406,7 +362,7 @@ export function TrainPage() {
                       onGenerate={generatePrompts}
                       generating={generatingPrompts}
                       error={promptError}
-                      onOpenSettings={() => navigate('/settings')}
+                      onOpenSettings={() => openWorkspaceSettings('providers')}
                       trigger={dataset?.trigger}
                     />
                   </details>
@@ -432,17 +388,6 @@ export function TrainPage() {
                   </span>
                 </section>
               )}
-
-              <details className={styles.advancedPanel}>
-                <summary>运行环境 / Modal 启动（可选）</summary>
-                <ModalRuntimeCard
-                  status={runtime}
-                  busy={runtimeBusy}
-                  onConfigure={() => setConnectOpen(true)}
-                  onStart={() => void startRuntime()}
-                  onStop={() => setStopRuntimeOpen(true)}
-                />
-              </details>
 
               <div className={styles.runPanel}>
                 <div className={styles.runHead}>
@@ -525,25 +470,6 @@ export function TrainPage() {
           )}
         </Page>
       </ProjectWorkspace>
-
-      <ModalRuntimeModal
-        open={connectOpen}
-        initial={runtime}
-        onClose={() => setConnectOpen(false)}
-        onSave={saveRuntime}
-      />
-
-      <ConfirmDialog
-        open={stopRuntimeOpen}
-        title="停止 Modal 并释放 GPU？"
-        message={running
-          ? '当前还有 Fizgig 训练；停止 Modal 会中断训练，已提交到 Volume 的 epoch 会保留。'
-          : 'Fizgig 和 Modal GPU 容器会退出，模型、数据集和训练产物保留在 Volume。需要时可重新启动。'}
-        confirmLabel="停止并释放"
-        dangerous
-        onClose={() => setStopRuntimeOpen(false)}
-        onConfirm={() => void stopRuntime()}
-      />
 
     </>
   );

@@ -198,7 +198,6 @@ export function WorkflowDetailPage() {
           else if (stage === 'collect') navigate('/collect');
           else if (stage === 'queue') navigate('/train');
           else if (stage === 'workflows') navigate('/workflows');
-          else if (stage === 'settings') navigate('/settings');
         }}
         datasets={datasetsQuery.data ?? []}
         inspectorTitle="步骤检查器"

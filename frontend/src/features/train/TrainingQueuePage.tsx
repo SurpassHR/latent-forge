@@ -10,12 +10,10 @@ import { Badge, Button, EmptyState, Field, Icon, Input, MetricGrid, Page, PageHe
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
-import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
-import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
-import { FizgigConnectCard } from '../../components/FizgigConnectCard';
 import { formatDate, nextProjectStage } from '../../lib/project';
+import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import type {
-  ModalRuntimeInput, TrainingQueueJob, TrainingQueueStatus, TrainingSample,
+  TrainingQueueJob, TrainingQueueStatus, TrainingSample,
 } from '../../api/types';
 import styles from './TrainingQueuePage.module.css';
 import { TrainingJobDetailModal } from './TrainingJobDetailModal';
@@ -128,9 +126,6 @@ export function TrainingQueuePage() {
   const focusedProblems = focusedJobs.filter((job) => (
     ['failed', 'blocked', 'interrupted', 'stopped', 'canceled', 'paused'].includes(job.status)
   )).length;
-  const [runtimeOpen, setRuntimeOpen] = useState(false);
-  const [stopRuntimeOpen, setStopRuntimeOpen] = useState(false);
-  const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [sampleJob, setSampleJob] = useState<TrainingQueueJob | null>(null);
   const [sampleDetail, setSampleDetail] = useState<{ sample: TrainingSample; job: TrainingQueueJob } | null>(null);
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
@@ -188,45 +183,6 @@ export function TrainingQueuePage() {
     } catch {
       // Keep the cached list visible; the image endpoint reports a precise
       // error if a preview is genuinely unavailable.
-    }
-  };
-
-  const saveRuntime = async (input: ModalRuntimeInput) => {
-    const state = await source.saveModalRuntime(input);
-    client.setQueryData(queryKeys.modalRuntime, state);
-    await client.invalidateQueries({ queryKey: queryKeys.fizgig });
-    pushToast({
-      message: state.configured ? 'Modal 启动配置已保存' : '配置已保存，但项目路径或 Modal CLI 尚未通过检查',
-      tone: state.configured ? 'success' : 'danger',
-    });
-    return state;
-  };
-
-  const startRuntime = async () => {
-    setRuntimeBusy(true);
-    try {
-      const state = await source.startModalRuntime();
-      client.setQueryData(queryKeys.modalRuntime, state);
-      pushToast({ message: 'Modal 部署已开始；就绪后队列会自动继续', tone: 'success' });
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '无法启动 Modal', tone: 'danger' });
-    } finally {
-      setRuntimeBusy(false);
-    }
-  };
-
-  const stopRuntime = async () => {
-    setStopRuntimeOpen(false);
-    setRuntimeBusy(true);
-    try {
-      const state = await source.stopModalRuntime();
-      client.setQueryData(queryKeys.modalRuntime, state);
-      pushToast({ message: '已停止 Modal，GPU 资源正在释放', tone: 'success' });
-      await refresh();
-    } catch (error) {
-      pushToast({ message: error instanceof Error ? error.message : '停止 Modal 失败', tone: 'danger' });
-    } finally {
-      setRuntimeBusy(false);
     }
   };
 
@@ -309,13 +265,11 @@ export function TrainingQueuePage() {
   const inspector = (
     <div className={styles.inspector}>
       <section className={styles.section}>
-        <ModalRuntimeCard
-          status={runtime}
-          busy={runtimeBusy}
-          onConfigure={() => setRuntimeOpen(true)}
-          onStart={() => void startRuntime()}
-          onStop={() => setStopRuntimeOpen(true)}
-        />
+        <span className={styles.label}>训练后端</span>
+        <div className={styles.connection} title={fizgig?.url || runtime?.detail || ''}>
+          {fizgig?.connected ? 'Fizgig 已连接' : runtime?.detail || 'Fizgig 未连接'}
+        </div>
+        <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('backend')}>打开训练后端设置</Button>
         {fizgig?.url && (
           <div className={styles.connection} title={fizgig.url}>{fizgig.url}</div>
         )}
@@ -380,7 +334,6 @@ export function TrainingQueuePage() {
           else if (stage === 'collect') navigate('/collect');
           else if (stage === 'queue') navigate('/train');
           else if (stage === 'workflows') navigate('/workflows');
-          else if (stage === 'settings') navigate('/settings');
         }}
         onOpenProject={(project) => {
           const summary = datasetsQuery.data?.find((item) => item.name === project);
@@ -399,7 +352,6 @@ export function TrainingQueuePage() {
             progress={barJob ? percent(barJob) : undefined}
             actions={
               <>
-                {focused && <Button icon="chevron-left" onClick={() => navigate('/train')}>返回队列</Button>}
                 <Button icon="refresh" onClick={refresh} disabled={queueQuery.isFetching}>刷新</Button>
                 <Button icon="library" onClick={() => navigate('/library')}>选择数据集</Button>
               </>
@@ -416,9 +368,6 @@ export function TrainingQueuePage() {
               : '所有数据集的测试与正式训练共享一个 GPU 队列。先低分辨率看样例，确认后再排正式训练。'}
             actions={
               <div className={styles.headerStatus}>
-              {focusedName && (
-                <Button size="sm" icon="chevron-left" onClick={() => navigate('/train')}>返回训练队列</Button>
-              )}
               <Badge tone={fizgig?.connected ? 'accent' : runtime?.phase === 'error' ? 'danger' : 'warn'} dot>
                 {fizgig?.connected ? 'Fizgig 在线' : runtime?.phase === 'ready' ? 'Fizgig 唤醒中' : (focusedActive ?? active) ? 'GPU 训练中' : 'Fizgig 未连接'}
               </Badge>
@@ -443,13 +392,10 @@ export function TrainingQueuePage() {
           />
 
           {!fizgig?.connected && (
-            <FizgigConnectCard
-              compact
-              fizgig={fizgig}
-              runtime={runtime}
-              onConfigureModal={() => setRuntimeOpen(true)}
-              onStartModal={() => void startRuntime()}
-            />
+            <div className={styles.backendNotice}>
+              <div><strong>Fizgig 未连接</strong><span>后端连接和 Modal 启动配置已统一到全局设置。</span></div>
+              <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('backend')}>打开训练后端设置</Button>
+            </div>
           )}
 
           {queueQuery.isLoading ? (
@@ -478,7 +424,7 @@ export function TrainingQueuePage() {
               <EmptyState
                 icon="warning"
                 title="没有这个数据集的训练记录"
-                action={<Button onClick={() => navigate('/train')}>返回训练队列</Button>}
+                action={<Button onClick={() => queueQuery.refetch()}>刷新队列</Button>}
               >
                 URL 中的数据集不在当前队列里，可能已经被移除或改名。
               </EmptyState>
@@ -500,25 +446,6 @@ export function TrainingQueuePage() {
           )}
         </Page>
       </AppShell>
-
-      <ModalRuntimeModal
-        open={runtimeOpen}
-        initial={runtime}
-        onClose={() => setRuntimeOpen(false)}
-        onSave={saveRuntime}
-      />
-
-      <ConfirmDialog
-        open={stopRuntimeOpen}
-        title="停止 Modal 并释放 GPU？"
-        message={active
-          ? `队列中的「${active.name}」还在${STATUS_LABEL[active.status]}。停止 Modal 会中断当前训练；已提交到 Volume 的 epoch 会保留。`
-          : '停止后 Fizgig 和 Modal GPU 容器会退出，模型、数据集和训练产物仍保留在 Volume。需要时可以在训练队列重新启动。'}
-        confirmLabel="停止并释放"
-        dangerous
-        onClose={() => setStopRuntimeOpen(false)}
-        onConfirm={() => void stopRuntime()}
-      />
 
       <SamplesModal
         job={sampleJob}

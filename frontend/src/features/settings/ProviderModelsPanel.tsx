@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useAgentSettings, useServerStatus } from '../../api/hooks';
+import { useAgentSettings } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
-import { AppShell } from '../../components/AppShell';
-import { Badge, Button, Checkbox, EmptyState, Field, Input, Page, PageHeader, Textarea } from '@xmsthc/studio-ui';
-import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
-import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
-import { Icon } from '@xmsthc/studio-ui';
-import { useToast } from '@xmsthc/studio-ui';
-import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { Badge, Button, Checkbox, EmptyState, Field, Input, Textarea } from '@xmsthc/studio-ui';
+import { ConfirmDialog, Modal, Icon, useToast } from '@xmsthc/studio-ui';
 import type { AgentProvider, AgentProviderInput } from '../../api/types';
 import styles from './SettingsPage.module.css';
 
@@ -21,11 +16,9 @@ const EMPTY_DRAFT: ProviderDraft = {
   name: '', base_url: '', api_key: '', manual_models: [], allow_unverified: false,
 };
 
-export function SettingsPage() {
+export function ProviderModelsPanel() {
   const source = useStudioSource();
-  const navigate = useWorkspaceNavigate();
   const client = useQueryClient();
-  const serverQuery = useServerStatus();
   const settingsQuery = useAgentSettings();
   const [providerId, setProviderId] = useState('');
   const [modelId, setModelId] = useState('');
@@ -91,9 +84,7 @@ export function SettingsPage() {
     setError('');
     try {
       const result = await source.testAgentProvider(activeProviderId);
-      if (!result.ok) {
-        throw new Error(String(result.detail || 'Provider 连接失败'));
-      }
+      if (!result.ok) throw new Error(String(result.detail || 'Provider 连接失败'));
       await invalidate();
       pushToast({ message: 'Provider 连接成功，模型列表已刷新', tone: 'success' });
     } catch (reason) {
@@ -166,116 +157,86 @@ export function SettingsPage() {
   const currentValidation = selectionIsActive ? settings?.validation : undefined;
   const canSaveDefault = Boolean(activeProviderId && modelId && selectedProvider?.compatible !== false
     && (settings?.models ?? []).some((model) => model.id === modelId && model.available));
-  const inspector = (
-    <div className={styles.inspector}>
-      <section className={styles.section}>
-        <span className={styles.label}>DEFAULT MODEL</span>
-        <div className={styles.defaultCard}>
+
+  return (
+    <div className={styles.panel}>
+      <div className={styles.panelHead}>
+        <div>
+          <span className={styles.label}>AGENT / PROVIDERS / MODELS</span>
+          <h2>Provider &amp; Models</h2>
+          <p>管理 Codex Agent 的 Provider 与模型。选择只作用于 Studio，不修改全局 ~/.codex/config.toml。</p>
+        </div>
+        <div className={styles.panelActions}>
+          <Button icon="refresh" onClick={() => void refreshModels()} disabled={busy || !activeProviderId}>刷新模型</Button>
+          <Button variant="primary" icon="plus" onClick={openCreate}>新增 Provider</Button>
+        </div>
+      </div>
+      {currentValidation?.status === 'invalid' && (
+        <div className={styles.warning}>
+          <Icon name="warning" size={15} />
+          <div><strong>当前默认模型不可用</strong><span>{currentValidation.detail}。选择一个可用模型后保存。</span></div>
+        </div>
+      )}
+      {error && <p className={styles.error}>{error}</p>}
+      {settingsQuery.isLoading ? <div className={styles.loading}>正在读取 Provider…</div> : settingsQuery.isError ? (
+        <EmptyState icon="warning" title="无法读取 Provider 设置" action={<Button onClick={() => settingsQuery.refetch()}>重试</Button>}>
+          {settingsQuery.error instanceof Error ? settingsQuery.error.message : '服务端没有返回设置。'}
+        </EmptyState>
+      ) : (
+        <div className={styles.layout}>
+          <section className={styles.providerColumn}>
+            <div className={styles.sectionHead}><span className={styles.label}>PROVIDERS</span><Button size="sm" icon="plus" onClick={openCreate}>新增</Button></div>
+            <div className={styles.providers}>
+              {providers.map((provider) => (
+                <button type="button" key={provider.id} className={`${styles.providerCard} ${activeProviderId === provider.id ? styles.providerActive : ''}`} onClick={() => { setProviderId(provider.id); setQuery(''); }}>
+                  <div><strong>{provider.name}</strong><Badge tone={provider.source === 'codex' ? 'default' : 'accent'}>{provider.source === 'codex' ? 'Codex' : 'Studio'}</Badge></div>
+                  <code>{provider.base_url}</code>
+                  <span>{provider.has_token ? '鉴权已配置' : '无密钥'} · {provider.wire_api}</span>
+                  {!provider.compatible && <em>仅支持 responses Provider</em>}
+                </button>
+              ))}
+            </div>
+          </section>
+          <section className={styles.modelColumn}>
+            <div className={styles.sectionHead}>
+              <div><span className={styles.label}>MODELS</span><h2>{selectedProvider?.name || 'Provider'}</h2></div>
+              <Input className={styles.search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索模型 ID 或名称…" />
+            </div>
+            {settings?.models_status === 'error' && <p className={styles.warningLine}>模型发现失败：{settings.models_detail || '沿用缓存或手工模型'}</p>}
+            <div className={styles.modelList}>
+              {visibleModels.map((model) => (
+                <button type="button" key={model.id} className={`${styles.modelRow} ${modelId === model.id ? styles.modelSelected : ''}`} onClick={() => setModelId(model.id)} disabled={!model.available && !selectedProvider?.allow_unverified} title={model.description || model.id}>
+                  <span className={styles.radio}>{modelId === model.id ? <Icon name="check" size={11} /> : null}</span>
+                  <span className={styles.modelIdentity}><strong>{model.display_name || model.id}</strong><code>{model.id}</code></span>
+                  <span className={styles.modelMeta}>{model.context_window ? `${Math.round(model.context_window / 1000)}k ctx` : ''}</span>
+                  <Badge tone={model.source === 'manual' ? 'warn' : 'default'}>{model.source === 'manual' ? '手工' : '发现'}</Badge>
+                </button>
+              ))}
+              {!visibleModels.length && <p className={styles.empty}>没有匹配的模型。可编辑 Provider 添加手工模型。</p>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      <div className={styles.defaultBar}>
+        <div>
+          <span className={styles.label}>CURRENT DEFAULT</span>
           <strong>{selectedProvider?.name || activeProviderId || '未选择 Provider'}</strong>
           <code>{modelId || '未选择模型'}</code>
           <Badge tone={currentValidation?.status === 'valid' ? 'accent' : currentValidation?.status === 'invalid' ? 'danger' : 'warn'} dot>
             {currentValidation?.status === 'valid' ? '可用' : currentValidation?.status === 'invalid' ? '不可用' : '未验证'}
           </Badge>
         </div>
-        <Button size="sm" variant="accent" icon="check" onClick={() => void saveDefault()} disabled={busy || !canSaveDefault}>设为默认</Button>
-      </section>
-      <section className={styles.section}>
-        <span className={styles.label}>PROVIDER</span>
-        {selectedProvider ? (
-          <div className={styles.providerFacts}>
-            <span>来源</span><strong>{selectedProvider.source === 'codex' ? 'Codex config.toml' : 'Studio 本地'}</strong>
-            <span>协议</span><strong>{selectedProvider.wire_api}</strong>
-            <span>鉴权</span><strong>{selectedProvider.has_token ? '已配置' : '无密钥'}</strong>
-            <span>模型</span><strong>{settings?.models.length ?? 0} 个</strong>
-          </div>
-        ) : <p>选择一个 Provider 查看详情。</p>}
-        <div className={styles.inspectorActions}>
-          <Button size="sm" icon="refresh" onClick={() => void refreshModels()} disabled={busy || !activeProviderId}>测试并刷新</Button>
-          {selectedProvider?.editable && <><Button size="sm" icon="settings" onClick={() => openEdit(selectedProvider)}>编辑</Button><Button size="sm" variant="quiet" icon="trash" onClick={() => setDeleteProvider(selectedProvider)}>删除</Button></>}
+        <div className={styles.defaultActions}>
+          {selectedProvider?.editable && (
+            <>
+              <Button icon="settings" onClick={() => openEdit(selectedProvider)}>编辑 Provider</Button>
+              <Button variant="quiet" icon="trash" onClick={() => setDeleteProvider(selectedProvider)}>删除</Button>
+            </>
+          )}
+          <Button variant="accent" icon="check" onClick={() => void saveDefault()} disabled={busy || !canSaveDefault}>设为默认</Button>
         </div>
-      </section>
-      <section className={styles.section}>
-        <span className={styles.label}>CODEX HOME</span>
-        <code className={styles.path}>{settings?.codex_home || '—'}</code>
-        <p>Studio 只读取全局 Provider，不修改 `config.toml`。默认选择只写入本机 data/agent_settings.json。</p>
-      </section>
-    </div>
-  );
-
-  return (
-    <>
-      <AppShell
-        activeStage="settings"
-        serverOnline={Boolean(serverQuery.data?.running)}
-        statusText="Provider / Models 设置"
-        onNavigate={(stage) => {
-          if (stage === 'library') navigate('/library');
-          else if (stage === 'collect') navigate('/collect');
-          else if (stage === 'queue') navigate('/train');
-          else if (stage === 'workflows') navigate('/workflows');
-        }}
-        inspectorTitle="模型检查器"
-        inspectorEyebrow="PROVIDER / MODEL"
-        inspector={inspector}
-        commandBar={<CommandBar left={<span className={styles.barMeta}>{providers.length} 个 Provider · {settings?.models.length ?? 0} 个模型</span>} center={<span>选择默认 Agent 模型</span>} actions={<><Button icon="refresh" onClick={() => void refreshModels()} disabled={busy || !activeProviderId}>刷新模型</Button><Button variant="primary" icon="plus" onClick={openCreate}>新增 Provider</Button></>} />}
-      >
-        <Page>
-          <PageHeader
-            kicker="AGENT / PROVIDERS / MODELS"
-            title="Provider & Models"
-            description="管理 Codex Agent 的 Provider 与模型。选择仅作用于 Studio，不修改全局 ~/.codex/config.toml。"
-            actions={
-              <Badge tone={currentValidation?.status === 'invalid' ? 'danger' : 'accent'} dot>
-              {settings?.selection.model_id || '未选择模型'}
-              </Badge>
-            }
-          />
-          {currentValidation?.status === 'invalid' && (
-            <div className={styles.warning}>
-              <Icon name="warning" size={15} />
-              <div><strong>当前默认模型不可用</strong><span>{currentValidation.detail}。选择一个可用模型后保存。</span></div>
-            </div>
-          )}
-          {error && <p className={styles.error}>{error}</p>}
-          {settingsQuery.isLoading ? <div className={styles.loading}>正在读取 Provider…</div> : settingsQuery.isError ? (
-            <EmptyState icon="warning" title="无法读取 Provider 设置" action={<Button onClick={() => settingsQuery.refetch()}>重试</Button>}>{settingsQuery.error instanceof Error ? settingsQuery.error.message : '服务端没有返回设置。'}</EmptyState>
-          ) : (
-            <div className={styles.layout}>
-              <section className={styles.providerColumn}>
-                <div className={styles.sectionHead}><span className={styles.label}>PROVIDERS</span><Button size="sm" icon="plus" onClick={openCreate}>新增</Button></div>
-                <div className={styles.providers}>
-                  {providers.map((provider) => (
-                    <button type="button" key={provider.id} className={`${styles.providerCard} ${activeProviderId === provider.id ? styles.providerActive : ''}`} onClick={() => { setProviderId(provider.id); setQuery(''); }}>
-                      <div><strong>{provider.name}</strong><Badge tone={provider.source === 'codex' ? 'default' : 'accent'}>{provider.source === 'codex' ? 'Codex' : 'Studio'}</Badge></div>
-                      <code>{provider.base_url}</code>
-                      <span>{provider.has_token ? '鉴权已配置' : '无密钥'} · {provider.wire_api}</span>
-                      {!provider.compatible && <em>仅支持 responses Provider</em>}
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <section className={styles.modelColumn}>
-                <div className={styles.sectionHead}>
-                  <div><span className={styles.label}>MODELS</span><h2>{selectedProvider?.name || 'Provider'}</h2></div>
-                  <Input className={styles.search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索模型 ID 或名称…" />
-                </div>
-                {settings?.models_status === 'error' && <p className={styles.warningLine}>模型发现失败：{settings.models_detail || '沿用缓存或手工模型'}</p>}
-                <div className={styles.modelList}>
-                  {visibleModels.map((model) => (
-                    <button type="button" key={model.id} className={`${styles.modelRow} ${modelId === model.id ? styles.modelSelected : ''}`} onClick={() => setModelId(model.id)} disabled={!model.available && !selectedProvider?.allow_unverified} title={model.description || model.id}>
-                      <span className={styles.radio}>{modelId === model.id ? <Icon name="check" size={11} /> : null}</span>
-                      <span className={styles.modelIdentity}><strong>{model.display_name || model.id}</strong><code>{model.id}</code></span>
-                      <span className={styles.modelMeta}>{model.context_window ? `${Math.round(model.context_window / 1000)}k ctx` : ''}</span>
-                      <Badge tone={model.source === 'manual' ? 'warn' : 'default'}>{model.source === 'manual' ? '手工' : '发现'}</Badge>
-                    </button>
-                  ))}
-                  {!visibleModels.length && <p className={styles.empty}>没有匹配的模型。可编辑 Provider 添加手工模型。</p>}
-                </div>
-              </section>
-            </div>
-          )}
-        </Page>
-      </AppShell>
+      </div>
 
       <Modal
         open={providerOpen}
@@ -296,6 +257,6 @@ export function SettingsPage() {
       </Modal>
 
       <ConfirmDialog open={Boolean(deleteProvider)} title={`删除 Provider「${deleteProvider?.name || ''}」？`} message="只删除 Studio 本地 Provider 和密钥，不影响 Codex config.toml。" confirmLabel="删除" dangerous onClose={() => setDeleteProvider(null)} onConfirm={() => void removeProvider()} />
-    </>
+    </div>
   );
 }

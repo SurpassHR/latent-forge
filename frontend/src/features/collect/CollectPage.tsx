@@ -243,7 +243,6 @@ export function CollectPage() {
         else if (stage === 'collect') return;
         else if (stage === 'queue') navigate('/train');
         else if (stage === 'workflows') navigate('/workflows');
-        else if (stage === 'settings') navigate('/settings');
       }}
       inspectorTitle="采集公式"
       inspectorEyebrow="COLLECT"

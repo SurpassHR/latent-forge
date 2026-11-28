@@ -267,7 +267,7 @@ export function CaptionPage() {
               <Button icon="list" onClick={() => setShowLogs((value) => !value)}>日志</Button>
               {needsReview ? (
                 <Button variant="primary" icon="restore" onClick={enterReview} disabled={reopening}>
-                  {reopening ? '正在提交…' : canStartReview ? '返回人工审核' : '去审核'}
+                  {reopening ? '正在提交…' : canStartReview ? '重新提交人工审核' : '去审核'}
                 </Button>
               ) : upscalePending ? (
                 <Button variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>去放大</Button>
@@ -342,7 +342,7 @@ export function CaptionPage() {
         {datasetQuery.isLoading ? (
           <div className={styles.loading}>正在读取数据集…</div>
         ) : items.length === 0 ? (
-          <EmptyState icon="caption" title="这个数据集还没有图片" action={<Button onClick={() => navigate(`/project/${encodeURIComponent(name)}/curate`)}>返回审核</Button>} />
+          <EmptyState icon="caption" title="这个数据集还没有图片" />
         ) : (
           <div className={styles.gallery}>
             {items.map((item, index) => (

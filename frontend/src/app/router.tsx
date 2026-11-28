@@ -12,7 +12,6 @@ import { DatasetStartPage } from '../features/i2i/DatasetStartPage';
 import { TrainingQueuePage } from '../features/train/TrainingQueuePage';
 import { WorkflowsPage } from '../features/workflows/WorkflowsPage';
 import { WorkflowDetailPage } from '../features/workflows/WorkflowDetailPage';
-import { SettingsPage } from '../features/settings/SettingsPage';
 import { PreviewPage } from '../preview/PreviewPage';
 import { ApiLayout } from './ApiLayout';
 import { useDatasets, useJobs } from '../api/hooks';
@@ -74,7 +73,6 @@ export const router = createHashRouter([
       { path: 'train/:name', element: <TrainingQueuePage /> },
       { path: 'workflows', element: <WorkflowsPage /> },
       { path: 'workflows/:id', element: <WorkflowDetailPage /> },
-      { path: 'settings', element: <SettingsPage /> },
       { path: 'project/:name', element: <ProjectRedirect /> },
       { path: 'project/:name/start', element: <DatasetStartPage /> },
       { path: 'project/:name/pairs', element: <I2iPairingPage /> },
@@ -103,7 +101,6 @@ export const router = createHashRouter([
       { path: 'train/:name', element: <TrainingQueuePage /> },
       { path: 'workflows', element: <WorkflowsPage /> },
       { path: 'workflows/:id', element: <WorkflowDetailPage /> },
-      { path: 'settings', element: <SettingsPage /> },
       { path: 'project/:name', element: <PreviewProjectRedirect /> },
       { path: 'project/:name/start', element: <DatasetStartPage /> },
       { path: 'project/:name/pairs', element: <I2iPairingPage /> },

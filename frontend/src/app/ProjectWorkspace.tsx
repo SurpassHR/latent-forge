@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useWorkspaceNavigate } from './useWorkspaceNavigate';
 import { AppShell, type StageNavState } from '../components/AppShell';
-import { Button, EmptyState, IconButton, Loading } from '@xmsthc/studio-ui';
+import { EmptyState, IconButton, Loading } from '@xmsthc/studio-ui';
 import { useDataset, useDatasets, useJobs, useServerStatus } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
 import type { ProjectStage, WorkspaceStage } from '../api/types';
@@ -114,7 +114,6 @@ export function ProjectWorkspace({
         else if (nextStage === 'collect') navigate('/collect');
         else if (nextStage === 'queue') navigate('/train');
         else if (nextStage === 'workflows') navigate('/workflows');
-        else if (nextStage === 'settings') navigate('/settings');
         else navigate(`/project/${encodeURIComponent(name)}/${nextStage}`);
       }}
       onOpenProject={(project) => {
@@ -162,7 +161,7 @@ export function ProjectWorkspace({
       {datasetQuery.isLoading ? (
         <Loading label="正在读取项目…" />
       ) : datasetQuery.isError ? (
-        <EmptyState icon="warning" title="无法打开项目" action={<Button onClick={() => navigate('/library')}>返回数据集库</Button>}>
+        <EmptyState icon="warning" title="无法打开项目">
           {datasetQuery.error instanceof Error ? datasetQuery.error.message : '项目不存在或服务已离线。'}
         </EmptyState>
       ) : (

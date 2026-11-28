@@ -139,42 +139,11 @@ export function LibraryPage() {
           else if (stage === 'library') navigate('/library');
           else if (stage === 'queue') navigate('/train');
           else if (stage === 'workflows') navigate('/workflows');
-          else if (stage === 'settings') navigate('/settings');
         }}
         onOpenProject={(name) => {
           const dataset = datasets.find((item) => item.name === name);
           if (dataset) openProject(dataset);
         }}
-        inspectorTitle="数据集生产台"
-        inspectorEyebrow="WORKSPACE"
-        inspector={
-          <div className={styles.inspector}>
-            <div className={styles.inspectorHero}>
-              <span className={styles.heroIndex}>01—06</span>
-              <h3>从原始图片到可训练数据</h3>
-              <p>选中项目后，流水线只显示这个项目真正需要看的下一步。</p>
-            </div>
-            <div className={styles.statGrid}>
-              <Stat label="数据集" value={datasets.length} />
-              <Stat label="进行中" value={activeCount} tone="accent" />
-              <Stat label="可训练" value={readyCount} />
-              <Stat label="待恢复" value={datasets.filter((item) => item.orphan).length} tone="warn" />
-            </div>
-            <div className={styles.pipelineLegend}>
-              <span>流水线</span>
-              {['采集', '审核/裁剪', '打标', '放大', '组装'].map((label, index) => (
-                <div key={label} className={styles.legendRow}>
-                  <span className={styles.legendNum}>{String(index + 1).padStart(2, '0')}</span>
-                  <span>{label}</span>
-                </div>
-              ))}
-            </div>
-            <div className={styles.keyboardHelp}>
-              <span><kbd>⌘K</kbd> 搜索与跳转</span>
-              <span><kbd>\</kbd> 开关检查器</span>
-            </div>
-          </div>
-        }
         commandBar={
           <CommandBar
             left={<span className={styles.barMeta}>{filtered.length} / {datasets.length} 个项目</span>}
@@ -359,15 +328,6 @@ export function LibraryPage() {
         onClose={() => setConfigProject(null)}
       />
     </>
-  );
-}
-
-function Stat({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'accent' | 'warn' }) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statValue} data-tone={tone}>{value}</span>
-      <span>{label}</span>
-    </div>
   );
 }
 

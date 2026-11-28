@@ -13,7 +13,6 @@ import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
-import { useStudioPreferences } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
 import { useStudioStore } from '../../store/studio';
 import {
@@ -74,7 +73,6 @@ export function CuratePage() {
   const clearSelection = useStudioStore((state) => state.clearSelection);
   const cropAspect = useStudioStore((state) => state.cropAspect);
   const setCropAspect = useStudioStore((state) => state.setCropAspect);
-  const { density } = useStudioPreferences();
   const { pushToast } = useToast();
   const [mode, setMode] = useState<'grid' | 'crop'>('grid');
   const [activeFile, setActiveFile] = useState<string | null>(null);
@@ -545,14 +543,14 @@ export function CuratePage() {
                   <Button size="sm" onClick={nextItem}>跳过 / 下一张</Button>
                   <Button size="sm" variant="primary" onClick={() => saveCrop(false)} disabled={!activeItem}>保存裁剪</Button>
                   <Button size="sm" variant="accent" onClick={() => saveCrop(true)} disabled={!activeItem}>保存并下一张</Button>
-                  <Button size="sm" variant="quiet" onClick={() => setMode('grid')}>返回联系表</Button>
+                  <Button size="sm" variant="quiet" onClick={() => setMode('grid')}>查看联系表</Button>
                 </>
               ) : rawMode ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
                   {canReview
                     ? <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>{reopening ? '正在提交…' : '提交人工审核'}</Button>
-                    : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>返回组装</Button>}
+                    : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>去组装</Button>}
                 </>
               ) : review ? (
                 <>
@@ -639,7 +637,6 @@ export function CuratePage() {
           ) : !job && !rawMode ? (
             <NoReview
               running={liveJob}
-              onLibrary={() => navigate('/library')}
               onRefresh={() => jobsQuery.refetch()}
               onCaption={() => navigate(`/project/${encodeURIComponent(name)}/caption`)}
             />
@@ -667,7 +664,7 @@ export function CuratePage() {
               <Filmstrip items={viewItems} activeFile={activeItem.file} onSelect={setActiveFile} rejected={rejected} onRestore={restoreAll} />
             </div>
           ) : (
-            <div className={styles.gridWrap} data-density={density}>
+            <div className={styles.gridWrap}>
               <div className={styles.grid}>
                 {items.map((item, index) => (
                   <ReviewTile
@@ -1004,12 +1001,10 @@ function CropInspector({
 
 function NoReview({
   running,
-  onLibrary,
   onRefresh,
   onCaption,
 }: {
   running?: { stage: string; progress: number; status: string };
-  onLibrary: () => void;
   onRefresh: () => void;
   onCaption: () => void;
 }) {
@@ -1027,7 +1022,7 @@ function NoReview({
     );
   }
   return (
-    <EmptyState icon="curate" title="当前没有待审核批次" action={<Button icon="library" onClick={onLibrary}>返回数据集库</Button>}>
+    <EmptyState icon="curate" title="当前没有待审核批次">
       <p>采集完成并停在审核门禁时会出现在这里。</p>
       <button type="button" className={styles.textLink} onClick={onCaption}>已有数据集？直接去打标 →</button>
     </EmptyState>

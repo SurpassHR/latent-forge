@@ -29,6 +29,8 @@ export function WorkbenchShell({
   onNavigate,
   status,
   headerActions,
+  onBack,
+  backLabel = 'Back',
   inspector,
   inspectorTitle = 'Inspector',
   inspectorEyebrow,
@@ -53,6 +55,8 @@ export function WorkbenchShell({
   onNavigate: (id: string) => void;
   status?: ReactNode;
   headerActions?: ReactNode;
+  onBack?: () => void;
+  backLabel?: string;
   inspector?: ReactNode;
   inspectorTitle?: ReactNode;
   inspectorEyebrow?: ReactNode;
@@ -71,13 +75,14 @@ export function WorkbenchShell({
   children: ReactNode;
 }) {
   const labels = useStudioLabels();
-  const { theme, density, toggleTheme, toggleDensity } = useStudioPreferences();
+  const { theme, toggleTheme } = useStudioPreferences();
   const [localOpen, setLocalOpen] = useState(defaultInspectorOpen);
   const [localPinned, setLocalPinned] = useState(defaultInspectorPinned);
   const [hydrated, setHydrated] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const inspectorRef = useRef<HTMLElement>(null);
+  const hasInspector = inspector !== undefined && inspector !== null;
   const inspectorOpen = controlledInspectorOpen ?? localOpen;
   const inspectorPinned = controlledInspectorPinned ?? localPinned;
 
@@ -123,14 +128,14 @@ export function WorkbenchShell({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && commands.length) {
         event.preventDefault();
         setPaletteOpen(true);
-      } else if (!typing && event.key === '\\') {
+      } else if (hasInspector && !typing && event.key === '\\') {
         event.preventDefault();
         setInspectorOpen(!inspectorOpen);
       }
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [commands.length, inspectorOpen, setInspectorOpen]);
+  }, [commands.length, hasInspector, inspectorOpen, setInspectorOpen]);
 
   useEffect(() => {
     if (!hydrated || typeof window.matchMedia !== 'function') return;
@@ -145,20 +150,20 @@ export function WorkbenchShell({
   }, [hydrated, inspectorPinned]);
 
   useEffect(() => {
-    if (!inspectorOpen || inspectorPinned) return;
+    if (!hasInspector || !inspectorOpen || inspectorPinned) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !paletteOpen && !document.querySelector('[role="dialog"]:not([data-studio-inspector])')) setInspectorOpen(false);
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [inspectorOpen, inspectorPinned, paletteOpen]);
+  }, [hasInspector, inspectorOpen, inspectorPinned, paletteOpen]);
 
   useEffect(() => {
     if (narrow && paletteOpen && inspectorOpen) setInspectorOpen(false);
   }, [narrow, paletteOpen]);
 
   useEffect(() => {
-    if (!narrow || !inspectorOpen || paletteOpen) return;
+    if (!hasInspector || !narrow || !inspectorOpen || paletteOpen) return;
     const node = inspectorRef.current;
     if (!node) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -195,11 +200,16 @@ export function WorkbenchShell({
       document.removeEventListener('keydown', trap);
       previous?.focus();
     };
-  }, [inspectorOpen, narrow, paletteOpen]);
+  }, [hasInspector, inspectorOpen, narrow, paletteOpen]);
 
   return (
     <div className={cx('studio-root', styles.app)}>
       <header className={styles.header}>
+        {onBack && (
+          <button type="button" className={styles.backButton} onClick={onBack} aria-label={backLabel} title={backLabel}>
+            <StudioIcon name="chevron-left" size={17} />
+          </button>
+        )}
         <button type="button" className={styles.brand} onClick={brand.onClick} title={typeof brand.name === 'string' ? brand.name : undefined}>
           {brand.mark ?? <span className={styles.brandMark} aria-hidden="true"><span /><span /></span>}
           <span className={styles.brandName}>{brand.name}</span>
@@ -223,21 +233,18 @@ export function WorkbenchShell({
             label={theme === 'dark' ? labels.switchToLight : labels.switchToDark}
             onClick={toggleTheme}
           />
-          <IconButton
-            icon={density === 'compact' ? 'grid' : 'list'}
-            label={density === 'compact' ? labels.comfortableDensity : labels.compactDensity}
-            onClick={toggleDensity}
-          />
-          <IconButton
-            icon="settings"
-            label={inspectorOpen ? labels.closeInspector : labels.openInspector}
-            active={inspectorOpen}
-            onClick={() => setInspectorOpen(!inspectorOpen)}
-          />
+          {hasInspector && (
+            <IconButton
+              icon="settings"
+              label={inspectorOpen ? labels.closeInspector : labels.openInspector}
+              active={inspectorOpen}
+              onClick={() => setInspectorOpen(!inspectorOpen)}
+            />
+          )}
         </div>
       </header>
 
-      <div className={cx(styles.workspace, inspectorOpen && styles.withInspector)}>
+      <div className={cx(styles.workspace, hasInspector && inspectorOpen && styles.withInspector)}>
         <nav className={styles.rail} aria-label={labels.navigation}>
           <div className={styles.railGroup}>
             {navItems.map((item) => (
@@ -269,10 +276,10 @@ export function WorkbenchShell({
           {commandBar}
         </main>
 
-        {inspectorOpen && (
+        {hasInspector && inspectorOpen && (
           <button type="button" className={styles.inspectorScrim} aria-hidden="true" tabIndex={-1} onClick={() => setInspectorOpen(false)} />
         )}
-        {inspectorOpen && (
+        {hasInspector && inspectorOpen && (
           <aside
             ref={inspectorRef}
             className={cx(styles.inspector, styles.inspectorOpen)}
@@ -301,7 +308,7 @@ export function WorkbenchShell({
             <div className={styles.inspectorBody}>{inspector}</div>
           </aside>
         )}
-        {!inspectorOpen && (
+        {hasInspector && !inspectorOpen && (
           <button type="button" className={styles.inspectorHandle} onClick={() => setInspectorOpen(true)} title={labels.openInspector}>
             <StudioIcon name="chevron-left" size={15} />
             <span>{labels.inspector}</span>

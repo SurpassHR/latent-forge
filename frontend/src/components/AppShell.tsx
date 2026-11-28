@@ -1,4 +1,5 @@
-import { useEffect, useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Badge,
   StudioIcon,
@@ -9,8 +10,9 @@ import {
 } from '@xmsthc/studio-ui';
 import type { DatasetSummary, WorkspaceStage } from '../api/types';
 import { useAgentStore } from '../store/agent';
-import { useAgentSettings } from '../api/hooks';
 import { usePreviewMode } from '../app/PreviewContext';
+import type { WorkspaceSettingsTab } from '../app/workspaceSettings';
+import { WorkspaceSettingsModal } from './WorkspaceSettingsModal';
 import styles from './AppShell.module.css';
 
 export interface StageNavState {
@@ -28,9 +30,9 @@ interface AppShellProps {
   onNavigate: (stage: WorkspaceStage) => void;
   onOpenProject?: (name: string) => void;
   datasets?: DatasetSummary[];
-  inspectorTitle: string;
+  inspectorTitle?: string;
   inspectorEyebrow?: string;
-  inspector: ReactNode;
+  inspector?: ReactNode | null;
   inspectorActions?: ReactNode;
   commandBar?: ReactNode;
   preview?: boolean;
@@ -49,7 +51,6 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'collect', label: '开始新的采集', keywords: 'collect 采集 抓取' },
   { stage: 'queue', label: '查看训练队列', keywords: 'train queue 训练 队列' },
   { stage: 'workflows', label: '查看 Agent 工作流', keywords: 'workflow agent 自动化 流程' },
-  { stage: 'settings', label: 'Provider 与模型设置', keywords: 'provider model 模型 codex 设置' },
   { stage: 'curate', label: '审核当前项目', keywords: 'review curate 审核', projectOnly: true },
   { stage: 'caption', label: '打标当前项目', keywords: 'caption 打标', projectOnly: true },
   { stage: 'upscale', label: '放大当前项目', keywords: 'upscale comfyui 放大', projectOnly: true },
@@ -75,16 +76,36 @@ export function AppShell({
   preview,
   children,
 }: AppShellProps) {
+  const routerNavigate = useNavigate();
   const inPreview = usePreviewMode();
   const showPreview = preview ?? inPreview;
   const agentOpen = useAgentStore((state) => state.open);
   const toggleAgent = useAgentStore((state) => state.toggle);
-  const modelSettings = useAgentSettings().data;
-  const { theme, density, toggleTheme, toggleDensity } = useStudioPreferences();
-  const modelProvider = modelSettings?.provider;
-  const modelSelection = modelSettings?.selection;
-  const modelHealth = modelSettings?.validation.status;
-  const modelLabel = modelSelection?.model_id?.split('/').at(-1) || '选择模型';
+  const { theme, toggleTheme } = useStudioPreferences();
+  const hasInspector = inspector !== undefined && inspector !== null;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceSettingsTab>('workspace');
+
+  useEffect(() => {
+    setSettingsOpen(false);
+  }, [activeStage, projectName]);
+
+  useEffect(() => {
+    const openSettings = (event: Event) => {
+      const tab = (event as CustomEvent<{ tab?: WorkspaceSettingsTab }>).detail?.tab;
+      setWorkspaceTab(tab === 'providers' || tab === 'backend' ? tab : 'workspace');
+      setWorkspaceOpen(true);
+    };
+    window.addEventListener('studio:open-workspace-settings', openSettings);
+    return () => window.removeEventListener('studio:open-workspace-settings', openSettings);
+  }, []);
+
+  const goBack = () => {
+    const index = (window.history.state as { idx?: number } | null)?.idx;
+    if (typeof index === 'number' && index > 0) routerNavigate(-1);
+    else onNavigate('library');
+  };
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -118,14 +139,6 @@ export function AppShell({
         run: toggleTheme,
       },
       {
-        id: 'density',
-        label: `切换为${density === 'compact' ? '舒适' : '紧凑'}密度`,
-        keywords: 'density 密度 紧凑 舒适',
-        group: '界面',
-        icon: <StudioIcon name={density === 'compact' ? 'grid' : 'list'} size={15} />,
-        run: toggleDensity,
-      },
-      {
         id: 'agent',
         label: agentOpen ? '收起任务助手' : '打开任务助手',
         keywords: 'agent codex 助手 ⌘J',
@@ -144,9 +157,10 @@ export function AppShell({
       run: () => onOpenProject?.(dataset.name),
     }));
     return [...stages, ...preferences, ...projects];
-  }, [agentOpen, datasets, density, onNavigate, onOpenProject, projectName, theme, toggleAgent, toggleDensity, toggleTheme]);
+  }, [agentOpen, datasets, onNavigate, onOpenProject, projectName, theme, toggleAgent, toggleTheme]);
 
   return (
+    <>
     <WorkbenchShell
       brand={{
         name: 'LoRA Studio',
@@ -177,14 +191,13 @@ export function AppShell({
         <>
           <button
             type="button"
-            className={`${styles.modelTrigger} ${modelHealth === 'invalid' ? styles.modelInvalid : ''}`}
-            onClick={() => { window.location.hash = showPreview ? '#/preview/settings' : '#/settings'; }}
-            title="Provider / Models 设置"
-            aria-label="Provider 与模型设置"
+            className={styles.workspaceTrigger}
+            onClick={() => { setWorkspaceTab('workspace'); setWorkspaceOpen(true); }}
+            aria-label="工作台设置"
+            title="工作台设置"
           >
-            <span className={styles.modelDot} data-state={modelHealth || 'unknown'} />
-            <span className={styles.modelProvider}>{modelProvider?.name || modelSelection?.provider_id || '模型'}</span>
-            <span className={styles.modelName}>{modelLabel}</span>
+            <StudioIcon name="settings" size={14} />
+            <span>工作台设置</span>
           </button>
           {showPreview && (
             <button type="button" className={styles.previewExit} onClick={() => { window.location.hash = '#/library'; }}>
@@ -193,16 +206,42 @@ export function AppShell({
           )}
         </>
       }
-      inspectorTitle={inspectorTitle}
-      inspectorEyebrow={inspectorEyebrow}
-      inspector={inspector}
-      inspectorActions={inspectorActions}
-      inspectorStorageKey="lora-studio-inspector"
+      onBack={goBack}
+      backLabel="返回上一页"
       commandBar={commandBar}
       commands={commands}
       railFooter={<><span>LOCAL</span><span>v0.16</span></>}
     >
+      {hasInspector && (
+        <section className={settingsOpen ? `${styles.stepSettings} ${styles.stepSettingsOpen}` : styles.stepSettings}>
+          <button
+            type="button"
+            className={styles.stepSettingsToggle}
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen((current) => !current)}
+          >
+            <span>
+              {inspectorEyebrow && <small>{inspectorEyebrow}</small>}
+              <strong>{inspectorTitle || '步骤设置'}</strong>
+            </span>
+            <StudioIcon name={settingsOpen ? 'chevron-down' : 'chevron-right'} size={14} />
+          </button>
+          {settingsOpen && (
+            <div className={styles.stepSettingsBody}>
+              {inspectorActions && <div className={styles.stepSettingsActions}>{inspectorActions}</div>}
+              {inspector}
+            </div>
+          )}
+        </section>
+      )}
       {children}
     </WorkbenchShell>
+    <WorkspaceSettingsModal
+      open={workspaceOpen}
+      onClose={() => setWorkspaceOpen(false)}
+      tab={workspaceTab}
+      onTabChange={setWorkspaceTab}
+    />
+    </>
   );
 }

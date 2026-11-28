@@ -24,6 +24,9 @@
 .promptError button { flex: none; padding: 0; border: 0; background: transparent; color: var(--studio-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 
 .connectEmpty { width: 100%; max-width: 940px; margin: 0 auto; }
+.backendPrompt { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--studio-accent) 32%, var(--studio-line)); border-radius: var(--studio-radius-md); background: color-mix(in srgb, var(--studio-accent) 6%, var(--studio-surface)); }
+.backendPrompt strong { display: block; font-size: var(--studio-font-size-label); }
+.backendPrompt span { display: block; margin-top: 4px; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.55; }
 .helpGrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
 .helpGrid > div { min-height: 110px; padding: 13px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
 .helpGrid span { color: var(--studio-accent); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
@@ -84,6 +87,7 @@
 .warningList { margin: 0; padding-left: 18px; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.75; }
 
 @media (max-width: 900px) {
+  .backendPrompt { align-items: flex-start; flex-direction: column; }
   .setupGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .runMetrics { grid-template-columns: 1fr 1fr; }
   .helpGrid { grid-template-columns: 1fr; }

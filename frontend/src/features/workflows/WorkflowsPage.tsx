@@ -70,7 +70,6 @@ export function WorkflowsPage() {
         else if (stage === 'collect') navigate('/collect');
         else if (stage === 'queue') navigate('/train');
         else if (stage === 'workflows') navigate('/workflows');
-        else if (stage === 'settings') navigate('/settings');
       }}
       onOpenProject={(project) => {
         const summary = datasetsQuery.data?.find((item) => item.name === project);

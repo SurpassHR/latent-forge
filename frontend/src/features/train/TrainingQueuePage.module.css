@@ -82,6 +82,9 @@
 .section:last-child { border-bottom: 0; }
 .sectionHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .connection { overflow: hidden; color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
+.backendNotice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--studio-accent) 28%, var(--studio-line)); border-radius: var(--studio-radius-md); background: color-mix(in srgb, var(--studio-accent) 5%, var(--studio-surface)); }
+.backendNotice strong { display: block; font-size: var(--studio-font-size-meta); }
+.backendNotice span { display: block; margin-top: 3px; color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
 .hint { margin: 6px 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.6; }
 .policy { display: grid; gap: 6px; }
 .policy > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 9px; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-surface-raised); }

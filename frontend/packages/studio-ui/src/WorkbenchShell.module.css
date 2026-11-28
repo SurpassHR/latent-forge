@@ -24,6 +24,10 @@
   background: var(--studio-surface);
 }
 
+.backButton { display: grid; flex: none; width: 30px; height: 30px; padding: 0; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); color: var(--studio-text-secondary); cursor: pointer; place-items: center; }
+.backButton:hover { border-color: var(--studio-line-strong); color: var(--studio-text); }
+.backButton:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+
 .brand {
   display: inline-flex;
   align-items: center;

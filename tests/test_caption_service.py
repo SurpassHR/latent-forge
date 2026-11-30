@@ -51,9 +51,21 @@ def _clean_starts():
     FakeLlama.started = []
 
 
+def local_config(port: int = 8765) -> dict:
+    """A built-in-JoyCaption config, so the tests never read the real data/."""
+    return {
+        "backend": "local",
+        "local": {"models_dir": "", "model_file": "", "mmproj_file": "",
+                  "port": port, "llama_server": ""},
+        "openai": {"base_url": "", "model": "", "api_key": "", "provider_id": "",
+                   "max_tokens": 512, "timeout": 180.0, "temperature": 0.6, "top_p": 0.9},
+    }
+
+
 def service(*, finder=None, port=8765) -> CaptionService:
     return CaptionService(
         port=port,
+        config_loader=lambda: local_config(port),
         finder=finder or (lambda models_dir, model="": (Path("model.gguf"),
                                                         Path("mmproj.gguf"))),
         factory=FakeLlama,

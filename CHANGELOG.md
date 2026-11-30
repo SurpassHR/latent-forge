@@ -48,6 +48,10 @@
   `openai.provider_id`，地址与密钥在调用时解析（不写进 `caption.json`，API Key 仍然只写不读）；
   选「手动填写」才用实例自己的 Base URL / API Key。面板、`/api/caption/test`、单个实例检测、
   MCP 状态检查都走同一套解析，Provider 不存在时回退到手动字段。
+- 修复打标检测在 Base URL 为空时报 `Invalid URL '/models': No scheme supplied`：现在直接说
+  「还没有配置 Base URL（手动填写，或选一个自带地址的 Provider）」，地址缺 `http(s)://` 也会提示；
+  并且「检测」会先把面板里未保存的改动（例如刚选的 Provider、刚切的打标方式）落盘再探测，
+  不会再检测到旧配置。打标服务的测试也改用显式配置，不再依赖本机 `data/caption.json`。
 
 ### 恢复产物不再只认 Modal
 

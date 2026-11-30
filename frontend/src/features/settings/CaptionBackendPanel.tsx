@@ -5,7 +5,7 @@ import { useAgentSettings, useCaptionBackend } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
-import type { CaptionInstance, CaptionInstanceInput, CaptionInstances, CaptionLocalConfig, CaptionOpenAIConfig } from '../../api/types';
+import type { AgentProvider, CaptionInstance, CaptionInstanceInput, CaptionInstances, CaptionLocalConfig, CaptionOpenAIConfig } from '../../api/types';
 import styles from './SettingsPage.module.css';
 import backend from './BackendSettings.module.css';
 
@@ -27,8 +27,16 @@ function kindLabel(kind: Kind): string {
   return kind === 'local' ? '内置 JoyCaption' : 'OpenAI 兼容 LLM';
 }
 
-function endpointOf(instance: CaptionInstance): string {
-  return instance.backend === 'openai' ? instance.openai.base_url || '未填写 Base URL' : instance.local.models_dir || '自动查找模型目录';
+function endpointOf(instance: CaptionInstance, providers: AgentProvider[] = []): string {
+  if (instance.backend === 'openai') {
+    const providerId = instance.openai.provider_id;
+    if (providerId) {
+      const provider = providers.find((item) => item.id === providerId);
+      return `Provider · ${provider?.name || providerId}`;
+    }
+    return instance.openai.base_url || '未填写 Base URL';
+  }
+  return instance.local.models_dir || '自动查找模型目录';
 }
 
 function diffLocal(next: CaptionLocalConfig, current: CaptionLocalConfig): Partial<CaptionLocalConfig> | undefined {
@@ -97,9 +105,9 @@ export function CaptionBackendPanel() {
   const patchLocal = (patch: Partial<CaptionLocalConfig>) => setDraft({ ...draft, local: { ...draft.local, ...patch } });
   const patchOpenAi = (patch: Partial<CaptionOpenAIConfig>) => setDraft({ ...draft, openai: { ...draft.openai, ...patch } });
 
-  const save = async () => {
-    if (!selected) return;
+  const pendingPatch = (): CaptionInstanceInput => {
     const input: CaptionInstanceInput = {};
+    if (!selected) return input;
     if (draft.name.trim() && draft.name.trim() !== selected.name) input.name = draft.name.trim();
     if (draft.backend !== selected.backend) input.backend = draft.backend;
     const localPatch = diffLocal(draft.local, selected.local);
@@ -108,6 +116,12 @@ export function CaptionBackendPanel() {
     if (openaiPatch || draft.apiKey.trim()) {
       input.openai = { ...(openaiPatch ?? {}), ...(draft.apiKey.trim() ? { api_key: draft.apiKey.trim() } : {}) };
     }
+    return input;
+  };
+
+  const save = async () => {
+    if (!selected) return;
+    const input = pendingPatch();
     if (!input.name && !input.backend && !input.local && !input.openai) {
       pushToast({ message: '没有需要保存的改动', tone: 'default' });
       return;
@@ -126,8 +140,16 @@ export function CaptionBackendPanel() {
     if (!instance) { pushToast({ message: '还没有打标实例可以检测', tone: 'danger' }); return; }
     setBusy('test'); setError('');
     try {
+      // 检测屏幕上看到的东西：刚选的 Provider 等未保存改动先落盘，再探测。
+      if (selected && instance.id === selected.id) {
+        const input = pendingPatch();
+        if (Object.keys(input).length) {
+          await refresh(await source.updateCaptionInstance(selected.id, input));
+          setDraft((previous) => ({ ...previous, apiKey: '' }));
+        }
+      }
       const result = await source.testCaptionInstance(instance.id);
-      setDetail(`${result.reachable ? '可达' : '不可达'} · ${result.url} · ${result.detail}`);
+      setDetail(`${result.reachable ? '可达' : '不可达'} · ${result.url || '未填地址'} · ${result.detail}`);
       if (!result.reachable) setError(result.detail || `${result.url} 未响应`);
       pushToast({ message: `「${instance.name}」${result.reachable ? '可达' : '不可达'}：${result.detail || result.url}`, tone: result.reachable ? 'success' : 'danger' });
     } catch (reason) {
@@ -253,7 +275,7 @@ export function CaptionBackendPanel() {
               {instances.map((item) => (
                 <button type="button" key={item.id} className={`${styles.providerCard} ${item.id === selectedId ? styles.providerActive : ''}`} onClick={() => setSelectedId(item.id)}>
                   <div><strong>{item.name}</strong>{item.id === data?.active_id && <Badge tone="accent">当前</Badge>}</div>
-                  <code>{endpointOf(item)}</code>
+                  <code>{endpointOf(item, providers)}</code>
                   <div>
                     <Badge tone={item.backend === 'openai' ? 'warn' : 'default'}>{kindLabel(item.backend)}</Badge>
                     {item.backend === 'openai' && item.openai.has_api_key && <Badge tone="accent">令牌</Badge>}
@@ -338,7 +360,7 @@ export function CaptionBackendPanel() {
         <div>
           <span className={styles.label}>CURRENT INSTANCE</span>
           <strong>{current?.name || '未选择实例'}</strong>
-          <code>{current ? endpointOf(current) : '没有当前实例'}</code>
+          <code>{current ? endpointOf(current, providers) : '没有当前实例'}</code>
         </div>
         <div className={styles.defaultActions}>
           <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne || !selected} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>

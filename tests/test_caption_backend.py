@@ -70,6 +70,19 @@ def test_service_up_sends_bearer_token(monkeypatch):
     assert seen["headers"] == {"Authorization": "Bearer sk-secret"}
 
 
+def test_service_up_explains_a_missing_url():
+    ok, detail = service_up("")
+    assert ok is False
+    assert "Base URL" in detail
+
+
+def test_service_up_explains_a_url_without_a_scheme():
+    ok, detail = service_up("llm.example/v1")
+    assert ok is False
+    assert "http://" in detail and "https://" in detail
+    assert "/models" not in detail
+
+
 def test_models_dir_override_wins(tmp_path):
     models = tmp_path / "models"
     models.mkdir()

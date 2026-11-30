@@ -36,9 +36,14 @@ class CaptionServiceError(RuntimeError):
 
 def service_up(url: str, *, timeout: float = 2.0, api_key: str = "") -> tuple[bool, str]:
     """Is an OpenAI-compatible caption server answering? Returns (ok, model)."""
+    base = str(url or "").strip().rstrip("/")
+    if not base:
+        return False, "还没有配置 Base URL（手动填写，或选一个自带地址的 Provider）"
+    if not base.startswith(("http://", "https://")):
+        return False, f"Base URL 需要以 http:// 或 https:// 开头：{base}"
     headers = {"Authorization": f"Bearer {api_key}"} if str(api_key or "").strip() else {}
     try:
-        resp = requests.get(f"{url.rstrip('/')}/models", timeout=timeout, headers=headers)
+        resp = requests.get(f"{base}/models", timeout=timeout, headers=headers)
     except requests.RequestException as exc:
         return False, str(exc)
     if resp.status_code != 200:

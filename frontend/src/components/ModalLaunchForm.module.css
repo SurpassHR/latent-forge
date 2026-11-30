@@ -10,6 +10,8 @@
 .hint code { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .warning { margin: 0; padding: 7px 8px; border: 1px solid color-mix(in srgb, var(--studio-crop) 24%, transparent); border-radius: 4px; background: var(--studio-crop-soft); color: var(--studio-crop); font-size: var(--studio-font-size-micro); line-height: 1.55; }
 .error { margin: 0; color: var(--studio-danger); font-size: var(--studio-font-size-meta); line-height: 1.6; }
+.actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.saved { color: var(--studio-accent); font-size: var(--studio-font-size-micro); }
 
 @media (max-width: 600px) {
   .sectionHead { flex-direction: column; gap: 4px; }

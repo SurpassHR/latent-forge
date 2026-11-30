@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ModalRuntimeModal } from './ModalRuntimeModal';
+import { ModalLaunchForm } from './ModalLaunchForm';
 import type { ModalRuntimeInput, ModalRuntimeStatus } from '../api/types';
 
 const initial: ModalRuntimeStatus = {
@@ -37,11 +37,11 @@ const initial: ModalRuntimeStatus = {
   queue: { jobs: 0, busy: false, pending_approval: 0, queued: 0 },
 };
 
-describe('ModalRuntimeModal', () => {
-  it('saves launch and resource release settings', async () => {
+describe('ModalLaunchForm', () => {
+  it('saves launch and resource release settings in place', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, app_name: 'next-fizgig' }));
-    render(<ModalRuntimeModal open initial={initial} onClose={vi.fn()} onSave={onSave} />);
+    render(<ModalLaunchForm initial={initial} onSave={onSave} />);
 
     await user.clear(screen.getByLabelText('Modal App 名'));
     await user.type(screen.getByLabelText('Modal App 名'), 'next-fizgig');
@@ -55,5 +55,27 @@ describe('ModalRuntimeModal', () => {
     expect(input.auto_proxy_token).toBe(true);
     expect(input.fizgig_url).toBeUndefined();
     expect(input.proxy_token).toBeUndefined();
+    await waitFor(() => expect(screen.getByText('启动配置已保存')).toBeVisible());
+  });
+
+  it('warns when the saved path still fails the checks', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, configured: false }));
+    render(<ModalLaunchForm initial={initial} onSave={onSave} />);
+
+    await user.click(screen.getByRole('button', { name: '保存启动配置' }));
+    await waitFor(() => expect(screen.getByText(/仍未通过检查/)).toBeVisible());
+  });
+
+  it('keeps the edited values when the server sends the same config again', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, app_name: 'renamed' }));
+    const { rerender } = render(<ModalLaunchForm initial={initial} onSave={onSave} />);
+
+    await user.clear(screen.getByLabelText('Modal App 名'));
+    await user.type(screen.getByLabelText('Modal App 名'), 'typing');
+    rerender(<ModalLaunchForm initial={{ ...initial }} onSave={onSave} />);
+
+    expect(screen.getByLabelText('Modal App 名')).toHaveValue('typing');
   });
 });

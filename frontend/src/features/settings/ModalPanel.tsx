@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, useToast } from '@xmsthc/studio-ui';
 import { useModalRuntime } from '../../api/hooks';
@@ -8,7 +7,7 @@ import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { queryKeys } from '../../app/query';
 import type { ModalRuntimeInput, ModalRuntimePhase } from '../../api/types';
 import { modalPhaseLabel } from '../../lib/runtimeLabels';
-import { ModalRuntimeModal } from '../../components/ModalRuntimeModal';
+import { ModalLaunchForm } from '../../components/ModalLaunchForm';
 import styles from './BackendSettings.module.css';
 
 function tone(phase?: ModalRuntimePhase) {
@@ -24,23 +23,16 @@ export function ModalPanel() {
   const navigate = useWorkspaceNavigate();
   const { pushToast } = useToast();
   const runtime = useModalRuntime().data;
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
 
   const save = async (input: ModalRuntimeInput) => {
-    setBusy(true);
-    try {
-      const state = await source.saveModalRuntime(input);
-      client.setQueryData(queryKeys.modalRuntime, state);
-      await client.invalidateQueries({ queryKey: queryKeys.fizgig });
-      pushToast({
-        message: state.configured ? 'Modal 启动配置已保存' : '配置已保存，但启动路径尚未通过检查',
-        tone: state.configured ? 'success' : 'danger',
-      });
-      return state;
-    } finally {
-      setBusy(false);
-    }
+    const state = await source.saveModalRuntime(input);
+    client.setQueryData(queryKeys.modalRuntime, state);
+    await client.invalidateQueries({ queryKey: queryKeys.fizgig });
+    pushToast({
+      message: state.configured ? 'Modal 启动配置已保存' : '配置已保存，但启动路径尚未通过检查',
+      tone: state.configured ? 'success' : 'danger',
+    });
+    return state;
   };
 
   return (
@@ -48,12 +40,12 @@ export function ModalPanel() {
       <header className={styles.hero}>
         <span>MODAL / AGENT RUNTIME</span>
         <h3>Agent 唤醒配置</h3>
-        <p>Agent 使用这里的项目目录、CLI 和 GPU 配置部署 Modal，并唤醒托管在上面的 Fizgig。启动/停止在后端控制页操作。</p>
+        <p>Agent 使用这里的项目目录、CLI 和 GPU 配置部署 Modal，并唤醒托管在上面的 Fizgig。启动/停止在「后端控制」页操作。</p>
       </header>
 
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <div><span className={styles.kicker}>01 · LAUNCH</span><strong>启动配置</strong></div>
+          <div><span className={styles.kicker}>STATUS</span><strong>当前状态</strong></div>
           <Badge tone={tone(runtime?.phase)} dot>{modalPhaseLabel(runtime?.phase)}</Badge>
         </div>
         <div className={styles.statusLine}>
@@ -71,7 +63,6 @@ export function ModalPanel() {
           <span>当前 Fizgig</span><code>{runtime?.fizgig_url || '启动后自动发现'}</code>
         </div>
         <div className={styles.actions}>
-          <Button variant="primary" icon="settings" onClick={() => setOpen(true)} disabled={busy}>编辑启动配置</Button>
           <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
           <Button icon="server" onClick={() => openWorkspaceSettings('fizgig')}>Fizgig 连接设置</Button>
         </div>
@@ -80,7 +71,15 @@ export function ModalPanel() {
 
       <section className={styles.section}>
         <div className={styles.sectionHead}>
-          <div><span className={styles.kicker}>02 · AGENT</span><strong>Agent 如何使用</strong></div>
+          <div><span className={styles.kicker}>LAUNCH CONFIG</span><strong>启动配置</strong></div>
+          <span className={styles.hint}>直接在这里改，改完点「保存启动配置」</span>
+        </div>
+        <ModalLaunchForm initial={runtime} onSave={save} />
+      </section>
+
+      <section className={styles.section}>
+        <div className={styles.sectionHead}>
+          <div><span className={styles.kicker}>AGENT</span><strong>Agent 如何使用</strong></div>
         </div>
         <p className={styles.hint}>
           用户明确要求启动训练后，Agent 通过 studio_modal_start 传 confirm_spend=true 使用这套配置。
@@ -93,8 +92,6 @@ export function ModalPanel() {
           </details>
         ) : null}
       </section>
-
-      <ModalRuntimeModal open={open} initial={runtime} onClose={() => setOpen(false)} onSave={save} />
     </div>
   );
 }

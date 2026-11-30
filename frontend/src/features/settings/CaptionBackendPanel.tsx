@@ -203,12 +203,18 @@ export function CaptionBackendPanel() {
   const onlyOne = instances.length <= 1;
 
   return (
-    <div className={backend.body}>
-      <header className={backend.hero}>
-        <span>CAPTION / VLM</span>
-        <h3>打标后端</h3>
-        <p>每个实例是一套打标配置：内置 JoyCaption 走本地 llama-server，或任意 OpenAI 兼容的视觉 LLM；打标只使用「当前」实例。</p>
-      </header>
+    <div className={styles.panel}>
+      <div className={styles.panelHead}>
+        <div>
+          <span className={styles.label}>CAPTION / VLM</span>
+          <h2>打标后端实例</h2>
+          <p>每个实例是一套打标配置：内置 JoyCaption 走本地 llama-server，或任意 OpenAI 兼容的视觉 LLM；打标只使用「当前」实例。</p>
+        </div>
+        <div className={styles.panelActions}>
+          <Button icon="refresh" onClick={() => void instancesQuery.refetch()} disabled={instancesQuery.isFetching}>刷新实例</Button>
+          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_DRAFT); setCreateOpen(true); }}>新增实例</Button>
+        </div>
+      </div>
 
       <section className={backend.section}>
         <div className={backend.sectionHead}>
@@ -241,7 +247,7 @@ export function CaptionBackendPanel() {
       ) : (
         <div className={styles.layout}>
           <section className={styles.providerColumn}>
-            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><span className={styles.label}>{instances.length}</span></div>
+            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><Button size="sm" icon="plus" onClick={() => { setCreateDraft(EMPTY_DRAFT); setCreateOpen(true); }}>新增</Button></div>
             <div className={styles.providers}>
               {instances.map((item) => (
                 <button type="button" key={item.id} className={`${styles.providerCard} ${item.id === selectedId ? styles.providerActive : ''}`} onClick={() => setSelectedId(item.id)}>
@@ -305,7 +311,6 @@ export function CaptionBackendPanel() {
                 <div className={backend.actions}>
                   <Button variant="primary" icon="check" onClick={() => void save()} loading={busy === 'save'}>{busy === 'save' ? '保存中…' : '保存修改'}</Button>
                   <Button icon="refresh" onClick={() => void test(selected)} loading={busy === 'test'} disabled={Boolean(busy)}>{busy === 'test' ? '检测中…' : '检测'}</Button>
-                  <Button variant="accent" icon="pin" onClick={() => void setCurrent()} disabled={Boolean(busy) || isCurrent}>设为当前</Button>
                 </div>
               </div>
             ) : <p className={styles.empty}>选择左侧实例进行编辑。</p>}
@@ -315,13 +320,13 @@ export function CaptionBackendPanel() {
 
       <div className={styles.defaultBar}>
         <div>
-          <span className={styles.label}>CURRENT DEFAULT</span>
+          <span className={styles.label}>CURRENT INSTANCE</span>
           <strong>{current?.name || '未选择实例'}</strong>
           <code>{current ? endpointOf(current) : '没有当前实例'}</code>
         </div>
         <div className={styles.defaultActions}>
-          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_DRAFT); setCreateOpen(true); }}>新增实例</Button>
           <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne || !selected} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>
+          <Button variant="accent" icon="check" onClick={() => void setCurrent()} disabled={Boolean(busy) || isCurrent || !selected}>设为当前</Button>
         </div>
       </div>
 

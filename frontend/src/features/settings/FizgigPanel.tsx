@@ -4,7 +4,6 @@ import { Badge, Button, ConfirmDialog, EmptyState, Field, Input, Modal, Textarea
 import { useFizgigProcess } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
-import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { queryKeys } from '../../app/query';
 import type { FizgigInstance, FizgigInstanceInput, FizgigInstances, FizgigProcessConfig } from '../../api/types';
 import { fizgigProcessLabel } from '../../lib/runtimeLabels';
@@ -148,14 +147,16 @@ export function FizgigPanel() {
 
   return (
     <div className={styles.panel}>
-      <header className={backend.hero}>
-        <span>FIZGIG / TRAINING</span>
-        <h3>训练后端实例</h3>
-        <p>每个实例是一套独立的 Fizgig 部署，拥有自己的连接与启动器；启动和停止在后端控制页操作。</p>
-      </header>
-      <div className={styles.panelActions}>
-        <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
-        <Button icon="server" onClick={() => openWorkspaceSettings('modal')}>Modal 启动配置</Button>
+      <div className={styles.panelHead}>
+        <div>
+          <span className={styles.label}>FIZGIG / TRAINING</span>
+          <h2>训练后端实例</h2>
+          <p>每个实例是一套独立的 Fizgig 部署，拥有自己的连接与启动器；启动和停止在「后端控制」页操作。</p>
+        </div>
+        <div className={styles.panelActions}>
+          <Button icon="refresh" onClick={() => void instancesQuery.refetch()} disabled={instancesQuery.isFetching}>刷新实例</Button>
+          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增实例</Button>
+        </div>
       </div>
       {error && <p className={styles.error}>{error}</p>}
       {instancesQuery.isLoading ? <div className={styles.loading}>正在读取 Fizgig 实例…</div> : instancesQuery.isError ? (
@@ -165,7 +166,7 @@ export function FizgigPanel() {
       ) : (
         <div className={styles.layout}>
           <section className={styles.providerColumn}>
-            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><span className={styles.label}>{instances.length}</span></div>
+            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><Button size="sm" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增</Button></div>
             <div className={styles.providers}>
               {instances.map((item) => (
                 <button type="button" key={item.id} className={`${styles.providerCard} ${item.id === selectedId ? styles.providerActive : ''}`} onClick={() => setSelectedId(item.id)}>
@@ -212,7 +213,6 @@ export function FizgigPanel() {
                 <div className={backend.actions}>
                   <Button variant="primary" icon="check" onClick={() => void save()} loading={busy === 'save'}>{busy === 'save' ? '保存中…' : '保存修改'}</Button>
                   <Button icon="refresh" onClick={() => void test()} disabled={Boolean(busy)}>{busy === 'test' ? '检测中…' : '检测连接'}</Button>
-                  <Button variant="accent" icon="pin" onClick={() => void setCurrent()} disabled={Boolean(busy) || selected.id === data?.active_id}>设为当前</Button>
                   <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
                 </div>
               </div>
@@ -223,13 +223,13 @@ export function FizgigPanel() {
 
       <div className={styles.defaultBar}>
         <div>
-          <span className={styles.label}>CURRENT DEFAULT</span>
+          <span className={styles.label}>CURRENT INSTANCE</span>
           <strong>{current?.name || '未选择实例'}</strong>
           <code>{current?.url || '没有当前实例'}</code>
         </div>
         <div className={styles.defaultActions}>
-          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增实例</Button>
           <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne || !selected} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>
+          <Button variant="accent" icon="check" onClick={() => void setCurrent()} disabled={Boolean(busy) || !selected || selected.id === data?.active_id}>设为当前</Button>
         </div>
       </div>
 

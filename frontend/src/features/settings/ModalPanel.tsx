@@ -169,12 +169,18 @@ export function ModalPanel() {
   const onlyOne = instances.length <= 1;
 
   return (
-    <div className={backend.body}>
-      <header className={backend.hero}>
-        <span>MODAL / AGENT RUNTIME</span>
-        <h3>Agent 唤醒配置</h3>
-        <p>每个实例是一套 Modal 项目目录、CLI 与 GPU 配置；Agent 和 Fizgig 只使用「当前」实例。启动/停止在「后端控制」页操作。</p>
-      </header>
+    <div className={styles.panel}>
+      <div className={styles.panelHead}>
+        <div>
+          <span className={styles.label}>MODAL / AGENT RUNTIME</span>
+          <h2>Agent 唤醒实例</h2>
+          <p>每个实例是一套 Modal 项目目录、CLI 与 GPU 配置；Agent 和 Fizgig 只使用「当前」实例。启动/停止在「后端控制」页操作。</p>
+        </div>
+        <div className={styles.panelActions}>
+          <Button icon="refresh" onClick={() => void instancesQuery.refetch()} disabled={instancesQuery.isFetching}>刷新实例</Button>
+          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增实例</Button>
+        </div>
+      </div>
 
       <section className={backend.section}>
         <div className={backend.sectionHead}>
@@ -216,7 +222,7 @@ export function ModalPanel() {
       ) : (
         <div className={styles.layout}>
           <section className={styles.providerColumn}>
-            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><span className={styles.label}>{instances.length}</span></div>
+            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><Button size="sm" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增</Button></div>
             <div className={styles.providers}>
               {instances.map((item) => (
                 <button type="button" key={item.id} className={`${styles.providerCard} ${item.id === selectedId ? styles.providerActive : ''}`} onClick={() => setSelectedId(item.id)}>
@@ -247,7 +253,6 @@ export function ModalPanel() {
                 )}
                 <div className={backend.actions}>
                   <Button icon="search" onClick={() => void checkPaths()} loading={busy === 'check'}>{busy === 'check' ? '检测中…' : '检测路径'}</Button>
-                  <Button variant="accent" icon="pin" onClick={() => void setCurrent()} disabled={Boolean(busy) || isCurrent}>设为当前</Button>
                   <Button icon="refresh" onClick={() => void refreshRuntime()} loading={busy === 'runtime'}>刷新状态</Button>
                 </div>
                 <p className={backend.hint}>启动/停止、日志与自动释放都在「后端控制」页；这里只改配置。</p>
@@ -259,13 +264,13 @@ export function ModalPanel() {
 
       <div className={styles.defaultBar}>
         <div>
-          <span className={styles.label}>CURRENT DEFAULT</span>
+          <span className={styles.label}>CURRENT INSTANCE</span>
           <strong>{current?.name || '未选择实例'}</strong>
           <code>{current ? lastSegment(current.project_dir) : '没有当前实例'}</code>
         </div>
         <div className={styles.defaultActions}>
-          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增实例</Button>
           <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne || !selected} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>
+          <Button variant="accent" icon="check" onClick={() => void setCurrent()} disabled={Boolean(busy) || isCurrent || !selected}>设为当前</Button>
         </div>
       </div>
 

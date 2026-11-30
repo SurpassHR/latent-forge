@@ -143,13 +143,16 @@ export function UpscaleBackendPanel() {
 
   return (
     <div className={styles.panel}>
-      <header className={backend.hero}>
-        <span>UPSCALE / COMFYUI</span>
-        <h3>放大后端实例</h3>
-        <p>每个实例是一个 ComfyUI 端点，拥有自己的地址、令牌、T4 门控和自定义工作流；放大阶段只使用「当前」实例。</p>
-      </header>
-      <div className={styles.panelActions}>
-        <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
+      <div className={styles.panelHead}>
+        <div>
+          <span className={styles.label}>UPSCALE / COMFYUI</span>
+          <h2>放大后端实例</h2>
+          <p>每个实例是一个 ComfyUI 端点，拥有自己的地址、令牌、T4 门控和自定义工作流；放大阶段只使用「当前」实例。</p>
+        </div>
+        <div className={styles.panelActions}>
+          <Button icon="refresh" onClick={() => void configQuery.refetch()} disabled={configQuery.isFetching}>刷新实例</Button>
+          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_DRAFT); setCreateOpen(true); }}>新增实例</Button>
+        </div>
       </div>
       {error && <p className={styles.error}>{error}</p>}
       {configQuery.isLoading ? <div className={styles.loading}>正在读取 ComfyUI 实例…</div> : configQuery.isError ? (
@@ -159,7 +162,7 @@ export function UpscaleBackendPanel() {
       ) : (
         <div className={styles.layout}>
           <section className={styles.providerColumn}>
-            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><span className={styles.label}>{instances.length}</span></div>
+            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><Button size="sm" icon="plus" onClick={() => { setCreateDraft(EMPTY_DRAFT); setCreateOpen(true); }}>新增</Button></div>
             <div className={styles.providers}>
               {instances.map((item) => (
                 <button type="button" key={item.id} className={`${styles.providerCard} ${item.id === selectedId ? styles.providerActive : ''}`} onClick={() => setSelectedId(item.id)}>
@@ -200,7 +203,6 @@ export function UpscaleBackendPanel() {
                 <div className={backend.actions}>
                   <Button variant="primary" icon="check" onClick={() => void save()} loading={busy === 'save'}>{busy === 'save' ? '保存中…' : '保存修改'}</Button>
                   <Button icon="refresh" onClick={() => void test()} disabled={Boolean(busy)}>{busy === 'test' ? '检测中…' : '检测'}</Button>
-                  <Button variant="accent" icon="pin" onClick={() => void setCurrent()} disabled={Boolean(busy) || isCurrent}>设为当前</Button>
                   <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
                 </div>
                 <p className={backend.hint}>首次检测或放大会唤醒 T4，冷启动约 1–3 分钟并产生 GPU 费用。</p>
@@ -212,13 +214,13 @@ export function UpscaleBackendPanel() {
 
       <div className={styles.defaultBar}>
         <div>
-          <span className={styles.label}>CURRENT DEFAULT</span>
+          <span className={styles.label}>CURRENT INSTANCE</span>
           <strong>{instances.find((item) => item.id === data?.active_id)?.name || '未选择实例'}</strong>
           <code>{data?.url || '没有当前实例'}</code>
         </div>
         <div className={styles.defaultActions}>
-          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_DRAFT); setCreateOpen(true); }}>新增实例</Button>
-          <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>
+          <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne || !selected} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>
+          <Button variant="accent" icon="check" onClick={() => void setCurrent()} disabled={Boolean(busy) || isCurrent || !selected}>设为当前</Button>
         </div>
       </div>
 

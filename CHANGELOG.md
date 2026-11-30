@@ -56,6 +56,18 @@
   嵌套块（`launcher` / `local` / `openai`）的补丁也会把同块其它字段重置成默认值。
   现在请求体接受 `provider_id`，且嵌套块按字段合并，只改一项不会再清掉其它的。
 
+### 训练队列不再被静默清空
+
+队列仍然存在 `data/train_queue.json`（单个写者 + 原子替换 + 可直接读，不是 SQLite），
+但原来有一条会丢数据的路径：读取失败时把空列表当成队列内容，并且立刻设上「已加载」标记，
+于是这一次进程里的第一次保存就把整个文件覆盖成空的。
+
+- 读取会重试；坏文件先原样留一份 `train_queue.json.corrupt-<时间戳>`，能从
+  `train_queue.json.bak` 读出旧队列就自动恢复，两者都读不出来时直接报错、**绝不覆盖**。
+- 每次保存前把上一份可读文件留成 `train_queue.json.bak`；临时文件名带上 pid，
+  两个进程同时写也不会互相踩。
+- 新增 `tests/test_train_queue_persistence.py`：坏文件从备份恢复、没有备份时不覆盖。
+
 ### 恢复产物不再只认 Modal
 
 「恢复产物」以前只从 Modal Volume 拉文件，训练跑在普通 Fizgig 主机（data/fizgig.json 里的 url）时会报「Modal Volume 里读不到训练输出目录」。现在先用 Fizgig 自己的 /api/download 按 `<output_dir>/<lora>.safetensors`、`<lora>-0000NN.safetensors` 取，取不到才回退 Modal；两处都没有时错误信息会同时说明。新增 tests/test_train_recover.py。

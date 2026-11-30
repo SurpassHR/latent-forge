@@ -117,3 +117,23 @@ def test_unknown_provider_falls_back_to_the_manual_fields(tmp_path):
                                       "base_url": "https://manual/v1", "model": "m"}})
     resolved = resolve_openai(tmp_path, load_config(tmp_path))
     assert resolved["base_url"] == "https://manual/v1"
+
+
+def test_patching_the_provider_keeps_the_other_openai_fields(client):
+    created = client.post("/api/caption/instances", json={
+        "name": "云端", "backend": "openai",
+        "openai": {"base_url": "https://manual/v1", "model": "vision-8b",
+                   "max_tokens": 800},
+    })
+    instance = next(item for item in created.json()["instances"]
+                    if item["name"] == "云端")
+    updated = client.patch(f"/api/caption/instances/{instance['id']}",
+                           json={"openai": {"provider_id": "vision"}})
+    assert updated.status_code == 200, updated.text
+    edited = next(item for item in updated.json()["instances"]
+                  if item["id"] == instance["id"])
+    assert edited["openai"]["provider_id"] == "vision"
+    # A one-field patch must not reset the rest of the block.
+    assert edited["openai"]["base_url"] == "https://manual/v1"
+    assert edited["openai"]["model"] == "vision-8b"
+    assert edited["openai"]["max_tokens"] == 800

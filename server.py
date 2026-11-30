@@ -3304,6 +3304,7 @@ class CaptionOpenAIBody(BaseModel):
     timeout: float | None = Field(default=None, ge=10, le=1800)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
+    provider_id: str | None = None
 
 
 class CaptionBackendBody(BaseModel):

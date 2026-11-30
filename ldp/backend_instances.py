@@ -146,7 +146,14 @@ def update(
     instance = require(document_, instance_id)
     merged = dict(instance)
     for key, value in (patch or {}).items():
-        if value is not None:
+        if value is None:
+            continue
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            # Nested blocks (launcher, local, openai) merge field by field, so a
+            # patch that only names one of them cannot wipe the rest.
+            merged[key] = {**current, **value}
+        else:
             merged[key] = value
     values = coerce(merged)
     created = float(instance.get("created") or 0) or time.time()

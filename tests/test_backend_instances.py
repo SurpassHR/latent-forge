@@ -84,3 +84,19 @@ def test_select_requires_a_real_instance():
     doc = document()
     with pytest.raises(store.InstanceError):
         store.select(doc, "nope")
+
+
+def test_nested_patch_merges_instead_of_replacing():
+    def coerce(raw: dict) -> dict:
+        nested = raw.get("nested") if isinstance(raw.get("nested"), dict) else {}
+        return {
+            "url": str(raw.get("url") or ""),
+            "nested": {"one": nested.get("one", 0), "two": nested.get("two", 0)},
+        }
+
+    doc = store.document(
+        {"instances": [{"id": "bs_a", "name": "A",
+                        "nested": {"one": 1, "two": 2}}]},
+        prefix="bs", coerce=coerce)
+    store.update(doc, "bs_a", coerce=coerce, patch={"nested": {"one": 5}})
+    assert doc["instances"][0]["nested"] == {"one": 5, "two": 2}

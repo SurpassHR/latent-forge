@@ -6,6 +6,7 @@ export function LightboxImage({
   src,
   thumb,
   alt,
+  caption,
   className = '',
   imageClassName = '',
   onClick,
@@ -14,6 +15,7 @@ export function LightboxImage({
   src: string;
   thumb?: string;
   alt: string;
+  caption?: string;
   className?: string;
   imageClassName?: string;
   onClick?: () => void;
@@ -36,8 +38,16 @@ export function LightboxImage({
         {children}
       </button>
       <Modal open={open} wide title={alt} onClose={() => setOpen(false)}>
-        <div className={styles.lightbox}>
-          <img src={src} alt={alt} />
+        <div className={styles.detail}>
+          <div className={styles.lightbox}>
+            <img src={src} alt={alt} />
+          </div>
+          {caption !== undefined && (
+            <div className={styles.caption}>
+              <span>Caption</span>
+              <p>{caption || '（空描述）'}</p>
+            </div>
+          )}
         </div>
       </Modal>
     </>

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useWorkspaceNavigate } from './useWorkspaceNavigate';
+import { workspaceStagePath } from './workspaceRoutes';
 import { AppShell, type StageNavState } from '../components/AppShell';
 import { StepSettings } from '../components/StepSettings';
 import { EmptyState, IconButton, Loading } from '@xmsthc/studio-ui';
@@ -110,13 +111,7 @@ export function ProjectWorkspace({
       statusText={runningJob ? `任务运行中 · ${Math.round((runningJob.progress || 0) * 100)}%` : '本地打标服务'}
       navState={navState}
       datasets={datasets}
-      onNavigate={(nextStage) => {
-        if (nextStage === 'library') navigate('/library');
-        else if (nextStage === 'collect') navigate('/collect');
-        else if (nextStage === 'queue') navigate('/train');
-        else if (nextStage === 'workflows') navigate('/workflows');
-        else navigate(`/project/${encodeURIComponent(name)}/${nextStage}`);
-      }}
+      onNavigate={(nextStage) => navigate(workspaceStagePath(nextStage, name))}
       onOpenProject={(project) => {
         const summary = datasets.find((item) => item.name === project);
         navigate(`/project/${encodeURIComponent(project)}/${summary ? nextProjectStage(summary) : 'package'}`);
@@ -179,6 +174,7 @@ export function ProjectWorkspace({
     <DatasetConfigModal
       dataset={dataset ? {
         name, trigger: dataset.trigger, type: dataset.type,
+        scheme: dataset.scheme,
         edit_instruction: dataset.edit_instruction,
         caption_mode: dataset.caption_mode,
       } : null}

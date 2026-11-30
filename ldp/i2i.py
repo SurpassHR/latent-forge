@@ -30,6 +30,7 @@ from pathlib import Path
 from PIL import Image
 
 from .build import compose_txt
+from . import schemes as scheme_mod
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 SIDES = {"start", "end"}
@@ -71,7 +72,7 @@ def write_marker(raw_dir: Path, **patch) -> dict:
 
 
 def create_i2i(raw_dir: Path, *, trigger: str = "", edit_instruction: str = "",
-               caption_mode: str = "long") -> dict:
+               caption_mode: str = "long", scheme: str = "") -> dict:
     raw_dir = Path(raw_dir)
     if is_i2i(raw_dir):
         (raw_dir / "_i2i" / "inbox" / "start").mkdir(parents=True, exist_ok=True)
@@ -90,7 +91,7 @@ def create_i2i(raw_dir: Path, *, trigger: str = "", edit_instruction: str = "",
         marker_path(raw_dir).write_text(json.dumps({
             "type": "i2i", "version": 1, "created": time.time(),
             "trigger": trigger.strip(), "edit_instruction": edit_instruction.strip(),
-            "caption_mode": caption_mode or "long",
+            "caption_mode": caption_mode or "long", "scheme": scheme,
         }, ensure_ascii=False, indent=2) + "\n")
     if not (raw_dir / "pairs.json").exists():
         _write_json(raw_dir / "pairs.json", {"pairs": [], "next": 1})
@@ -360,6 +361,7 @@ def state(raw_dir: Path) -> dict:
     return {
         "type": "i2i",
         "trigger": str(marker.get("trigger") or ""),
+        "scheme": str(marker.get("scheme") or ""),
         "edit_instruction": str(marker.get("edit_instruction") or ""),
         "caption_mode": str(marker.get("caption_mode") or "long"),
         "sides": {
@@ -384,6 +386,8 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
     if not pairs:
         raise ValueError("还没有配对，先完成配对")
     trigger = (trigger or read_marker(raw_dir).get("trigger") or "").strip()
+    scheme = str(read_marker(raw_dir).get("scheme") or "")
+    caption_trigger = scheme_mod.effective_trigger(scheme, trigger)
     caps = _captions(raw_dir, "end")
     missing = [p["end"] for p in pairs if not caps.get(p["end"], {}).get("caption")]
     if missing:
@@ -406,7 +410,7 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
         shutil.copy2(end_src, end_dest)
         shutil.copy2(start_src, start_dest)
         caption = str(caps[pair["end"]].get("caption") or "").strip()
-        end_dest.with_suffix(".txt").write_text(compose_txt(trigger, caption) + "\n")
+        end_dest.with_suffix(".txt").write_text(compose_txt(caption_trigger, caption) + "\n")
         width, height = _image_size(end_dest)
         expected.update({end_dest.name, end_dest.with_suffix(".txt").name})
         control_expected.add(start_dest.name)
@@ -429,6 +433,8 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
         "edit_instruction": str(read_marker(raw_dir).get("edit_instruction") or ""),
         "control_dir": "_control",
     }
+    if scheme:
+        info["scheme"] = scheme
     _write_json(out_dir / "items.json", items)
     _write_json(out_dir / "dataset_info.json", info)
     return info
@@ -436,7 +442,8 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
 
 def from_collections(raw_dir: Path, start_dir: Path, end_dir: Path, *,
                      trigger: str = "", edit_instruction: str = "",
-                     caption_mode: str = "long", append: bool = False) -> dict:
+                     caption_mode: str = "long", scheme: str = "",
+                     append: bool = False) -> dict:
     """Create a paired i2i dataset from two existing raw collections.
 
     Files are matched by stem (case-insensitive, extension may differ).  One
@@ -450,7 +457,7 @@ def from_collections(raw_dir: Path, start_dir: Path, end_dir: Path, *,
         create_i2i(raw_dir)
     else:
         create_i2i(raw_dir, trigger=trigger, edit_instruction=edit_instruction,
-                   caption_mode=caption_mode)
+                   caption_mode=caption_mode, scheme=scheme)
     starts = {p.stem.casefold(): p for p in sorted(start_dir.iterdir())
               if p.is_file() and p.suffix.lower() in IMAGE_EXTS}
     ends = {p.stem.casefold(): p for p in sorted(end_dir.iterdir())

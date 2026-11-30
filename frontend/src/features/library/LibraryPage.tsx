@@ -1,15 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '../../components/AppShell';
-import { Badge, Button, Checkbox, EmptyState, Field, FilterTabs, IconButton, Input, Loading, Page, PageHeader, Progress } from '@xmsthc/studio-ui';
+import { Badge, Button, Checkbox, EmptyState, Field, FilterTabs, IconButton, Input, Loading, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
-import { useDatasets, useJobs, useServerStatus } from '../../api/hooks';
+import { useDatasets, useJobs, useSchemes, useServerStatus } from '../../api/hooks';
 import { datasetNameError, uniqueDatasetName } from '../../lib/names';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabel } from '../../lib/project';
 import type { DatasetSummary } from '../../api/types';
@@ -31,6 +32,7 @@ export function LibraryPage() {
   const datasetsQuery = useDatasets();
   const jobsQuery = useJobs();
   const serverQuery = useServerStatus();
+  const schemesQuery = useSchemes();
   const source = useStudioSource();
   const client = useQueryClient();
   const { pushToast } = useToast();
@@ -45,6 +47,7 @@ export function LibraryPage() {
   const [newType, setNewType] = useState<'t2i' | 'i2i'>('t2i');
   const [i2iName, setI2iName] = useState('');
   const [i2iTrigger, setI2iTrigger] = useState('');
+  const [i2iScheme, setI2iScheme] = useState('anime_character');
   const [i2iInstruction, setI2iInstruction] = useState('');
   const [creatingI2i, setCreatingI2i] = useState(false);
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
@@ -60,6 +63,7 @@ export function LibraryPage() {
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [mergeOverwrite, setMergeOverwrite] = useState(false);
+  const [mergeDeleteSources, setMergeDeleteSources] = useState(true);
   const [createError, setCreateError] = useState<string | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -112,6 +116,7 @@ export function LibraryPage() {
     setMergeTrigger(triggers.size === 1 ? [...triggers][0] : '');
     setMergeError(null);
     setMergeOverwrite(false);
+    setMergeDeleteSources(true);
     setMergeOpen(true);
   };
 
@@ -126,13 +131,19 @@ export function LibraryPage() {
         name,
         trigger: mergeTrigger.trim(),
         overwrite: mergeOverwrite && canOverwriteTarget,
+        delete_sources: mergeDeleteSources,
       });
       await client.invalidateQueries({ queryKey: queryKeys.datasets });
       setMergeOpen(false);
       setMergeOverwrite(false);
       setSelectedNames([]);
       setFilter('all');
-      pushToast({ message: `已合并为「${result.name}」：${result.images} 张`, tone: 'success' });
+      const removed = result.deleted_sources?.length ?? 0;
+      pushToast({
+        message: `已合并为「${result.name}」：${result.images} 张`
+          + (removed ? `，已删除 ${removed} 个源数据集` : ''),
+        tone: 'success',
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : '合并数据集失败';
       setMergeError(message);
@@ -190,17 +201,20 @@ export function LibraryPage() {
         await source.createT2iDataset({
           name,
           trigger: i2iTrigger.trim(),
+          scheme: i2iScheme,
         });
       } else {
         await source.createI2iDataset({
           name,
           trigger: i2iTrigger.trim(),
+          scheme: i2iScheme,
           edit_instruction: i2iInstruction.trim(),
         });
       }
       await client.invalidateQueries({ queryKey: queryKeys.datasets });
       setI2iOpen(false);
       setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+      setI2iScheme(schemesQuery.data?.default || 'anime_character');
       pushToast({ message: `已创建${newType === 't2i' ? ' t2i' : ' i2i'} 数据集「${name}」`, tone: 'success' });
       navigate(`/project/${encodeURIComponent(name)}/${newType === 't2i' ? 'start' : 'pairs'}`);
     } catch (error) {
@@ -215,6 +229,7 @@ export function LibraryPage() {
   const openNew = () => {
     setNewType('t2i');
     setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+    setI2iScheme(schemesQuery.data?.default || 'anime_character');
     setCreateError(null);
     setI2iOpen(true);
   };
@@ -233,12 +248,7 @@ export function LibraryPage() {
           collect: { status: activeCount ? 'done' : 'idle' },
         }}
         datasets={datasets}
-        onNavigate={(stage) => {
-          if (stage === 'collect') navigate('/collect');
-          else if (stage === 'library') navigate('/library');
-          else if (stage === 'queue') navigate('/train');
-          else if (stage === 'workflows') navigate('/workflows');
-        }}
+        onNavigate={(stage) => navigate(workspaceStagePath(stage))}
         onOpenProject={(name) => {
           const dataset = datasets.find((item) => item.name === name);
           if (dataset) openProject(dataset);
@@ -398,6 +408,13 @@ export function LibraryPage() {
           <Field label="触发词" hint="可选；写入 caption 开头">
             <Input value={i2iTrigger} onChange={(event) => setI2iTrigger(event.target.value)} placeholder="例如 a2r" />
           </Field>
+          <Field label="训练 scheme" hint="决定 caption 省略什么与建议步数">
+            <Select value={i2iScheme} onChange={(event) => setI2iScheme(event.target.value)}>
+              {(schemesQuery.data?.schemes ?? []).map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </Select>
+          </Field>
           {newType === 'i2i' && (
             <Field label="Edit 指令" hint="只用于 Fizgig 预览，不写入 caption；留空则用第一张 end caption">
               <Input value={i2iInstruction} onChange={(event) => setI2iInstruction(event.target.value)} placeholder="例如 turn this into a photorealistic photo" />
@@ -421,7 +438,7 @@ export function LibraryPage() {
         )}
       >
         <div className={styles.importForm}>
-          <p>只合并已经组装完成、且类型相同的数据集。源数据集默认保留；勾选覆盖时，同名数据集会被合并结果替换。</p>
+          <p>只合并已经组装完成、且类型相同的数据集；勾选覆盖时，同名数据集会被合并结果替换。</p>
           <div className={styles.mergeList}>
             {selectedDatasets.map((dataset) => (
               <div key={dataset.name}><strong>{dataset.name}</strong><span>{dataset.images} {dataset.type === 'i2i' ? '对' : '张'} · {dataset.type === 'i2i' ? 'I2I' : 'T2I'}</span></div>
@@ -451,6 +468,17 @@ export function LibraryPage() {
           <Field label="触发词" hint="留空则沿用共同的触发词；不会改写已有 caption">
             <Input value={mergeTrigger} onChange={(event) => setMergeTrigger(event.target.value)} placeholder="可选" />
           </Field>
+          <div className={styles.mergeOverwrite}>
+            <Checkbox
+              label="合并后删除源数据集"
+              checked={mergeDeleteSources}
+              onChange={(event) => setMergeDeleteSources(event.target.checked)}
+            />
+            <p>
+              连同它们的原始采集目录一起删除（不可恢复）；合并结果已经包含全部图片与 caption。
+              覆盖同名数据集时，作为目标的那一个会保留。
+            </p>
+          </div>
         </div>
       </Modal>
 
@@ -502,6 +530,7 @@ export function LibraryPage() {
       <DatasetConfigModal
         dataset={configProject ? {
           name: configProject.name, trigger: configProject.trigger,
+          scheme: configProject.scheme,
           type: configProject.type, edit_instruction: configProject.edit_instruction,
           caption_mode: configProject.i2i?.caption_mode,
         } : null}

@@ -1,5 +1,6 @@
 import { Badge, Button, Icon, Modal, Progress } from '@xmsthc/studio-ui';
 import type { ModalRuntimeStatus, TrainingQueueJob, TrainingSample } from '../../api/types';
+import { groupSamplesByPrompt } from './samplePrompt';
 import styles from './TrainingJobDetailModal.module.css';
 
 function formatDate(ts?: number | null) {
@@ -95,6 +96,7 @@ export function TrainingJobDetailModal({
   const modalBoot = runtime?.started_at && runtime?.ready_at
     ? Math.max(0, runtime.ready_at - runtime.started_at) : null;
   const samples = job.samples ?? [];
+  const sampleGroups = groupSamplesByPrompt(samples, job.sample_prompts);
   const artifacts = job.artifacts ?? [];
 
   return (
@@ -178,26 +180,37 @@ export function TrainingJobDetailModal({
               <span>{samples.length} 张样例 · {artifacts.length} 个 LoRA 文件</span>
             </div>
             {samples.length > 0 && (
-              <div className={styles.sampleStrip}>
-                {samples.slice(0, 8).map((sample) => (
-                  <figure
-                    key={`${sample.path}:${sample.local ?? ''}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`查看 ${sample.name} 图片详情`}
-                    onClick={() => onSample?.(sample)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        onSample?.(sample);
-                      }
-                    }}
-                  >
-                    <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
-                    <figcaption>epoch {sample.epoch ?? '—'}</figcaption>
-                  </figure>
+              <div className={styles.promptSampleGroups}>
+                {sampleGroups.map((group, groupIndex) => (
+                  <section className={styles.promptSampleGroup} key={group.key}>
+                    <div className={styles.promptSampleHead}>
+                      <span>PROMPT {String(group.index == null ? groupIndex + 1 : group.index + 1).padStart(2, '0')}</span>
+                      <p title={group.prompt}>{group.prompt}</p>
+                      <small>{group.samples.length}</small>
+                    </div>
+                    <div className={styles.sampleStrip}>
+                      {group.samples.slice(0, 8).map((sample) => (
+                        <figure
+                          key={`${sample.path}:${sample.local ?? ''}`}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`查看 ${sample.name} 图片详情`}
+                          onClick={() => onSample?.(sample)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              onSample?.(sample);
+                            }
+                          }}
+                        >
+                          <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+                          <figcaption>epoch {sample.epoch ?? '—'}</figcaption>
+                        </figure>
+                      ))}
+                      {group.samples.length > 8 && <span>+{group.samples.length - 8}</span>}
+                    </div>
+                  </section>
                 ))}
-                {samples.length > 8 && <span>+{samples.length - 8}</span>}
               </div>
             )}
             {artifacts.length > 0 && (

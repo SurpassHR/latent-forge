@@ -41,6 +41,15 @@ export function usePresets() {
   });
 }
 
+export function useSchemes() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.schemes,
+    queryFn: () => source.getSchemes(),
+    staleTime: 60_000,
+  });
+}
+
 export function useSettings() {
   const source = useStudioSource();
   return useQuery({
@@ -85,6 +94,29 @@ export function useFizgig() {
   return useQuery({
     queryKey: queryKeys.fizgig,
     queryFn: () => source.getFizgig(),
+    retry: 0,
+  });
+}
+
+export function useFizgigProcess() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.fizgigProcess,
+    queryFn: () => source.getFizgigProcess(),
+    refetchInterval: (query) => {
+      const phase = query.state.data?.phase;
+      return phase && ['starting', 'stopping'].includes(phase) ? 1_500 : 6_000;
+    },
+    retry: 0,
+  });
+}
+
+export function useCaptionBackend() {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.captionBackend,
+    queryFn: () => source.getCaptionBackend(),
+    refetchInterval: 6_000,
     retry: 0,
   });
 }

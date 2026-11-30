@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 
@@ -62,6 +63,7 @@ def main(argv=None):
                    help="OpenAI-compatible server (ldp serve: :8765, LM Studio: :1234)")
     p.add_argument("--model", default="", help="model id (default: first model on server)")
     p.add_argument("--mode", default="long", choices=["long", "casual", "booru", "sd"])
+    p.add_argument("--scheme", default="", help="dataset scheme (anime_character/real_person/style/scenery)")
     p.add_argument("--max-tokens", type=int, default=512)
     p.add_argument("--overwrite", action="store_true", help="re-caption already captioned images")
 
@@ -69,6 +71,7 @@ def main(argv=None):
     p.add_argument("--in-dir", required=True, help="raw directory with meta.jsonl/captions.json")
     p.add_argument("--out", required=True, help="dataset directory, e.g. data/dataset/miku")
     p.add_argument("--trigger", default="", help="trigger word prepended to every caption")
+    p.add_argument("--scheme", default="", help="dataset scheme")
     p.add_argument("--keep-underscores", action="store_true")
 
     p = sub.add_parser("serve", help="run llama-server with local JoyCaption GGUFs")
@@ -88,6 +91,7 @@ def main(argv=None):
     p.add_argument("--raw-dir", default="", help="raw dir (for material-variant stats)")
     p.add_argument("--preset", default=DEFAULT_PRESET)
     p.add_argument("--trigger", default="")
+    p.add_argument("--scheme", default="")
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=1)
     p.add_argument("--tag-dropout", type=float, default=0.0)
@@ -106,6 +110,19 @@ def main(argv=None):
     p.add_argument("--force", action="store_true", help="redo images that already have an _hr file")
     p.add_argument("--plan-only", action="store_true", help="only print what would be upscaled")
 
+    p = sub.add_parser("inspect", help="read a LoRA .safetensors and report how it was trained")
+    p.add_argument("path", help="path to a LoRA .safetensors file")
+    p.add_argument("--json", action="store_true", help="print the collected facts as JSON")
+
+    p = sub.add_parser("hf-sync", help="upload a finished Fizgig run to Hugging Face")
+    p.add_argument("--run", required=True, help="run / LoRA name, e.g. gonggong_ill_v2_3")
+    p.add_argument("--dataset", default="", help="dataset name used in the repo path")
+    p.add_argument("--history-id", default="", help="Fizgig history id (needed to delete after upload)")
+    p.add_argument("--repo", default="", help="owner/name; defaults to data/hf_backup.json")
+    p.add_argument("--delete", action="store_true",
+                   help="delete the run on Fizgig once every file verified")
+    p.add_argument("--dry-run", action="store_true", help="only list what would be uploaded")
+
     p = sub.add_parser("run", help="one-shot: fetch -> caption -> build")
     p.add_argument("--source", required=True)
     p.add_argument("--tags", required=True)
@@ -113,6 +130,7 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=50)
     p.add_argument("--ratings", default="", help="e.g. 'g,s' for SFW sources")
     p.add_argument("--trigger", default="", help="trigger word for the dataset")
+    p.add_argument("--scheme", default="", help="dataset scheme")
     p.add_argument("--mode", default="long", choices=["long", "casual", "booru", "sd"])
     p.add_argument("--base-url", default="", help="reuse an external server instead of starting one")
     p.add_argument("--min-size", type=int, default=512)
@@ -122,6 +140,37 @@ def main(argv=None):
     p.add_argument("--safe", default="strict", choices=["strict", "moderate", "off"])
 
     args = parser.parse_args(argv)
+
+    if args.cmd == "inspect":
+        from .lora_inspect import inspect_lora, report
+        info = inspect_lora(Path(args.path))
+        print(json.dumps(info, ensure_ascii=False, indent=1) if args.json else report(info))
+        return 0
+
+    if args.cmd == "hf-sync":
+        from . import hf_backup
+        from .fizgig import FizgigClient, load_config
+        data_dir = Path(__file__).resolve().parent.parent / "data"
+        cfg = hf_backup.load(data_dir)
+        if args.repo:
+            cfg["repo"] = args.repo
+        client = FizgigClient(load_config(data_dir)["url"])
+        if args.dry_run:
+            files = hf_backup.collect(client, args.run, cfg)
+            total = sum(int(f.get("size") or 0) for f in files)
+            print(f"{args.run}: {len(files)} 个文件 · {total / 1e6:.1f} MB -> "
+                  f"{cfg.get('repo') or '(未配置 repo)'}")
+            for item in files:
+                print(f"  {item['kind']:6s} {item['name']}")
+            return 0
+        result = hf_backup.upload_run(
+            client, args.run, cfg, dataset=args.dataset,
+            history_id=args.history_id,
+            delete=True if args.delete else None,
+            progress=lambda ev: print(f"[{ev['done']}/{ev['total']}] {ev['file']}"),
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+        return 0 if result.get("ok") else 1
 
     if args.cmd == "fetch":
         from .fetch import fetch, fetch_multi
@@ -137,14 +186,20 @@ def main(argv=None):
 
     if args.cmd == "caption":
         from .caption import caption_dir
-        caption_dir(Path(args.in_dir), args.base_url, model=args.model,
-                    mode=args.mode, max_tokens=args.max_tokens, overwrite=args.overwrite)
+        from .caption_backend import load_config as load_caption_config
+        from .caption_service import CaptionService
+        service = CaptionService(config_loader=lambda: load_caption_config(Path("data")))
+        target = service.ensure_target(args.base_url)
+        caption_dir(Path(args.in_dir), str(target["url"]), model=args.model or str(target.get("model") or ""),
+                    api_key=str(target.get("api_key") or ""),
+                    mode=args.mode, max_tokens=args.max_tokens, overwrite=args.overwrite,
+                    scheme=args.scheme)
         return 0
 
     if args.cmd == "build":
         from .build import build_dataset
         build_dataset(Path(args.in_dir), Path(args.out), trigger=args.trigger,
-                      keep_underscores=args.keep_underscores)
+                      keep_underscores=args.keep_underscores, scheme=args.scheme)
         return 0
 
     if args.cmd == "normalize":
@@ -165,6 +220,7 @@ def main(argv=None):
         raw_dir = Path(args.raw_dir) if args.raw_dir else None
         report = write_pack(
             dataset_dir, preset, raw_dir=raw_dir, trigger=args.trigger,
+            scheme=args.scheme,
             train_kwargs={"num_repeats": args.repeats, "batch_size": args.batch_size,
                           "tag_dropout": args.tag_dropout,
                           "shuffle_caption": not args.no_shuffle})
@@ -254,8 +310,8 @@ def main(argv=None):
             server.wait_ready()
             base_url = server.url
         try:
-            caption_dir(raw_dir, base_url, mode=args.mode)
-            build_dataset(raw_dir, ds_dir, trigger=args.trigger)
+            caption_dir(raw_dir, base_url, mode=args.mode, scheme=args.scheme)
+            build_dataset(raw_dir, ds_dir, trigger=args.trigger, scheme=args.scheme)
         finally:
             if server:
                 server.stop()

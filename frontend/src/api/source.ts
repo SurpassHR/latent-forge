@@ -9,6 +9,10 @@ import type {
   AgentProviderInput,
   AgentStreamEvent,
   BulkDeleteDatasetsResult,
+  CaptionBackendInput,
+  CaptionBackendState,
+  CaptionStatus,
+  CaptionTestResult,
   ComfyStatus,
   ComfyUIConfig,
   CropStatus,
@@ -22,6 +26,8 @@ import type {
   DatasetSummary,
   FizgigConnectionInput,
   FizgigOutputRun,
+  FizgigProcessConfig,
+  FizgigProcessStatus,
   FizgigState,
   FizgigTrainInput,
   FizgigTrainResult,
@@ -40,6 +46,7 @@ import type {
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
+  SchemeResponse,
   StageStartResponse,
   TrainingApproveInput,
   TrainingContinueInput,
@@ -75,6 +82,7 @@ export interface CreateJobInput {
   ratings: string;
   mode: string;
   trigger: string;
+  scheme?: string;
   upscale: boolean;
 }
 
@@ -82,8 +90,8 @@ export interface StudioDataSource {
   readonly mode: 'api' | 'preview';
   listDatasets(): Promise<DatasetSummary[]>;
   getDataset(name: string): Promise<DatasetDetail>;
-  createI2iDataset(input: { name: string; trigger?: string; edit_instruction?: string; caption_mode?: string }): Promise<DatasetDetail>;
-  createT2iDataset(input: { name: string; trigger?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createI2iDataset(input: { name: string; trigger?: string; scheme?: string; edit_instruction?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createT2iDataset(input: { name: string; trigger?: string; scheme?: string; caption_mode?: string }): Promise<DatasetDetail>;
   createI2iFromCollections(input: I2iFromCollectionsInput): Promise<DatasetDetail & { warnings?: string[] }>;
   addI2iCollections(name: string, start: string, end: string): Promise<DatasetDetail & { warnings?: string[] }>;
   importIntoDataset(name: string, files: File[], trigger: string): Promise<ImportResult>;
@@ -103,6 +111,7 @@ export interface StudioDataSource {
   getSettings(): Promise<UiSettings>;
   saveSettings(settings: UiSettings): Promise<void>;
   getPresets(): Promise<PresetResponse>;
+  getSchemes(): Promise<SchemeResponse>;
   getServerStatus(): Promise<{ running: boolean }>;
   getVersion(): Promise<ServerInfo>;
 
@@ -161,13 +170,20 @@ export interface StudioDataSource {
   recoverDataset(name: string, trigger: string): Promise<StageStartResponse>;
   deleteDataset(name: string, raw: boolean): Promise<void>;
   bulkDeleteDatasets(names: string[], raw: boolean): Promise<BulkDeleteDatasetsResult>;
-  mergeDatasets(input: { names: string[]; name: string; trigger: string; overwrite?: boolean }): Promise<MergeDatasetsResult>;
+  mergeDatasets(input: {
+    names: string[]; name: string; trigger: string;
+    overwrite?: boolean; delete_sources?: boolean;
+  }): Promise<MergeDatasetsResult>;
   discardRaw(name: string): Promise<void>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
 
   getFizgig(): Promise<FizgigState>;
   saveFizgig(input: FizgigConnectionInput): Promise<FizgigState>;
+  getFizgigProcess(): Promise<FizgigProcessStatus>;
+  saveFizgigProcess(input: Partial<FizgigProcessConfig>): Promise<FizgigProcessStatus>;
+  startFizgigProcess(): Promise<FizgigProcessStatus>;
+  stopFizgigProcess(): Promise<FizgigProcessStatus>;
   uploadFizgigDataset(name: string): Promise<{ ok: boolean; name: string; folder?: string; dataset?: unknown }>;
   startFizgigTraining(input: FizgigTrainInput): Promise<FizgigTrainResult>;
   getFizgigRun(since?: number): Promise<{ run: FizgigState['run']; logs: Array<{ line: number; text: string }>; next: number }>;
@@ -179,6 +195,12 @@ export interface StudioDataSource {
   saveModalRuntime(input: ModalRuntimeInput): Promise<ModalRuntimeStatus>;
   startModalRuntime(): Promise<ModalRuntimeStatus>;
   stopModalRuntime(): Promise<ModalRuntimeStatus>;
+
+  getCaptionBackend(): Promise<CaptionBackendState>;
+  saveCaptionBackend(input: CaptionBackendInput): Promise<CaptionBackendState>;
+  testCaptionBackend(): Promise<CaptionTestResult>;
+  startCaptionBackend(): Promise<CaptionBackendState>;
+  stopCaptionBackend(): Promise<CaptionStatus>;
 
   getTrainingQueue(): Promise<TrainingQueueSummary>;
   enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary>;

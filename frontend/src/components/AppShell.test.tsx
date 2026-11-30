@@ -67,13 +67,8 @@ describe('AppShell', () => {
     expect(screen.getByText('工作流')).toBeInTheDocument();
     expect(screen.queryByText('审核与裁剪')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '返回上一页' })).toBeInTheDocument();
-    expect(screen.queryByText('检查器内容')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /审核检查器/ }));
     expect(screen.getByText('检查器内容')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /审核检查器/ }));
-    expect(screen.queryByText('检查器内容')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /审核检查器/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '返回上一页' }));
     expect(onNavigate).toHaveBeenCalledWith('library');

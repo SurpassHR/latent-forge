@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type { DatasetItem, JobEvent } from '../../api/types';
-import { useDataset, useJobs, useJobStream } from '../../api/hooks';
+import { useCaptionBackend, useDataset, useJobs, useJobStream } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
@@ -14,6 +14,7 @@ import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { canReopenReview } from '../../lib/project';
+import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { I2iCaptionPanel } from '../i2i/I2iCaptionPanel';
 import styles from './CaptionPage.module.css';
 
@@ -44,6 +45,7 @@ export function CaptionPage() {
   const saveTimer = useRef<number | undefined>(undefined);
   const lastSavedRef = useRef('');
   const dataset = datasetQuery.data;
+  const captionBackend = useCaptionBackend().data;
   const items = dataset?.items ?? [];
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
   const activeIndex = items.findIndex((item) => item.file === activeItem?.file);
@@ -109,6 +111,10 @@ export function CaptionPage() {
       setProcessing(String(event.file));
       setRevealing(null);
     }
+    if (event.type === 'caption_retry' && event.file) {
+      setProcessing(String(event.file));
+      setLogs((current) => [...current, `重试打标：${event.file}`]);
+    }
     if (event.type === 'caption_image' && event.file) {
       const file = String(event.file);
       setProcessing((current) => (current === file ? null : current));
@@ -140,6 +146,10 @@ export function CaptionPage() {
       void client.invalidateQueries({ queryKey: queryKeys.jobs });
     }
     if (event.type === 'caption_done') setProcessing(null);
+    if (event.type === 'caption_error' && event.file) {
+      setProcessing((current) => current === String(event.file) ? null : current);
+      setLogs((current) => [...current, `打标失败：${event.file} · ${String(event.error || '未知错误')}`]);
+    }
     if (event.type === 'error' && event.message) {
       setRunId(null);
       setLogs((current) => [...current, `错误：${event.message}`]);
@@ -167,7 +177,9 @@ export function CaptionPage() {
       const result = await source.startCaption(name, mode, force);
       setRunId(result.job_id);
       setProgress(0);
-      setLogs(['已启动本地 JoyCaption 打标…']);
+      setLogs([captionBackend?.backend === 'openai'
+        ? `已启动 LLM 打标（${captionBackend.openai.model || captionBackend.openai.base_url}）…`
+        : '已启动本地 JoyCaption 打标…']);
       setShowLogs(true);
       await client.invalidateQueries({ queryKey: queryKeys.jobs });
     } catch (error) {
@@ -286,6 +298,13 @@ export function CaptionPage() {
             <EmptyState icon="caption" title="选择一张图片">在联系表里点选卡片，编辑它的描述。</EmptyState>
           )}
           <InspectorSection>
+            <span className={styles.inspectorLabel}>打标后端</span>
+            <p>{captionBackend?.backend === 'openai'
+              ? `${captionBackend.openai.model || 'OpenAI 兼容 LLM'} · ${captionBackend.openai.base_url || '未配置地址'}`
+              : `内置 JoyCaption · ${captionBackend?.status.url || 'http://127.0.0.1:8765/v1'}`}</p>
+            <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('caption')}>打开打标后端设置</Button>
+          </InspectorSection>
+          <InspectorSection>
             <span className={styles.inspectorLabel}>批量运行</span>
             <Field label="打标模式">
               <Select value={mode} onChange={(event) => setMode(event.target.value as CaptionMode)}>
@@ -378,7 +397,12 @@ export function CaptionPage() {
         <div className={styles.batchBar}>
           <div className={styles.batchCopy}>
             <Icon name="sparkles" size={15} />
-            <div><strong>JoyCaption 本地推理</strong><span>不会上传图片或描述到云端</span></div>
+            <div>
+              <strong>{captionBackend?.backend === 'openai' ? 'OpenAI 兼容 LLM' : 'JoyCaption 本地推理'}</strong>
+              <span>{captionBackend?.backend === 'openai'
+                ? `${captionBackend.openai.model || '视觉模型'} · ${captionBackend.openai.base_url || '未配置地址'}`
+                : '不会上传图片或描述到云端'}</span>
+            </div>
           </div>
           <div className={styles.batchActions}>
             <Badge tone={missing ? 'warn' : 'accent'} dot>{missing ? `${missing} 张待打标` : '全部已打标'}</Badge>
@@ -431,7 +455,14 @@ function CaptionTile({ item, index, active, processing, revealing, thumb, onClic
 }) {
   return (
     <div className={`${styles.tile} ${active ? styles.tileActive : ''} ${processing ? styles.tileProcessing : ''}`}>
-      <LightboxImage className={styles.thumb} src={item.url} thumb={thumb} alt={item.file} onClick={onClick}>
+      <LightboxImage
+        className={styles.thumb}
+        src={item.url}
+        thumb={thumb}
+        alt={item.file}
+        caption={item.caption}
+        onClick={onClick}
+      >
         {(processing || revealing) && (
           <ProcessingOverlay veil={processing} fadeOutAt={revealing?.startedAt} />
         )}

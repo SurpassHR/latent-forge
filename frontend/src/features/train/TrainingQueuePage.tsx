@@ -4,6 +4,7 @@ import { useParams } from 'react-router-dom';
 import { useDatasets, useFizgig, useModalRuntime, useServerStatus, useTrainingQueue } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
 import { Badge, Button, EmptyState, Field, Icon, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
@@ -11,11 +12,13 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { formatDate, nextProjectStage } from '../../lib/project';
+import { TRAIN_MEGAPIXELS, megapixelLabel } from '../../lib/training';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import type {
   TrainingQueueJob, TrainingQueueStatus, TrainingSample,
 } from '../../api/types';
 import styles from './TrainingQueuePage.module.css';
+import { groupSamplesByPrompt } from './samplePrompt';
 import { TrainingJobDetailModal } from './TrainingJobDetailModal';
 import { SampleImageModal } from './SampleImageModal';
 
@@ -269,7 +272,7 @@ export function TrainingQueuePage() {
         <div className={styles.connection} title={fizgig?.url || runtime?.detail || ''}>
           {fizgig?.connected ? 'Fizgig 已连接' : runtime?.detail || 'Fizgig 未连接'}
         </div>
-        <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('backend')}>打开训练后端设置</Button>
+        <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('fizgig')}>打开 Fizgig 设置</Button>
         {fizgig?.url && (
           <div className={styles.connection} title={fizgig.url}>{fizgig.url}</div>
         )}
@@ -329,12 +332,7 @@ export function TrainingQueuePage() {
         serverOnline={Boolean(serverQuery.data?.running)}
         statusText={fizgig?.detail || runtime?.detail || '训练队列'}
         navState={{ queue: { badge: jobs.length, status: active ? 'active' : jobs.length ? 'attention' : 'idle' } }}
-        onNavigate={(stage) => {
-          if (stage === 'library') navigate('/library');
-          else if (stage === 'collect') navigate('/collect');
-          else if (stage === 'queue') navigate('/train');
-          else if (stage === 'workflows') navigate('/workflows');
-        }}
+        onNavigate={(stage) => navigate(workspaceStagePath(stage))}
         onOpenProject={(project) => {
           const summary = datasetsQuery.data?.find((item) => item.name === project);
           navigate(`/project/${encodeURIComponent(project)}/${summary ? nextProjectStage(summary) : 'train'}`);
@@ -393,8 +391,8 @@ export function TrainingQueuePage() {
 
           {!fizgig?.connected && (
             <div className={styles.backendNotice}>
-              <div><strong>Fizgig 未连接</strong><span>后端连接和 Modal 启动配置已统一到全局设置。</span></div>
-              <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('backend')}>打开训练后端设置</Button>
+              <div><strong>Fizgig 未连接</strong><span>连接在「Fizgig 训练」，Modal 在「Modal 启动」，启停在「后端控制」。</span></div>
+              <Button size="sm" icon="server" onClick={() => openWorkspaceSettings('fizgig')}>打开 Fizgig 设置</Button>
             </div>
           )}
 
@@ -493,7 +491,8 @@ export function TrainingQueuePage() {
             </Field>
             <Field label="正式 MP">
               <Select value={approveMegapixels} onChange={(event) => setApproveMegapixels(event.target.value)}>
-                {['0.5', '0.75', '1.0', '1.5', '2.0'].map((value) => <option key={value} value={value}>{value}</option>)}
+                {TRAIN_MEGAPIXELS.filter((value) => Number(value) >= 0.5)
+                  .map((value) => <option key={value} value={value}>{megapixelLabel(value)}</option>)}
               </Select>
             </Field>
             <p className={styles.hint}>正式训练会排在当前队列末尾；GPU 计费从实际启动时开始。</p>
@@ -662,6 +661,14 @@ function QueueCard({
   const active = ACTIVE_STATUS.includes(job.status);
   const waiting = job.status === 'waiting_approval';
   const samples = job.samples ?? [];
+  const promptGroups = groupSamplesByPrompt(samples, job.sample_prompts);
+  const promptThumbs = promptGroups
+    .slice(0, 5)
+    .map((group) => ({
+      group,
+      sample: group.samples[group.samples.length - 1],
+    }))
+    .filter((item): item is { group: (typeof promptGroups)[number]; sample: TrainingSample } => Boolean(item.sample));
   const artifacts = job.artifacts ?? [];
   const recoverable = ['completed', 'stopped', 'failed', 'interrupted'].includes(job.status);
   const promptCount = job.sample_prompts?.length
@@ -725,15 +732,19 @@ function QueueCard({
       )}
       {samples.length > 0 && (
         <div className={styles.samples}>
-          {samples.slice(0, 5).map((sample) => (
+          {promptThumbs.map(({ group, sample }) => (
             <button
               key={`${sample.path}:${sample.local ?? ''}`}
               type="button"
               className={styles.sampleThumb}
               aria-label={`查看 ${sample.name} 图片详情`}
+              title={group.prompt}
               onClick={() => onSample(sample)}
             >
               <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+              <span className={styles.samplePromptBadge}>
+                P{group.index == null ? '?' : group.index + 1}
+              </span>
             </button>
           ))}
           <button type="button" className={styles.samplesMore} onClick={onSamples}>
@@ -792,6 +803,7 @@ function SamplesModal({
   sampleUrl: (path: string) => string;
 }) {
   const samples: TrainingSample[] = job?.samples ?? [];
+  const groups = groupSamplesByPrompt(samples, job?.sample_prompts);
   return (
     <Modal
       open={Boolean(job)}
@@ -801,25 +813,43 @@ function SamplesModal({
       footer={<><Button onClick={onClose}>关闭</Button>{job?.status === 'waiting_approval' && <Button variant="accent" icon="check" onClick={() => onApprove(job)}>通过测试，安排正式训练</Button>}</>}
     >
       {job?.samples_error && <p className={styles.hint}>⚠ {job.samples_error}</p>}
+      {samples.length > 0 && (
+        <p className={styles.hint}>按采样提示词分组；同一行按 epoch 排列，方便比较每条 prompt 的训练变化。</p>
+      )}
       {samples.length ? (
-        <div className={styles.sampleGrid}>
-          {samples.map((sample) => (
-            <figure
-              key={`${sample.path}:${sample.local ?? ''}`}
-              role="button"
-              tabIndex={0}
-              aria-label={`查看 ${sample.name} 图片详情`}
-              onClick={() => onSample(sample)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  onSample(sample);
-                }
-              }}
-            >
-              <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
-              <figcaption>epoch {sample.epoch ?? '—'} · {sample.prompt || sample.name}</figcaption>
-            </figure>
+        <div className={styles.promptGroups}>
+          {groups.map((group, groupIndex) => (
+            <section className={styles.promptGroup} key={group.key}>
+              <header className={styles.promptGroupHead}>
+                <span className={styles.promptGroupIndex}>
+                  PROMPT {String(group.index == null ? groupIndex + 1 : group.index + 1).padStart(2, '0')}
+                </span>
+                <p title={group.prompt}>{group.prompt}</p>
+                <small>
+                  {group.samples.length} 张 · {new Set(group.samples.map((sample) => sample.epoch)).size} epochs
+                </small>
+              </header>
+              <div className={styles.promptCompareRow}>
+                {group.samples.map((sample) => (
+                  <figure
+                    key={`${sample.path}:${sample.local ?? ''}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`查看 ${sample.name} 图片详情`}
+                    onClick={() => onSample(sample)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        onSample(sample);
+                      }
+                    }}
+                  >
+                    <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+                    <figcaption>epoch {sample.epoch ?? '—'}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       ) : <p className={styles.hint}>这个 run 还没有生成样例。</p>}

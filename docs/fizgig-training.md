@@ -1,13 +1,31 @@
-# 训练阶段：Modal Fizgig
+# 训练阶段：Fizgig 与 Modal
 
-Studio 的「训练」页可以启动本机的
+Studio 的「训练」页可以连接本机、SSH 主机或 Modal 上的
 [`modal-fizgig`](https://github.com/shootthesound/Fizgig)
 （默认探测 `~/Projects/Code/jupyter-nbs/modal/modal-fizgig`），把已经审核、打标、组装好的
-`jpg + txt` 数据集交给 Fizgig，在 Modal GPU 上训练 LoRA；队列排空后自动停止 Modal。
+`jpg + txt` 数据集交给 Fizgig 训练 LoRA。工作台设置拆成「Fizgig 训练」和「Modal 启动」：
+前者管连接与进程启动器，后者管 Agent 唤醒 Modal 的部署参数；启停集中在「后端控制」页。
+
+## 连接 Fizgig
+
+「工作台设置 → Fizgig 训练」保存：
+
+| 字段 | 作用 |
+|---|---|
+| `Fizgig Web URL` | 例如 `https://…modal.run` 或 `http://127.0.0.1:18081` |
+| `代理令牌` | Modal 代理令牌 / 后端鉴权令牌；只保存在本机 `data/fizgig.json` |
+| `SSH host` | 留空=本机；例如 `myhost` 时通过 SSH 执行启动/停止命令 |
+| `工作目录` | 本机或远端执行命令前的 `cd` 目录 |
+| `启动命令 / 停止命令` | 启动 Fizgig 进程或隧道；停止命令负责关闭进程 |
+| `健康检查 URL` | 留空时使用 Fizgig Web URL |
+| `启动 / 停止超时` | 等待进程就绪或退出的秒数 |
+
+启动器配置保存到 `data/fizgig_process.json`，状态和日志保存到
+`data/fizgig_process_state.json`（均为 `0600`）。
 
 ## 一键启动 Modal + Fizgig
 
-`#/train → 启动配置` 保存一套本机启动配置：
+「工作台设置 → Modal 启动」保存一套本机 Modal 启动配置：
 
 | 字段 | 作用 |
 |---|---|
@@ -16,13 +34,12 @@ Studio 的「训练」页可以启动本机的
 | `App 名 / profile / environment` | 传给 `modal deploy`，并用于 `modal app stop` |
 | `GPU` | 写入 `MODAL_GPU`，默认 `L4->A10G` |
 | `保活容器` | 写入 `FIZGIG_MIN_CONTAINERS`；训练期间建议 1 |
-| `Fizgig Web URL` | 同一 app 重新部署通常不变；deploy 输出里出现新 URL 时会自动更新 |
-| `Modal 代理令牌` | 可手填；留空且勾选自动生成时，启动会创建新 token |
 | `训练完成后自动释放` | 队列没有运行中、排队中或待确认测试后执行 `modal app stop` |
 
 配置保存到本机 `data/modal.json`，运行状态和启动日志保存到
-`data/modal_state.json`（均为 `0600`）。代理令牌仍然只存在 `data/fizgig.json`，
-不会进入浏览器返回体、启动日志或 agent 工具结果。
+`data/modal_state.json`（均为 `0600`）。Fizgig URL 和代理令牌只在「Fizgig 训练」面板维护；
+Modal 启动时发现的新 URL/令牌会自动写回 `data/fizgig.json`，不会进入浏览器返回体、
+启动日志或 agent 工具结果。
 
 点一次「启动 Modal + Fizgig」会依次：
 
@@ -54,7 +71,7 @@ Modal 上的 Fizgig 只有一层认证：**Modal proxy auth**。`requires_proxy_
 `Authorization: Bearer wk-…ws-…` header）；Fizgig 本身不再设置第二道登录密码。
 页面里的 `fizgig-token` 只是防跨站请求的进程级令牌，不是登录凭据。
 
-打开 `训练 → 启动配置`（只想连接已有部署时，保存 URL 和令牌即可，不必点启动），填写：
+打开 `工作台设置 → Fizgig 训练`（只想连接已有部署时，保存 URL 和令牌即可，不必点启动），填写：
 
 - Fizgig Web URL：`modal deploy` 输出的 `https://…modal.run`
 - Modal 代理令牌：
@@ -137,6 +154,8 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
 - `POST /api/modal/start`：后台执行 deploy、令牌准备和 Fizgig 唤醒；立即返回当前阶段。
 - `POST /api/modal/stop`：后台执行 `modal app stop`；也用于取消正在进行的启动。
 - `GET/PUT /api/fizgig`：读取/保存连接与训练默认值；返回体不含代理令牌。
+- `GET/PUT /api/fizgig/process`：读取/保存本机或 SSH 进程启动器。
+- `POST /api/fizgig/process/start|stop`：启动/停止 Fizgig 进程并轮询健康 URL。
 - `POST /api/fizgig/upload`：`{name}`，把 `data/dataset/<name>` 上传为 Fizgig 训练文件夹。
 - `POST /api/fizgig/train`：`{name, family, lora_name, epochs, megapixels, preset, sample_prompt, upload, force}`。
 - `GET /api/fizgig/run?since=`：`{run, logs, next}`。

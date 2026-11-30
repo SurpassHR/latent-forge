@@ -1,11 +1,23 @@
 import { Button, Modal, useStudioPreferences } from '@xmsthc/studio-ui';
 import { useDatasets } from '../api/hooks';
 import type { WorkspaceSettingsTab } from '../app/workspaceSettings';
-import { TrainingBackendPanel } from './TrainingBackendPanel';
+import { FizgigPanel } from '../features/settings/FizgigPanel';
+import { ModalPanel } from '../features/settings/ModalPanel';
+import { UpscaleBackendPanel } from '../features/settings/UpscaleBackendPanel';
+import { CaptionBackendPanel } from '../features/settings/CaptionBackendPanel';
 import { ProviderModelsPanel } from '../features/settings/ProviderModelsPanel';
 import styles from './WorkspaceSettingsModal.module.css';
 
 const PIPELINE = ['采集', '审核/裁剪', '打标', '放大', '组装'];
+
+const TABS: Array<{ id: WorkspaceSettingsTab; label: string }> = [
+  { id: 'workspace', label: '工作台' },
+  { id: 'fizgig', label: 'Fizgig 训练' },
+  { id: 'modal', label: 'Modal 启动' },
+  { id: 'upscale', label: '放大后端' },
+  { id: 'caption', label: '打标后端' },
+  { id: 'providers', label: 'Provider & Models' },
+];
 
 function Stat({ label, value, tone = 'default' }: {
   label: string;
@@ -49,12 +61,26 @@ export function WorkspaceSettingsModal({
       <div className={styles.body}>
         <div className={styles.settingsLayout}>
           <div className={styles.tabs} role="tablist" aria-label="工作台设置分类" aria-orientation="vertical">
-            <button id="settings-tab-workspace" type="button" role="tab" aria-controls="settings-panel-workspace" aria-selected={tab === 'workspace'} className={tab === 'workspace' ? styles.tabActive : ''} onClick={() => onTabChange('workspace')}>工作台</button>
-            <button id="settings-tab-backend" type="button" role="tab" aria-controls="settings-panel-backend" aria-selected={tab === 'backend'} className={tab === 'backend' ? styles.tabActive : ''} onClick={() => onTabChange('backend')}>训练后端</button>
-            <button id="settings-tab-providers" type="button" role="tab" aria-controls="settings-panel-providers" aria-selected={tab === 'providers'} className={tab === 'providers' ? styles.tabActive : ''} onClick={() => onTabChange('providers')}>Provider &amp; Models</button>
+            {TABS.map((entry) => (
+              <button
+                key={entry.id}
+                id={`settings-tab-${entry.id}`}
+                type="button"
+                role="tab"
+                aria-controls={`settings-panel-${entry.id}`}
+                aria-selected={tab === entry.id}
+                className={tab === entry.id ? styles.tabActive : ''}
+                onClick={() => onTabChange(entry.id)}
+              >{entry.label}</button>
+            ))}
           </div>
           <div id={`settings-panel-${tab}`} className={styles.content} role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
-          {tab === 'providers' ? <ProviderModelsPanel /> : tab === 'backend' ? <TrainingBackendPanel /> : <>
+          {tab === 'providers' ? <ProviderModelsPanel />
+            : tab === 'fizgig' ? <FizgigPanel />
+            : tab === 'modal' ? <ModalPanel />
+            : tab === 'upscale' ? <UpscaleBackendPanel />
+            : tab === 'caption' ? <CaptionBackendPanel />
+            : <>
           <header className={styles.hero}>
             <span>WORKSPACE</span>
             <h3>全局设置与流水线概览</h3>

@@ -23,6 +23,10 @@
   导入 kohya 成对目录或 `.zip`、继续审核、恢复组装与删除。
   每个项目和数据集卡片都有「数据集配置」，可修改名称与触发词；重命名会同步移动原始/组装目录，
   修改触发词会重写训练 caption，并更新训练队列与工作流里的采样 prompt。
+  每个数据集还可选 **scheme**：动漫角色 / 真人 / 画风 / 景色。它不改变分辨率，
+  而是决定 caption 省略什么、触发词是否有效、建议张数、步数公式与起始 rank；
+  preflight.md 会检查角色 caption 的外貌泄露与风格 caption 的媒介泄露。
+  设计说明与参考来源见 [docs/dataset-schemes.md](docs/dataset-schemes.md)。
   合并数据集时名字若与已有数据集相同，需要显式勾选「覆盖已有数据集」才会替换它的组装结果
   （参与合并的源数据集不会被覆盖，原始采集目录也保留）。
 - **采集**：按“采集什么 / 质量与数量 / 产出方式”组织表单，支持多源独立关键词、跨源去重、
@@ -40,9 +44,11 @@
   支持代理令牌、冷启动提示、T4 1280 短边上限和内置 SeedVR2 工作流。产物不覆盖原图。
 - **组装与导出**：集中几何整理、kohya `train_network.toml`、`preflight.md`、重建、上传、
   补抓、删除和 `.zip` 导出。导出可临时前置触发词，只修改 zip 副本。
-- **训练（Modal Fizgig）**：可选阶段。在 `#/train` 的「启动配置」里指定本机
-  `modal-fizgig` 项目、Modal CLI、profile 和 GPU，一次完成 `modal deploy`、代理令牌准备和
-  Fizgig 唤醒；项目页把数据集加入
+- **训练（Fizgig / Modal）**：可选阶段。工作台设置拆成「Fizgig 训练」和「Modal 启动」：
+  Fizgig 面板保存连接、代理令牌和本机/SSH 进程启动器；Modal 面板保存 `modal-fizgig`
+  项目、CLI、profile 和 GPU，供 Agent 唤醒托管在 Modal 上的 Fizgig。
+  「后端控制」页集中启动/停止 Fizgig 进程或 Modal、检测 ComfyUI 与打标服务。
+  项目页把数据集加入
   全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
   采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
   Fizgig 会为每条 prompt 生成预览图。入队时会把数据集触发词自动移到每条 prompt 开头。
@@ -209,7 +215,8 @@ Web 界面默认带人工审核。
 - **`ldp_*`**：库直调，只看 `data/`，不依赖 web 服务。采集 `ldp_fetch`、打标 `ldp_caption`、
   几何整理 `ldp_normalize`、放大 `ldp_upscale`、组装 `ldp_build`、训练包 `ldp_pack`，
   单步排除/撤回误删 `ldp_reject` / `ldp_restore`，
-  外加 `ldp_list_datasets` / `ldp_dataset_detail` / `ldp_presets` / `ldp_caption_status` /
+  外加 `ldp_list_datasets` / `ldp_dataset_detail` / `ldp_presets` / `ldp_schemes` /
+  `ldp_caption_status` /
   `ldp_caption_service`（预热/释放打标服务）等视图与开关——打标服务是内置的，
   不可用时 `ldp_caption` 会用本地 JoyCaption 自己拉起，不用你先准备
 - **本地视频路线（动画截图）**：`ldp_frames` 从本地正片抽帧（场景切分 + 长镜头补采 +
@@ -316,6 +323,8 @@ latent-forge/
 │   ├── modal.json       # 本机 Modal 启动配置（不含代理令牌）
 │   ├── modal_state.json # 启动阶段、日志和自动释放状态
 │   ├── fizgig.json      # Fizgig URL + Modal 代理令牌（0600）
+│   ├── fizgig_process.json       # 本机/SSH Fizgig 启动器（0600）
+│   ├── caption.json     # 打标后端与 LLM API Key（0600）
 │   ├── workflows.json   # Agent 工作流状态、步骤、日志和人工等待点
 │   ├── train_outputs/   # 工作流自动归档的 LoRA 产物
 │   ├── train_samples/   # 测试/正式训练样例的本地缓存（容器停止后仍可查看）
@@ -390,7 +399,11 @@ latent-forge/
   `upscale_short_edge`）；`POST /api/jobs` 与阶段接口都接受 `preset`（`""` = 不启用）
 - `GET/PUT /api/comfyui` ComfyUI URL/代理令牌（令牌不回传）· `POST /api/comfyui/test` 测试/唤醒 ·
   `GET /api/comfyui/status` 兼容旧客户端
-- **Modal Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与 Modal 代理令牌
+- **打标后端**：`GET/PUT /api/caption` 选择内置 JoyCaption 或 OpenAI 兼容 LLM（API Key 不回传）
+  · `POST /api/caption/test` 检测 · `POST /api/caption/start|stop` 启停本地服务
+- **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`
+  本机/SSH 命令、健康检查、日志与超时
+- **Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与代理令牌
   · **Modal 生命周期**：`GET/PUT /api/modal` 启动配置 · `POST /api/modal/start` 部署并唤醒 Fizgig
   · `POST /api/modal/stop` 停止应用、释放 GPU
   · `POST /api/fizgig/upload` 上传已组装数据集 · `POST /api/fizgig/train` 规划并启动训练

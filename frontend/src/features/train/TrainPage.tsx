@@ -11,7 +11,7 @@ import { Badge, Button, Field, Input, MetricGrid, Page, PageHeader, Progress, Se
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
-import { trainingFamilyOptions } from '../../lib/training';
+import { TRAIN_MEGAPIXELS, megapixelLabel, trainingFamilyOptions } from '../../lib/training';
 import type { FizgigRun, TrainingStrategy } from '../../api/types';
 import { SamplePromptEditor } from './SamplePromptEditor';
 import { appendPrompts, parsePrompts } from './samplePromptText';
@@ -176,7 +176,7 @@ export function TrainPage() {
       const result = await source.generateSamplePrompts({
         dataset: name,
         count: 4,
-        trigger: dataset?.trigger || loraName || name,
+        trigger: dataset?.scheme === 'style' ? '' : (dataset?.trigger || loraName || name),
         mode: strategy,
       });
       setSamplePromptText((current) => appendPrompts(current, result.prompts));
@@ -288,14 +288,14 @@ export function TrainPage() {
               <section className={styles.backendPrompt}>
                 <div>
                   <strong>Fizgig 未连接</strong>
-                  <span>Fizgig 地址、代理令牌和 Modal 启动配置都在全局设置中管理。</span>
+                  <span>Fizgig 连接在「工作台设置 → Fizgig 训练」，Modal 启动在「Modal 启动」；启停在「后端控制」。</span>
                 </div>
-                <Button variant="accent" icon="server" onClick={() => openWorkspaceSettings('backend')}>打开训练后端设置</Button>
+                <Button variant="accent" icon="server" onClick={() => openWorkspaceSettings('fizgig')}>打开 Fizgig 设置</Button>
               </section>
               <div className={styles.helpGrid}>
-                <div><span>01</span><strong>连接已有 Fizgig</strong><p>在「工作台设置 → 训练后端」填 Web URL 和代理令牌。</p></div>
-                <div><span>02</span><strong>或用 Modal 启动</strong><p>Modal 是可选方式，Studio 会部署、唤醒并在需要时释放 GPU。</p></div>
-                <div><span>03</span><strong>返回训练</strong><p>后端就绪后关闭设置，当前页会恢复训练配置与队列入口。</p></div>
+                <div><span>01</span><strong>连接已有 Fizgig</strong><p>在「工作台设置 → Fizgig 训练」填 Web URL 和代理令牌。</p></div>
+                <div><span>02</span><strong>或用 Modal 启动</strong><p>Modal 配置在「Modal 启动」；Agent 也可以按需唤醒。</p></div>
+                <div><span>03</span><strong>去后端控制启停</strong><p>Fizgig 进程或 Modal 的启动/停止都在「后端控制」页。</p></div>
               </div>
             </div>
           ) : (
@@ -340,7 +340,7 @@ export function TrainPage() {
                   </Field>
                   <Field label="正式 MP">
                     <Select value={megapixels} onChange={(event) => setMegapixels(event.target.value)}>
-                      {['0.25', '0.37', '0.5', '0.75', '1.0'].map((value) => <option key={value} value={value}>{value}</option>)}
+                      {TRAIN_MEGAPIXELS.map((value) => <option key={value} value={value}>{megapixelLabel(value)}</option>)}
                     </Select>
                   </Field>
                 </div>
@@ -354,8 +354,8 @@ export function TrainPage() {
                     />
                   </Field>
                 ) : (
-                  <details className={styles.advancedPanel}>
-                    <summary>样本提示词（可选）</summary>
+                  <section className={styles.advancedPanel}>
+                    <span className={styles.label}>样本提示词（可选）</span>
                     <SamplePromptEditor
                       value={samplePromptText}
                       onChange={updatePromptText}
@@ -363,9 +363,9 @@ export function TrainPage() {
                       generating={generatingPrompts}
                       error={promptError}
                       onOpenSettings={() => openWorkspaceSettings('providers')}
-                      trigger={dataset?.trigger}
+                      trigger={dataset?.scheme === 'style' ? '' : dataset?.trigger}
                     />
-                  </details>
+                  </section>
                 )}
                 <div className={styles.setupActions}>
                   <Button variant="primary" icon="play" onClick={() => void start()} disabled={!connected || !dataReady || starting || uploading}>

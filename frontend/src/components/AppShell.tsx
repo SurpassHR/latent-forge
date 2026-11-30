@@ -13,7 +13,7 @@ import type { ServerInfo } from '../api/types';
 import { useServerInfo } from '../api/hooks';
 import { useAgentStore } from '../store/agent';
 import { usePreviewMode } from '../app/PreviewContext';
-import type { WorkspaceSettingsTab } from '../app/workspaceSettings';
+import { normalizeWorkspaceSettingsTab, type WorkspaceSettingsTab } from '../app/workspaceSettings';
 import { WorkspaceSettingsModal } from './WorkspaceSettingsModal';
 import { StepSettings } from './StepSettings';
 import styles from './AppShell.module.css';
@@ -47,6 +47,7 @@ const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }>
   { stage: 'collect', label: '采集', icon: 'collect' },
   { stage: 'queue', label: '训练队列', icon: 'list' },
   { stage: 'workflows', label: '工作流', icon: 'workflow' },
+  { stage: 'runtimes', label: '后端控制', icon: 'server' },
 ];
 
 const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: string; projectOnly?: boolean }> = [
@@ -54,6 +55,7 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'collect', label: '开始新的采集', keywords: 'collect 采集 抓取' },
   { stage: 'queue', label: '查看训练队列', keywords: 'train queue 训练 队列' },
   { stage: 'workflows', label: '查看 Agent 工作流', keywords: 'workflow agent 自动化 流程' },
+  { stage: 'runtimes', label: '打开后端控制', keywords: 'backend runtime modal fizgig comfyui caption 启停 后端' },
   { stage: 'curate', label: '审核当前项目', keywords: 'review curate 审核', projectOnly: true },
   { stage: 'caption', label: '打标当前项目', keywords: 'caption 打标', projectOnly: true },
   { stage: 'upscale', label: '放大当前项目', keywords: 'upscale comfyui 放大', projectOnly: true },
@@ -111,7 +113,7 @@ export function AppShell({
   useEffect(() => {
     const openSettings = (event: Event) => {
       const tab = (event as CustomEvent<{ tab?: WorkspaceSettingsTab }>).detail?.tab;
-      setWorkspaceTab(tab === 'providers' || tab === 'backend' ? tab : 'workspace');
+      setWorkspaceTab(normalizeWorkspaceSettingsTab(tab));
       setWorkspaceOpen(true);
     };
     window.addEventListener('studio:open-workspace-settings', openSettings);

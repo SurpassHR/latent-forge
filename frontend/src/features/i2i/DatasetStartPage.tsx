@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useDataset } from '../../api/hooks';
+import { useDataset, useSchemes } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
@@ -15,8 +15,11 @@ export function DatasetStartPage() {
   const source = useStudioSource();
   const client = useQueryClient();
   const datasetQuery = useDataset(name);
+  const schemesQuery = useSchemes();
   const dataset = datasetQuery.data;
   const items = dataset?.items ?? [];
+  const schemeLabel = schemesQuery.data?.schemes
+    .find((item) => item.id === dataset?.scheme)?.label || dataset?.scheme || '—';
   const { pushToast } = useToast();
   const [importOpen, setImportOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -61,6 +64,7 @@ export function DatasetStartPage() {
           <div><span>类型</span><strong>T2I</strong></div>
           <div><span>图片</span><strong>{items.length}</strong></div>
           <div><span>触发词</span><strong>{dataset?.trigger || '—'}</strong></div>
+          <div><span>Scheme</span><strong>{schemeLabel}</strong></div>
         </div>
       </InspectorSection>
       <InspectorSection title="下一步">
@@ -90,7 +94,7 @@ export function DatasetStartPage() {
           <section className={styles.sideCard}>
             <div className={styles.sideHead}><strong>采集</strong><span>Danbooru · Bing · Google · X</span></div>
             <p className={styles.text}>去采集页抓取新图片；名称会预填为「{name}」，采集完成后进入审核。</p>
-            <Button variant="primary" icon="collect" onClick={() => navigate(`/collect?name=${encodeURIComponent(name)}&trigger=${encodeURIComponent(dataset?.trigger || '')}&mode=${encodeURIComponent(dataset?.caption_mode || 'long')}`)}>去采集</Button>
+            <Button variant="primary" icon="collect" onClick={() => navigate(`/collect?name=${encodeURIComponent(name)}&trigger=${encodeURIComponent(dataset?.trigger || '')}&mode=${encodeURIComponent(dataset?.caption_mode || 'long')}&scheme=${encodeURIComponent(dataset?.scheme || '')}`)}>去采集</Button>
           </section>
           <section className={styles.sideCard}>
             <div className={styles.sideHead}><strong>导入</strong><span>文件夹 / .zip</span></div>

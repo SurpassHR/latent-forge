@@ -56,6 +56,7 @@ def load_config(data_dir: Path) -> dict[str, Any]:
     return {
         "url": str(data.get("url") or "").rstrip("/"),
         "proxy_token": str(data.get("proxy_token") or ""),
+        "password": str(data.get("password") or ""),
         "family": str(data.get("family") or "krea2"),
         "preset": str(data.get("preset") or ""),
         "epochs": int(data.get("epochs") or 12),
@@ -90,7 +91,7 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "url":
             config[key] = str(value).strip().rstrip("/")
-        elif key in {"proxy_token", "preset", "megapixels", "lora_name"}:
+        elif key in {"proxy_token", "password", "preset", "megapixels", "lora_name"}:
             config[key] = str(value).strip()
         elif key == "epochs":
             try:
@@ -152,11 +153,12 @@ class FizgigClient:
     """Small client for one Fizgig/Modal deployment."""
 
     def __init__(self, url: str, proxy_token: str = "",
-                 *, timeout: float = DEFAULT_TIMEOUT):
+                 *, password: str = "", timeout: float = DEFAULT_TIMEOUT):
         self.base_url = (url or "").strip().rstrip("/")
         if not self.base_url:
             raise FizgigError("尚未填写 Fizgig 地址")
         self.proxy_token = _normalise_proxy_token(proxy_token)
+        self.password = password or ""
         self.timeout = timeout
         self.session = requests.Session()
         self._page_token = ""
@@ -196,6 +198,20 @@ class FizgigClient:
         if not match:
             raise FizgigError("Fizgig 页面没有返回请求令牌（fizgig-token）")
         self._page_token = match.group(1)
+        if self.password:
+            # A password-protected Fizgig (public tunnel) wants a session
+            # cookie; the page token above is the handshake it checks first.
+            try:
+                login = self.session.post(
+                    self.base_url + "/api/login", json={"password": self.password},
+                    headers={**headers, "X-Fizgig-Token": self._page_token},
+                    timeout=self.timeout)
+            except requests.RequestException as exc:
+                raise FizgigError(f"Fizgig 登录失败：{exc}") from exc
+            if login.status_code in (401, 403):
+                raise FizgigError(f"Fizgig 网页密码不对（HTTP {login.status_code}）")
+            if login.status_code >= 400:
+                raise FizgigError(f"Fizgig 登录失败：{_http_error(login)}")
         self._ready = True
 
     def _request(self, method: str, path: str, *, retry: bool = True,
@@ -257,6 +273,11 @@ class FizgigClient:
 
     def outputs(self) -> dict:
         return self.json("GET", "/api/outputs")
+
+    def delete_run(self, run_id: str) -> dict:
+        """Delete one run's checkpoints, states and previews (never its folder)."""
+        return self.json("POST", "/api/runs/delete",
+                         json_body={"id": str(run_id), "confirm": True})
 
     def samples(self, folder: str, run: str = "") -> dict:
         """Training previews under an output folder's ``sample/`` directory."""

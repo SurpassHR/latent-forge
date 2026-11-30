@@ -23,6 +23,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import presets as preset_mod
+from . import schemes as scheme_mod
 
 TRIGGER_HINT = "触发词应为每条 caption 的第一个 token（kohya keep_tokens=1）"
 
@@ -121,7 +122,8 @@ def _md5(path: Path, chunk: int = 1 << 20) -> str:
 
 
 def preflight(dataset_dir: Path, preset: preset_mod.BasePreset, *,
-              raw_dir: Path | None = None, trigger: str = "") -> dict:
+              raw_dir: Path | None = None, trigger: str = "",
+              scheme: str = "") -> dict:
     """Measure the dataset before it is shipped to a trainer."""
     images = _dataset_images(dataset_dir)
     items: list[dict] = []
@@ -132,6 +134,18 @@ def preflight(dataset_dir: Path, preset: preset_mod.BasePreset, *,
         except ValueError:
             items = []
     by_file = {i.get("file"): i for i in items if i.get("file")}
+    info_path = dataset_dir / "dataset_info.json"
+    dataset_info = {}
+    if info_path.exists():
+        try:
+            dataset_info = json.loads(info_path.read_text())
+        except (OSError, ValueError):
+            dataset_info = {}
+    if not isinstance(dataset_info, dict):
+        dataset_info = {}
+    scheme_id = scheme_mod.normalize(
+        scheme or str(dataset_info.get("scheme") or ""))
+    trigger = scheme_mod.effective_trigger(scheme_id, trigger)
 
     shorts: list[int] = []
     longs: list[int] = []
@@ -142,6 +156,7 @@ def preflight(dataset_dir: Path, preset: preset_mod.BasePreset, *,
     needs_upscale: list[str] = []
     hashes: dict[str, list[str]] = {}
     captions: list[str] = []
+    caption_rows: list[tuple[str, str]] = []
     uncaptioned: list[str] = []
     tag_counts: dict[str, int] = {}
 
@@ -177,6 +192,7 @@ def preflight(dataset_dir: Path, preset: preset_mod.BasePreset, *,
             cap = (item.get("caption") or "").strip()
         if cap:
             captions.append(cap)
+            caption_rows.append((path.name, cap))
         else:
             uncaptioned.append(path.name)
         for tag in item.get("tags") or []:
@@ -228,7 +244,24 @@ def preflight(dataset_dir: Path, preset: preset_mod.BasePreset, *,
         "tags": {"top": top_tags, "unique": len(tag_counts), "singletons": singletons},
         "variants": variants,
     }
-    report["warnings"] = _warnings(report, preset)
+    if scheme_id:
+        selected = scheme_mod.resolve(scheme_id)
+        report["scheme"] = selected.as_dict()
+        report["scheme"]["steps_plan"] = scheme_mod.recommended_steps(
+            scheme_id, len(shorts))
+        if scheme_id in {"anime_character", "real_person"}:
+            leaks = [{"file": name, "terms": terms}
+                     for name, caption in caption_rows
+                     if (terms := scheme_mod.identity_leaks(caption))]
+            report["caption_leak"] = {"identity": leaks}
+        elif scheme_id == "style":
+            leaks = [{"file": name, "terms": terms}
+                     for name, caption in caption_rows
+                     if (terms := scheme_mod.style_leaks(caption))]
+            report["caption_leak"] = {"style": leaks}
+            report["caption_stats"] = scheme_mod.style_caption_stats(
+                [caption for _name, caption in caption_rows])
+    report["warnings"] = _warnings(report, preset, scheme_id)
     report["status"] = "fail" if report["warnings"] and any(
         w.startswith("❌") for w in report["warnings"]) else (
         "warn" if report["warnings"] else "ok")
@@ -242,7 +275,8 @@ def _trigger_first(captions: list[str], trigger: str) -> float:
     return round(hit / len(captions), 4)
 
 
-def _warnings(report: dict, preset: preset_mod.BasePreset) -> list[str]:
+def _warnings(report: dict, preset: preset_mod.BasePreset,
+              scheme_id: str = "") -> list[str]:
     out: list[str] = []
     if report["images"] == 0:
         out.append("❌ 数据集里没有图片")
@@ -256,6 +290,10 @@ def _warnings(report: dict, preset: preset_mod.BasePreset) -> list[str]:
         out.append(f"⚠️ caption 覆盖率 {cov:.0%}：{len(report['captions']['uncaptioned'])} 张没有 caption")
     if report["captions"]["min_len"] == 0:
         out.append("⚠️ 存在空 caption（kohya 未配 class_tokens 时会直接报错）")
+    scheme = scheme_mod.get(scheme_id)
+    if (scheme and scheme.trigger_policy == "required"
+            and report["captions"]["trigger_first"] is None):
+        out.append(f"❌ {scheme.label} 需要触发词；训练 caption 目前没有触发词")
     if report["captions"]["trigger_first"] is not None and report["captions"]["trigger_first"] < 1.0:
         out.append(f"⚠️ 只有 {report['captions']['trigger_first']:.0%} 的 caption 以触发词开头（{TRIGGER_HINT}）")
     if report["size"]["short_min"] and report["size"]["short_min"] < preset.resolution:
@@ -266,8 +304,36 @@ def _warnings(report: dict, preset: preset_mod.BasePreset) -> list[str]:
         if ratio > 0.1:
             out.append(f"⚠️ {ratio:.0%} 的图在桶内会裁掉 3% 以上：长宽比偏极端，"
                        f"可把 max_bucket_reso 提到 {min(preset.bucket_max + preset.bucket_steps * 2, 4096)}")
-    if report["images"] < 20:
-        out.append(f"⚠️ 只有 {report['images']} 张图：LoRA 通常需要 20 张以上")
+    min_images = scheme.images_min if scheme else 20
+    if report["images"] < min_images:
+        out.append(f"⚠️ 只有 {report['images']} 张图：{scheme.label if scheme else 'LoRA'} "
+                   f"建议至少 {min_images} 张")
+    if scheme and report["images"] and report["images"] < scheme.images_target:
+        out.append(f"ℹ️ {scheme.label} 的目标约 {scheme.images_target} 张；"
+                   f"当前 {report['images']} 张，优先补构图/角度而不是近似重复")
+    if scheme_id in {"anime_character", "real_person"}:
+        leaks = report.get("caption_leak", {}).get("identity") or []
+        if leaks:
+            out.append(f"⚠️ {len(leaks)} 张 caption 描述了固定外貌（hair/eyes/skin/脸等）；"
+                       "这些词会削弱触发词的绑定，建议重打标")
+    if scheme_id == "style":
+        leaks = report.get("caption_leak", {}).get("style") or []
+        if leaks:
+            out.append(f"⚠️ {len(leaks)} 张 style caption 提到媒介/笔触/调色；"
+                       "风格应靠省略学习，建议重打标")
+        stats = report.get("caption_stats") or {}
+        if stats:
+            if stats.get("with_place", 1) < 0.5:
+                out.append(f"⚠️ 只有 {stats['with_place']:.0%} 的 caption 提到场景/背景："
+                           "模型会把最常见的那一种背景当成画风（白底坍缩），建议补一句"
+                           "环境描述或显式写 plain white background")
+            if stats.get("with_view", 1) < 0.3:
+                out.append(f"ℹ️ 只有 {stats['with_view']:.0%} 的 caption 标了视角："
+                           "侧面/背面姿态容易被“正面”先验覆盖，可补 Facing the viewer /"
+                           " Seen from behind 这类句子")
+            if stats.get("over_70_words"):
+                out.append(f"ℹ️ {stats['over_70_words']} 条 caption 超过 70 词："
+                           "风格 LoRA 的甜点在 40–60 词，过长会稀释信号")
     return out
 
 
@@ -278,6 +344,13 @@ def report_markdown(report: dict) -> str:
     lines = [
         "# 训练前自检报告",
         "",
+        *([f"- 数据集 scheme：**{report['scheme']['label']}** — "
+           f"{report['scheme']['description']}",
+           f"- 建议步骤：**{report['scheme']['steps_plan']['steps']}**"
+           f"（{report['scheme']['steps_plan']['rationale']}）",
+           f"- 建议起始 rank/alpha：**{report['scheme']['training']['rank']}/"
+           f"{report['scheme']['training']['alpha']}** — "
+           f"{report['scheme']['training']['hint']}"] if report.get("scheme") else []),
         f"- 训练底座预设：**{p['label']}**（resolution={p['resolution']}，"
         f"桶 {p['bucket_min']}–{p['bucket_max']}，步长 {p['bucket_steps']}）",
         f"- 图片数量：**{report['images']}**（可测量 {report['measured']}）",
@@ -310,10 +383,19 @@ def report_markdown(report: dict) -> str:
 
 def write_pack(dataset_dir: Path, preset: preset_mod.BasePreset, *,
                raw_dir: Path | None = None, trigger: str = "",
-               train_kwargs: dict | None = None) -> dict:
+               train_kwargs: dict | None = None, scheme: str = "") -> dict:
     """Write ``train_network.toml`` + ``preflight.{json,md}`` and return the report."""
+    info_path = dataset_dir / "dataset_info.json"
+    if not scheme and info_path.exists():
+        try:
+            info = json.loads(info_path.read_text())
+        except (OSError, ValueError):
+            info = {}
+        if isinstance(info, dict):
+            scheme = str(info.get("scheme") or "")
     toml_path = write_train_config(dataset_dir, preset, **(train_kwargs or {}))
-    report = preflight(dataset_dir, preset, raw_dir=raw_dir, trigger=trigger)
+    report = preflight(dataset_dir, preset, raw_dir=raw_dir, trigger=trigger,
+                       scheme=scheme)
     report["train_config"] = toml_path.name
     (dataset_dir / "preflight.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2))

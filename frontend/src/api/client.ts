@@ -9,6 +9,10 @@ import type {
   AgentModelSettings,
   AgentProvider,
   AgentProviderInput,
+  CaptionBackendInput,
+  CaptionBackendState,
+  CaptionStatus,
+  CaptionTestResult,
   ComfyStatus,
   ComfyUIConfig,
   CropStatus,
@@ -19,6 +23,8 @@ import type {
   DatasetSummary,
   FizgigConnectionInput,
   FizgigOutputRun,
+  FizgigProcessConfig,
+  FizgigProcessStatus,
   FizgigState,
   FizgigTrainInput,
   FizgigTrainResult,
@@ -40,6 +46,7 @@ import type {
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
+  SchemeResponse,
   StageStartResponse,
   TrainingApproveInput,
   TrainingContinueInput,
@@ -110,10 +117,10 @@ class ApiStudioDataSource implements StudioDataSource {
   getDataset(name: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}`);
   }
-  createI2iDataset(input: { name: string; trigger?: string; edit_instruction?: string; caption_mode?: string }) {
+  createI2iDataset(input: { name: string; trigger?: string; scheme?: string; edit_instruction?: string; caption_mode?: string }) {
     return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 'i2i' });
   }
-  createT2iDataset(input: { name: string; trigger?: string; caption_mode?: string }) {
+  createT2iDataset(input: { name: string; trigger?: string; scheme?: string; caption_mode?: string }) {
     return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 't2i' });
   }
   createI2iFromCollections(input: I2iFromCollectionsInput) {
@@ -204,6 +211,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getPresets() {
     return request<PresetResponse>('/api/presets');
+  }
+  getSchemes() {
+    return request<SchemeResponse>('/api/schemes');
   }
   getServerStatus() {
     return request<{ running: boolean }>('/api/server');
@@ -382,7 +392,10 @@ class ApiStudioDataSource implements StudioDataSource {
   bulkDeleteDatasets(names: string[], raw: boolean) {
     return json<BulkDeleteDatasetsResult>('/api/datasets/bulk-delete', 'POST', { names, raw });
   }
-  mergeDatasets(input: { names: string[]; name: string; trigger: string; overwrite?: boolean }) {
+  mergeDatasets(input: {
+    names: string[]; name: string; trigger: string;
+    overwrite?: boolean; delete_sources?: boolean;
+  }) {
     return json<MergeDatasetsResult>('/api/datasets/merge', 'POST', input);
   }
   async discardRaw(name: string) {
@@ -407,6 +420,18 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   saveFizgig(input: FizgigConnectionInput) {
     return json<FizgigState>('/api/fizgig', 'PUT', input);
+  }
+  getFizgigProcess() {
+    return request<FizgigProcessStatus>('/api/fizgig/process');
+  }
+  saveFizgigProcess(input: Partial<FizgigProcessConfig>) {
+    return json<FizgigProcessStatus>('/api/fizgig/process', 'PUT', input);
+  }
+  startFizgigProcess() {
+    return json<FizgigProcessStatus>('/api/fizgig/process/start', 'POST', {});
+  }
+  stopFizgigProcess() {
+    return json<FizgigProcessStatus>('/api/fizgig/process/stop', 'POST', {});
   }
   uploadFizgigDataset(name: string) {
     return json<{ ok: boolean; name: string; folder?: string; dataset?: unknown }>(
@@ -441,6 +466,21 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   stopModalRuntime() {
     return json<ModalRuntimeStatus>('/api/modal/stop', 'POST', {});
+  }
+  getCaptionBackend() {
+    return request<CaptionBackendState>('/api/caption');
+  }
+  saveCaptionBackend(input: CaptionBackendInput) {
+    return json<CaptionBackendState>('/api/caption', 'PUT', input);
+  }
+  testCaptionBackend() {
+    return json<CaptionTestResult>('/api/caption/test', 'POST', {});
+  }
+  startCaptionBackend() {
+    return json<CaptionBackendState>('/api/caption/start', 'POST', {});
+  }
+  stopCaptionBackend() {
+    return json<CaptionStatus>('/api/caption/stop', 'POST', {});
   }
   getTrainingQueue() {
     return request<TrainingQueueSummary>('/api/train/queue');

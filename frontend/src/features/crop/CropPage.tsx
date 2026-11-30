@@ -45,6 +45,8 @@ export function CropPage() {
   const [finishing, setFinishing] = useState(false);
   const upscaleRunning = Boolean(jobsQuery.data?.some((job) => job.name === name
     && job.kind === 'upscale' && ['queued', 'running'].includes(job.status)));
+  const cropJob = jobsQuery.data?.find((job) => job.name === name
+    && job.status === 'review' && job.stage === 'crop');
   const statusQuery = useQuery({
     queryKey: queryKeys.crop(name),
     queryFn: () => source.getCropStatus(name),
@@ -122,7 +124,11 @@ export function CropPage() {
   const finish = async () => {
     setFinishing(true);
     try {
-      await source.finishCrop(name);
+      // The job endpoint owns this pipeline's crop gate. Use it when the
+      // review job exists so the stage resumes with the same job/config; the
+      // dataset endpoint remains for standalone/legacy raw collections.
+      if (cropJob) await source.markCropDone(cropJob.id);
+      else await source.finishCrop(name);
       await Promise.all([
         client.invalidateQueries({ queryKey: queryKeys.crop(name) }),
         client.invalidateQueries({ queryKey: queryKeys.datasets }),

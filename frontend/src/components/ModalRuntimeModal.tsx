@@ -23,8 +23,6 @@ export function ModalRuntimeModal({
   const [gpu, setGpu] = useState('L4->A10G');
   const [minContainers, setMinContainers] = useState(1);
   const [prefetch, setPrefetch] = useState(false);
-  const [url, setUrl] = useState('');
-  const [proxyToken, setProxyToken] = useState('');
   const [autoToken, setAutoToken] = useState(true);
   const [autoStop, setAutoStop] = useState(true);
   const [stopGrace, setStopGrace] = useState(90);
@@ -46,8 +44,6 @@ export function ModalRuntimeModal({
     setGpu(source?.gpu || 'L4->A10G');
     setMinContainers(source?.min_containers ?? 1);
     setPrefetch(Boolean(source?.prefetch_models));
-    setUrl(source?.fizgig_url || '');
-    setProxyToken('');
     setAutoToken(source?.auto_proxy_token ?? true);
     setAutoStop(source?.auto_stop ?? true);
     setStopGrace(source?.stop_grace_seconds ?? 90);
@@ -73,8 +69,6 @@ export function ModalRuntimeModal({
         auto_stop: autoStop,
         stop_grace_seconds: stopGrace,
         startup_timeout_seconds: startupTimeout,
-        ...(url ? { fizgig_url: url } : {}),
-        ...(proxyToken ? { proxy_token: proxyToken } : {}),
       });
       if (!state.configured) {
         setError('配置已保存，但项目目录、app.py 或 Modal CLI 仍未通过检查');
@@ -174,22 +168,19 @@ export function ModalRuntimeModal({
 
         <section className={styles.section}>
           <div className={styles.sectionHead}>
-            <div><span className={styles.kicker}>03 · FIZGIG ACCESS</span><h3>Web 地址与代理令牌</h3></div>
-            <span className={styles.note}>令牌只保存在本机 data/fizgig.json</span>
+            <div><span className={styles.kicker}>03 · FIZGIG ACCESS</span><h3>Fizgig 连接</h3></div>
+            <span className={styles.note}>URL 与令牌在「Fizgig 训练」面板管理</span>
           </div>
-          <Field label="Fizgig Web URL" hint="同一 app 重新部署通常保持不变；启动时会尝试从 deploy 输出更新">
-            <Input aria-label="Fizgig Web URL" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://…modal.run" />
-          </Field>
-          <Field label="Modal 代理令牌" hint={initial?.has_proxy_token ? '已保存；留空保持不变' : '留空且启用自动生成时，启动会创建新令牌'}>
-            <Input type="password" aria-label="Modal 代理令牌" value={proxyToken} onChange={(event) => setProxyToken(event.target.value)} placeholder={initial?.has_proxy_token ? '已保存' : 'wk-…ws-…'} />
-          </Field>
           <Checkbox
             label={<strong>缺少令牌时自动生成</strong>}
-            hint="运行 modal workspace proxy-tokens create --json，只保存 Authorization，不显示在日志或 agent 结果里。"
+            hint="运行 modal workspace proxy-tokens create --json，只保存 Authorization；生成的令牌会写回 Fizgig 连接设置。"
             checked={autoToken}
             onChange={(event) => setAutoToken(event.target.checked)}
           />
-          <p className={styles.hint}>Fizgig 使用 Modal 的 <code>requires_proxy_auth</code>。启动会部署应用并主动请求 Fizgig，直到 schema 返回就绪；之后训练队列才可以开始上传和训练。</p>
+          <p className={styles.hint}>
+            Fizgig 使用 Modal 的 <code>requires_proxy_auth</code>。启动会部署应用并主动请求 Fizgig，
+            直到 schema 返回就绪；发现的新 URL/令牌会自动写入 Fizgig 连接设置，不需要在这里重复填写。
+          </p>
         </section>
         {error && <p className={styles.error}>{error}</p>}
       </div>

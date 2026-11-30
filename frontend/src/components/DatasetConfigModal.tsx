@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, Field, Icon, Input, Modal, Select, useToast } from '@xmsthc/studio-ui';
 import { useStudioSource } from '../app/DataSourceContext';
+import { useSchemes } from '../api/hooks';
 import { queryKeys } from '../app/query';
 import type { DatasetConfigResult } from '../api/types';
 import styles from './DatasetConfigModal.module.css';
@@ -12,16 +13,18 @@ export function DatasetConfigModal({
   onClose,
   onSaved,
 }: {
-  dataset: { name: string; trigger?: string; type?: 't2i' | 'i2i'; edit_instruction?: string; caption_mode?: string } | null;
+  dataset: { name: string; trigger?: string; scheme?: string; type?: 't2i' | 'i2i'; edit_instruction?: string; caption_mode?: string } | null;
   open: boolean;
   onClose: () => void;
   onSaved?: (result: DatasetConfigResult) => void;
 }) {
   const source = useStudioSource();
+  const schemesQuery = useSchemes();
   const client = useQueryClient();
   const { pushToast } = useToast();
   const [name, setName] = useState('');
   const [trigger, setTrigger] = useState('');
+  const [scheme, setScheme] = useState('');
   const [editInstruction, setEditInstruction] = useState('');
   const [captionMode, setCaptionMode] = useState('long');
   const [saving, setSaving] = useState(false);
@@ -31,6 +34,7 @@ export function DatasetConfigModal({
     if (!open || !dataset) return;
     setName(dataset.name);
     setTrigger(dataset.trigger || '');
+    setScheme(dataset.scheme || '');
     setEditInstruction(dataset.edit_instruction || '');
     setCaptionMode(dataset.caption_mode || 'long');
     setError('');
@@ -49,6 +53,7 @@ export function DatasetConfigModal({
       const result = await source.updateDatasetConfig(dataset.name, {
         name: nextName,
         trigger: trigger.trim(),
+        scheme,
         ...(dataset.type === 'i2i' ? {
           edit_instruction: editInstruction.trim(),
           caption_mode: captionMode,
@@ -65,9 +70,12 @@ export function DatasetConfigModal({
       ]);
       pushToast({
         message: dataset.type === 'i2i' && !result.renamed && !result.trigger_changed
+          && !result.scheme_changed
           ? 'i2i 配置已更新'
           : result.renamed
           ? `数据集已改名为「${result.name}」${result.captions_updated ? `，${result.captions_updated} 个 caption 已更新` : ''}`
+          : result.scheme_changed && !result.trigger_changed
+          ? `训练 scheme 已更新为「${selectedScheme?.label || result.scheme || scheme}」，请重跑打标以应用新的 caption 策略`
           : `触发词已更新${result.captions_updated ? `，${result.captions_updated} 个 caption 已重写` : ''}`,
         tone: 'success',
       });
@@ -83,11 +91,14 @@ export function DatasetConfigModal({
   const dirty = Boolean(dataset) && (
     name.trim() !== dataset?.name
     || trigger.trim() !== (dataset?.trigger || '')
+    || scheme !== (dataset?.scheme || '')
     || (dataset?.type === 'i2i' && (
       editInstruction.trim() !== (dataset?.edit_instruction || '')
       || captionMode !== (dataset?.caption_mode || 'long')
     ))
   );
+  const selectedScheme = schemesQuery.data?.schemes.find((item) => item.id === scheme);
+  const schemeChanged = Boolean(dataset) && scheme !== (dataset?.scheme || '');
 
   return (
     <Modal
@@ -120,9 +131,31 @@ export function DatasetConfigModal({
         <Field label="类型" hint="创建时确定，之后只读">
           <Input readOnly value={dataset?.type === 'i2i' ? 'I2I · start/end 配对' : 'T2I · 文生图数据集'} />
         </Field>
-        <Field label="触发词" hint="留空表示不使用触发词；会自动写入每条训练 caption 开头">
+        <Field label="触发词" hint={selectedScheme?.trigger_hint || '留空表示不使用触发词；会自动写入每条训练 caption 开头'}>
           <Input value={trigger} onChange={(event) => setTrigger(event.target.value)} placeholder="例如 aq_scream" />
         </Field>
+        <Field
+          label="训练 scheme"
+          hint={selectedScheme?.trigger_hint || '决定 caption 省略什么、触发词是否有效、建议张数与步数'}
+        >
+          <Select value={scheme} onChange={(event) => setScheme(event.target.value)}>
+            {(schemesQuery.data?.schemes ?? []).map((item) => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </Select>
+        </Field>
+        {selectedScheme && (
+          <p className={styles.intro}>
+            {selectedScheme.description} 建议 {selectedScheme.images.min}–{selectedScheme.images.max} 张，
+            目标约 {selectedScheme.images.target} 张；起始 {selectedScheme.training.rank}/{selectedScheme.training.alpha}。
+          </p>
+        )}
+        {schemeChanged && (
+          <div className={styles.notice}>
+            <Icon name="warning" size={14} />
+            <span>scheme 只改变打标与自检策略，不会自动重写已有 caption；切换后请重跑打标。</span>
+          </div>
+        )}
         {dataset?.type === 'i2i' && (
           <>
             <Field label="Edit 指令" hint="只用于 Fizgig 预览，不写入 caption">

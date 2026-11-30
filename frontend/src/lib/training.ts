@@ -23,6 +23,28 @@ export interface TrainingFamilyOption {
   pendingSchema: boolean;
 }
 
+/**
+ * Fizgig's Target Megapixels choices (families/launch.py dataset_toml).
+ * The trainer takes a square of this area on the 16-pixel grid, so the
+ * resolution is never typed in pixels: 2.4 MP is 1536x1536, 1.0 MP is 992.
+ */
+export const TRAIN_MEGAPIXELS = [
+  '0.25', '0.37', '0.5', '0.75', '1.0', '1.05', '1.5', '2.0', '2.4', '3.0', '4.2',
+] as const;
+
+/** The square side a Target Megapixels value trains at (launch.py train_side). */
+export function trainSide(megapixels: string | number): number {
+  const area = Number(megapixels) * 1_000_000;
+  if (!Number.isFinite(area) || area <= 0) return 0;
+  return Math.floor(Math.floor(Math.sqrt(area)) / 16) * 16;
+}
+
+/** "2.4" -> "2.4 MP · 1536×1536" so the pixel size is visible in the picker. */
+export function megapixelLabel(megapixels: string): string {
+  const side = trainSide(megapixels);
+  return side ? `${megapixels} MP · ${side}×${side}` : `${megapixels} MP`;
+}
+
 /** Keep the series picker explainable while Fizgig is stopped or unreachable. */
 export function trainingFamilyOptions(
   families: FizgigSchemaFamily[],

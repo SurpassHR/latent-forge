@@ -30,7 +30,8 @@ Studio 注入的局部 Provider/Model 覆盖，详见 [agent-models.md](agent-mo
 ./start.sh web         # → http://127.0.0.1:8000
 ```
 
-**打标服务不用你准备**：它是项目内置的。需要打标时先复用 8765 上已经在跑的服务
+**打标服务不用你准备**：它是项目内置的。工作台设置 →「打标后端」可以选择内置 JoyCaption
+或 OpenAI 兼容的视觉 LLM；本地服务需要时先复用 8765 上已经在跑的服务
 （比如你在另一个终端跑过 `./start.sh caption`，或 Studio 的任务把它拉起来过），
 没有就自己用本地 JoyCaption GGUF 拉起 llama-server，并在 `ldp_*` 这条会话里保持复用——
 首次约 20s、约 6GB 内存，之后每张约 10s。想预热或提前释放用 `start` / `stop`，
@@ -105,6 +106,15 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 
 ## 工具参考
 
+### 数据集 scheme
+
+`ldp_schemes` 返回四种策略：`anime_character`、`real_person`、`style`、`scenery`。
+它决定 caption 省略什么、触发词是否写进训练行、建议图片数、步数公式和起始 rank。
+完整规则与参考仓库对比见 [dataset-schemes.md](dataset-schemes.md)。
+
+`ldp_caption`、`ldp_build`、`ldp_pack`、`studio_create_job` 都接受 `scheme`；
+不传时会读取数据集已记录的 scheme，旧数据则保持原来的通用 caption 与触发词行为。
+
 ### 离线流水线（不需要 Studio）
 
 | 工具 | 作用 |
@@ -112,6 +122,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_list_datasets` | 列出 `data/` 下的采集与数据集：阶段（已采集/待审核/已打标/已组装）、张数、打标数、`_norm`/`_hr` 数量、记录的底座与触发词 |
 | `ldp_dataset_detail` | 单个数据集的逐张明细（是否打标 / 有 `_norm` / 有 `_hr`）、被丢弃张数、`job.json` 状态、`dataset_info.json` |
 | `ldp_presets` | 训练底座预设（分辨率、桶范围、放大目标短边）与默认值 |
+| `ldp_schemes` | 数据集 scheme（动漫角色 / 真人 / 画风 / 景色）：caption 策略、触发词是否有效、建议张数、步数公式与起始 rank |
 | `ldp_caption_status` | 打标服务能不能用：地址、模型名、本地模型目录与 `llama-server` 有没有装（只报告，不起服务） |
 | `ldp_caption_service` | 打标服务的开关：`start` 预热 / `stop` 释放本会话拉起的服务 / `status` 看状态 |
 | `ldp_comfyui_status` | 放大用的 ComfyUI 是否可达、会用的 SeedVR2 模型 |
@@ -219,8 +230,8 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 
 > 把这个项目的 LoRA 放到 Modal 的 Fizgig 上训练 12 个 epoch。
 
-先在 Studio 的「训练队列 → 启动配置」里配置本机 `modal-fizgig` 项目并启动 Modal +
-Fizgig，或只保存已有部署的 URL 与 Modal proxy token。Modal 代理负责
+先在 Studio 的「工作台设置 → Modal 启动」里配置本机 `modal-fizgig` 项目，
+在「Fizgig 训练」里保存连接或本机/SSH 启动器；启动/停止在侧边栏「后端控制」页。Modal 代理负责
 `requires_proxy_auth` 的 header 验证，Fizgig 没有单独的登录密码。连接配置只在
 本机的 `data/fizgig.json`，MCP 工具不会返回代理令牌。
 Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 工具暴露；启动云 GPU

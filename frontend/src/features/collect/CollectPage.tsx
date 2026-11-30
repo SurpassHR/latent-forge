@@ -3,9 +3,10 @@ import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import type { JobEvent, JobStatus, JobStage } from '../../api/types';
 import { SOURCE_DEFINITIONS } from '../../api/sources';
-import { useJobs, useServerStatus, useSettings, useJobStream } from '../../api/hooks';
+import { useJobs, useSchemes, useServerStatus, useSettings, useJobStream } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
@@ -33,10 +34,12 @@ export function CollectPage() {
   const presetName = searchParams.get('name') || '';
   const presetTrigger = searchParams.get('trigger') || '';
   const presetMode = (searchParams.get('mode') || '') as CollectMode | '';
+  const presetScheme = searchParams.get('scheme') || '';
   const navigate = useWorkspaceNavigate();
   const source = useStudioSource();
   const client = useQueryClient();
   const settingsQuery = useSettings();
+  const schemesQuery = useSchemes();
   const jobsQuery = useJobs();
   const serverQuery = useServerStatus();
   const { pushToast } = useToast();
@@ -45,6 +48,7 @@ export function CollectPage() {
   const [limit, setLimit] = useState(20);
   const [ratings, setRatings] = useState('g');
   const [mode, setMode] = useState<CollectMode>('long');
+  const [scheme, setScheme] = useState('anime_character');
   const [trigger, setTrigger] = useState('');
   const [name, setName] = useState('');
   const [upscale, setUpscale] = useState(false);
@@ -63,11 +67,12 @@ export function CollectPage() {
       if (saved.limit) setLimit(saved.limit);
       if (saved.ratings !== undefined) setRatings(saved.ratings);
       if (saved.mode && !presetMode) setMode(saved.mode);
+      if (saved.scheme && !presetScheme) setScheme(saved.scheme);
       if (saved.trigger !== undefined && !presetTrigger) setTrigger(saved.trigger);
       if (saved.name !== undefined && !presetName) setName(saved.name);
       if (typeof saved.upscale === 'boolean') setUpscale(saved.upscale);
     }
-  }, [settingsQuery.data, presetName, presetTrigger, presetMode]);
+  }, [settingsQuery.data, presetName, presetTrigger, presetMode, presetScheme]);
 
   useEffect(() => {
     if (presetName) setName(presetName);
@@ -76,7 +81,8 @@ export function CollectPage() {
   useEffect(() => {
     if (presetTrigger) setTrigger(presetTrigger);
     if (presetMode) setMode(presetMode);
-  }, [presetTrigger, presetMode]);
+    if (presetScheme) setScheme(presetScheme);
+  }, [presetTrigger, presetMode, presetScheme]);
 
   useEffect(() => {
     if (!live) return;
@@ -168,6 +174,7 @@ export function CollectPage() {
       limit,
       ratings,
       mode,
+      scheme,
       trigger,
       name,
       upscale,
@@ -181,7 +188,7 @@ export function CollectPage() {
     }, 500);
     return () => window.clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSources, sourceTags, limit, ratings, mode, trigger, name, upscale]);
+  }, [selectedSources, sourceTags, limit, ratings, mode, scheme, trigger, name, upscale]);
 
   const start = async () => {
     if (validation) {
@@ -197,6 +204,7 @@ export function CollectPage() {
         limit,
         ratings,
         mode,
+        scheme,
         trigger: trigger.trim(),
         upscale,
       };
@@ -222,6 +230,7 @@ export function CollectPage() {
   const toggleSource = (id: string) => {
     setSelectedSources((current) => current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]);
   };
+  const selectedScheme = schemesQuery.data?.schemes.find((item) => item.id === scheme);
 
   return (
     <AppShell
@@ -239,10 +248,7 @@ export function CollectPage() {
       }}
       datasets={[]}
       onNavigate={(stage) => {
-        if (stage === 'library') navigate('/library');
-        else if (stage === 'collect') return;
-        else if (stage === 'queue') navigate('/train');
-        else if (stage === 'workflows') navigate('/workflows');
+        if (stage !== 'collect') navigate(workspaceStagePath(stage));
       }}
       inspectorTitle="采集公式"
       inspectorEyebrow="COLLECT"
@@ -381,6 +387,13 @@ export function CollectPage() {
                     <option value="casual">口语描述</option>
                     <option value="booru">Booru 标签</option>
                     <option value="sd">短 SD Prompt</option>
+                  </Select>
+                </Field>
+                <Field label="训练 scheme" hint={selectedScheme?.trigger_hint || '决定 caption 与步数策略'}>
+                  <Select value={scheme} onChange={(event) => setScheme(event.target.value)}>
+                    {(schemesQuery.data?.schemes ?? []).map((item) => (
+                      <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
                   </Select>
                 </Field>
                 <Field label="训练底座" hint="之后选择" asGroup>

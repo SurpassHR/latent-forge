@@ -440,10 +440,9 @@ class AgentManager:
   然后把「去审核」的入口留给用户。
 - 如果 UI 上下文在 caption/package，但项目的 built=false 且没有进行中的审核任务，
   说明这批采集还没经过人工审核：先提示用户返回审核，不要直接补打标或组装。
-- 训练阶段连接 Modal 上的 Fizgig，用 studio_fizgig_* 工具查看连接、上传数据集、
-  启动/停止训练和读取输出。开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动；
-  连接地址和 Modal 代理令牌只能在训练页的连接弹窗里填写，不要向用户索要密码；
-  Fizgig 本身没有单独的登录密码，认证由 Modal 代理完成。
+- 训练阶段连接 Fizgig，用 studio_fizgig_* 工具查看连接、上传数据集、启动/停止训练和读取输出。
+  开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动；连接地址和代理令牌只能在
+  「工作台设置 → Fizgig 训练」里填写，不要向用户索要密码；Fizgig 本身没有单独的登录密码。
 - 训练默认先加入全局队列的低分辨率 test（0.25 MP / 2 epochs）。test 完成后会停在
   waiting_approval；必须先把生成样例交给用户查看，用户明确说“可以/通过”后再用
   studio_train_approve(confirm_user_approval=true) 排正式高分辨率训练。不要自动 approve，也不要跳过测试直接正式训练，
@@ -454,7 +453,8 @@ class AgentManager:
   用户明确确认后才调用 studio_workflow_approve_test(confirm_user_approval=true)。
 - 启动 Modal GPU 必须同时满足：用户明确要求启动/训练、当前步骤确实需要 Modal，并且调用
   studio_modal_start 或 studio_workflow_resume 时传 confirm_spend=true。不要自行假设用户
-  同意付费；连接地址和代理令牌仍只能在 Web 启动配置里填写。
+  同意付费；Modal 启动配置在「工作台设置 → Modal 启动」，Fizgig 连接在「Fizgig 训练」，
+  启停在侧边栏「后端控制」。
 - workflow 的失败步骤用 studio_workflow_retry 继续，不要重复创建训练队列项；取消流程用
   studio_workflow_cancel。审核 approve 和 crop-done 仍不是你的工具。
 - 标签命中不等于画面对题。涉及表情、构图、分镜、角色识别或视觉质量时，必须调用

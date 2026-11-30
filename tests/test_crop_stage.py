@@ -156,3 +156,60 @@ def test_crop_api_exposes_source_and_marks_done(tmp_path, monkeypatch):
     done = client.post("/api/datasets/demo/crop-done")
     assert done.status_code == 200, done.text
     assert done.json()["done"] is True
+
+
+def test_crop_gate_is_skipped_for_a_job_with_upscale_off(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server as server_mod
+
+    class FakeJob:
+        cfg = type("Cfg", (), {"upscale": False})()
+        stage = "caption"
+        status = "running"
+        crop_done = False
+
+        def save(self):
+            pass
+
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    raw = tmp_path / "raw" / "demo"
+    _img(raw / "a.png", (400, 300))
+    dataset = tmp_path / "dataset" / "demo"
+    dataset.mkdir(parents=True)
+    (dataset / "dataset_info.json").write_text(
+        '{"preset": "moss-image", "cfg": {"upscale": false}}')
+    monkeypatch.setattr(
+        server_mod, "_active_job_for",
+        lambda _name: FakeJob())
+
+    client = TestClient(server_mod.app)
+    listing = client.get("/api/datasets/demo/crop").json()
+    assert listing["upscale_needed"] == 0
+    assert listing["items"][0]["upscale_pending"] is False
+    done = client.post("/api/datasets/demo/crop-done")
+    assert done.status_code == 200, done.text
+
+
+def test_crop_gate_still_blocks_when_the_job_enabled_upscale(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    import server as server_mod
+
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    raw = tmp_path / "raw" / "demo"
+    _img(raw / "a.png", (400, 300))
+    dataset = tmp_path / "dataset" / "demo"
+    dataset.mkdir(parents=True)
+    (dataset / "dataset_info.json").write_text('{"preset": "moss-image"}')
+    monkeypatch.setattr(
+        server_mod, "_active_job_for",
+        lambda _name: SimpleNamespace(cfg=SimpleNamespace(upscale=True)))
+
+    client = TestClient(server_mod.app)
+    listing = client.get("/api/datasets/demo/crop").json()
+    assert listing["upscale_needed"] == 1
+    assert listing["items"][0]["upscale_pending"] is True
+    blocked = client.post("/api/datasets/demo/crop-done")
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "upscale_required"

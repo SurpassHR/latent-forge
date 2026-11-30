@@ -36,9 +36,10 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image as MCPImage
 
-from . import __version__, labels as labels_mod, workspace
+from . import __version__, i2i as i2i_store, labels as labels_mod, workspace
 from .build import build_dataset
 from .caption import caption_dir
+from .caption_backend import load_config as load_caption_config
 from .caption_service import CaptionService, service_up
 from .crop import crop_fractions, restore_image
 from .curate import curate
@@ -47,6 +48,8 @@ from .frames import extract as extract_frames, probe_dir
 from .ingest import import_dataset, import_dir
 from .normalize import normalize_dir
 from .presets import DEFAULT_PRESET, is_known, preset_list, resolve as resolve_preset
+from .schemes import (DEFAULT_SCHEME, is_known as scheme_is_known,
+                      normalize as normalize_scheme, scheme_list)
 from .restore import reject_files, restore_files
 from .sheet import build as build_sheet
 from .sources import SOURCES
@@ -65,6 +68,8 @@ INSTRUCTIONS = (
     "ldp_normalize 几何整理 → ldp_upscale 放大到 _hr_src → 用户在 Crop 页裁剪到 _hr → "
     "ldp_build 组装 → ldp_pack 生成 kohya 配置。"
     "每个工具都返回受影响数据集的当前状态（stage/images/captioned）。\n"
+    "1a) 先选数据集 scheme：anime_character / real_person / style / scenery。"
+    "它决定 caption 省略什么、触发词是否有效、建议张数和步数；ldp_schemes 可看完整定义。\n"
     "1b) 本地视频路线（动画截图）：ldp_frames 抽帧 → ldp_label 逐张审核标注 → "
     "ldp_curate 按配额挑选 → ldp_normalize → ldp_caption → ldp_build → ldp_pack；"
     "ldp_contact_sheet 出 12 张/屏的联系表（JPG + HTML）供审图，ldp_import 导入本地截图，"
@@ -79,11 +84,11 @@ INSTRUCTIONS = (
     "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
     "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
     "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
-    "3) 训练：连接 Modal 上的 Fizgig 后用 studio_fizgig_* / studio_train_* 控制。"
+    "3) 训练：连接 Fizgig 后用 studio_fizgig_* / studio_train_* 控制。"
     "默认先入全局队列做低分辨率 test（0.25MP / 2 epochs）；test 完成停在 waiting_approval，"
     "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
-    "开始训练会产生 GPU 费用；连接地址和 Modal 代理令牌只在 Web 连接弹窗里填，不要向用户索要密码；"
-    "Fizgig 没有单独的登录密码，认证由 Modal 代理完成。\n"
+    "开始训练会产生 GPU 费用；连接地址和代理令牌只在「工作台设置 → Fizgig 训练」里填，不要向用户索要密码；"
+    "Fizgig 没有单独的登录密码。Modal 启动配置在「Modal 启动」，启停在侧边栏「后端控制」。\n"
     "4) 全流程：studio_workflow_start 可从新采集或已有数据集创建持久工作流；"
     "studio_modal_start 和 workflow 的 Modal 启动节点必须传 confirm_spend=true，"
     "因为会启动付费 GPU。人工审核、裁剪仍必须由用户在 Web 完成；测试训练完成后的"
@@ -209,7 +214,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             raise ValueError(f"没有数据集目录 {path}（先用 ldp_build 组装）")
         return path
 
-    captions = CaptionService()
+    captions = CaptionService(config_loader=lambda: load_caption_config(data_root))
 
     def preset_of(name: str, preset: str):
         """Preset argument, else whatever the dataset recorded, else the default."""
@@ -219,6 +224,35 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     f"未知训练底座 {preset!r}；可用：{', '.join(sorted(p['id'] for p in preset_list()))}")
             return resolve_preset(preset)
         return resolve_preset(workspace.overview(data_root, name)["preset"])
+
+    def scheme_of(name: str, scheme: str = "") -> str:
+        """Explicit scheme, else the dataset's recorded one."""
+        if scheme:
+            if not scheme_is_known(scheme):
+                raise ValueError(
+                    f"未知数据集 scheme {scheme!r}；可用："
+                    f"{', '.join(p['id'] for p in scheme_list())}")
+            return normalize_scheme(scheme)
+        return normalize_scheme(workspace.overview(data_root, name).get("scheme", ""))
+
+    def remember_scheme(raw: Path, scheme: str) -> None:
+        """Persist an explicit scheme so the later build/pack steps agree."""
+        if not scheme:
+            return
+        if i2i_store.is_i2i(raw):
+            i2i_store.write_marker(raw, scheme=scheme)
+            return
+        path = raw / "t2i.json"
+        data = {}
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, ValueError):
+                data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.update({"type": "t2i", "scheme": scheme})
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
     def card(name: str) -> dict:
         return workspace.overview(data_root, name)
@@ -239,15 +273,24 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
     def ldp_presets() -> dict:
         return {"default": DEFAULT_PRESET, "presets": preset_list()}
 
+    @tool("数据集 scheme 列表：动漫角色 / 真人 / 画风 / 景色。每个 scheme 给出 "
+                             "caption 策略、触发词是否有效、建议图片数、步数公式与起始 rank。"
+                             "captions / build / pack 的 scheme 参数都接受这里列出的 id。")
+    def ldp_schemes() -> dict:
+        return {"default": DEFAULT_SCHEME, "schemes": scheme_list()}
+
     @tool("打标服务现在能不能用：服务地址与是否可达、模型名、本地 JoyCaption 模型在哪个目录、"
                              "llama-server 有没有装、当前这个服务是不是本会话拉起的。只报告，不起服务。"
                              "base_url 为空时看 $LDP_CAPTION_URL，再退回内置的 http://127.0.0.1:8765/v1。")
     def ldp_caption_status(base_url: str = "") -> dict:
+        status = captions.status()
+        cfg = load_caption_config(data_root)
         url = (base_url or os.environ.get("LDP_CAPTION_URL") or "").strip() \
-            or captions.default_url
-        ok, detail = service_up(url)
+            or status.get("url") or captions.default_url
+        api_key = str(cfg["openai"].get("api_key") or "") if cfg["backend"] == "openai" else ""
+        ok, detail = service_up(url, api_key=api_key)
         return {
-            **captions.status(),          # 本地模型目录 / llama-server / 是否本会话拉起
+            **status,                     # 本地模型目录 / llama-server / 是否本会话拉起
             "reachable": ok, "url": url,  # 被探测的那个地址
             "model": detail if ok else None, "error": None if ok else detail,
             "hint": "" if ok else "直接调 ldp_caption 即可：没有外部服务时它会用内置的本地 JoyCaption "
@@ -306,18 +349,26 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                              "打标服务是内置的：没有可用服务时会用本地 JoyCaption 自己拉起"
                              "（首次约 20s、约 6GB 内存，同一会话内保持），每张约 10s，图多时留足超时。"
                              "base_url 指向外部服务（如 LM Studio http://127.0.0.1:1234/v1）时只用它。"
-                             "mode 取 long（长描述，默认）/ casual / booru（标签风格）/ sd。")
+                             "mode 取 long（长描述，默认）/ casual / booru（标签风格）/ sd。"
+                             "scheme 决定省略身份、画风还是地点；不传则用数据集已记录的 scheme。")
     def ldp_caption(name: str, mode: str = "long", base_url: str = "",
-                    overwrite: bool = False, max_tokens: int = 512) -> dict:
+                    overwrite: bool = False, max_tokens: int = 512,
+                    scheme: str = "") -> dict:
         raw = raw_of(name)
-        url = captions.ensure(base_url)
+        target = captions.ensure_target(base_url)
+        url = str(target["url"])
+        scheme = scheme_of(name, scheme)
+        remember_scheme(raw, scheme)
         if not workspace.image_names(raw):
             raise ValueError(f"{raw} 里没有图片，没什么可打标的（先 ldp_fetch 采集）")
         print(f"[mcp] 打标服务 {url}", file=sys.stderr, flush=True)
         caption_dir(raw, url, mode=mode, max_tokens=max_tokens, overwrite=overwrite,
+                    scheme=scheme,
+                    model=str(target.get("model") or ""),
+                    api_key=str(target.get("api_key") or ""),
                     progress=_log)
         return {"ok": True, "name": name, "raw_dir": str(raw), "captions_file": str(raw / "captions.json"),
-                "dataset": card(name)}
+                "scheme": scheme, "dataset": card(name)}
 
     @tool("几何整理：去均匀边框、限制长边（永不放大），产物落 raw/<name>/_norm/，"
                              "组装与放大都会优先用它。preset 决定长边上限（不传则用数据集记录的底座）。"
@@ -333,34 +384,43 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
     @tool("组装 kohya 数据集：把 data/raw/<name> 的图片按 _hr > _norm > 原图 取用，"
                              "复制成 data/dataset/<name>/0000.jpg + 0000.txt 成对文件（.txt = 触发词 + 描述，"
-                             "搜索标签不会写入）。trigger 为空则不加触发词；已存在同名数据集会被覆盖重排编号。")
-    def ldp_build(name: str, trigger: str = "", keep_underscores: bool = False) -> dict:
+                             "搜索标签不会写入）。trigger 为空则不加触发词；已存在同名数据集会被覆盖重排编号。"
+                             "style scheme 不把触发词写进训练行。")
+    def ldp_build(name: str, trigger: str = "", keep_underscores: bool = False,
+                  scheme: str = "") -> dict:
         raw = raw_of(name)
         if not workspace.image_names(raw):
             raise ValueError(f"{raw} 里没有图片（先 ldp_fetch 采集）")
         ds = workspace.dataset_dir(data_root, name)
+        scheme = scheme_of(name, scheme)
         build_dataset(raw, ds, trigger=trigger, keep_underscores=keep_underscores,
+                      scheme=scheme,
                       progress=_log)
         info = json.loads((ds / "dataset_info.json").read_text())
         return {"ok": True, "name": name, "dataset_dir": str(ds),
                 "images": info["images"], "captioned": info["captioned"],
                 "uncaptioned": info["uncaptioned"], "trigger": info["trigger"],
+                "scheme": info.get("scheme", ""),
                 "dataset": card(name)}
 
     @tool("生成 kohya 训练配置：train_network.toml（含 enable_bucket 全部桶参数）"
                              "与训练前自检 preflight.md/json（尺寸分布、桶内裁剪、caption 覆盖率、重复文件）。"
-                             "不含图片；要打包带走用 Studio 的「导出 .zip」。preset 决定分辨率与桶参数。")
+                             "不含图片；要打包带走用 Studio 的「导出 .zip」。preset 决定分辨率与桶参数，"
+                             "scheme 决定建议步数、rank 与 caption 泄露检查。")
     def ldp_pack(name: str, preset: str = "", repeats: int = 10, batch_size: int = 1,
                  tag_dropout: float = 0.0, no_shuffle: bool = False) -> dict:
         ds = ds_of(name)
         base = preset_of(name, preset)
         raw = workspace.raw_dir(data_root, name)
+        scheme = scheme_of(name)
         report = write_pack(
             ds, base, raw_dir=raw if raw.is_dir() else None,
             trigger=card(name)["trigger"],
+            scheme=scheme,
             train_kwargs={"num_repeats": repeats, "batch_size": batch_size,
                           "tag_dropout": tag_dropout, "shuffle_caption": not no_shuffle})
         return {"ok": True, "name": name, "preset": base.id,
+                "scheme": report.get("scheme", {}).get("id", ""),
                 "train_config": report["train_config"], "status": report["status"],
                 "warnings": report["warnings"], "dataset": card(name)}
 
@@ -579,13 +639,14 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  "upscale=True 则在打标后自动跑放大步。任务会停在审核门，返回 job_id 供轮询。")
         def studio_create_job(name: str, sources: list[str], tags: str, limit: int = 10,
                               ratings: str = "g,s", mode: str = "long", trigger: str = "",
-                              preset: str = "", upscale: bool = False, min_size: int = 512,
+                              preset: str = "", scheme: str = "",
+                              upscale: bool = False, min_size: int = 512,
                               tags_by_source: dict[str, str] | None = None) -> dict:
             specs = [{"name": n, "tags": (tags_by_source or {}).get(n) or tags}
                      for n in _check_sources(sources)]
             result = client.create_job({
                 "name": name, "sources": specs, "limit": limit, "ratings": ratings,
-                "mode": mode, "trigger": trigger, "preset": preset,
+                "mode": mode, "trigger": trigger, "preset": preset, "scheme": scheme,
                 "upscale": upscale, "min_size": min_size,
             })
             return {**result, "name": name,
@@ -775,7 +836,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             sources: list[str] | None = None, tags: str = "",
             tags_by_source: dict[str, str] | None = None,
             limit: int = 30, ratings: str = "g,s", min_size: int = 512,
-            caption_mode: str = "long", trigger: str = "", preset: str = "",
+            caption_mode: str = "long", trigger: str = "", scheme: str = "",
+            preset: str = "",
             normalize: bool = False, upscale: bool = False,
             family: str = "krea2", lora_name: str = "", sample_prompt: str = "",
             sample_prompts: list[str] | None = None,
@@ -790,7 +852,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             return client.create_workflow({
                 "name": name, "mode": mode, "sources": specs, "limit": limit,
                 "ratings": ratings, "min_size": min_size, "caption_mode": caption_mode,
-                "trigger": trigger, "preset": preset, "normalize": normalize,
+                "trigger": trigger, "scheme": scheme, "preset": preset,
+                "normalize": normalize,
                 "upscale": upscale, "family": family, "lora_name": lora_name,
                 "sample_prompt": sample_prompt, "sample_prompts": sample_prompts,
                 "test_epochs": test_epochs,

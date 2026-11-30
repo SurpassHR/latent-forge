@@ -45,9 +45,7 @@
 .warningBanner { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--studio-warn, #e0a43b) 45%, var(--studio-line)); border-radius: var(--studio-radius-md); background: color-mix(in srgb, var(--studio-warn, #e0a43b) 9%, transparent); }
 .warningBanner strong { color: var(--studio-text); font-size: var(--studio-font-size-meta); }
 .warningBanner span { color: var(--studio-text-secondary); font-size: var(--studio-font-size-micro); line-height: 1.65; }
-.advancedPanel { padding: 12px 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
-.advancedPanel summary { cursor: pointer; color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .05em; }
-.advancedPanel[open] summary { margin-bottom: 10px; }
+.advancedPanel { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
 .datasetPanel { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
 .runPanel, .consolePanel, .readyPanel, .outputsPanel { border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
 .runPanel { padding: 17px; background: linear-gradient(120deg, color-mix(in srgb, var(--studio-accent) 4%, transparent), transparent 58%), var(--studio-surface); }

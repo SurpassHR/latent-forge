@@ -256,6 +256,24 @@ test('stops and restarts the Modal runtime from the queue', async ({ page }) => 
   await expect(page.getByText('已就绪').first()).toBeVisible({ timeout: 8_000 });
 });
 
+test('shows the backend control page and split settings panels', async ({ page }) => {
+  await page.goto('/#/preview/runtimes');
+  await expect(page.getByRole('heading', { level: 1, name: '后端控制' })).toBeVisible();
+  await expect(page.getByText('训练后端').first()).toBeVisible();
+  await expect(page.getByText('放大后端').first()).toBeVisible();
+  await expect(page.getByText('打标后端').first()).toBeVisible();
+
+  await page.getByRole('button', { name: '工作台设置' }).click();
+  await page.getByRole('tab', { name: 'Fizgig 训练' }).click();
+  await expect(page.getByText('本机 / SSH 启动器')).toBeVisible();
+  await page.getByRole('tab', { name: 'Modal 启动' }).click();
+  await expect(page.getByText('Agent 唤醒配置')).toBeVisible();
+  await page.getByRole('tab', { name: '放大后端' }).click();
+  await expect(page.getByText('连接与已保存端点')).toBeVisible();
+  await page.getByRole('tab', { name: '打标后端' }).click();
+  await expect(page.getByText('选择打标方式')).toBeVisible();
+});
+
 test('reviews a test run and queues the formal training', async ({ page }) => {
   await page.goto('/#/preview/train/miku_stage_02');
   await expect(page.getByRole('heading', { level: 1, name: 'miku_stage_02' })).toBeVisible();
@@ -432,10 +450,8 @@ for (const viewport of [{ width: 1024, height: 768 }, { width: 390, height: 844 
     for (const label of ['审核', '放大', '裁剪', '打标', '组装与导出']) {
       await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible();
     }
-    await page.getByRole('button', { name: '显示设置' }).click();
-    await expect(page.getByRole('heading', { name: '训练包控制台' })).toBeVisible();
-    await page.getByRole('dialog', { name: '训练包控制台' }).getByRole('button', { name: '收起检查器' }).click();
-    await expect(page.getByRole('heading', { name: '训练包控制台' })).toHaveCount(0);
+    await expect(page.getByText('训练包控制台')).toBeVisible();
+    await expect(page.getByRole('button', { name: '训练包控制台' })).toHaveCount(0);
     await page.getByRole('button', { name: '打开 Agent 助手' }).click();
     await expect(page.getByRole('region', { name: 'Agent 临时会话' })).toBeVisible();
     await page.keyboard.press('Escape');

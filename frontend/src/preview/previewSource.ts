@@ -11,6 +11,10 @@ import type {
   AgentStatus,
   AgentStreamEvent,
   BulkDeleteDatasetsResult,
+  CaptionBackendInput,
+  CaptionBackendState,
+  CaptionStatus,
+  CaptionTestResult,
   ComfyStatus,
   ComfyUIConfig,
   CropStatus,
@@ -21,6 +25,8 @@ import type {
   DatasetSummary,
   FizgigConnectionInput,
   FizgigOutputRun,
+  FizgigProcessConfig,
+  FizgigProcessStatus,
   FizgigState,
   FizgigTrainInput,
   FizgigTrainResult,
@@ -35,6 +41,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  SchemeResponse,
   RawImportResult,
   RawListing,
   ReviewItem,
@@ -227,6 +234,7 @@ class PreviewDataSource implements StudioDataSource {
     ratings: 'g',
     mode: 'long',
     trigger: 'miku_stage',
+    scheme: 'anime_character',
     name: 'miku_stage_02',
     topupCount: 6,
     upscale: true,
@@ -271,6 +279,7 @@ class PreviewDataSource implements StudioDataSource {
   private builtProjects = new Set(['ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet']);
   private projectOrder = ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3'];
   private triggerOverrides = new Map<string, string>();
+  private schemeOverrides = new Map<string, string>();
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
   private agentSessions = new Map<string, AgentSession>();
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
@@ -353,6 +362,65 @@ class PreviewDataSource implements StudioDataSource {
     ready_at: nowSeconds() - 3300,
     stopped_at: null,
     queue: { jobs: 1, busy: false, pending_approval: 1, queued: 0 },
+  };
+  private fizgigProcess: FizgigProcessStatus = {
+    host: '',
+    workdir: '/opt/fizgig',
+    start_command: 'bash /opt/aigate/20_start_fizgig.sh',
+    stop_command: "pkill -f 'bootstrap.py serve'",
+    health_url: 'http://127.0.0.1:18081',
+    startup_timeout_seconds: 600,
+    stop_timeout_seconds: 60,
+    phase: 'ready',
+    detail: 'Fizgig 进程已就绪（预览）',
+    error: '',
+    logs: ['启动: bash /opt/aigate/20_start_fizgig.sh', 'Fizgig 已响应'],
+    pid: 4242,
+    started_at: nowSeconds() - 3600,
+    ready_at: nowSeconds() - 3300,
+    stopped_at: null,
+  };
+  private captionBackend: CaptionBackendState = {
+    backend: 'local',
+    local: {
+      models_dir: '/Users/demo/models',
+      model_file: '',
+      mmproj_file: '',
+      port: 8765,
+      llama_server: '',
+    },
+    openai: {
+      base_url: '',
+      model: '',
+      has_api_key: false,
+      max_tokens: 512,
+      timeout: 180,
+      temperature: 0.6,
+      top_p: 0.9,
+    },
+    status: {
+      backend: 'local',
+      url: 'http://127.0.0.1:8765/v1',
+      running: true,
+      started_by_us: true,
+      reachable: true,
+      detail: 'joycaption-preview',
+      port: 8765,
+      models_dir: '/Users/demo/models',
+      models: ['joycaption-q4.gguf', 'mmproj.gguf'],
+      llama_server: '/opt/homebrew/bin/llama-server',
+      refcount: 0,
+      manual: true,
+      openai: {
+        base_url: '',
+        model: '',
+        has_api_key: false,
+        max_tokens: 512,
+        timeout: 180,
+        temperature: 0.6,
+        top_p: 0.9,
+      },
+    },
   };
   private workflows: Workflow[] = [
     makeWorkflow('wf_miku_test', 'miku_stage_02', 'waiting_test_approval', {
@@ -450,12 +518,14 @@ class PreviewDataSource implements StudioDataSource {
         : name === 'ayaka_portrait' ? 'ayaka'
           : name === 'moonlit_anime' ? 'moonlit' : 'chibi';
     const trigger = this.triggerOverrides.get(name) ?? defaultTrigger;
+    const scheme = this.schemeOverrides.get(name)
+      ?? (name === 'moonlit_anime' ? 'style' : 'anime_character');
     const liveJob = this.jobs.find((job) => job.name === name
       && ['queued', 'running', 'review'].includes(job.status));
     if (liveJob) {
       return {
         name, images: items.length, captioned: items.filter((item) => item.captioned).length,
-        trigger, cover: items[0]?.url || '',
+        trigger, scheme, cover: items[0]?.url || '',
         built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180,
         live: true, kind: liveJob.kind, stage: liveJob.stage,
         stage_status: liveJob.status === 'review' ? 'review' : 'running',
@@ -465,14 +535,14 @@ class PreviewDataSource implements StudioDataSource {
     }
     if (name === 'kaede_v3') {
       return {
-        name, images: 9, captioned: 0, trigger, cover: items[0]?.url || '',
+        name, images: 9, captioned: 0, trigger, scheme, cover: items[0]?.url || '',
         built: false, has_raw: true, mtime: nowSeconds() - 86400 * 3, orphan: true, note: '已放弃',
         hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     const captioned = items.filter((item) => item.captioned).length;
     return {
-      name, images: items.length, captioned, trigger,
+      name, images: items.length, captioned, trigger, scheme,
       cover: items[0]?.url || '', built: this.builtProjects.has(name), has_raw: true,
       mtime: nowSeconds() - ({ ayaka_portrait: 3600, moonlit_anime: 86400 * 2, chibi_sprite_sheet: 86400 * 8 }[name] ?? 0),
       hr_src: items.length, hr: items.length, crop_done: true, reviewed: true,
@@ -484,7 +554,7 @@ class PreviewDataSource implements StudioDataSource {
       .map((name) => this.summary(name));
   }
 
-  async updateDatasetConfig(name: string, input: { name?: string; trigger?: string }) {
+  async updateDatasetConfig(name: string, input: { name?: string; trigger?: string; scheme?: string }) {
     const old = name;
     const oldSummary = this.summary(old);
     const next = (input.name ?? old).trim();
@@ -502,14 +572,23 @@ class PreviewDataSource implements StudioDataSource {
         this.triggerOverrides.set(next, this.triggerOverrides.get(old) || '');
         this.triggerOverrides.delete(old);
       }
+      if (this.schemeOverrides.has(old)) {
+        this.schemeOverrides.set(next, this.schemeOverrides.get(old) || '');
+        this.schemeOverrides.delete(old);
+      }
     }
     const newTrigger = (input.trigger ?? oldSummary.trigger).trim();
     this.triggerOverrides.set(next, newTrigger);
+    const newScheme = (input.scheme ?? oldSummary.scheme ?? '').trim();
+    this.schemeOverrides.set(next, newScheme);
     return {
       ok: true,
       old_name: old,
       name: next,
       trigger: newTrigger,
+      scheme: newScheme,
+      scheme_changed: newScheme !== (oldSummary.scheme || ''),
+      recaption_required: newScheme !== (oldSummary.scheme || ''),
       renamed: next !== old,
       trigger_changed: newTrigger !== oldSummary.trigger,
       captions_updated: newTrigger !== oldSummary.trigger
@@ -525,6 +604,7 @@ class PreviewDataSource implements StudioDataSource {
       name,
       items,
       trigger: summary.trigger,
+      scheme: summary.scheme,
       built: summary.built,
       has_raw: summary.has_raw,
       recoverable: Boolean(summary.orphan),
@@ -610,6 +690,18 @@ class PreviewDataSource implements StudioDataSource {
         { id: 'sdxl', label: 'SDXL · Illustrious · 1024', resolution: 1024, bucket_min: 512, bucket_max: 1536, bucket_steps: 64, upscale_short_edge: 1280, note: '主流插画底座' },
         { id: 'krea2', label: 'Krea 2 · RAW 1024', resolution: 1024, bucket_min: 512, bucket_max: 2048, bucket_steps: 64, upscale_short_edge: 1536, note: 'RAW 训练 / Turbo 推理' },
         { id: 'moss-image-1536', label: 'Moss-Image · 1536', resolution: 1536, bucket_min: 768, bucket_max: 3072, bucket_steps: 64, upscale_short_edge: 2048, note: '高清档' },
+      ],
+    };
+  }
+
+  async getSchemes(): Promise<SchemeResponse> {
+    return {
+      default: 'anime_character',
+      schemes: [
+        { id: 'anime_character', label: '动漫角色', english_label: 'Anime character', description: '固定角色身份，变化场景与镜头。', trigger_policy: 'required', trigger_hint: '必填', uses_trigger: true, images: { min: 12, target: 25, max: 50 }, steps: { mode: 'linear', per_image: 120, min: 1500, max: 3500, checkpoint_every: 250 }, training: { rank: 32, alpha: 32, hint: '32/32 起步' } },
+        { id: 'real_person', label: '真人角色', english_label: 'Real person', description: '保护真人身份，只描述可变化内容。', trigger_policy: 'required', trigger_hint: '必填', uses_trigger: true, images: { min: 15, target: 30, max: 60 }, steps: { mode: 'linear', per_image: 120, min: 1500, max: 3500, checkpoint_every: 250 }, training: { rank: 32, alpha: 32, hint: '32/32 起步' } },
+        { id: 'style', label: '画风 / 风格', english_label: 'Style', description: '风格常驻，caption 只写内容。', trigger_policy: 'none', trigger_hint: '无需触发词', uses_trigger: false, images: { min: 20, target: 50, max: 120 }, steps: { mode: 'linear', per_image: 50, min: 1500, max: 3000, checkpoint_every: 250 }, training: { rank: 16, alpha: 16, hint: '16–32 起步' } },
+        { id: 'scenery', label: '景色 / 场景', english_label: 'Scenery', description: '固定地点或场景语汇。', trigger_policy: 'required', trigger_hint: '必填', uses_trigger: true, images: { min: 20, target: 40, max: 100 }, steps: { mode: 'linear', per_image: 100, min: 1500, max: 3000, checkpoint_every: 250 }, training: { rank: 24, alpha: 24, hint: '24/24 起步' } },
       ],
     };
   }
@@ -1136,6 +1228,53 @@ class PreviewDataSource implements StudioDataSource {
     return structuredClone(this.fizgig);
   }
 
+  async getFizgigProcess(): Promise<FizgigProcessStatus> {
+    return structuredClone(this.fizgigProcess);
+  }
+
+  async saveFizgigProcess(input: Partial<FizgigProcessConfig>): Promise<FizgigProcessStatus> {
+    this.fizgigProcess = { ...this.fizgigProcess, ...input };
+    return structuredClone(this.fizgigProcess);
+  }
+
+  async startFizgigProcess(): Promise<FizgigProcessStatus> {
+    this.fizgigProcess = {
+      ...this.fizgigProcess,
+      phase: 'starting',
+      detail: '正在启动 Fizgig 进程（预览）',
+      error: '',
+      logs: ['启动: ' + this.fizgigProcess.start_command],
+    };
+    window.setTimeout(() => {
+      this.fizgigProcess = {
+        ...this.fizgigProcess,
+        phase: 'ready',
+        detail: 'Fizgig 进程已就绪（预览）',
+        ready_at: nowSeconds(),
+        logs: [...this.fizgigProcess.logs, 'Fizgig 已响应'],
+      };
+    }, 900);
+    return structuredClone(this.fizgigProcess);
+  }
+
+  async stopFizgigProcess(): Promise<FizgigProcessStatus> {
+    this.fizgigProcess = {
+      ...this.fizgigProcess,
+      phase: 'stopping',
+      detail: '正在停止 Fizgig 进程（预览）',
+    };
+    window.setTimeout(() => {
+      this.fizgigProcess = {
+        ...this.fizgigProcess,
+        phase: 'stopped',
+        detail: 'Fizgig 进程已停止（预览）',
+        pid: null,
+        stopped_at: nowSeconds(),
+      };
+    }, 700);
+    return structuredClone(this.fizgigProcess);
+  }
+
   async getModalRuntime(): Promise<ModalRuntimeStatus> {
     return structuredClone(this.modalRuntime);
   }
@@ -1205,6 +1344,63 @@ class PreviewDataSource implements StudioDataSource {
       };
     }, 550);
     return structuredClone(this.modalRuntime);
+  }
+
+  async getCaptionBackend(): Promise<CaptionBackendState> {
+    return structuredClone(this.captionBackend);
+  }
+
+  async saveCaptionBackend(input: CaptionBackendInput): Promise<CaptionBackendState> {
+    const next: CaptionBackendState = {
+      ...this.captionBackend,
+      backend: input.backend ?? this.captionBackend.backend,
+      local: { ...this.captionBackend.local, ...(input.local ?? {}) },
+      openai: { ...this.captionBackend.openai, ...(input.openai ?? {}) },
+    };
+    if (input.openai?.api_key) next.openai.has_api_key = true;
+    next.status = {
+      ...this.captionBackend.status,
+      backend: next.backend,
+      url: next.backend === 'openai' ? next.openai.base_url : `http://127.0.0.1:${next.local.port}/v1`,
+      openai: next.openai,
+    };
+    this.captionBackend = next;
+    return structuredClone(this.captionBackend);
+  }
+
+  async testCaptionBackend(): Promise<CaptionTestResult> {
+    const url = this.captionBackend.backend === 'openai'
+      ? this.captionBackend.openai.base_url
+      : `http://127.0.0.1:${this.captionBackend.local.port}/v1`;
+    return {
+      reachable: Boolean(url), url, detail: url ? '预览：打标服务可达' : '还没有配置地址',
+      model: this.captionBackend.backend === 'openai' ? this.captionBackend.openai.model : 'joycaption-preview',
+      backend: this.captionBackend.backend,
+    };
+  }
+
+  async startCaptionBackend(): Promise<CaptionBackendState> {
+    this.captionBackend.status = {
+      ...this.captionBackend.status,
+      running: true,
+      reachable: true,
+      started_by_us: true,
+      manual: true,
+      detail: '预览：本地打标服务已启动',
+    };
+    return structuredClone(this.captionBackend);
+  }
+
+  async stopCaptionBackend(): Promise<CaptionStatus> {
+    this.captionBackend.status = {
+      ...this.captionBackend.status,
+      running: false,
+      reachable: false,
+      started_by_us: false,
+      manual: false,
+      detail: '预览：本地打标服务已停止',
+    };
+    return structuredClone(this.captionBackend.status);
   }
 
   async listWorkflows(): Promise<Workflow[]> {

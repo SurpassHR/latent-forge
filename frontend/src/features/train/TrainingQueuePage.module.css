@@ -52,15 +52,28 @@
 .jobWaitingRuntime { margin-top: 8px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--studio-crop) 20%, transparent); border-radius: 5px; background: color-mix(in srgb, var(--studio-crop) 6%, transparent); color: var(--studio-crop); font-size: var(--studio-font-size-micro); line-height: 1.55; }
 
 .samples { display: flex; align-items: center; gap: 5px; margin-top: 10px; }
-.sampleThumb { display: flex; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.sampleThumb { position: relative; display: flex; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .samples img { width: 54px; height: 54px; border: 1px solid var(--studio-line); border-radius: 4px; object-fit: cover; transition: border-color .15s; }
 .sampleThumb:hover img { border-color: var(--studio-accent); }
 .sampleThumb:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.samplePromptBadge { position: absolute; right: 3px; bottom: 3px; min-width: 18px; padding: 1px 4px; border-radius: 999px; background: var(--studio-media-overlay); color: var(--studio-accent); font-family: var(--studio-font-mono); font-size: 9px; line-height: 1.4; text-align: center; backdrop-filter: blur(4px); }
 .samplesMore { margin-left: 5px; padding: 0; border: 0; background: transparent; color: var(--studio-accent); font: inherit; font-size: var(--studio-font-size-micro); cursor: pointer; }
 .samplesMore:hover { text-decoration: underline; text-underline-offset: 2px; }
 .samplesMore:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
 .jobActions { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 11px; }
 
+.promptGroups { display: grid; gap: 12px; }
+.promptGroup { overflow: hidden; border: 1px solid var(--studio-line); border-radius: 8px; background: var(--studio-surface); }
+.promptGroupHead { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 10px 11px; border-bottom: 1px solid var(--studio-line); background: var(--studio-surface-raised); }
+.promptGroupIndex { padding-top: 1px; color: var(--studio-accent); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .08em; white-space: nowrap; }
+.promptGroupHead p { margin: 0; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); line-height: 1.55; }
+.promptGroupHead small { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); white-space: nowrap; }
+.promptCompareRow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(150px, 190px); gap: 8px; overflow-x: auto; padding: 10px; }
+.promptCompareRow figure { margin: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-media-bg); cursor: pointer; }
+.promptCompareRow figure:hover { border-color: var(--studio-accent); }
+.promptCompareRow figure:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.promptCompareRow img { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; background: var(--studio-media-bg); }
+.promptCompareRow figcaption { padding: 6px 7px; border-top: 1px solid var(--studio-line); color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .sampleGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
 .sampleGrid figure { margin: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-media-bg); cursor: pointer; }
 .sampleGrid figure:hover { border-color: var(--studio-accent); }
@@ -101,4 +114,6 @@
   .jobHead { flex-direction: column; gap: 7px; }
   .jobTitle { flex-wrap: wrap; }
   .samples img { width: 44px; height: 44px; }
+  .promptGroupHead { grid-template-columns: 1fr auto; }
+  .promptGroupHead p { grid-column: 1 / -1; grid-row: 2; }
 }

@@ -53,6 +53,7 @@ class TrainingQueue:
         ready_check: Callable[[], tuple[bool, str]] | None = None,
         samples_dir: Callable[[], Path] | None = None,
         sample_fallback: Callable[[str, Path], bool] | None = None,
+        on_completed: Callable[[dict], None] | None = None,
         interval: float = 4.0,
         autostart: bool = True,
     ):
@@ -63,6 +64,7 @@ class TrainingQueue:
         self._ready_check = ready_check
         self._samples_dir = samples_dir
         self._sample_fallback = sample_fallback
+        self._on_completed = on_completed
         self._interval = interval
         self._autostart = autostart
         self._lock = threading.RLock()
@@ -231,6 +233,11 @@ class TrainingQueue:
             job["samples"] = self._samples_locked(job)
             job["samples_epoch"] = (run.get("progress") or {}).get("epoch")
             job["samples_checked"] = _now()
+            if self._on_completed:
+                try:
+                    self._on_completed(job)
+                except Exception:  # noqa: BLE001 - a hook must never break the queue
+                    pass
         elif state == "paused":
             job["status"] = "paused"
         elif state == "failed":
@@ -245,6 +252,11 @@ class TrainingQueue:
             job["ended"] = _now()
             job["error"] = "Fizgig 上已经找不到这个 run（可能被外部停止或重启）"
         self._save_locked()
+
+    def note_backup(self, job: dict) -> None:
+        """Persist a finished background hook's state (the HF backup result)."""
+        with self._lock:
+            self._save_locked()
 
     def _samples_locked(self, job: dict) -> list[dict]:
         run = job.get("run") or {}

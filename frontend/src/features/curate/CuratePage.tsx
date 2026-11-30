@@ -554,8 +554,12 @@ export function CuratePage() {
                   {selection.length > 0 && <Button variant="quiet" onClick={clearSelection}>清空选择</Button>}
                   {selection.length > 0 && <Button variant="danger" icon="reject" onClick={() => void exclude(selection)}>排除 {selection.length}</Button>}
                   {liveJob?.stage === 'crop'
-                    ? <Button variant="accent" icon="crop" onClick={finishCrop}>去裁剪</Button>
-                    : <Button variant="accent" icon="check" onClick={approve} disabled={finishing}>完成审核，去放大</Button>}
+                    ? <Button variant="accent" icon="crop" onClick={finishCrop}>
+                        {review.upscale ? '去裁剪' : '去裁剪（未启用放大）'}
+                      </Button>
+                    : <Button variant="accent" icon="check" onClick={approve} disabled={finishing}>
+                        {review.upscale ? '完成审核，去放大' : '完成审核，直接去裁剪'}
+                      </Button>}
                 </>
               ) : liveJob ? (
                 <Button variant="primary" icon="refresh" onClick={() => client.invalidateQueries({ queryKey: queryKeys.review(liveJob.id) })}>刷新进度</Button>
@@ -577,7 +581,9 @@ export function CuratePage() {
                 ? canReview
                   ? '这批采集还没有经过人工审核。先在联系表里排除不要的图，再提交人工审核。'
                   : '在联系表里检查数据集原图；裁剪与放大在后续阶段完成。'
-                : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}
+                : review && !review.upscale
+                  ? '先在联系表里排除不要的图。这个批次没有启用 SeedVR2 放大，确认后会直接进入裁剪门；不需要裁剪时可在裁剪页标记完成。'
+                  : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}
             actions={
               <div className={styles.headerStatus}>
               {review && (

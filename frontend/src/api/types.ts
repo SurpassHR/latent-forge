@@ -2,11 +2,12 @@ export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'ca
 export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'i2i_caption' | 'upscale';
 export type JobStage = 'fetch' | 'upscale' | 'crop' | 'caption' | 'build';
 export type ProjectStage = 'start' | 'pairs' | 'curate' | 'upscale' | 'crop' | 'caption' | 'package' | 'train';
-export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'workflows' | 'settings' | ProjectStage;
+export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'workflows' | 'runtimes' | 'settings' | ProjectStage;
 
 export interface DatasetSummary {
   name: string;
   type?: 't2i' | 'i2i';
+  scheme?: string;
   images: number;
   captioned: number;
   trigger: string;
@@ -108,6 +109,7 @@ export interface DatasetItem {
 export interface DatasetDetail {
   name: string;
   type?: 't2i' | 'i2i';
+  scheme?: string;
   items: DatasetItem[];
   trigger: string;
   built?: boolean;
@@ -134,6 +136,7 @@ export interface DatasetDetail {
 export interface DatasetConfigInput {
   name?: string;
   trigger?: string;
+  scheme?: string;
   edit_instruction?: string;
   caption_mode?: string;
 }
@@ -143,6 +146,9 @@ export interface DatasetConfigResult {
   old_name: string;
   name: string;
   trigger: string;
+  scheme?: string;
+  scheme_changed?: boolean;
+  recaption_required?: boolean;
   renamed: boolean;
   trigger_changed: boolean;
   captions_updated: number;
@@ -162,6 +168,7 @@ export interface JobConfig {
   min_size: number;
   mode: CaptionMode;
   trigger: string;
+  scheme?: string;
   safe: string;
   preset: string;
   upscale: boolean;
@@ -245,6 +252,30 @@ export interface Preset {
 export interface PresetResponse {
   default: string;
   presets: Preset[];
+}
+
+export interface DatasetScheme {
+  id: string;
+  label: string;
+  english_label: string;
+  description: string;
+  trigger_policy: 'required' | 'optional' | 'none';
+  trigger_hint: string;
+  uses_trigger: boolean;
+  images: { min: number; target: number; max: number };
+  steps: {
+    mode: 'linear' | 'sqrt';
+    per_image: number;
+    min: number;
+    max: number;
+    checkpoint_every: number;
+  };
+  training: { rank: number; alpha: number; hint: string };
+}
+
+export interface SchemeResponse {
+  default: string;
+  schemes: DatasetScheme[];
 }
 
 export interface ComfyStatus {
@@ -443,6 +474,87 @@ export interface FizgigConnectionInput {
   lora_name?: string;
   sample_prompt?: string;
   sample_prompts?: string[];
+}
+
+export interface FizgigProcessConfig {
+  host: string;
+  workdir: string;
+  start_command: string;
+  stop_command: string;
+  health_url: string;
+  startup_timeout_seconds: number;
+  stop_timeout_seconds: number;
+}
+
+export type FizgigProcessPhase = 'stopped' | 'starting' | 'ready' | 'stopping' | 'error';
+
+export interface FizgigProcessStatus extends FizgigProcessConfig {
+  phase: FizgigProcessPhase;
+  detail: string;
+  error: string;
+  logs: string[];
+  pid?: number | null;
+  started_at?: number | null;
+  ready_at?: number | null;
+  stopped_at?: number | null;
+}
+
+export interface CaptionLocalConfig {
+  models_dir: string;
+  model_file: string;
+  mmproj_file: string;
+  port: number;
+  llama_server: string;
+}
+
+export interface CaptionOpenAIConfig {
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  max_tokens: number;
+  timeout: number;
+  temperature: number;
+  top_p: number;
+}
+
+export interface CaptionBackendConfig {
+  backend: 'local' | 'openai';
+  local: CaptionLocalConfig;
+  openai: CaptionOpenAIConfig;
+}
+
+export interface CaptionStatus {
+  backend: 'local' | 'openai';
+  url: string;
+  running: boolean;
+  started_by_us: boolean;
+  reachable: boolean;
+  detail: string;
+  port: number;
+  models_dir: string;
+  models: string[];
+  llama_server: string;
+  refcount: number;
+  manual: boolean;
+  openai: CaptionOpenAIConfig;
+}
+
+export interface CaptionBackendState extends CaptionBackendConfig {
+  status: CaptionStatus;
+}
+
+export interface CaptionBackendInput {
+  backend?: 'local' | 'openai';
+  local?: Partial<CaptionLocalConfig>;
+  openai?: Partial<Omit<CaptionOpenAIConfig, 'has_api_key'>> & { api_key?: string };
+}
+
+export interface CaptionTestResult {
+  reachable: boolean;
+  url: string;
+  detail: string;
+  model?: string | null;
+  backend: 'local' | 'openai';
 }
 
 export interface FizgigTrainInput {
@@ -721,6 +833,7 @@ export interface WorkflowStartInput {
   min_size?: number;
   caption_mode?: string;
   trigger?: string;
+  scheme?: string;
   preset?: string;
   normalize?: boolean;
   upscale?: boolean;
@@ -775,6 +888,7 @@ export interface UiSettings {
   limit?: number;
   ratings?: string;
   mode?: CaptionMode;
+  scheme?: string;
   trigger?: string;
   name?: string;
   topupCount?: number;
@@ -837,6 +951,7 @@ export interface MergeDatasetsResult {
   images: number;
   captioned: number;
   sources: string[];
+  deleted_sources?: string[];
 }
 
 export interface SourceDefinition {

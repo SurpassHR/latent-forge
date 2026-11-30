@@ -336,6 +336,7 @@ class WorkflowManager:
             "min_size": max(1, int(body.get("min_size") or 512)),
             "caption_mode": str(body.get("caption_mode") or "long"),
             "trigger": str(body.get("trigger") or ""),
+            "scheme": str(body.get("scheme") or ""),
             "preset": str(body.get("preset") or ""),
             "normalize": bool(body.get("normalize")),
             "upscale": bool(body.get("upscale")),
@@ -557,7 +558,8 @@ class WorkflowManager:
                 "sources": _copy(config["sources"]),
                 "limit": config["limit"], "ratings": config["ratings"],
                 "min_size": config["min_size"], "mode": config["caption_mode"],
-                "trigger": config["trigger"], "preset": config["preset"],
+                "trigger": config["trigger"], "scheme": config.get("scheme", ""),
+                "preset": config["preset"],
                 "safe": "strict", "upscale": config["upscale"],
             })
             flow["job_id"] = job.get("id")

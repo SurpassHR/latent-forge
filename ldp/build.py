@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from .normalize import variant_counts, variant_for
+from . import schemes as scheme_mod
 
 
 def _pixel_size(path: Path) -> tuple[int, int]:
@@ -66,6 +67,7 @@ def build_dataset(
     trigger: str = "",
     keep_underscores: bool = False,
     captions_file: str = "captions.json",
+    scheme: str = "",
     progress=None,
 ) -> Path:
     """Copy images into out_dir with paired .txt caption files. Returns out_dir."""
@@ -83,6 +85,9 @@ def build_dataset(
 
     caps_path = raw_dir / captions_file
     captions = json.loads(caps_path.read_text()) if caps_path.exists() else {}
+    scheme_id = scheme_mod.normalize(scheme)
+    trigger = (trigger or "").strip()
+    caption_trigger = scheme_mod.effective_trigger(scheme_id, trigger)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     n = 0
@@ -105,7 +110,7 @@ def build_dataset(
         source, variant = variant_for(raw_dir, image.name)
         dest = out_dir / f"{n:04d}{source.suffix.lower()}"
         shutil.copy2(source, dest)
-        dest.with_suffix(".txt").write_text(compose_txt(trigger, cap) + "\n")
+        dest.with_suffix(".txt").write_text(compose_txt(caption_trigger, cap) + "\n")
         width, height = _pixel_size(dest)
         items.append({
             "file": dest.name,
@@ -127,6 +132,8 @@ def build_dataset(
         "from": str(raw_dir),
         "variants": variant_counts(raw_dir),
     }
+    if scheme_id:
+        info["scheme"] = scheme_id
     (out_dir / "dataset_info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
     (out_dir / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
     print(
@@ -153,6 +160,7 @@ def append_to_dataset(
     trigger: str = "",
     keep_underscores: bool = False,
     captions_file: str = "captions.json",
+    scheme: str = "",
 ) -> list[dict]:
     """Append specific raw images to an existing dataset as new numbered items.
 
@@ -172,6 +180,19 @@ def append_to_dataset(
                 caption = txt.read_text().strip() if txt.exists() else ""
                 items.append({"file": img.name, "src": None, "tags": [],
                               "caption": caption, "captioned": bool(caption)})
+
+    info_path = out_dir / "dataset_info.json"
+    existing_info = {}
+    if info_path.exists():
+        try:
+            existing_info = json.loads(info_path.read_text())
+        except (OSError, ValueError):
+            existing_info = {}
+    recorded = existing_info if isinstance(existing_info, dict) else {}
+    scheme_id = scheme_mod.normalize(
+        scheme or str(recorded.get("scheme") or ""))
+    trigger = (trigger or "").strip()
+    caption_trigger = scheme_mod.effective_trigger(scheme_id, trigger)
 
     meta: dict[str, dict] = {}
     meta_path = raw_dir / "meta.jsonl"
@@ -202,7 +223,7 @@ def append_to_dataset(
         source, variant = variant_for(raw_dir, fname)
         dest = out_dir / f"{n:04d}{source.suffix.lower()}"
         shutil.copy2(source, dest)
-        dest.with_suffix(".txt").write_text(compose_txt(trigger, cap) + "\n")
+        dest.with_suffix(".txt").write_text(compose_txt(caption_trigger, cap) + "\n")
         width, height = _pixel_size(dest)
         item = {"file": dest.name, "src": fname, "variant": variant,
                 "width": width, "height": height, "tags": tags,
@@ -214,10 +235,12 @@ def append_to_dataset(
     if not appended:
         return []
     items_path.write_text(json.dumps(items, ensure_ascii=False, indent=1))
-    info_path = out_dir / "dataset_info.json"
     if info_path.exists():
         info = json.loads(info_path.read_text())
         used = sum(1 for i in items if i.get("captioned"))
         info.update({"images": len(items), "captioned": used, "uncaptioned": len(items) - used})
+        if scheme_id:
+            info["scheme"] = scheme_id
+            info["trigger"] = trigger
         info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
     return appended

@@ -22,6 +22,7 @@ from PIL import Image
 from tqdm import tqdm
 
 from .normalize import variant_for
+from .schemes import caption_prompt_for, short_style_caption
 
 # JoyCaption Beta One official usage: system "You are a helpful image captioner.",
 # temperature 0.6, top_p 0.9 (fancyfeast/llama-joycaption-beta-one-hf-llava model card).
@@ -48,19 +49,29 @@ class CaptionClient:
         timeout: float = 180.0,
         custom_prompt: str = "",
         max_edge: int = DEFAULT_MAX_EDGE,
+        scheme: str = "",
+        api_key: str = "",
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
-        self.prompt = custom_prompt or CAPTION_MODES.get(mode, CAPTION_MODES["long"])
+        self.scheme = scheme
+        self.prompt = (custom_prompt
+                       or caption_prompt_for(scheme, mode)
+                       or CAPTION_MODES.get(mode, CAPTION_MODES["long"]))
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.top_p = top_p
         self.timeout = timeout
         self.max_edge = max(0, int(max_edge))
+        self.api_key = str(api_key or "").strip()
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
     def check_server(self) -> str:
         """Verify the server is up; resolve model id if not given."""
-        resp = requests.get(f"{self.base_url}/models", timeout=10)
+        resp = requests.get(f"{self.base_url}/models", timeout=10,
+                            headers=self._headers())
         resp.raise_for_status()
         models = [m["id"] for m in resp.json().get("data", [])]
         if self.model:
@@ -82,7 +93,11 @@ class CaptionClient:
         return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
     def caption_image(self, image_path: Path) -> str:
-        data_uri = self._data_uri(image_path)
+        try:
+            data_uri = self._data_uri(image_path)
+        except Exception as exc:  # noqa: BLE001 - a broken file must not kill the batch
+            raise RuntimeError(
+                f"cannot read image {image_path.name}: {exc}") from exc
         payload = {
             "model": self.model,
             "max_tokens": self.max_tokens,
@@ -104,15 +119,51 @@ class CaptionClient:
         for attempt in range(3):
             try:
                 resp = requests.post(
-                    f"{self.base_url}/chat/completions", json=payload, timeout=self.timeout
+                    f"{self.base_url}/chat/completions", json=payload, timeout=self.timeout,
+                    headers=self._headers(),
                 )
                 resp.raise_for_status()
                 text = resp.json()["choices"][0]["message"]["content"]
-                return " ".join(text.split())  # collapse newlines/extra spaces
+                text = " ".join(text.split())  # collapse newlines/extra spaces
+                if self.scheme == "style":
+                    # content only: the shared look must live in the adapter,
+                    # and the place has to stay so white art does not become
+                    # "the style" (#see ldp/schemes short_style_caption)
+                    text = short_style_caption(
+                        text, background=_background_hint(image_path))
+                if not text.strip():
+                    # a degraded server can answer 200 with nothing usable;
+                    # treat it as a failed attempt instead of writing a blank row
+                    raise ValueError("empty caption in response")
+                return text
             except Exception as exc:  # noqa: BLE001 - network/model errors are retryable
                 last_exc = exc
                 time.sleep(3.0 * (attempt + 1))
         raise RuntimeError(f"captioning failed for {image_path.name}: {last_exc}")
+
+
+def _background_hint(image_path: Path) -> str:
+    """"plain white background" for an overwhelmingly white picture.
+
+    A style set dominated by white-background art teaches the adapter that
+    white *is* the style unless the caption says the background is a thing,
+    so the caption stage states it explicitly.
+    """
+    try:
+        with Image.open(image_path) as source:
+            image = source.convert("RGB")
+            image.thumbnail((96, 96), Image.Resampling.BILINEAR)
+            pixels = image.load()
+            white = 0
+            for y in range(image.height):
+                for x in range(image.width):
+                    r, g, b = pixels[x, y]
+                    if r >= 240 and g >= 240 and b >= 240:
+                        white += 1
+            total = image.width * image.height
+    except OSError:
+        return ""
+    return "plain white background" if total and white / total >= 0.45 else ""
 
 
 def caption_dir(
@@ -124,6 +175,8 @@ def caption_dir(
     overwrite: bool = False,
     variant: str = "auto",
     max_edge: int = DEFAULT_MAX_EDGE,
+    scheme: str = "",
+    api_key: str = "",
     progress=None,
 ) -> Path:
     """Caption every image in raw_dir, writing captions.json incrementally.
@@ -137,8 +190,15 @@ def caption_dir(
     if out_path.exists() and not overwrite:
         results = json.loads(out_path.read_text())
 
-    client = CaptionClient(base_url, model=model, mode=mode, max_tokens=max_tokens,
-                           max_edge=max_edge)
+    options = {
+        "model": model, "mode": mode, "max_tokens": max_tokens,
+    }
+    options["max_edge"] = max_edge
+    if api_key:
+        options["api_key"] = api_key
+    if scheme:
+        options["scheme"] = scheme
+    client = CaptionClient(base_url, **options)
     resolved_model = client.check_server()
     print(f"[caption] server {base_url} model={resolved_model} mode={mode}")
 
@@ -162,9 +222,11 @@ def caption_dir(
     if progress:
         progress({"type": "caption_start", "total": len(todo),
                   "already_done": len(images) - len(todo),
-                  "server": base_url, "model": resolved_model, "mode": mode})
+                  "server": base_url, "model": resolved_model, "mode": mode,
+                  "scheme": scheme or ""})
 
     failed = 0
+    failed_files: list[dict] = []
     iterator = tqdm(todo, desc="caption", unit="img") if progress is None else todo
     for idx, (name, path) in enumerate(iterator, 1):
         if progress:
@@ -173,17 +235,41 @@ def caption_dir(
         try:
             text = client.caption_image(path)
             results[name] = {"caption": text, "mode": mode, "model": resolved_model}
-        except RuntimeError as exc:
+        except Exception as exc:  # noqa: BLE001 - one bad image must not abort the rest
             print(f"\n  {exc}", file=sys.stderr)
             failed += 1
+            failed_files.append({"file": name, "path": path, "error": str(exc)})
+            if progress:
+                progress({"type": "caption_error", "file": name,
+                          "error": str(exc)})
             continue
         out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
         if progress:
             progress({"type": "caption_image", "done": idx, "total": len(todo),
                       "file": name, "caption": text})
+
+    # A model server can hiccup on the last request after a long batch. Retry
+    # failed files once with the same warmed client before declaring them lost.
+    for item in list(failed_files):
+        time.sleep(1.5)
+        name, path = item["file"], item["path"]
+        if progress:
+            progress({"type": "caption_retry", "file": name})
+        try:
+            text = client.caption_image(path)
+        except Exception as exc:  # noqa: BLE001
+            item["error"] = str(exc)
+            continue
+        results[name] = {"caption": text, "mode": mode, "model": resolved_model}
+        out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
+        failed_files.remove(item)
+        failed = max(0, failed - 1)
+        if progress:
+            progress({"type": "caption_image", "done": len(todo) - len(failed_files),
+                      "total": len(todo), "file": name, "caption": text})
     out_path.write_text(json.dumps(results, ensure_ascii=False, indent=1))
     print(f"[caption] done: {len(results)} captions, {failed} failed -> {out_path}")
     if progress:
         progress({"type": "caption_done", "ok": len(todo) - failed, "failed": failed,
-                  "total_captions": len(results)})
+                  "failed_files": failed_files, "total_captions": len(results)})
     return out_path

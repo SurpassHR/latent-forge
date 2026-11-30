@@ -16,11 +16,15 @@ the CLI can rely on it too:
 from __future__ import annotations
 
 import os
+import threading
 
 from pathlib import Path
+from typing import Any, Callable
 
 import requests
 
+from .caption_backend import load_config as load_caption_config
+from .caption_backend import public_config as public_caption_config
 from .serve import DEFAULT_PORT, LlamaServer, find_models, models_dir
 
 DEFAULT_CAPTION_URL = f"http://127.0.0.1:{DEFAULT_PORT}/v1"
@@ -30,10 +34,11 @@ class CaptionServiceError(RuntimeError):
     """No usable caption service, with a message that says what to do."""
 
 
-def service_up(url: str, *, timeout: float = 2.0) -> tuple[bool, str]:
+def service_up(url: str, *, timeout: float = 2.0, api_key: str = "") -> tuple[bool, str]:
     """Is an OpenAI-compatible caption server answering? Returns (ok, model)."""
+    headers = {"Authorization": f"Bearer {api_key}"} if str(api_key or "").strip() else {}
     try:
-        resp = requests.get(f"{url.rstrip('/')}/models", timeout=timeout)
+        resp = requests.get(f"{url.rstrip('/')}/models", timeout=timeout, headers=headers)
     except requests.RequestException as exc:
         return False, str(exc)
     if resp.status_code != 200:
@@ -51,14 +56,37 @@ class CaptionService:
     ``finder`` / ``factory`` are injectable so tests never load a real model.
     """
 
-    def __init__(self, *, models_dir_path: Path | None = None, port: int = DEFAULT_PORT,
-                 finder=find_models, factory=LlamaServer):
-        self.models_dir = Path(models_dir_path) if models_dir_path else models_dir(
-            Path(__file__).resolve().parent.parent)
-        self.port = port
+    def __init__(self, *, models_dir_path: Path | None = None, port: int | None = None,
+                 finder=find_models, factory=LlamaServer,
+                 config_loader: Callable[[], dict[str, Any]] | None = None):
+        self._models_dir_override = Path(models_dir_path) if models_dir_path else None
+        self._port_override = port
         self.finder = finder
         self.factory = factory
+        self.config_loader = config_loader or (lambda: load_caption_config(
+            Path(__file__).resolve().parent.parent / "data"))
         self.server = None
+        self._lock = threading.Lock()
+        self._refcount = 0
+        self._manual = False
+
+    def _config(self) -> dict[str, Any]:
+        return self.config_loader()
+
+    @property
+    def models_dir(self) -> Path:
+        if self._models_dir_override is not None:
+            return self._models_dir_override
+        configured = str(self._config()["local"].get("models_dir") or "").strip()
+        if configured:
+            return Path(configured).expanduser()
+        return models_dir(Path(__file__).resolve().parent.parent)
+
+    @property
+    def port(self) -> int:
+        if self._port_override is not None:
+            return int(self._port_override)
+        return int(self._config()["local"]["port"])
 
     @property
     def default_url(self) -> str:
@@ -66,48 +94,92 @@ class CaptionService:
 
     def status(self) -> dict:
         """What a user (or an agent) needs to know before captioning."""
+        config = self._config()
         running = self.server is not None and self.server.proc.poll() is None
+        url = self.server.url if running else (
+            config["openai"]["base_url"] if config["backend"] == "openai" else self.default_url)
         ggufs = sorted(self.models_dir.glob("*.gguf")) if self.models_dir.is_dir() else []
         return {
-            "url": self.server.url if running else self.default_url,
+            "backend": config["backend"],
+            "url": url,
             "running": running,
             "started_by_us": running,
             "port": self.port,
             "models_dir": str(self.models_dir),
             "models": [p.name for p in ggufs],
-            "llama_server": _llama_binary() or "",
+            "llama_server": str(config["local"].get("llama_server") or "") or (_llama_binary() or ""),
+            "refcount": self._refcount,
+            "manual": self._manual,
+            "openai": public_caption_config(config)["openai"],
         }
 
     def ensure(self, base_url: str = "") -> str:
         """Return a working caption endpoint, starting the local one if needed."""
+        return str(self.ensure_target(base_url)["url"])
+
+    def ensure_target(self, base_url: str = "") -> dict[str, Any]:
+        """Resolve URL + model + key for the configured caption backend."""
+        config = self._config()
         explicit = (base_url or os.environ.get("LDP_CAPTION_URL") or "").strip()
         if explicit:
-            ok, detail = service_up(explicit)
+            openai = config["openai"]
+            key = str(openai.get("api_key") or "") if explicit.rstrip("/") == openai["base_url"] else ""
+            ok, detail = service_up(explicit, api_key=key)
             if not ok:
                 raise CaptionServiceError(
                     f"指定的打标服务不可达（{explicit}）：{detail}。"
                     "检查服务是否启动，或把它指向 LM Studio（如 http://127.0.0.1:1234/v1）；"
                     "去掉 base_url / $LDP_CAPTION_URL 则由本项目自己拉起本地 JoyCaption")
-            return explicit
+            model = str(openai.get("model") or "") if key else ""
+            return {"url": explicit, "model": model, "api_key": key,
+                    "backend": "openai" if key else "external"}
+
+        if config["backend"] == "openai":
+            openai = config["openai"]
+            url = str(openai.get("base_url") or "").strip()
+            if not url:
+                raise CaptionServiceError("打标后端设为 OpenAI 兼容 LLM，但还没有填写 Base URL")
+            key = str(openai.get("api_key") or "")
+            ok, detail = service_up(url, api_key=key)
+            if not ok:
+                raise CaptionServiceError(f"指定的打标服务不可达（{url}）：{detail}")
+            return {"url": url, "model": str(openai.get("model") or ""),
+                    "api_key": key, "backend": "openai"}
 
         ok, _ = service_up(self.default_url)
         if ok:
-            return self.default_url
+            return {"url": self.default_url, "model": "", "api_key": "", "backend": "local"}
 
-        if self.server is None or self.server.proc.poll() is not None:
-            self.server = self._start()
-        return self.server.url
+        with self._lock:
+            if self.server is None or self.server.proc.poll() is not None:
+                self.server = self._start(config)
+            return {"url": self.server.url, "model": "", "api_key": "", "backend": "local"}
 
-    def _start(self):
+    def _start(self, config: dict[str, Any] | None = None):
+        config = config or self._config()
+        local = config["local"]
+        model_file = str(local.get("model_file") or "")
+        mmproj_file = str(local.get("mmproj_file") or "")
         try:
-            model, mmproj = self.finder(self.models_dir)
+            if self.finder is find_models:
+                model, mmproj = find_models(self.models_dir, model_file, mmproj_file)
+            else:
+                model, mmproj = (self.finder(self.models_dir, model_file)
+                                 if model_file else self.finder(self.models_dir))
         except FileNotFoundError as exc:
             raise CaptionServiceError(
                 f"本地打标模型不可用（{self.models_dir}）：{exc}。"
                 "模型目录解析顺序是 ./models → ../lora-dataset-pipeline/models，"
                 "下载方式见 README「模型」") from exc
         try:
-            server = self.factory(model, mmproj, port=self.port)
+            kwargs = {"port": self.port}
+            binary = str(local.get("llama_server") or "")
+            if binary:
+                kwargs["binary"] = binary
+            try:
+                server = self.factory(model, mmproj, **kwargs)
+            except TypeError:
+                server = self.factory(model, mmproj, port=self.port)
             server.wait_ready()
         except FileNotFoundError as exc:  # llama-server missing
             raise CaptionServiceError(
@@ -126,6 +198,45 @@ class CaptionService:
         self.server.stop()
         self.server = None
         return True
+
+    # -- manual lifecycle (backend-control page) -------------------------
+    def acquire(self, base_url: str = "") -> dict[str, Any]:
+        """Hold the service for one job; release() stops it when idle."""
+        with self._lock:
+            self._refcount += 1
+        try:
+            return self.ensure_target(base_url)
+        except Exception:
+            with self._lock:
+                self._refcount = max(0, self._refcount - 1)
+            raise
+
+    def release(self) -> None:
+        with self._lock:
+            self._refcount = max(0, self._refcount - 1)
+            should_stop = self._refcount == 0 and not self._manual
+        if should_stop:
+            self.stop()
+
+    def start_manual(self) -> dict[str, Any]:
+        with self._lock:
+            self._manual = True
+        try:
+            return self.ensure_target()
+        except Exception:
+            with self._lock:
+                self._manual = False
+            raise
+
+    def stop_manual(self, *, force: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self._refcount > 0 and not force:
+                raise CaptionServiceError("还有打标任务在使用本地服务；完成后再停止")
+            self._manual = False
+            should_stop = self._refcount == 0
+        if should_stop:
+            self.stop()
+        return self.status()
 
 
 def _llama_binary() -> str:

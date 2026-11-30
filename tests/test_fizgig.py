@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import server as server_mod
 from ldp.fizgig import (FizgigClient, FizgigError, build_dataset_zip,
                         build_train_values, load_config, make_upload_zip,
-                        save_config)
+                        public_config, save_config)
 from ldp.trainqueue import TrainingQueue
 
 
@@ -297,10 +297,15 @@ def test_config_never_returns_secrets(tmp_path):
                           "proxy_token": "wk-a.ws-b", "epochs": 7})
     config = load_config(tmp_path)
     assert config["url"] == "https://example.modal.run"
-    assert "password" not in config
+    # A password-protected Fizgig keeps its password in the 0600 config file,
+    # but the browser/MCP payload must never carry it or the proxy token.
+    public = public_config(config)
+    assert "password" not in public
+    assert "proxy_token" not in public
+    assert public["has_proxy_token"] is True
     assert config["proxy_token"] == "wk-a.ws-b"
     assert config["epochs"] == 7
-    assert "password" not in json.loads((tmp_path / "fizgig.json").read_text())
+    assert json.loads((tmp_path / "fizgig.json").read_text())["password"] == "legacy"
     # None means keep; the connection modal sends an untouched token as absent.
     save_config(tmp_path, {"url": "https://next.modal.run", "proxy_token": None})
     assert load_config(tmp_path)["proxy_token"] == "wk-a.ws-b"

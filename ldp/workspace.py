@@ -12,6 +12,8 @@ import re
 
 from pathlib import Path
 
+from . import schemes as scheme_mod
+
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv"}
 NAME_RE = re.compile(r"^[\w\u4e00-\u9fff\-]+$")
@@ -73,6 +75,15 @@ def _job_record(raw: Path) -> dict:
     return _load_json(raw / "job.json")
 
 
+def _marker_scheme(raw: Path) -> str:
+    """Scheme stored on a t2i/i2i marker before the dataset is assembled."""
+    for name in ("t2i.json", "i2i.json"):
+        scheme = str(_load_json(raw / name).get("scheme") or "")
+        if scheme:
+            return scheme
+    return ""
+
+
 def _recorded(info: dict, job: dict, field: str) -> str:
     """Where the studio records a setting: dataset_info first, then job.json.
 
@@ -125,6 +136,7 @@ def overview(data_dir: Path, name: str) -> dict:
              f"dataset/{name}/{ds_images[0]}" if ds_images else None)
     stamps = [p.stat().st_mtime for p in (raw, dataset) if p.is_dir()]
 
+    scheme = _recorded(info, job, "scheme") or _marker_scheme(raw)
     return {
         "name": name,
         "raw_dir": str(raw) if raw.is_dir() else None,
@@ -138,6 +150,7 @@ def overview(data_dir: Path, name: str) -> dict:
         "upscaled": _image_count(raw / "_hr", skip={"manifest.json"}),
         "built": built,
         "trigger": _recorded(info, job, "trigger"),
+        "scheme": scheme_mod.normalize(scheme),
         "preset": _recorded(info, job, "preset"),
         "job_status": str(job.get("status") or ""),
         "parked": bool(job.get("parked")),

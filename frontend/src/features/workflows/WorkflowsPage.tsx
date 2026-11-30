@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDatasets, useServerStatus, useWorkflows } from '../../api/hooks';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
 import { Badge, Button, EmptyState, MetricGrid, Page, PageHeader, Progress } from '@xmsthc/studio-ui';
@@ -65,12 +66,7 @@ export function WorkflowsPage() {
       serverOnline={Boolean(serverQuery.data?.running)}
       statusText="Agent 工作流"
       navState={{ workflows: { badge: counts.waiting || workflows.length, status: counts.waiting ? 'attention' : workflows.length ? 'active' : 'idle' } }}
-      onNavigate={(stage) => {
-        if (stage === 'library') navigate('/library');
-        else if (stage === 'collect') navigate('/collect');
-        else if (stage === 'queue') navigate('/train');
-        else if (stage === 'workflows') navigate('/workflows');
-      }}
+      onNavigate={(stage) => navigate(workspaceStagePath(stage))}
       onOpenProject={(project) => {
         const summary = datasetsQuery.data?.find((item) => item.name === project);
         navigate(`/project/${encodeURIComponent(project)}/${summary ? nextProjectStage(summary) : 'curate'}`);

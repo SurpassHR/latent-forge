@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Button, Icon, Modal } from '@xmsthc/studio-ui';
 import type { TrainingQueueJob, TrainingSample } from '../../api/types';
 import { formatResolution, useImageSize } from '../../lib/image';
-import { promptForSample } from './samplePrompt';
+import { groupSamplesByPrompt, promptForSample } from './samplePrompt';
 import styles from './SampleImageModal.module.css';
 
 export function SampleImageModal({
@@ -19,10 +19,18 @@ export function SampleImageModal({
   onClose: () => void;
 }) {
   const imageSize = useImageSize(url);
-  const samples = job?.samples ?? [];
+  const groups = groupSamplesByPrompt(job?.samples, job?.sample_prompts);
+  const group = sample
+    ? groups.find((entry) => entry.samples.some((item) =>
+      item.path === sample.path && item.name === sample.name))
+    : undefined;
+  const samples = group?.samples ?? (sample ? [sample] : []);
   const index = sample ? samples.findIndex((item) => item.path === sample.path) : -1;
   const previous = index > 0 ? samples[index - 1] : null;
   const next = index >= 0 && index < samples.length - 1 ? samples[index + 1] : null;
+  const groupNumber = group
+    ? (group.index == null ? groups.indexOf(group) + 1 : group.index + 1)
+    : null;
 
   useEffect(() => {
     if (!sample || (!previous && !next)) return;
@@ -80,7 +88,10 @@ export function SampleImageModal({
           <div className={styles.imageMeta}>
             <span className={styles.resolution}>{formatResolution(imageSize.size)}</span>
             {samples.length > 1 && index >= 0 && (
-              <span className={styles.navHint}>{index + 1} / {samples.length} · ← → 切换</span>
+              <span className={styles.navHint}>
+                {groupNumber != null ? `P${groupNumber} · ` : ''}
+                {index + 1} / {samples.length} · ← → 切换
+              </span>
             )}
           </div>
         </div>

@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useDatasets, useServerStatus, useWorkflow } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
+import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
 import { WorkflowGraph } from '../../components/WorkflowGraph';
@@ -193,12 +194,7 @@ export function WorkflowDetailPage() {
         serverOnline={Boolean(serverQuery.data?.running)}
         statusText={current?.detail || WORKFLOW_STATUS_LABEL[workflow.status]}
         navState={{ workflows: { status: workflow.status.startsWith('waiting_') ? 'attention' : 'active' } }}
-        onNavigate={(stage) => {
-          if (stage === 'library') navigate('/library');
-          else if (stage === 'collect') navigate('/collect');
-          else if (stage === 'queue') navigate('/train');
-          else if (stage === 'workflows') navigate('/workflows');
-        }}
+        onNavigate={(stage) => navigate(workspaceStagePath(stage))}
         datasets={datasetsQuery.data ?? []}
         inspectorTitle="步骤检查器"
         inspectorEyebrow="WORKFLOW"

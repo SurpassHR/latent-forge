@@ -18,9 +18,11 @@ from urllib.parse import urlparse
 
 import requests
 
+from . import schemes as scheme_mod
+
 
 MAX_PROMPTS = 12
-MAX_PROMPT_CHARS = 320
+MAX_PROMPT_CHARS = 2000
 MAX_CAPTION_CHARS = 420
 DEFAULT_TIMEOUT = 60.0
 
@@ -133,6 +135,9 @@ def dataset_prompt_context(dataset_dir: Path, *, limit: int = 8) -> dict:
         info = {}
     cfg = info.get("cfg") if isinstance(info.get("cfg"), dict) else {}
     trigger = str(info.get("trigger") or cfg.get("trigger") or "").strip()
+    scheme = scheme_mod.normalize(str(info.get("scheme") or cfg.get("scheme") or ""))
+    if not scheme_mod.uses_trigger(scheme):
+        trigger = ""
     raw_items = _read_json(Path(dataset_dir) / "items.json", [])
     if not isinstance(raw_items, list):
         raw_items = []
@@ -165,6 +170,7 @@ def dataset_prompt_context(dataset_dir: Path, *, limit: int = 8) -> dict:
                 captions.append(caption[:MAX_CAPTION_CHARS])
     return {
         "trigger": trigger,
+        "scheme": scheme,
         "captions": captions,
         "tags": tags[:24],
         "captioned": len(captions),

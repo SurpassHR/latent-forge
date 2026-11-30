@@ -38,7 +38,7 @@ const initial: ModalRuntimeStatus = {
 };
 
 describe('ModalRuntimeModal', () => {
-  it('saves launch, resource release and token settings', async () => {
+  it('saves launch and resource release settings', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, app_name: 'next-fizgig' }));
     render(<ModalRuntimeModal open initial={initial} onClose={vi.fn()} onSave={onSave} />);
@@ -46,14 +46,14 @@ describe('ModalRuntimeModal', () => {
     await user.clear(screen.getByLabelText('Modal App 名'));
     await user.type(screen.getByLabelText('Modal App 名'), 'next-fizgig');
     await user.selectOptions(screen.getByLabelText('Modal 保活容器'), '0');
-    await user.type(screen.getByLabelText('Modal 代理令牌'), 'wk-new.ws-secret');
     await user.click(screen.getByRole('button', { name: '保存启动配置' }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     const input = onSave.mock.calls[0][0];
     expect(input.app_name).toBe('next-fizgig');
     expect(input.min_containers).toBe(0);
-    expect(input.proxy_token).toBe('wk-new.ws-secret');
-    expect(input.fizgig_url).toContain('modal.run');
+    expect(input.auto_proxy_token).toBe(true);
+    expect(input.fizgig_url).toBeUndefined();
+    expect(input.proxy_token).toBeUndefined();
   });
 });

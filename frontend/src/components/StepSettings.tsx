@@ -1,5 +1,4 @@
-import { useState, type ReactNode } from 'react';
-import { StudioIcon } from '@xmsthc/studio-ui';
+import type { ReactNode } from 'react';
 import styles from './StepSettings.module.css';
 
 /**
@@ -21,27 +20,16 @@ export function StepSettings({
   className?: string;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   return (
-    <section className={`${styles.panel} ${open ? styles.open : ''} ${className}`}>
-      <button
-        type="button"
-        className={styles.toggle}
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <span>
-          {eyebrow && <small>{eyebrow}</small>}
-          <strong>{title || '步骤设置'}</strong>
-        </span>
-        <StudioIcon name={open ? 'chevron-down' : 'chevron-right'} size={14} />
-      </button>
-      {open && (
-        <div className={styles.body}>
-          {actions && <div className={styles.actions}>{actions}</div>}
-          {children}
-        </div>
-      )}
+    <section className={`${styles.panel} ${className}`}>
+      <header className={styles.head}>
+        {eyebrow && <small>{eyebrow}</small>}
+        <strong>{title || '步骤设置'}</strong>
+      </header>
+      <div className={styles.body}>
+        {actions && <div className={styles.actions}>{actions}</div>}
+        {children}
+      </div>
     </section>
   );
 }

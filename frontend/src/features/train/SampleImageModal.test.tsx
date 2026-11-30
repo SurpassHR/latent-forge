@@ -31,7 +31,7 @@ describe('SampleImageModal', () => {
       />,
     );
 
-    expect(screen.getByText('2 / 3 · ← → 切换')).toBeInTheDocument();
+    expect(screen.getByText('P1 · 2 / 3 · ← → 切换')).toBeInTheDocument();
     await user.keyboard('{ArrowLeft}');
     expect(onNavigate).toHaveBeenLastCalledWith(samples[0]);
     await user.keyboard('{ArrowRight}');
@@ -65,5 +65,36 @@ describe('SampleImageModal', () => {
       />,
     );
     expect(screen.getByRole('button', { name: '下一张样例图' })).toBeDisabled();
+  });
+
+  it('does not cross into another prompt row', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const prompted = [
+      { name: 'run_e000001_00_1.png', path: '/p0-e1.png', epoch: 1 },
+      { name: 'run_e000002_00_2.png', path: '/p0-e2.png', epoch: 2 },
+      { name: 'run_e000001_01_1.png', path: '/p1-e1.png', epoch: 1 },
+      { name: 'run_e000002_01_2.png', path: '/p1-e2.png', epoch: 2 },
+    ] as TrainingSample[];
+    render(
+      <SampleImageModal
+        sample={prompted[1]}
+        job={{
+          ...job,
+          samples: prompted,
+          sample_prompts: ['prompt zero', 'prompt one'],
+        }}
+        url="/api/sample/p0-e2.png"
+        onNavigate={onNavigate}
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText('P1 · 2 / 2 · ← → 切换')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下一张样例图' })).toBeDisabled();
+    await user.keyboard('{ArrowRight}');
+    expect(onNavigate).not.toHaveBeenCalled();
+    await user.keyboard('{ArrowLeft}');
+    expect(onNavigate).toHaveBeenLastCalledWith(prompted[0]);
   });
 });

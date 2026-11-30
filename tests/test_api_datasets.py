@@ -642,6 +642,30 @@ class TestDatasetBatchActions:
         assert (tmp_path / "dataset" / first / "0000.jpg").is_file()
         assert (tmp_path / "dataset" / second / "0000.jpg").is_file()
 
+    def test_merge_can_remove_the_sources_it_absorbed(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 2)
+        second = self.imported(client, tmp_path, "second", 3)
+        r = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": "combined", "delete_sources": True,
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["deleted_sources"] == [first, second]
+        assert not (tmp_path / "dataset" / first).exists()
+        assert not (tmp_path / "raw" / first).exists()
+        assert (tmp_path / "dataset" / "combined" / "0004.jpg").is_file()
+
+    def test_merge_never_deletes_the_dataset_it_overwrites(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 2)
+        r = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": first, "overwrite": True,
+            "delete_sources": True,
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["deleted_sources"] == [second]
+        assert (tmp_path / "dataset" / first / "0002.jpg").is_file()
+        assert (tmp_path / "dataset" / first / "items.json").is_file()
+
     def test_bulk_delete_reports_each_result_and_can_remove_raw(self, client, tmp_path):
         first = self.imported(client, tmp_path, "first", 1)
         second = self.imported(client, tmp_path, "second", 1)

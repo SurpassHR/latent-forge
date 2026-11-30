@@ -2,6 +2,94 @@
 
 ## Unreleased
 
+### 设置项不再折叠
+
+- 页面内的 `StepSettings` 检查器（如「PACKAGE 训练包控制台」）改为始终展开，不再显示折叠/展开按钮。
+- 训练页的「样本提示词（可选）」也不再使用 `<details>` 折叠，直接显示编辑器。
+- 日志和 Agent 工具调用仍可折叠；它们不是设置项。
+
+### 后端配置拆分与「后端控制」页
+
+- 工作台设置从单一「训练后端」拆成「Fizgig 训练」「Modal 启动」「放大后端」「打标后端」
+  四个配置面板；旧 `backend` Tab 自动映射到 Fizgig。
+- 侧边栏「工作流」下新增 `#/runtimes`「后端控制」：集中启停 Fizgig/Modal、检测 ComfyUI
+  与打标服务，并展示进程/启动日志。
+- Fizgig 新增本机/SSH 进程启动器（`data/fizgig_process.json`）：启动命令、停止命令、
+  工作目录、健康 URL 和超时；启动后轮询 Fizgig，停止时关闭进程。
+- 打标新增「内置 JoyCaption / OpenAI 兼容 LLM」后端（`data/caption.json`）：模型目录、
+  llama-server、Base URL、模型、API Key、max tokens/timeout 等；API Key 只写不读。
+  `CaptionClient` 支持 Bearer 鉴权，服务端、MCP 与 CLI 共用配置。
+- 放大页的 ComfyUI 连接、已保存端点、T4 短边上限和自定义工作流搬到「放大后端」；
+  放大页只保留训练底座、强制处理和结果。
+- Modal 启动配置不再重复填写 Fizgig URL/代理令牌；启动时发现的值仍自动写回 Fizgig 连接。
+
+### 恢复产物不再只认 Modal
+
+「恢复产物」以前只从 Modal Volume 拉文件，训练跑在普通 Fizgig 主机（data/fizgig.json 里的 url）时会报「Modal Volume 里读不到训练输出目录」。现在先用 Fizgig 自己的 /api/download 按 `<output_dir>/<lora>.safetensors`、`<lora>-0000NN.safetensors` 取，取不到才回退 Modal；两处都没有时错误信息会同时说明。新增 tests/test_train_recover.py。
+- style 数据集新增 `short_style_caption()`：30–45 词、只写内容，体型/皮肤/光影/媒介词全部剔除，让风格特征只能由 LoRA 承载。
+
+### 训练产物备份到 Hugging Face
+
+- 新增 data/hf_backup.json 与 GET/PUT /api/hf-backup：训练任务完成后，把这次 run 的
+  LoRA（每个 epoch）和采样图上传到指定 Hub 仓库（路径 {dataset}/{lora}/loras|samples），
+  逐个按大小校验；只有全部校验通过才允许删除本地，避免"传一半就删"。
+- 删除走 Fizgig 自己的「删除 run」（checkpoints/states/previews），不碰训练文件夹；
+  上传在后台线程，失败只记在任务的 backup 字段，不影响队列。
+- 手动入口：./start.sh cli hf-sync --run <lora> [--dry-run] [--delete]。
+  token 只从 HF_TOKEN / HUGGINGFACE_TOKEN / ~/.huggingface/token 读取，不写进仓库。
+
+### 从 LoRA 文件反查训练配置
+
+- 新增 `ldp inspect <file.safetensors>`（也可 `./start.sh cli inspect … --json`）：只读
+  safetensors 的 JSON 头，不加载 torch，输出 rank/alpha、覆盖的层与模块、dtype、底座，
+  以及元数据里的学习率、优化器、调度/预热、epoch/step/batch、种子、分辨率、数据量与触发词。
+  支持 kohya `ss_*`、AI Toolkit 与 Fizgig 的 `fizgig_training_config`；元数据被剥掉的文件
+  会明确说明只剩结构可推断。
+
+### 训练分辨率补全到 1536
+
+- 训练表单的「正式 MP」以前写死 `0.25–1.0`（队列审批框是 `0.5–2.0`），选不到 1536。
+  现在两端都用 Fizgig 的完整档位 `0.25 / 0.37 / 0.5 / 0.75 / 1.0 / 1.05 / 1.5 / 2.0 / 2.4 / 3.0 / 4.2`，
+  并按 `launch.py train_side()` 的算法在选项里标出实际边长：`2.4 MP · 1536×1536`、`1.0 MP · 992×992`。
+
+### style caption 清理补全
+
+- 修复 `clean_style_caption()` 只认 `Digital illustration of …` 开头的问题：
+  JoyCaption 实际会写 `This is a digital anime-style illustration of …`、
+  `This digital drawing features …`、`The image is a CGI-rendered image depicting …`，
+  旧正则会残留成 `This is a digital of …`。现在引导句整体去掉，主语从句保留。
+- 同时丢弃整句只有媒介的句子（`This is a digital drawing in an anime style.`）和结尾
+  的画风评论（`The overall style is clean …, typical of modern anime art.`）。
+
+### 合并数据集：可以顺手清掉源数据集
+
+- 合并弹窗新增「合并后删除源数据集」（默认勾选）：合并成功后把源数据集连同它们的
+  原始采集目录一起删掉，源数据集不再在库里占位；覆盖同名数据集时，作为目标的那一个
+  会保留。不勾选则维持原来的「源数据集默认保留」。
+- 合并 API 新增 `delete_sources` 字段，返回 `deleted_sources`；前端提示会写明删了几个。
+
+### 修复：最后一张图片总是打标失败
+
+- 根因是本地 llama-server 的 KV 缓存由各 slot 共享：默认 4 个 slot 分摊
+  `-c 4096`，每条 JoyCaption 请求约 1014 token，长批次尾部请求会被旧 slot 的
+  缓存挤掉。内置打标服务改为 `-c 8192 -np 1`（顺序打标，一份完整缓存）。
+- 兜底：打标阶段结束仍有缺图时会重启打标服务再补打一轮，并记录失败文件名；
+  多个任务复用同一打标进程时各自持有引用，先结束的任务不会把它关掉。
+- 空回复不再当作成功（会被重试），单张图片读不出来只算这一张失败，不再中断整批。
+
+- 训练过程样例改为按采样提示词分组对比：每条 prompt 一行，行内按 epoch 排列；
+  队列卡片只显示每条 prompt 的最新一张并标注 P1/P2…，详情与样例大图沿用同一顺序。
+  不再把不同 prompt 的图片混在一个平铺网格里；大图左右切换被限制在当前 prompt 行内。
+- style scheme 的 JoyCaption 结果会自动去掉“Digital illustration of / anime-style”
+  等媒介开头和水印/UI 句子；采样 prompt 上限从 320 提高到 2000 字符，长 tag 提示词不再被截断。
+- 打标大图弹窗现在在图下方显示完整 caption；单张打标失败会发出 caption_error
+  事件并写入日志，同时在一轮结束后自动重试一次，不再静默留下“未打标”。
+  裁剪阶段对 upscale=false 的任务不再误弹 SeedVR2 门禁。
+- 新增数据集 scheme：动漫角色、真人、画风、景色。scheme 与训练底座 preset 分开，
+  决定 caption 省略策略、触发词是否有效、建议张数、步数公式与起始 rank；
+  风格数据集不再自动前置触发词，角色/风格 caption 会在 preflight 中检查外貌或媒介泄露。
+  界面新建、数据集配置、采集页与 MCP/CLI 都可指定；旧数据集不传 scheme 时保持原行为。
+  设计与参考仓库差异见 [docs/dataset-schemes.md](docs/dataset-schemes.md)。
 - 新增 i2i（start/end 配对）数据集模块：数据集库「新建」先选 T2I / I2I 创建空数据集，
   采集与导入不在新建时选择。T2I 的开始页可随时采集或导入；I2I 配对页左右导入，
   或从两个已有采集按同名文件配对。左右面板分别粘贴/拖入/文件夹导入，

@@ -6,16 +6,14 @@ one FIFO queue, one GPU run at a time.  A job can be a low-resolution test run
 parks at ``waiting_approval`` with its generated samples; approving it creates
 the formal job.  A formal run can also be continued from its newest Fizgig
 checkpoint (``strategy="continue"``) without editing the running job.  The
-queue is persisted under ``data/train_queue.json`` so a Studio restart does not
-lose the plan.
+queue lives in SQLite (``data/train_queue.sqlite3``, one row per job) so a Studio
+restart does not lose the plan and a single bad write cannot wipe it.
 """
 
 from __future__ import annotations
 
 import copy
-import json
 import re
-import os
 import shutil
 import threading
 import time
@@ -24,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from .train_store import TrainingStore
 from .fizgig import FizgigError, build_train_values
 from .sample_prompts import normalise_prompts, prompt_for_sample, retarget_trigger
 
@@ -59,6 +58,7 @@ class TrainingQueue:
         autostart: bool = True,
     ):
         self._state_path = state_path
+        self._store = TrainingStore(state_path)
         self._client_factory = client_factory
         self._dataset_check = dataset_check
         self._upload_dataset = upload_dataset
@@ -82,7 +82,7 @@ class TrainingQueue:
         path = self._path()
         if str(path) == self._loaded_path:
             return
-        self._jobs = self._read_jobs(path)
+        self._jobs = self._store.list()
         self._loaded_path = str(path)
         # A Studio restart cannot keep the in-memory subprocess.  Leave the
         # record visible and retryable rather than silently pretending it runs.
@@ -95,72 +95,9 @@ class TrainingQueue:
         if changed:
             self._save_locked()
 
-    def _read_jobs(self, path: Path) -> list[dict[str, Any]]:
-        """The persisted jobs, retried; a bad file is never traded for ``[]``.
-
-        A single unreadable read used to leave the process with an empty queue
-        and the next save wiped the real file.  Now the broken file is kept as
-        ``*.corrupt-*``, the last good ``.bak`` is used if it parses, and
-        nothing is overwritten when neither can be read.
-        """
-        error = ""
-        for attempt in range(3):
-            try:
-                raw = path.read_text()
-            except FileNotFoundError:
-                return []
-            except OSError as exc:
-                error = str(exc)
-                time.sleep(0.05)
-                continue
-            try:
-                data = json.loads(raw)
-            except ValueError as exc:
-                error = str(exc)
-                break
-            jobs = data.get("jobs") if isinstance(data, dict) else None
-            return jobs if isinstance(jobs, list) else []
-        corrupt = path.with_suffix(path.suffix + f".corrupt-{int(time.time())}")
-        try:
-            shutil.copy2(path, corrupt)
-        except OSError:
-            pass
-        backup = path.with_suffix(path.suffix + ".bak")
-        try:
-            restored = json.loads(backup.read_text())
-        except (OSError, ValueError):
-            restored = None
-        jobs = restored.get("jobs") if isinstance(restored, dict) else None
-        if not isinstance(jobs, list):
-            raise RuntimeError(
-                f"训练队列文件读不出来（{error}）；已保留副本 {corrupt.name}，没有覆盖它。"
-                "修好或删掉它之后重启 Studio。")
-        self._jobs = jobs
-        self._save_locked()
-        return jobs
-
     def _save_locked(self) -> None:
-        path = self._path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._backup_locked(path)
-        payload = json.dumps({"jobs": self._jobs}, ensure_ascii=False, indent=1)
-        temp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-        temp.write_text(payload + "\n")
-        temp.replace(path)
-
-    def _backup_locked(self, path: Path) -> None:
-        """Keep the previous readable file; never let a broken one replace it."""
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            return
-        if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
-            return
-        try:
-            path.with_suffix(path.suffix + ".bak").write_text(
-                json.dumps(data, ensure_ascii=False, indent=1) + "\n")
-        except OSError:
-            pass
+        """Persist pending changes: one row per job, never a whole-queue rewrite."""
+        self._store.flush(self._jobs)
 
     def _find(self, job_id: str) -> dict | None:
         return next((job for job in self._jobs if job.get("id") == job_id), None)

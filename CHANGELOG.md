@@ -56,17 +56,19 @@
   嵌套块（`launcher` / `local` / `openai`）的补丁也会把同块其它字段重置成默认值。
   现在请求体接受 `provider_id`，且嵌套块按字段合并，只改一项不会再清掉其它的。
 
-### 训练队列不再被静默清空
+### 训练队列改为 SQLite，禁止整表覆盖
 
-队列仍然存在 `data/train_queue.json`（单个写者 + 原子替换 + 可直接读，不是 SQLite），
-但原来有一条会丢数据的路径：读取失败时把空列表当成队列内容，并且立刻设上「已加载」标记，
+队列从 `data/train_queue.json` 换成 `data/train_queue.sqlite3`（WAL + busy_timeout），一行一个任务。
+原来会丢数据的路径是：读取失败时把空列表当成队列内容，并且立刻设上「已加载」标记，
 于是这一次进程里的第一次保存就把整个文件覆盖成空的。
 
-- 读取会重试；坏文件先原样留一份 `train_queue.json.corrupt-<时间戳>`，能从
-  `train_queue.json.bak` 读出旧队列就自动恢复，两者都读不出来时直接报错、**绝不覆盖**。
-- 每次保存前把上一份可读文件留成 `train_queue.json.bak`；临时文件名带上 pid，
-  两个进程同时写也不会互相踩。
-- 新增 `tests/test_train_queue_persistence.py`：坏文件从备份恢复、没有备份时不覆盖。
+- 写入只按行执行：新任务 `INSERT`、改动 `UPDATE … WHERE id = ?`、移除 `DELETE`；不再有任何
+  「把整份队列写回去」的操作，两个进程同时写也不会互相覆盖或删掉对方的任务。
+- 旧 `train_queue.json` 在第一次启动时导入一次，然后改名为 `train_queue.json.imported-<时间戳>`
+  留档；读不出来的旧文件会留一份 `.corrupt-<时间戳>`，既不会被删也不会被覆盖。
+- 重启后仍在跑的任务标成 `interrupted`，可重试。
+- 新增 `tests/test_train_queue_persistence.py`：按行写入互不覆盖、旧 JSON 只导入一次、
+  坏旧文件保留、重启标记 `interrupted`。
 
 ### 恢复产物不再只认 Modal
 

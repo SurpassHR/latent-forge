@@ -104,7 +104,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 agent_model_registry = CodexModelRegistry(lambda: DATA_DIR)
 agent_manager = AgentManager(ROOT, lambda: DATA_DIR, model_registry=agent_model_registry)
 training_queue = TrainingQueue(
-    lambda: DATA_DIR / "train_queue.json",
+    lambda: DATA_DIR / "train_queue.sqlite3",
     client_factory=lambda: _fizgig_client(),
     dataset_check=lambda name: _dataset_dir(name) is not None,
     upload_dataset=lambda name: _fizgig_upload(name),

@@ -3,13 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, ConfirmDialog, Page, PageHeader, useToast } from '@xmsthc/studio-ui';
 import { AppShell } from '../../components/AppShell';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
-import { useCaptionBackend, useDatasets, useFizgig, useFizgigProcess, useModalRuntime, useServerStatus, useTrainingQueue } from '../../api/hooks';
+import { useAgentSettings, useCaptionBackend, useDatasets, useFizgig, useFizgigProcess, useModalRuntime, useServerStatus, useTrainingQueue } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { queryKeys } from '../../app/query';
-import { fizgigProcessLabel, modalPhaseLabel } from '../../lib/runtimeLabels';
+import { fizgigProcessLabel, modalPhaseLabel, providerAvailability } from '../../lib/runtimeLabels';
 import styles from './RuntimesPage.module.css';
 
 function phaseTone(phase?: string) {
@@ -31,6 +31,15 @@ export function RuntimesPage() {
   const runtime = useModalRuntime().data;
   const queue = useTrainingQueue().data;
   const caption = useCaptionBackend().data;
+
+  const agentQuery = useAgentSettings('', true, 30_000);
+  const providerError = agentQuery.isError
+    ? (agentQuery.error instanceof Error ? agentQuery.error.message : '无法读取 Provider 设置')
+    : '';
+  const providerSettings = agentQuery.data;
+  const provider = providerAvailability(providerSettings, providerError);
+  const providerId = providerSettings?.provider?.id || providerSettings?.selection.provider_id || '';
+  const providerModel = providerSettings?.selection.model_id || '';
   const comfyConfig = useQuery({
     queryKey: queryKeys.comfyConfig,
     queryFn: () => source.getComfyConfig(),
@@ -162,22 +171,37 @@ export function RuntimesPage() {
     }
   };
 
+  const testProvider = async () => {
+    if (!providerId) return;
+    setBusy('provider-test');
+    try {
+      const result = await source.testAgentProvider(providerId);
+      if (!result.ok) throw new Error(String(result.detail || 'Provider 连接失败'));
+      await client.invalidateQueries({ queryKey: ['agent-settings'] });
+      pushToast({ message: `Provider 可用 · ${providerId}`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '检测 Provider 失败', tone: 'danger' });
+    } finally {
+      setBusy('');
+    }
+  };
+
   return (
     <AppShell
       activeStage="runtimes"
       serverOnline={Boolean(server?.running)}
-      statusText="Fizgig / Modal / 放大 / 打标后端"
+      statusText="Fizgig / Modal / 放大 / 打标 / Provider"
       datasets={datasets}
       onNavigate={(stage) => navigate(workspaceStagePath(stage))}
       inspectorTitle="后端控制"
       inspectorEyebrow="RUNTIME"
-      inspector={<p className={styles.detail}>启动、停止和连通性检测集中在这里；配置在「工作台设置」里。</p>}
+      inspector={<p className={styles.detail}>启动、停止和连通性检测集中在这里（含 Agent/生成用的 Provider）；配置在「工作台设置」里。</p>}
     >
       <Page>
         <PageHeader
           kicker="RUNTIME / BACKENDS"
           title="后端控制"
-          description="Fizgig 训练、Modal 唤醒、ComfyUI 放大和 JoyCaption/LLM 打标的状态与启停。"
+          description="Fizgig 训练、Modal 唤醒、ComfyUI 放大、JoyCaption/LLM 打标和 Agent/生成 Provider 的状态与启停。"
           actions={<Badge tone="accent" dot>全局</Badge>}
         />
 
@@ -262,6 +286,37 @@ export function RuntimesPage() {
               <Button size="sm" variant="danger" icon="close" onClick={() => setStopCaptionOpen(true)} disabled={Boolean(busy) || caption?.backend === 'openai' || !caption?.status.running || (caption?.status.refcount ?? 0) > 0}>停止服务</Button>
               <Button size="sm" icon="server" onClick={() => void checkCaption()} disabled={Boolean(busy)}>检测</Button>
               <Button size="sm" icon="settings" onClick={() => openWorkspaceSettings('caption')}>配置</Button>
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <div className={styles.head}>
+              <div><span className={styles.kicker}>PROVIDER / AGENT + 生成</span><strong>Provider</strong></div>
+              <Badge tone={provider.tone} dot>{provider.label}</Badge>
+            </div>
+            <p className={styles.detail}>{provider.detail}</p>
+            <div className={styles.meta}>
+              {providerSettings?.provider && (
+                <>
+                  <Badge tone={providerSettings.provider.source === 'codex' ? 'default' : 'accent'}>
+                    {providerSettings.provider.source === 'codex' ? 'Codex' : 'Studio'}
+                  </Badge>
+                  <span>{providerSettings.provider.name}</span>
+                </>
+              )}
+              {providerSettings?.provider?.base_url && <code>{providerSettings.provider.base_url}</code>}
+              {providerModel && <code>{providerModel}</code>}
+            </div>
+            <div className={styles.statusLine}>
+              <span>鉴权</span>
+              <span>{providerSettings?.provider?.has_token ? '已配置' : '无密钥'}</span>
+              <span>{providerSettings?.models.length ?? 0} 个模型</span>
+              <span>{providerSettings?.providers.length ?? 0} 个 Provider</span>
+              {providerSettings?.models_cached && <span>模型列表来自缓存</span>}
+            </div>
+            <div className={styles.actions}>
+              <Button size="sm" icon="refresh" onClick={() => void testProvider()} disabled={Boolean(busy) || !providerId}>检测</Button>
+              <Button size="sm" icon="settings" onClick={() => openWorkspaceSettings('providers')}>配置</Button>
             </div>
           </section>
         </div>

@@ -263,6 +263,14 @@ test('shows the backend control page and split settings panels', async ({ page }
   await expect(page.getByText('放大后端').first()).toBeVisible();
   await expect(page.getByText('打标后端').first()).toBeVisible();
 
+  const providerCard = page.locator('section').filter({ hasText: 'PROVIDER / AGENT + 生成' });
+  await expect(providerCard.getByText('可用').first()).toBeVisible();
+  await expect(providerCard.getByText('127.0.0.1:10100/v1')).toBeVisible();
+  await expect(providerCard.getByRole('button', { name: '检测' })).toBeVisible();
+
+  await providerCard.getByRole('button', { name: '检测' }).click();
+  await expect(page.getByText(/Provider 可用/)).toBeVisible();
+
   await page.getByRole('button', { name: '工作台设置' }).click();
   await page.getByRole('tab', { name: 'Fizgig 训练' }).click();
   await expect(page.getByText('本机 / SSH 启动器')).toBeVisible();

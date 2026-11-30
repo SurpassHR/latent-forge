@@ -190,13 +190,14 @@ export function useAgentStatus(enabled = true) {
   });
 }
 
-export function useAgentSettings(providerId = '', enabled = true) {
+export function useAgentSettings(providerId = '', enabled = true, refetchInterval = 0) {
   const source = useStudioSource();
   return useQuery({
     queryKey: queryKeys.agentSettings(providerId),
     queryFn: () => source.getAgentSettings(providerId),
     enabled,
     staleTime: 20_000,
+    refetchInterval: refetchInterval || false,
     retry: 0,
   });
 }

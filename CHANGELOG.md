@@ -14,6 +14,9 @@
   四个配置面板；旧 `backend` Tab 自动映射到 Fizgig。
 - 侧边栏「工作流」下新增 `#/runtimes`「后端控制」：集中启停 Fizgig/Modal、检测 ComfyUI
   与打标服务，并展示进程/启动日志。
+- 「后端控制」页新增「Provider」卡片：显示 Agent 与「AI 生成 4 条」共用的 Provider 名称、
+  Base URL、模型、鉴权和模型数量，可用性分可用 / 缓存可用 / 模型不可用 / 协议不兼容 /
+  未配置 / 不可达六种；「检测」按钮会强制刷新模型列表。卡片 30 秒轮询，服务端模型列表缓存 60 秒。
 - Fizgig 新增本机/SSH 进程启动器（`data/fizgig_process.json`）：启动命令、停止命令、
   工作目录、健康 URL 和超时；启动后轮询 Fizgig，停止时关闭进程。
 - 打标新增「内置 JoyCaption / OpenAI 兼容 LLM」后端（`data/caption.json`）：模型目录、

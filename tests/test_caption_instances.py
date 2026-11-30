@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server as server_mod
-from ldp.caption_backend import load_config
+from ldp.caption_backend import load_config, resolve_openai, save_config
 
 
 @pytest.fixture
@@ -81,3 +81,39 @@ def test_caption_instance_errors_are_explicit(client):
     assert client.delete("/api/caption/instances/nope").status_code == 404
     assert client.post("/api/caption/instances/nope/select", json={}).status_code == 404
     assert client.post("/api/caption/instances/nope/test").status_code == 404
+
+
+def test_openai_instance_can_borrow_a_studio_provider(tmp_path):
+    (tmp_path / "codex_providers.json").write_text(json.dumps({"providers": [{
+        "id": "vision", "name": "Vision", "base_url": "https://llm.example/v1/",
+        "api_key": "sk-provider", "wire_api": "responses",
+    }]}))
+    save_config(tmp_path, {"backend": "openai",
+                           "openai": {"provider_id": "vision", "model": "vision-8b"}})
+    config = load_config(tmp_path)
+    assert config["openai"]["provider_id"] == "vision"
+    # Nothing is copied out of the provider into caption.json.
+    assert config["openai"]["base_url"] == ""
+    assert config["openai"]["api_key"] == ""
+
+    resolved = resolve_openai(tmp_path, config)
+    assert resolved["base_url"] == "https://llm.example/v1"
+    assert resolved["api_key"] == "sk-provider"
+    assert resolved["model"] == "vision-8b"
+
+
+def test_manual_openai_fields_stay_in_charge_without_a_provider(tmp_path):
+    save_config(tmp_path, {"backend": "openai",
+                           "openai": {"base_url": "https://manual/v1",
+                                      "api_key": "sk-manual", "model": "m"}})
+    resolved = resolve_openai(tmp_path, load_config(tmp_path))
+    assert resolved["base_url"] == "https://manual/v1"
+    assert resolved["api_key"] == "sk-manual"
+
+
+def test_unknown_provider_falls_back_to_the_manual_fields(tmp_path):
+    save_config(tmp_path, {"backend": "openai",
+                           "openai": {"provider_id": "gone",
+                                      "base_url": "https://manual/v1", "model": "m"}})
+    resolved = resolve_openai(tmp_path, load_config(tmp_path))
+    assert resolved["base_url"] == "https://manual/v1"

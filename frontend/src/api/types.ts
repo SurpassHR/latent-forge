@@ -552,6 +552,7 @@ export interface CaptionOpenAIConfig {
   base_url: string;
   model: string;
   has_api_key: boolean;
+  provider_id: string;
   max_tokens: number;
   timeout: number;
   temperature: number;

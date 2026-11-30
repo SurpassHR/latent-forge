@@ -102,6 +102,7 @@ def _normalise(raw: dict[str, Any]) -> dict[str, Any]:
         "base_url": str(openai.get("base_url") or "").strip().rstrip("/"),
         "model": str(openai.get("model") or "").strip(),
         "api_key": str(openai.get("api_key") or ""),
+        "provider_id": str(openai.get("provider_id") or "").strip(),
         "max_tokens": _as_int(openai.get("max_tokens"), 512, minimum=16, maximum=8192),
         "timeout": _as_float(openai.get("timeout"), 180.0, minimum=10.0, maximum=1800.0),
         "temperature": _as_float(openai.get("temperature"), 0.6, minimum=0.0, maximum=2.0),
@@ -161,6 +162,8 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
     # API key is write-only: omitted means keep, explicit empty string clears.
     if "api_key" in openai_patch and openai_patch["api_key"] is not None:
         config["openai"]["api_key"] = str(openai_patch["api_key"])
+    if "provider_id" in openai_patch and openai_patch["provider_id"] is not None:
+        config["openai"]["provider_id"] = str(openai_patch["provider_id"]).strip()
     if openai_patch.get("max_tokens") is not None:
         config["openai"]["max_tokens"] = _as_int(
             openai_patch["max_tokens"], config["openai"]["max_tokens"],
@@ -197,6 +200,34 @@ def _fallback_name(values: dict[str, Any]) -> str:
             or "内置 JoyCaption")[:80]
 
 
+
+
+def provider_connection(data_dir: Path, provider_id: str) -> dict[str, Any]:
+    """Resolve one Provider & Models entry (endpoint + token), on demand."""
+    from .agent_models import CodexModelRegistry
+    return CodexModelRegistry(lambda: Path(data_dir)).provider_connection(provider_id)
+
+
+def resolve_openai(data_dir: Path, config: dict[str, Any]) -> dict[str, Any]:
+    """The OpenAI-compatible endpoint a caption call should use.
+
+    A caption instance can borrow a ``Provider & Models`` provider instead of
+    storing its own base URL and key: ``openai.provider_id`` wins over the
+    manually typed fields, and the provider's token never lands in caption.json.
+    """
+    openai = dict(config.get("openai") or {})
+    provider_id = str(openai.get("provider_id") or "").strip()
+    if not provider_id:
+        return openai
+    try:
+        connection = provider_connection(data_dir, provider_id)
+    except Exception:  # noqa: BLE001 - unknown provider falls back to manual fields
+        return openai
+    return {
+        **openai,
+        "base_url": str(connection.get("base_url") or openai.get("base_url") or "").rstrip("/"),
+        "api_key": str(connection.get("token") or ""),
+    }
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
     """A browser-safe view: never include the API key itself."""
     return {

@@ -44,6 +44,10 @@
   检测不会切换当前实例。「后端控制」页的卡片也显示 Modal 与打标的当前实例名。
 - 四个后端实例面板的控件位置与文案对齐「Provider & Models」：头部「刷新实例 + 新增实例」、
   左列「INSTANCES + 新增」、右列「保存修改 + 检测」、底部「CURRENT INSTANCE + 删除 / 设为当前」。
+- 打标实例选「OpenAI 兼容 LLM」时可以直接借用「Provider & Models」里的 Provider：实例只存
+  `openai.provider_id`，地址与密钥在调用时解析（不写进 `caption.json`，API Key 仍然只写不读）；
+  选「手动填写」才用实例自己的 Base URL / API Key。面板、`/api/caption/test`、单个实例检测、
+  MCP 状态检查都走同一套解析，Provider 不存在时回退到手动字段。
 
 ### 恢复产物不再只认 Modal
 

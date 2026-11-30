@@ -46,6 +46,7 @@ from ldp.caption_backend import (create_instance as create_caption_instance,
                                  delete_instance as delete_caption_instance,
                                  load_config as load_caption_config,
                                  load_instance as load_caption_instance,
+                                 resolve_openai as resolve_caption_openai,
                                  public_config as public_caption_config,
                                  public_instances as caption_public_instances,
                                  save_config as save_caption_config,
@@ -428,8 +429,9 @@ class JobManager:
     def caption_options(self) -> dict:
         config = load_caption_config(DATA_DIR)
         if config["backend"] == "openai":
-            return {"model": config["openai"]["model"],
-                    "api_key": config["openai"]["api_key"]}
+            endpoint = resolve_caption_openai(DATA_DIR, config)
+            return {"model": str(endpoint.get("model") or ""),
+                    "api_key": str(endpoint.get("api_key") or "")}
         return {}
 
     # ---- the stages ----
@@ -1260,10 +1262,9 @@ app = FastAPI(title="Latent Forge")
 def server_status():
     try:
         config = load_caption_config(DATA_DIR)
-        url = (str(config["openai"].get("base_url") or "")
-               if config["backend"] == "openai" else caption_service.default_url)
-        api_key = str(config["openai"].get("api_key") or "") if config["backend"] == "openai" else ""
-        ok, _ = caption_service_up(url, api_key=api_key, timeout=2.0)
+        endpoint = resolve_caption_openai(DATA_DIR, config) if config["backend"] == "openai" else {}
+        url = str(endpoint.get("base_url") or "") if config["backend"] == "openai" else caption_service.default_url
+        api_key = str(endpoint.get("api_key") or "") if config["backend"] == "openai" else ""
         return {"running": ok}
     except Exception:
         return {"running": False}
@@ -3314,8 +3315,10 @@ class CaptionBackendBody(BaseModel):
 def _caption_payload() -> dict:
     config = load_caption_config(DATA_DIR)
     status = caption_service.status()
-    api_key = str(config["openai"].get("api_key") or "") if config["backend"] == "openai" else ""
-    ok, detail = caption_service_up(str(status.get("url") or ""), api_key=api_key)
+    endpoint = resolve_caption_openai(DATA_DIR, config) if config["backend"] == "openai" else {}
+    url = str(endpoint.get("base_url") or status.get("url") or "")
+    api_key = str(endpoint.get("api_key") or "")
+    ok, detail = caption_service_up(url, api_key=api_key)
     return {
         **public_caption_config(config),
         "status": {**status, "reachable": ok, "detail": detail},
@@ -3501,9 +3504,9 @@ def update_caption_backend(body: CaptionBackendBody):
 def test_caption_backend():
     try:
         config = load_caption_config(DATA_DIR)
-        url = (str(config["openai"].get("base_url") or "")
-               if config["backend"] == "openai" else caption_service.default_url)
-        api_key = str(config["openai"].get("api_key") or "") if config["backend"] == "openai" else ""
+        endpoint = resolve_caption_openai(DATA_DIR, config) if config["backend"] == "openai" else {}
+        url = str(endpoint.get("base_url") or "") if config["backend"] == "openai" else caption_service.default_url
+        api_key = str(endpoint.get("api_key") or "") if config["backend"] == "openai" else ""
         ok, detail = caption_service_up(url, api_key=api_key)
         return {"reachable": ok, "url": url, "detail": detail,
                 "model": detail if ok else None, "backend": config["backend"]}
@@ -3593,9 +3596,11 @@ def test_caption_instance(instance_id: str):
     except instance_store.InstanceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
     if config["backend"] == "openai":
-        url = str(config["openai"].get("base_url") or "")
-        api_key = str(config["openai"].get("api_key") or "")
+        endpoint = resolve_caption_openai(DATA_DIR, config)
+        url = str(endpoint.get("base_url") or "")
+        api_key = str(endpoint.get("api_key") or "")
     else:
+        url, api_key = caption_service.default_url, ""
         url, api_key = caption_service.default_url, ""
     ok, detail = caption_service_up(url, api_key=api_key)
     return {"reachable": ok, "url": url, "detail": detail,

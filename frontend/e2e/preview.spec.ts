@@ -287,6 +287,14 @@ test('shows the backend control page and split settings panels', async ({ page }
   await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
   await page.getByRole('tab', { name: '打标后端' }).click();
   await expect(page.getByLabel('打标方式')).toBeVisible();
+  // Switching to the OpenAI-compatible backend exposes the Provider picker,
+  // which borrows the endpoint and key from Provider & Models.
+  await page.getByLabel('打标方式').selectOption('openai');
+  await expect(page.getByLabel('Provider')).toBeVisible();
+  await expect(page.getByLabel('API Key')).toBeVisible();
+  await page.getByLabel('Provider').selectOption('command_code');
+  await expect(page.getByLabel('API Key')).toHaveCount(0);
+  await expect(page.getByText(/地址与密钥在运行时从 Provider 解析/)).toBeVisible();
   await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
 });
 

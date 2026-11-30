@@ -404,6 +404,7 @@ class PreviewDataSource implements StudioDataSource {
     openai: {
       base_url: '',
       model: '',
+      provider_id: '',
       has_api_key: false,
       max_tokens: 512,
       timeout: 180,
@@ -426,6 +427,7 @@ class PreviewDataSource implements StudioDataSource {
       openai: {
         base_url: '',
         model: '',
+        provider_id: '',
         has_api_key: false,
         max_tokens: 512,
         timeout: 180,

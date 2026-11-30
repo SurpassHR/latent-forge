@@ -40,6 +40,7 @@ from . import __version__, i2i as i2i_store, labels as labels_mod, workspace
 from .build import build_dataset
 from .caption import caption_dir
 from .caption_backend import load_config as load_caption_config
+from .caption_backend import resolve_openai as resolve_caption_openai
 from .caption_service import CaptionService, service_up
 from .crop import crop_fractions, restore_image
 from .curate import curate
@@ -293,9 +294,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
     def ldp_caption_status(base_url: str = "") -> dict:
         status = captions.status()
         cfg = load_caption_config(data_root)
+        endpoint = resolve_caption_openai(data_root, cfg) if cfg["backend"] == "openai" else {}
         url = (base_url or os.environ.get("LDP_CAPTION_URL") or "").strip() \
-            or status.get("url") or captions.default_url
-        api_key = str(cfg["openai"].get("api_key") or "") if cfg["backend"] == "openai" else ""
+            or str(endpoint.get("base_url") or "") or status.get("url") or captions.default_url
+        api_key = str(endpoint.get("api_key") or "") if cfg["backend"] == "openai" else ""
         ok, detail = service_up(url, api_key=api_key)
         return {
             **status,                     # 本地模型目录 / llama-server / 是否本会话拉起

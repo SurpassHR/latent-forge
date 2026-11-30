@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, ConfirmDialog, EmptyState, Field, Input, Modal, Select, useToast } from '@xmsthc/studio-ui';
-import { useCaptionBackend } from '../../api/hooks';
+import { useAgentSettings, useCaptionBackend } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
@@ -16,7 +16,7 @@ type Kind = 'local' | 'openai';
 type Draft = { id: string; name: string; backend: Kind; local: CaptionLocalConfig; openai: CaptionOpenAIConfig; apiKey: string };
 
 const EMPTY_LOCAL: CaptionLocalConfig = { models_dir: '', model_file: '', mmproj_file: '', port: 8765, llama_server: '' };
-const EMPTY_OPENAI: CaptionOpenAIConfig = { base_url: '', model: '', has_api_key: false, max_tokens: 512, timeout: 180, temperature: 0.6, top_p: 0.9 };
+const EMPTY_OPENAI: CaptionOpenAIConfig = { base_url: '', model: '', has_api_key: false, provider_id: '', max_tokens: 512, timeout: 180, temperature: 0.6, top_p: 0.9 };
 const EMPTY_DRAFT: Draft = { id: '', name: '', backend: 'local', local: EMPTY_LOCAL, openai: EMPTY_OPENAI, apiKey: '' };
 
 function toDraft(instance: CaptionInstance): Draft {
@@ -41,7 +41,7 @@ function diffLocal(next: CaptionLocalConfig, current: CaptionLocalConfig): Parti
 
 function diffOpenAI(next: CaptionOpenAIConfig, current: CaptionOpenAIConfig): Partial<Omit<CaptionOpenAIConfig, 'has_api_key'>> | undefined {
   const patch: Record<string, string | number> = {};
-  for (const key of ['base_url', 'model', 'max_tokens', 'timeout', 'temperature', 'top_p'] as const) {
+  for (const key of ['base_url', 'model', 'provider_id', 'max_tokens', 'timeout', 'temperature', 'top_p'] as const) {
     if (next[key] !== current[key]) patch[key] = next[key];
   }
   return Object.keys(patch).length ? (patch as Partial<Omit<CaptionOpenAIConfig, 'has_api_key'>>) : undefined;
@@ -53,6 +53,7 @@ export function CaptionBackendPanel() {
   const navigate = useWorkspaceNavigate();
   const { pushToast } = useToast();
   const service = useCaptionBackend().data;
+  const providers = useAgentSettings().data?.providers ?? [];
   const instancesQuery = useQuery({ queryKey: INSTANCES_KEY, queryFn: () => source.getCaptionInstances(), retry: 0 });
   const data = instancesQuery.data;
   const instances = data?.instances ?? [];
@@ -290,12 +291,22 @@ export function CaptionBackendPanel() {
                   </>
                 ) : (
                   <>
+                    <Field label="Provider" hint="选「Provider & Models」里的 Provider 就直接借用它的地址与密钥，不必再填 Base URL / API Key">
+                      <Select value={draft.openai.provider_id} onChange={(event) => patchOpenAi({ provider_id: event.target.value })}>
+                        <option value="">手动填写</option>
+                        {providers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                      </Select>
+                    </Field>
                     <div className={backend.fields}>
-                      <Field label="Base URL" hint="例如 https://api.openai.com/v1"><Input value={draft.openai.base_url} onChange={(event) => patchOpenAi({ base_url: event.target.value })} placeholder="https://…/v1" /></Field>
-                      <Field label="模型" hint="可手填；检测会用 /models 校验"><Input value={draft.openai.model} onChange={(event) => patchOpenAi({ model: event.target.value })} placeholder="gpt-4o-mini / qwen-vl …" /></Field>
+                      {!draft.openai.provider_id && (
+                        <Field label="Base URL" hint="例如 https://api.openai.com/v1"><Input value={draft.openai.base_url} onChange={(event) => patchOpenAi({ base_url: event.target.value })} placeholder="https://…/v1" /></Field>
+                      )}
+                      <Field label="模型" hint={draft.openai.provider_id ? '填 Provider 上的模型 ID；地址与密钥由 Provider 提供' : '可手填；检测会用 /models 校验'}><Input value={draft.openai.model} onChange={(event) => patchOpenAi({ model: event.target.value })} placeholder="gpt-4o-mini / qwen-vl …" /></Field>
                     </div>
                     <div className={backend.fields3}>
-                      <Field label="API Key" hint="只保存在本机，不会返回浏览器"><Input type="password" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder={draft.openai.has_api_key ? '已保存；留空保持不变' : 'sk-…'} /></Field>
+                      {!draft.openai.provider_id && (
+                        <Field label="API Key" hint="只保存在本机，不会返回浏览器"><Input type="password" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} placeholder={draft.openai.has_api_key ? '已保存；留空保持不变' : 'sk-…'} /></Field>
+                      )}
                       <Field label="max tokens"><Input type="number" min={16} max={8192} value={draft.openai.max_tokens} onChange={(event) => patchOpenAi({ max_tokens: Math.max(16, Number(event.target.value) || 512) })} /></Field>
                       <Field label="timeout（秒）"><Input type="number" min={10} max={1800} value={draft.openai.timeout} onChange={(event) => patchOpenAi({ timeout: Math.max(10, Number(event.target.value) || 180) })} /></Field>
                     </div>
@@ -303,7 +314,12 @@ export function CaptionBackendPanel() {
                       <Field label="temperature"><Input type="number" step="0.1" min={0} max={2} value={draft.openai.temperature} onChange={(event) => patchOpenAi({ temperature: Math.max(0, Math.min(2, Number(event.target.value) || 0)) })} /></Field>
                       <Field label="top_p"><Input type="number" step="0.05" min={0} max={1} value={draft.openai.top_p} onChange={(event) => patchOpenAi({ top_p: Math.max(0, Math.min(1, Number(event.target.value) || 0)) })} /></Field>
                     </div>
-                    <p className={backend.hint}>请求会发送到 <code>/v1/chat/completions</code>，图片以 image_url 传入；留空 API Key 表示沿用已保存的令牌。</p>
+                    <p className={backend.hint}>
+                      请求会发送到 <code>/v1/chat/completions</code>，图片以 image_url 传入；
+                      {draft.openai.provider_id
+                        ? ' 地址与密钥在运行时从 Provider 解析，不会写进 caption.json。'
+                        : ' 留空 API Key 表示沿用已保存的令牌。'}
+                    </p>
                   </>
                 )}
 
@@ -343,11 +359,21 @@ export function CaptionBackendPanel() {
             </div>
           ) : (
             <>
+              <Field label="Provider" hint="借用「Provider & Models」的地址与密钥；选「手动填写」则自己填">
+                <Select value={createDraft.openai.provider_id} onChange={(event) => setCreateDraft({ ...createDraft, openai: { ...createDraft.openai, provider_id: event.target.value } })}>
+                  <option value="">手动填写</option>
+                  {providers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </Select>
+              </Field>
               <div className={backend.fields}>
-                <Field label="Base URL"><Input value={createDraft.openai.base_url} onChange={(event) => setCreateDraft({ ...createDraft, openai: { ...createDraft.openai, base_url: event.target.value } })} placeholder="https://…/v1" /></Field>
+                {!createDraft.openai.provider_id && (
+                  <Field label="Base URL"><Input value={createDraft.openai.base_url} onChange={(event) => setCreateDraft({ ...createDraft, openai: { ...createDraft.openai, base_url: event.target.value } })} placeholder="https://…/v1" /></Field>
+                )}
                 <Field label="模型"><Input value={createDraft.openai.model} onChange={(event) => setCreateDraft({ ...createDraft, openai: { ...createDraft.openai, model: event.target.value } })} placeholder="gpt-4o-mini / qwen-vl …" /></Field>
               </div>
-              <Field label="API Key" hint="可留空，稍后在实例详情里填写"><Input type="password" value={createDraft.apiKey} onChange={(event) => setCreateDraft({ ...createDraft, apiKey: event.target.value })} placeholder="sk-…" /></Field>
+              {!createDraft.openai.provider_id && (
+                <Field label="API Key" hint="可留空，稍后在实例详情里填写"><Input type="password" value={createDraft.apiKey} onChange={(event) => setCreateDraft({ ...createDraft, apiKey: event.target.value })} placeholder="sk-…" /></Field>
+              )}
             </>
           )}
           <p className={styles.hint}>新增后可以继续在这个面板里补充模型文件、mmproj 与生成参数。</p>

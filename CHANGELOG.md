@@ -26,7 +26,6 @@
 ### 恢复产物不再只认 Modal
 
 「恢复产物」以前只从 Modal Volume 拉文件，训练跑在普通 Fizgig 主机（data/fizgig.json 里的 url）时会报「Modal Volume 里读不到训练输出目录」。现在先用 Fizgig 自己的 /api/download 按 `<output_dir>/<lora>.safetensors`、`<lora>-0000NN.safetensors` 取，取不到才回退 Modal；两处都没有时错误信息会同时说明。新增 tests/test_train_recover.py。
-- style 数据集新增 `short_style_caption()`：30–45 词、只写内容，体型/皮肤/光影/媒介词全部剔除，让风格特征只能由 LoRA 承载。
 
 ### 训练产物备份到 Hugging Face
 
@@ -52,7 +51,7 @@
   现在两端都用 Fizgig 的完整档位 `0.25 / 0.37 / 0.5 / 0.75 / 1.0 / 1.05 / 1.5 / 2.0 / 2.4 / 3.0 / 4.2`，
   并按 `launch.py train_side()` 的算法在选项里标出实际边长：`2.4 MP · 1536×1536`、`1.0 MP · 992×992`。
 
-### style caption 清理补全
+### style 数据集的 caption 只写内容
 
 - 修复 `clean_style_caption()` 只认 `Digital illustration of …` 开头的问题：
   JoyCaption 实际会写 `This is a digital anime-style illustration of …`、
@@ -60,6 +59,10 @@
   旧正则会残留成 `This is a digital of …`。现在引导句整体去掉，主语从句保留。
 - 同时丢弃整句只有媒介的句子（`This is a digital drawing in an anime style.`）和结尾
   的画风评论（`The overall style is clean …, typical of modern anime art.`）。
+- style scheme 的 JoyCaption 结果会自动去掉“Digital illustration of / anime-style”
+  等媒介开头和水印/UI 句子。
+- 新增 `short_style_caption()`：30–45 词、只写内容，体型/皮肤/光影/媒介词全部剔除，
+  让风格特征只能由 LoRA 承载。
 
 ### 合并数据集：可以顺手清掉源数据集
 
@@ -77,19 +80,30 @@
   多个任务复用同一打标进程时各自持有引用，先结束的任务不会把它关掉。
 - 空回复不再当作成功（会被重试），单张图片读不出来只算这一张失败，不再中断整批。
 
+### 采样 prompt 上限与样例分组
+
 - 训练过程样例改为按采样提示词分组对比：每条 prompt 一行，行内按 epoch 排列；
   队列卡片只显示每条 prompt 的最新一张并标注 P1/P2…，详情与样例大图沿用同一顺序。
   不再把不同 prompt 的图片混在一个平铺网格里；大图左右切换被限制在当前 prompt 行内。
-- style scheme 的 JoyCaption 结果会自动去掉“Digital illustration of / anime-style”
-  等媒介开头和水印/UI 句子；采样 prompt 上限从 320 提高到 2000 字符，长 tag 提示词不再被截断。
-- 打标大图弹窗现在在图下方显示完整 caption；单张打标失败会发出 caption_error
-  事件并写入日志，同时在一轮结束后自动重试一次，不再静默留下“未打标”。
-  裁剪阶段对 upscale=false 的任务不再误弹 SeedVR2 门禁。
+- 采样 prompt 上限从 320 提高到 2000 字符，长 tag 提示词不再被截断。
+
+### 打标大图与失败反馈
+
+- 打标大图弹窗现在在图下方显示完整 caption。
+- 单张打标失败会发出 caption_error 事件并写入日志，同时在一轮结束后自动重试一次，
+  不再静默留下“未打标”。
+
+### 新增数据集 scheme
+
 - 新增数据集 scheme：动漫角色、真人、画风、景色。scheme 与训练底座 preset 分开，
   决定 caption 省略策略、触发词是否有效、建议张数、步数公式与起始 rank；
   风格数据集不再自动前置触发词，角色/风格 caption 会在 preflight 中检查外貌或媒介泄露。
   界面新建、数据集配置、采集页与 MCP/CLI 都可指定；旧数据集不传 scheme 时保持原行为。
   设计与参考仓库差异见 [docs/dataset-schemes.md](docs/dataset-schemes.md)。
+
+### 其他改动
+
+- 裁剪阶段对 upscale=false 的任务不再误弹 SeedVR2 门禁。
 - 新增 i2i（start/end 配对）数据集模块：数据集库「新建」先选 T2I / I2I 创建空数据集，
   采集与导入不在新建时选择。T2I 的开始页可随时采集或导入；I2I 配对页左右导入，
   或从两个已有采集按同名文件配对。左右面板分别粘贴/拖入/文件夹导入，

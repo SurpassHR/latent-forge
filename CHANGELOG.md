@@ -36,6 +36,12 @@
   `data/fizgig_process.json` 里的启动命令和 `comfyui.json` 里的 `endpoints` 会自动包成实例，
   训练默认值（family / preset / epochs / megapixels / sample prompt）仍留在全局。
 - 「后端控制」页的训练后端与放大后端卡片显示当前实例名和实例数量。
+- 「Modal 启动」和「打标后端」也改成实例列表：Modal 实例 = 项目目录 / CLI / GPU / 自动释放；
+  打标实例 = 内置 JoyCaption 或 OpenAI 兼容 LLM 及其参数。`data/modal.json` 与 `data/caption.json`
+  变成 `{active_id, instances}`，旧扁平配置自动包成实例；Modal 启动、打标、MCP 与 CLI 都读当前实例，
+  API Key 只写不读。
+- 每个实例都能单独「检测」：Modal 检查项目目录 / app.py / Modal CLI，打标检查对应后端是否可达，
+  检测不会切换当前实例。「后端控制」页的卡片也显示 Modal 与打标的当前实例名。
 
 ### 恢复产物不再只认 Modal
 

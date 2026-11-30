@@ -281,11 +281,13 @@ test('shows the backend control page and split settings panels', async ({ page }
   await expect(page.getByLabel('modal-fizgig 目录')).toBeVisible();
   await expect(page.getByRole('button', { name: '保存启动配置' })).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Modal 启动配置' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
   await page.getByRole('tab', { name: '放大后端' }).click();
   await expect(page.getByLabel('T4 短边上限')).toBeVisible();
   await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
   await page.getByRole('tab', { name: '打标后端' }).click();
-  await expect(page.getByText('选择打标方式')).toBeVisible();
+  await expect(page.getByLabel('打标方式')).toBeVisible();
+  await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
 });
 
 test('reviews a test run and queues the formal training', async ({ page }) => {

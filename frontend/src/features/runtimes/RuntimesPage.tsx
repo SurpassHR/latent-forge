@@ -58,6 +58,18 @@ export function RuntimesPage() {
   const [stopFizgigOpen, setStopFizgigOpen] = useState(false);
   const [stopModalOpen, setStopModalOpen] = useState(false);
   const [stopCaptionOpen, setStopCaptionOpen] = useState(false);
+  const modalInstances = useQuery({
+    queryKey: ['modal-instances'],
+    queryFn: () => source.getModalInstances(),
+    retry: 0,
+  }).data;
+  const captionInstances = useQuery({
+    queryKey: ['caption-instances'],
+    queryFn: () => source.getCaptionInstances(),
+    retry: 0,
+  }).data;
+  const modalInstance = modalInstances?.instances.find((item) => item.id === modalInstances.active_id) ?? null;
+  const captionInstance = captionInstances?.instances.find((item) => item.id === captionInstances.active_id) ?? null;
   const activeJob = queue?.active ?? null;
   const modalManaged = Boolean(fizgig?.url && /\.modal\.run(?:[:/]|$)/i.test(fizgig.url));
   const processActive = process?.phase === 'starting' || process?.phase === 'stopping';
@@ -243,7 +255,10 @@ export function RuntimesPage() {
 
           <section className={styles.card}>
             <div className={styles.head}>
-              <div><span className={styles.kicker}>MODAL</span><strong>Agent 唤醒运行时</strong></div>
+              <div>
+                <span className={styles.kicker}>MODAL</span><strong>Agent 唤醒运行时</strong>
+                {modalInstance && <span className={styles.detail}>实例 · {modalInstance.name} · {modalInstance.gpu}</span>}
+              </div>
               <Badge tone={phaseTone(runtime?.phase)} dot>{modalPhaseLabel(runtime?.phase)}</Badge>
             </div>
             <ModalRuntimeCard
@@ -278,7 +293,10 @@ export function RuntimesPage() {
 
           <section className={styles.card}>
             <div className={styles.head}>
-              <div><span className={styles.kicker}>CAPTION / VLM</span><strong>打标后端</strong></div>
+              <div>
+                <span className={styles.kicker}>CAPTION / VLM</span><strong>打标后端</strong>
+                {captionInstance && <span className={styles.detail}>实例 · {captionInstance.name}</span>}
+              </div>
               <Badge tone={caption?.status.reachable ? 'accent' : 'warn'} dot>{caption?.status.reachable ? '可达' : '未连接'}</Badge>
             </div>
             <p className={styles.detail}>{caption?.status.detail || '在「打标后端」选择 JoyCaption 或 OpenAI 兼容 LLM。'}</p>

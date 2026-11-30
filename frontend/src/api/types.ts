@@ -598,6 +598,25 @@ export interface CaptionTestResult {
   backend: 'local' | 'openai';
 }
 
+export interface CaptionInstance extends CaptionBackendConfig {
+  id: string;
+  name: string;
+  created: number;
+  updated: number;
+}
+
+export interface CaptionInstanceInput {
+  name?: string;
+  backend?: 'local' | 'openai';
+  local?: Partial<CaptionLocalConfig>;
+  openai?: Partial<Omit<CaptionOpenAIConfig, 'has_api_key'>> & { api_key?: string };
+}
+
+export interface CaptionInstances {
+  active_id: string;
+  instances: CaptionInstance[];
+}
+
 export interface FizgigTrainInput {
   name: string;
   family?: string;
@@ -809,6 +828,34 @@ export interface ModalRuntimeStatus extends ModalRuntimeConfig {
     pending_approval: number;
     queued: number;
   };
+}
+
+export interface ModalInstance extends ModalRuntimeConfig {
+  id: string;
+  name: string;
+  workspace_volume?: string;
+  created: number;
+  updated: number;
+}
+
+export interface ModalInstanceInput extends Partial<ModalRuntimeConfig> {
+  name?: string;
+  workspace_volume?: string;
+}
+
+export interface ModalInstances {
+  active_id: string;
+  instances: ModalInstance[];
+}
+
+export interface ModalInstanceCheck {
+  project_dir: string;
+  app_file_resolved: string;
+  cli_resolved: string;
+  cli_found: boolean;
+  project_exists: boolean;
+  app_file_exists: boolean;
+  configured: boolean;
 }
 
 export type WorkflowMode = 'existing' | 'collect';

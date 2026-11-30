@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ModalRuntimeInput, ModalRuntimeStatus } from '../api/types';
+import type { ModalInstance, ModalInstanceInput } from '../api/types';
 import { Button, Checkbox, Field, Input, Select } from '@xmsthc/studio-ui';
 import styles from './ModalLaunchForm.module.css';
 
 /** Everything the launcher owns; the signature decides when to re-hydrate the form. */
-function launchSignature(status?: ModalRuntimeStatus): string {
+function launchSignature(status?: ModalInstance): string {
   return JSON.stringify([
     status?.project_dir, status?.app_file, status?.cli_path, status?.app_name,
     status?.profile, status?.environment, status?.gpu, status?.min_containers,
@@ -14,15 +14,17 @@ function launchSignature(status?: ModalRuntimeStatus): string {
 }
 
 /**
- * The Modal launch configuration, edited in place — no dialog. It renders straight
- * into the settings panel, so 「Modal 启动」 can be read and changed in one view.
+ * The launch configuration of one Modal instance, edited in place — no dialog.
+ * The panel owns the instance list; the form only edits the selected instance.
  */
 export function ModalLaunchForm({
   initial,
+  warning,
   onSave,
 }: {
-  initial?: ModalRuntimeStatus;
-  onSave: (input: ModalRuntimeInput) => Promise<ModalRuntimeStatus>;
+  initial?: ModalInstance;
+  warning?: string;
+  onSave: (input: ModalInstanceInput) => Promise<void>;
 }) {
   const [projectDir, setProjectDir] = useState('');
   const [appFile, setAppFile] = useState('app.py');
@@ -71,7 +73,7 @@ export function ModalLaunchForm({
     setError('');
     setNote('');
     try {
-      const state = await onSave({
+      await onSave({
         project_dir: projectDir,
         app_file: appFile,
         cli_path: cliPath,
@@ -86,10 +88,6 @@ export function ModalLaunchForm({
         stop_grace_seconds: stopGrace,
         startup_timeout_seconds: startupTimeout,
       });
-      if (!state.configured) {
-        setError('配置已保存，但项目目录、app.py 或 Modal CLI 仍未通过检查');
-        return;
-      }
       setNote('启动配置已保存');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存启动配置失败');
@@ -127,13 +125,7 @@ export function ModalLaunchForm({
             <Input aria-label="Modal environment" value={environment} onChange={(event) => setEnvironment(event.target.value)} placeholder="default" />
           </Field>
         </div>
-        {initial && !initial.configured && (
-          <p className={styles.warning}>
-            当前路径尚未通过检查：{!initial.project_exists ? '项目目录不存在；' : ''}
-            {!initial.cli_found ? '找不到 Modal CLI；' : ''}
-            {!initial.app_file_exists ? 'app.py 不存在；' : ''}
-          </p>
-        )}
+        {warning && <p className={styles.warning}>{warning}</p>}
       </section>
 
       <section className={styles.section}>

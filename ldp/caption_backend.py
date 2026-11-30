@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 from pathlib import Path
 from typing import Any
 
+from . import backend_instances
+
 
 CONFIG_FILE = "caption.json"
 DEFAULT_PORT = 8765
+INSTANCE_PREFIX = "cap"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "backend": "local",
@@ -78,9 +82,9 @@ def _merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def load_config(data_dir: Path) -> dict[str, Any]:
-    raw = _read_json(_path(data_dir))
-    config = _merge(DEFAULT_CONFIG, raw)
+def _normalise(raw: dict[str, Any]) -> dict[str, Any]:
+    """One caption instance, coerced to the flat shape every reader expects."""
+    config = _merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
     backend = str(config.get("backend") or "local").strip().lower()
     config["backend"] = backend if backend in {"local", "openai"} else "local"
 
@@ -103,11 +107,38 @@ def load_config(data_dir: Path) -> dict[str, Any]:
         "temperature": _as_float(openai.get("temperature"), 0.6, minimum=0.0, maximum=2.0),
         "top_p": _as_float(openai.get("top_p"), 0.9, minimum=0.0, maximum=1.0),
     }
-    return config
+    return {"backend": config["backend"], "local": config["local"],
+            "openai": config["openai"]}
+
+
+def _document(data_dir: Path) -> dict[str, Any]:
+    raw = _read_json(_path(data_dir))
+    legacy = raw if not isinstance(raw.get("instances"), list) else None
+    return backend_instances.document(raw, prefix=INSTANCE_PREFIX,
+                                      coerce=_normalise, legacy=legacy)
+
+
+def _write_document(data_dir: Path, document: dict[str, Any]) -> None:
+    path = _path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"active_id": document["active_id"], "instances": document["instances"]}
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    temp.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def load_config(data_dir: Path) -> dict[str, Any]:
+    """The active instance, in the flat shape Studio, MCP and the CLI read."""
+    return backend_instances.active(_document(data_dir))
 
 
 def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
-    config = load_config(data_dir)
+    document = _document(data_dir)
+    config = backend_instances.active(document)
     if "backend" in patch and patch["backend"] is not None:
         backend = str(patch["backend"]).strip().lower()
         if backend not in {"local", "openai"}:
@@ -132,27 +163,38 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
         config["openai"]["api_key"] = str(openai_patch["api_key"])
     if openai_patch.get("max_tokens") is not None:
         config["openai"]["max_tokens"] = _as_int(
-            openai_patch["max_tokens"], config["openai"]["max_tokens"], minimum=16, maximum=8192)
+            openai_patch["max_tokens"], config["openai"]["max_tokens"],
+            minimum=16, maximum=8192)
     if openai_patch.get("timeout") is not None:
         config["openai"]["timeout"] = _as_float(
-            openai_patch["timeout"], config["openai"]["timeout"], minimum=10.0, maximum=1800.0)
+            openai_patch["timeout"], config["openai"]["timeout"],
+            minimum=10.0, maximum=1800.0)
     if openai_patch.get("temperature") is not None:
         config["openai"]["temperature"] = _as_float(
-            openai_patch["temperature"], config["openai"]["temperature"], minimum=0.0, maximum=2.0)
+            openai_patch["temperature"], config["openai"]["temperature"],
+            minimum=0.0, maximum=2.0)
     if openai_patch.get("top_p") is not None:
         config["openai"]["top_p"] = _as_float(
-            openai_patch["top_p"], config["openai"]["top_p"], minimum=0.0, maximum=1.0)
+            openai_patch["top_p"], config["openai"]["top_p"],
+            minimum=0.0, maximum=1.0)
 
-    path = _path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    temp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    config["updated"] = time.time()
+    _write_document(data_dir, document)
     return config
+
+
+def _is_blank(instance: dict[str, Any]) -> bool:
+    return not (instance["openai"]["base_url"] or instance["openai"]["model"]
+                or instance["local"]["models_dir"])
+
+
+def _fallback_name(values: dict[str, Any]) -> str:
+    config = _normalise(values)
+    if config["backend"] == "openai":
+        return (config["openai"]["base_url"] or config["openai"]["model"]
+                or "OpenAI 兼容 LLM")[:80]
+    return (config["local"]["models_dir"] or config["local"]["model_file"]
+            or "内置 JoyCaption")[:80]
 
 
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -167,6 +209,69 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def public_instance(instance: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": instance["id"],
+        "name": instance["name"],
+        **public_config(instance),
+        "created": instance["created"],
+        "updated": instance["updated"],
+    }
+
+
+def public_instances(data_dir: Path) -> dict[str, Any]:
+    document = _document(data_dir)
+    return {
+        "active_id": document["active_id"],
+        "instances": [public_instance(item) for item in document["instances"]],
+    }
+
+
+def create_instance(data_dir: Path, values: dict[str, Any] | None = None,
+                    *, name: str = "") -> dict[str, Any]:
+    document = _document(data_dir)
+    values = values or {}
+    incoming = _normalise(values)
+    if len(document["instances"]) == 1 and _is_blank(document["instances"][0]) \
+            and not _is_blank(incoming):
+        # A fresh install starts with one empty instance; configure it in place.
+        backend_instances.update(
+            document, document["active_id"], coerce=_normalise,
+            patch={**values, "name": name or _fallback_name(values)})
+    else:
+        backend_instances.create(document, prefix=INSTANCE_PREFIX,
+                                 coerce=_normalise, values=values,
+                                 name=name or _fallback_name(values))
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def update_instance(data_dir: Path, instance_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.update(document, instance_id, coerce=_normalise, patch=patch)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def delete_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.delete(document, instance_id)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def select_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.select(document, instance_id)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
 def default_local_url(port: int = DEFAULT_PORT) -> str:
     return f"http://127.0.0.1:{int(port)}/v1"
+
+
+def load_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    """One instance's config, for a probe that must not switch the active one."""
+    return backend_instances.require(_document(data_dir), instance_id)
 

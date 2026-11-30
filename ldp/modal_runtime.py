@@ -21,10 +21,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import backend_instances
+
 
 CONFIG_FILE = "modal.json"
 STATE_FILE = "modal_state.json"
 DEFAULT_WORKSPACE_VOLUME = "modal-fizgig-workspace"
+INSTANCE_PREFIX = "md"
 ACTIVE_PHASES = {"preparing", "deploying", "starting_fizgig", "stopping"}
 DEFAULT_PROFILE_DIRS = (
     Path.home() / "Projects/Code/jupyter-nbs/modal/modal-fizgig",
@@ -84,15 +87,16 @@ def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, number))
 
 
-def load_config(data_dir: Path) -> dict[str, Any]:
-    """Read the saved Modal launch preferences, applying safe defaults."""
-    path = _config_path(data_dir)
+def _read_json(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
-        raw = {}
-    if not isinstance(raw, dict):
-        raw = {}
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _coerce_instance(raw: dict[str, Any]) -> dict[str, Any]:
+    """One Modal launch instance, with the defaults the launcher relies on."""
     return {
         "project_dir": str(raw.get("project_dir") or _detect_project_dir()).strip(),
         "app_file": str(raw.get("app_file") or "app.py").strip() or "app.py",
@@ -121,9 +125,35 @@ def load_config(data_dir: Path) -> dict[str, Any]:
     }
 
 
+def _document(data_dir: Path) -> dict[str, Any]:
+    raw = _read_json(_config_path(data_dir))
+    legacy = raw if not isinstance(raw.get("instances"), list) else None
+    return backend_instances.document(raw, prefix=INSTANCE_PREFIX,
+                                      coerce=_coerce_instance, legacy=legacy)
+
+
+def _write_document(data_dir: Path, document: dict[str, Any]) -> None:
+    path = _config_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"active_id": document["active_id"], "instances": document["instances"]}
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    temp.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def load_config(data_dir: Path) -> dict[str, Any]:
+    """The active instance's launch preferences, applying safe defaults."""
+    return backend_instances.active(_document(data_dir))
+
+
 def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
-    """Merge and persist launch preferences (never tokens or other secrets)."""
-    config = load_config(data_dir)
+    """Merge and persist launch preferences into the active instance."""
+    document = _document(data_dir)
+    config = backend_instances.active(document)
     for key in config:
         if key not in patch or patch[key] is None:
             continue
@@ -144,20 +174,72 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
             config[key] = _as_int(value, config[key], minimum=60, maximum=7200)
         elif key in {"prefetch_models", "auto_proxy_token", "auto_stop"}:
             config[key] = _as_bool(value, config[key])
-    path = _config_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    temp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    config["updated"] = time.time()
+    _write_document(data_dir, document)
     return config
 
 
-def _resolve_project(config: dict[str, Any]) -> Path:
-    raw = str(config.get("project_dir") or "").strip()
+def public_instance(instance: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{key: value for key, value in instance.items()
+           if key not in {"created", "updated"}},
+        "created": instance["created"],
+        "updated": instance["updated"],
+    }
+
+
+def public_instances(data_dir: Path) -> dict[str, Any]:
+    document = _document(data_dir)
+    return {
+        "active_id": document["active_id"],
+        "instances": [public_instance(item) for item in document["instances"]],
+    }
+
+
+def create_instance(data_dir: Path, values: dict[str, Any] | None = None,
+                    *, name: str = "") -> dict[str, Any]:
+    document = _document(data_dir)
+    values = values or {}
+    defaults = _coerce_instance({})
+    untouched = len(document["instances"]) == 1 and all(
+        document["instances"][0].get(key) == value for key, value in defaults.items())
+    if untouched and _coerce_instance(values) != defaults:
+        # A fresh install starts with one untouched instance; configure it in place.
+        backend_instances.update(
+            document, document["active_id"], coerce=_coerce_instance,
+            patch={**values, "name": name or backend_instances.fallback_name(values)})
+    else:
+        backend_instances.create(document, prefix=INSTANCE_PREFIX,
+                                 coerce=_coerce_instance, values=values, name=name)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def update_instance(data_dir: Path, instance_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.update(document, instance_id, coerce=_coerce_instance, patch=patch)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def delete_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.delete(document, instance_id)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def select_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.select(document, instance_id)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def diagnostics(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    """Path checks for one instance without switching the active one."""
+    instance = backend_instances.require(_document(data_dir), instance_id)
+    return public_config(data_dir, instance)
     return Path(raw).expanduser() if raw else Path()
 
 

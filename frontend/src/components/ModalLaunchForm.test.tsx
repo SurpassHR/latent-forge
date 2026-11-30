@@ -2,23 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ModalLaunchForm } from './ModalLaunchForm';
-import type { ModalRuntimeInput, ModalRuntimeStatus } from '../api/types';
+import type { ModalInstance, ModalInstanceInput } from '../api/types';
 
-const initial: ModalRuntimeStatus = {
-  phase: 'stopped',
-  detail: 'Modal 应用未启动',
-  error: '',
-  owned: false,
-  logs: [],
+const initial: ModalInstance = {
+  id: 'modal-1',
+  name: 'Modal L4',
   project_dir: '/projects/modal-fizgig',
   app_file: 'app.py',
-  app_file_resolved: '/projects/modal-fizgig/app.py',
   cli_path: '',
-  cli_resolved: '/projects/modal-fizgig/.venv/bin/modal',
-  cli_found: true,
-  project_exists: true,
-  app_file_exists: true,
-  configured: true,
   app_name: 'modal-fizgig',
   profile: 'work',
   environment: '',
@@ -28,19 +19,16 @@ const initial: ModalRuntimeStatus = {
   prefetch_models: false,
   auto_proxy_token: true,
   auto_stop: true,
-  auto_stopped: false,
-  auto_stop_wait: null,
   stop_grace_seconds: 90,
   startup_timeout_seconds: 1200,
-  fizgig_url: 'https://demo--modal-fizgig-fizgigui-ui.us-east.modal.run',
-  has_proxy_token: true,
-  queue: { jobs: 0, busy: false, pending_approval: 0, queued: 0 },
+  created: 1_700_000_000,
+  updated: 1_700_000_000,
 };
 
 describe('ModalLaunchForm', () => {
-  it('saves launch and resource release settings in place', async () => {
+  it('saves the launch and resource release settings of one instance', async () => {
     const user = userEvent.setup();
-    const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, app_name: 'next-fizgig' }));
+    const onSave = vi.fn(async (_input: ModalInstanceInput): Promise<void> => undefined);
     render(<ModalLaunchForm initial={initial} onSave={onSave} />);
 
     await user.clear(screen.getByLabelText('Modal App 名'));
@@ -50,26 +38,24 @@ describe('ModalLaunchForm', () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     const input = onSave.mock.calls[0][0];
+    expect(input.project_dir).toBe('/projects/modal-fizgig');
     expect(input.app_name).toBe('next-fizgig');
     expect(input.min_containers).toBe(0);
     expect(input.auto_proxy_token).toBe(true);
-    expect(input.fizgig_url).toBeUndefined();
-    expect(input.proxy_token).toBeUndefined();
+    expect(input.auto_stop).toBe(true);
+    expect(input.name).toBeUndefined();
     await waitFor(() => expect(screen.getByText('启动配置已保存')).toBeVisible());
   });
 
-  it('warns when the saved path still fails the checks', async () => {
-    const user = userEvent.setup();
-    const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, configured: false }));
-    render(<ModalLaunchForm initial={initial} onSave={onSave} />);
-
-    await user.click(screen.getByRole('button', { name: '保存启动配置' }));
-    await waitFor(() => expect(screen.getByText(/仍未通过检查/)).toBeVisible());
+  it('renders the path warning it is given', () => {
+    const onSave = vi.fn(async (_input: ModalInstanceInput): Promise<void> => undefined);
+    render(<ModalLaunchForm initial={initial} warning="当前路径尚未通过检查：项目目录不存在 / 找不到 Modal CLI" onSave={onSave} />);
+    expect(screen.getByText(/当前路径尚未通过检查：项目目录不存在/)).toBeVisible();
   });
 
   it('keeps the edited values when the server sends the same config again', async () => {
     const user = userEvent.setup();
-    const onSave = vi.fn(async (_input: ModalRuntimeInput) => ({ ...initial, app_name: 'renamed' }));
+    const onSave = vi.fn(async (_input: ModalInstanceInput): Promise<void> => undefined);
     const { rerender } = render(<ModalLaunchForm initial={initial} onSave={onSave} />);
 
     await user.clear(screen.getByLabelText('Modal App 名'));

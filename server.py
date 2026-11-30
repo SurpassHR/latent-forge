@@ -42,9 +42,15 @@ from ldp.agent_models import (AgentModelError, CodexModelRegistry,
                               ModelUnavailableError)
 from ldp.build import append_to_dataset, build_dataset, compose_txt
 from ldp.caption import caption_dir
-from ldp.caption_backend import load_config as load_caption_config
-from ldp.caption_backend import public_config as public_caption_config
-from ldp.caption_backend import save_config as save_caption_config
+from ldp.caption_backend import (create_instance as create_caption_instance,
+                                 delete_instance as delete_caption_instance,
+                                 load_config as load_caption_config,
+                                 load_instance as load_caption_instance,
+                                 public_config as public_caption_config,
+                                 public_instances as caption_public_instances,
+                                 save_config as save_caption_config,
+                                 select_instance as select_caption_instance,
+                                 update_instance as update_caption_instance)
 from ldp.caption_service import CaptionService, CaptionServiceError
 from ldp.caption_service import service_up as caption_service_up
 from ldp.crop import (crop_fractions, crop_status as upscaled_crop_status,
@@ -66,7 +72,13 @@ from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
                         update_instance as update_fizgig_instance)
 from ldp.fizgig_process import (FizgigProcessError, FizgigProcessRuntime,
                                 load_config as load_fizgig_process_config)
-from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
+from ldp.modal_runtime import (ModalRuntime, ModalRuntimeError,
+                               create_instance as create_modal_instance,
+                               delete_instance as delete_modal_instance,
+                               diagnostics as modal_instance_diagnostics,
+                               public_instances as modal_public_instances,
+                               select_instance as select_modal_instance,
+                               update_instance as update_modal_instance)
 from ldp.ingest import import_dataset as import_dataset_dir, import_dir as import_raw_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
 from ldp.normalize import normalize_dir, variant_counts, variant_for
@@ -3359,6 +3371,79 @@ def stop_modal_runtime():
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 
+class ModalInstanceBody(BaseModel):
+    name: str = Field(default="", max_length=80)
+    project_dir: str | None = None
+    app_file: str | None = None
+    cli_path: str | None = None
+    app_name: str | None = None
+    workspace_volume: str | None = None
+    profile: str | None = None
+    environment: str | None = None
+    gpu: str | None = None
+    min_containers: int | None = Field(default=None, ge=0, le=1)
+    scaledown_seconds: int | None = Field(default=None, ge=60, le=3600)
+    prefetch_models: bool | None = None
+    auto_proxy_token: bool | None = None
+    auto_stop: bool | None = None
+    stop_grace_seconds: int | None = Field(default=None, ge=0, le=3600)
+    startup_timeout_seconds: int | None = Field(default=None, ge=60, le=7200)
+
+
+class ModalInstancePatch(ModalInstanceBody):
+    pass
+
+
+@app.get("/api/modal/instances")
+def modal_instances():
+    return modal_public_instances(DATA_DIR)
+
+
+@app.post("/api/modal/instances")
+def create_modal_instance_endpoint(body: ModalInstanceBody):
+    try:
+        return create_modal_instance(DATA_DIR, body.model_dump(exclude_none=True),
+                                     name=body.name)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.patch("/api/modal/instances/{instance_id}")
+def update_modal_instance_endpoint(instance_id: str, body: ModalInstancePatch):
+    try:
+        return update_modal_instance(DATA_DIR, instance_id,
+                                     body.model_dump(exclude_none=True))
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+
+@app.delete("/api/modal/instances/{instance_id}")
+def delete_modal_instance_endpoint(instance_id: str):
+    try:
+        return delete_modal_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        status = 400 if "保留" in str(exc) else 404
+        return JSONResponse({"error": str(exc)}, status_code=status)
+
+
+@app.post("/api/modal/instances/{instance_id}/select")
+def select_modal_instance_endpoint(instance_id: str):
+    try:
+        return select_modal_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+
+@app.post("/api/modal/instances/{instance_id}/check")
+def check_modal_instance(instance_id: str):
+    """Project/CLI/app checks for one instance without switching to it."""
+    try:
+        return modal_instance_diagnostics(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
 @app.get("/api/fizgig/process")
 def fizgig_process_state():
     try:
@@ -3445,6 +3530,76 @@ def stop_caption_backend():
         return JSONResponse({"error": str(exc)}, status_code=409)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+class CaptionInstanceBody(BaseModel):
+    name: str = Field(default="", max_length=80)
+    backend: str | None = None
+    local: CaptionLocalBody | None = None
+    openai: CaptionOpenAIBody | None = None
+
+
+class CaptionInstancePatch(CaptionInstanceBody):
+    pass
+
+
+@app.get("/api/caption/instances")
+def caption_instances():
+    return caption_public_instances(DATA_DIR)
+
+
+@app.post("/api/caption/instances")
+def create_caption_instance_endpoint(body: CaptionInstanceBody):
+    try:
+        return create_caption_instance(DATA_DIR, body.model_dump(exclude_none=True),
+                                       name=body.name)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.patch("/api/caption/instances/{instance_id}")
+def update_caption_instance_endpoint(instance_id: str, body: CaptionInstancePatch):
+    try:
+        return update_caption_instance(DATA_DIR, instance_id,
+                                       body.model_dump(exclude_none=True))
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.delete("/api/caption/instances/{instance_id}")
+def delete_caption_instance_endpoint(instance_id: str):
+    try:
+        return delete_caption_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        status = 400 if "保留" in str(exc) else 404
+        return JSONResponse({"error": str(exc)}, status_code=status)
+
+
+@app.post("/api/caption/instances/{instance_id}/select")
+def select_caption_instance_endpoint(instance_id: str):
+    try:
+        return select_caption_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+
+@app.post("/api/caption/instances/{instance_id}/test")
+def test_caption_instance(instance_id: str):
+    """Probe one caption instance without switching away from the current one."""
+    try:
+        config = load_caption_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    if config["backend"] == "openai":
+        url = str(config["openai"].get("base_url") or "")
+        api_key = str(config["openai"].get("api_key") or "")
+    else:
+        url, api_key = caption_service.default_url, ""
+    ok, detail = caption_service_up(url, api_key=api_key)
+    return {"reachable": ok, "url": url, "detail": detail,
+            "instance_id": instance_id, "backend": config["backend"]}
 
 
 class TrainingQueueBody(BaseModel):

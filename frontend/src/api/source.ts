@@ -11,6 +11,11 @@ import type {
   BulkDeleteDatasetsResult,
   CaptionBackendInput,
   CaptionBackendState,
+  CaptionInstanceInput,
+  CaptionInstances,
+  ModalInstanceCheck,
+  ModalInstanceInput,
+  ModalInstances,
   CaptionStatus,
   CaptionTestResult,
   ComfyStatus,
@@ -205,12 +210,24 @@ export interface StudioDataSource {
   saveModalRuntime(input: ModalRuntimeInput): Promise<ModalRuntimeStatus>;
   startModalRuntime(): Promise<ModalRuntimeStatus>;
   stopModalRuntime(): Promise<ModalRuntimeStatus>;
+  getModalInstances(): Promise<ModalInstances>;
+  createModalInstance(input: ModalInstanceInput): Promise<ModalInstances>;
+  updateModalInstance(instanceId: string, input: ModalInstanceInput): Promise<ModalInstances>;
+  deleteModalInstance(instanceId: string): Promise<ModalInstances>;
+  selectModalInstance(instanceId: string): Promise<ModalInstances>;
+  checkModalInstance(instanceId: string): Promise<ModalInstanceCheck>;
 
   getCaptionBackend(): Promise<CaptionBackendState>;
   saveCaptionBackend(input: CaptionBackendInput): Promise<CaptionBackendState>;
   testCaptionBackend(): Promise<CaptionTestResult>;
   startCaptionBackend(): Promise<CaptionBackendState>;
   stopCaptionBackend(): Promise<CaptionStatus>;
+  getCaptionInstances(): Promise<CaptionInstances>;
+  createCaptionInstance(input: CaptionInstanceInput): Promise<CaptionInstances>;
+  updateCaptionInstance(instanceId: string, input: CaptionInstanceInput): Promise<CaptionInstances>;
+  deleteCaptionInstance(instanceId: string): Promise<CaptionInstances>;
+  selectCaptionInstance(instanceId: string): Promise<CaptionInstances>;
+  testCaptionInstance(instanceId: string): Promise<CaptionTestResult>;
 
   getTrainingQueue(): Promise<TrainingQueueSummary>;
   enqueueTraining(input: TrainingEnqueueInput): Promise<TrainingQueueSummary>;

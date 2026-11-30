@@ -14,6 +14,9 @@ import type {
   CaptionBackendInput,
   CaptionBackendState,
   CaptionStatus,
+  CaptionInstance,
+  CaptionInstanceInput,
+  CaptionInstances,
   CaptionTestResult,
   ComfyStatus,
   ComfyUIConfig,
@@ -27,6 +30,10 @@ import type {
   DatasetSummary,
   FizgigConnectionInput,
   FizgigInstance,
+  ModalInstance,
+  ModalInstanceCheck,
+  ModalInstanceInput,
+  ModalInstances,
   FizgigInstanceInput,
   FizgigInstances,
   FizgigOutputRun,
@@ -1552,6 +1559,186 @@ class PreviewDataSource implements StudioDataSource {
       detail: '预览：本地打标服务已停止',
     };
     return structuredClone(this.captionBackend.status);
+  }
+
+  private modalInstances: ModalInstance[] = [{
+    id: 'md_preview',
+    name: 'Modal L4 · 生产',
+    project_dir: '/Users/demo/Projects/modal-fizgig',
+    app_file: 'app.py',
+    cli_path: '',
+    app_name: 'modal-fizgig',
+    workspace_volume: 'modal-fizgig-workspace',
+    profile: '',
+    environment: '',
+    gpu: 'L4->A10G',
+    min_containers: 1,
+    scaledown_seconds: 3600,
+    prefetch_models: false,
+    auto_proxy_token: true,
+    auto_stop: true,
+    stop_grace_seconds: 90,
+    startup_timeout_seconds: 1200,
+    created: 0, updated: 0,
+  }];
+  private modalActiveId = 'md_preview';
+
+  private modalInstancePayload(): ModalInstances {
+    return { active_id: this.modalActiveId, instances: structuredClone(this.modalInstances) };
+  }
+
+  async getModalInstances(): Promise<ModalInstances> {
+    return this.modalInstancePayload();
+  }
+
+  async createModalInstance(input: ModalInstanceInput): Promise<ModalInstances> {
+    const instance: ModalInstance = {
+      ...structuredClone(this.modalInstances[0]),
+      ...input,
+      id: `md_preview_${this.modalInstances.length + 1}`,
+      name: input.name || input.gpu || '新 Modal 实例',
+      created: nowSeconds(), updated: nowSeconds(),
+    };
+    this.modalInstances = [...this.modalInstances, instance];
+    this.modalActiveId = instance.id;
+    return this.modalInstancePayload();
+  }
+
+  async updateModalInstance(instanceId: string, input: ModalInstanceInput): Promise<ModalInstances> {
+    const instance = this.modalInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览 Modal 实例不存在');
+    Object.assign(instance, input, { updated: nowSeconds() });
+    return this.modalInstancePayload();
+  }
+
+  async deleteModalInstance(instanceId: string): Promise<ModalInstances> {
+    if (this.modalInstances.length <= 1) throw new Error('至少保留一个实例');
+    this.modalInstances = this.modalInstances.filter((item) => item.id !== instanceId);
+    if (this.modalActiveId === instanceId) this.modalActiveId = this.modalInstances[0].id;
+    return this.modalInstancePayload();
+  }
+
+  async selectModalInstance(instanceId: string): Promise<ModalInstances> {
+    if (!this.modalInstances.some((item) => item.id === instanceId)) {
+      throw new Error('预览 Modal 实例不存在');
+    }
+    this.modalActiveId = instanceId;
+    return this.modalInstancePayload();
+  }
+
+  async checkModalInstance(instanceId: string): Promise<ModalInstanceCheck> {
+    const instance = this.modalInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览 Modal 实例不存在');
+    return {
+      project_dir: instance.project_dir,
+      app_file_resolved: `${instance.project_dir}/${instance.app_file}`,
+      cli_resolved: `${instance.project_dir}/.venv/bin/modal`,
+      cli_found: true,
+      project_exists: true,
+      app_file_exists: true,
+      configured: true,
+    };
+  }
+
+  private captionInstances: CaptionInstance[] = [{
+    id: 'cap_preview',
+    name: '内置 JoyCaption',
+    backend: 'local',
+    local: structuredClone(this.captionBackend.local),
+    openai: structuredClone(this.captionBackend.openai),
+    created: 0, updated: 0,
+  }];
+  private captionActiveId = 'cap_preview';
+
+  private captionInstancePayload(): CaptionInstances {
+    return {
+      active_id: this.captionActiveId,
+      instances: structuredClone(this.captionInstances),
+    };
+  }
+
+  async getCaptionInstances(): Promise<CaptionInstances> {
+    return this.captionInstancePayload();
+  }
+
+  async createCaptionInstance(input: CaptionInstanceInput): Promise<CaptionInstances> {
+    const base = structuredClone(this.captionInstances[0]);
+    const instance: CaptionInstance = {
+      ...base,
+      backend: input.backend ?? base.backend,
+      local: { ...base.local, ...(input.local ?? {}) },
+      openai: {
+        ...base.openai,
+        ...(input.openai ?? {}),
+        ...(input.openai?.api_key ? { has_api_key: true } : {}),
+      },
+      id: `cap_preview_${this.captionInstances.length + 1}`,
+      name: input.name || (input.backend === 'openai' ? '云端 VLM' : '内置 JoyCaption'),
+      created: nowSeconds(), updated: nowSeconds(),
+    };
+    this.captionInstances = [...this.captionInstances, instance];
+    this.captionActiveId = instance.id;
+    return this.captionInstancePayload();
+  }
+
+  async updateCaptionInstance(instanceId: string, input: CaptionInstanceInput): Promise<CaptionInstances> {
+    const instance = this.captionInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览打标实例不存在');
+    if (input.name !== undefined) instance.name = input.name;
+    if (input.backend) instance.backend = input.backend;
+    if (input.local) instance.local = { ...instance.local, ...input.local };
+    if (input.openai) {
+      const { api_key: apiKey, ...rest } = input.openai;
+      instance.openai = {
+        ...instance.openai, ...rest,
+        ...(apiKey ? { has_api_key: true } : {}),
+      };
+    }
+    instance.updated = nowSeconds();
+    if (instance.id === this.captionActiveId) {
+      this.captionBackend = {
+        ...this.captionBackend,
+        backend: instance.backend,
+        local: structuredClone(instance.local),
+        openai: structuredClone(instance.openai),
+      };
+    }
+    return this.captionInstancePayload();
+  }
+
+  async deleteCaptionInstance(instanceId: string): Promise<CaptionInstances> {
+    if (this.captionInstances.length <= 1) throw new Error('至少保留一个实例');
+    this.captionInstances = this.captionInstances.filter((item) => item.id !== instanceId);
+    if (this.captionActiveId === instanceId) this.captionActiveId = this.captionInstances[0].id;
+    return this.captionInstancePayload();
+  }
+
+  async selectCaptionInstance(instanceId: string): Promise<CaptionInstances> {
+    const instance = this.captionInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览打标实例不存在');
+    this.captionActiveId = instanceId;
+    this.captionBackend = {
+      ...this.captionBackend,
+      backend: instance.backend,
+      local: structuredClone(instance.local),
+      openai: structuredClone(instance.openai),
+    };
+    return this.captionInstancePayload();
+  }
+
+  async testCaptionInstance(instanceId: string): Promise<CaptionTestResult> {
+    const instance = this.captionInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览打标实例不存在');
+    const url = instance.backend === 'openai'
+      ? instance.openai.base_url
+      : `http://127.0.0.1:${instance.local.port}/v1`;
+    return {
+      reachable: Boolean(url),
+      url,
+      detail: url ? '预览：打标服务可达' : '还没有配置地址',
+      model: instance.backend === 'openai' ? instance.openai.model : 'joycaption-preview',
+      backend: instance.backend,
+    };
   }
 
   async listWorkflows(): Promise<Workflow[]> {

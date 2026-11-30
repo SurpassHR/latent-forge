@@ -11,6 +11,8 @@ import type {
   AgentProviderInput,
   CaptionBackendInput,
   CaptionBackendState,
+  CaptionInstanceInput,
+  CaptionInstances,
   CaptionStatus,
   CaptionTestResult,
   ComfyStatus,
@@ -27,6 +29,9 @@ import type {
   FizgigProcessConfig,
   FizgigProcessStatus,
   FizgigState,
+  ModalInstanceCheck,
+  ModalInstanceInput,
+  ModalInstances,
   FizgigTrainInput,
   FizgigInstanceInput,
   FizgigInstances,
@@ -493,6 +498,24 @@ class ApiStudioDataSource implements StudioDataSource {
   stopModalRuntime() {
     return json<ModalRuntimeStatus>('/api/modal/stop', 'POST', {});
   }
+  getModalInstances() {
+    return request<ModalInstances>('/api/modal/instances');
+  }
+  createModalInstance(input: ModalInstanceInput) {
+    return json<ModalInstances>('/api/modal/instances', 'POST', input);
+  }
+  updateModalInstance(instanceId: string, input: ModalInstanceInput) {
+    return json<ModalInstances>(`/api/modal/instances/${pathPart(instanceId)}`, 'PATCH', input);
+  }
+  deleteModalInstance(instanceId: string) {
+    return request<ModalInstances>(`/api/modal/instances/${pathPart(instanceId)}`, { method: 'DELETE' });
+  }
+  selectModalInstance(instanceId: string) {
+    return json<ModalInstances>(`/api/modal/instances/${pathPart(instanceId)}/select`, 'POST', {});
+  }
+  checkModalInstance(instanceId: string) {
+    return json<ModalInstanceCheck>(`/api/modal/instances/${pathPart(instanceId)}/check`, 'POST', {});
+  }
   getCaptionBackend() {
     return request<CaptionBackendState>('/api/caption');
   }
@@ -507,6 +530,24 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   stopCaptionBackend() {
     return json<CaptionStatus>('/api/caption/stop', 'POST', {});
+  }
+  getCaptionInstances() {
+    return request<CaptionInstances>('/api/caption/instances');
+  }
+  createCaptionInstance(input: CaptionInstanceInput) {
+    return json<CaptionInstances>('/api/caption/instances', 'POST', input);
+  }
+  updateCaptionInstance(instanceId: string, input: CaptionInstanceInput) {
+    return json<CaptionInstances>(`/api/caption/instances/${pathPart(instanceId)}`, 'PATCH', input);
+  }
+  deleteCaptionInstance(instanceId: string) {
+    return request<CaptionInstances>(`/api/caption/instances/${pathPart(instanceId)}`, { method: 'DELETE' });
+  }
+  selectCaptionInstance(instanceId: string) {
+    return json<CaptionInstances>(`/api/caption/instances/${pathPart(instanceId)}/select`, 'POST', {});
+  }
+  testCaptionInstance(instanceId: string) {
+    return json<CaptionTestResult>(`/api/caption/instances/${pathPart(instanceId)}/test`, 'POST', {});
   }
   getTrainingQueue() {
     return request<TrainingQueueSummary>('/api/train/queue');

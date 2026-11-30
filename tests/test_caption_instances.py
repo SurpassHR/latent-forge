@@ -1,0 +1,83 @@
+"""Caption backend instances: CRUD over the API, secrets stay write-only."""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+import server as server_mod
+from ldp.caption_backend import load_config
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    return TestClient(server_mod.app)
+
+
+def test_flat_caption_config_becomes_one_instance(client, tmp_path):
+    (tmp_path / "caption.json").write_text(json.dumps({
+        "backend": "openai",
+        "openai": {"base_url": "https://llm.example/v1/", "model": "vision-8b",
+                   "api_key": "sk-secret"},
+    }))
+    payload = client.get("/api/caption/instances").json()
+    assert [item["id"] for item in payload["instances"]] == ["cap_default"]
+    instance = payload["instances"][0]
+    assert instance["name"] == "默认"
+    assert instance["backend"] == "openai"
+    assert instance["openai"]["base_url"] == "https://llm.example/v1"
+    assert instance["openai"]["model"] == "vision-8b"
+    assert instance["openai"]["has_api_key"] is True
+    assert "sk-secret" not in json.dumps(payload)
+    # The flat view keeps the key for the client that actually calls the model.
+    assert load_config(tmp_path)["openai"]["api_key"] == "sk-secret"
+
+
+def test_caption_instance_crud(client, tmp_path):
+    created = client.post("/api/caption/instances", json={
+        "name": "本地 JoyCaption", "backend": "local",
+        "local": {"models_dir": "/models/joycaption", "port": 8766},
+    })
+    assert created.status_code == 200, created.text
+    instance = next(item for item in created.json()["instances"]
+                    if item["name"] == "本地 JoyCaption")
+    assert instance["local"]["models_dir"] == "/models/joycaption"
+    assert instance["local"]["port"] == 8766
+
+    selected = client.post(f"/api/caption/instances/{instance['id']}/select", json={})
+    assert selected.status_code == 200
+    assert selected.json()["active_id"] == instance["id"]
+    assert load_config(tmp_path)["local"]["models_dir"] == "/models/joycaption"
+
+    updated = client.patch(f"/api/caption/instances/{instance['id']}", json={
+        "backend": "openai",
+        "openai": {"base_url": "https://llm.example/v1", "api_key": "sk-new"},
+    })
+    assert updated.status_code == 200, updated.text
+    edited = next(item for item in updated.json()["instances"]
+                  if item["id"] == instance["id"])
+    assert edited["backend"] == "openai"
+    assert edited["openai"]["has_api_key"] is True
+    assert edited["local"]["models_dir"] == "/models/joycaption"
+    assert "sk-new" not in updated.text
+    assert load_config(tmp_path)["openai"]["api_key"] == "sk-new"
+
+    second = client.post("/api/caption/instances", json={"name": "云端 VLM"})
+    assert len(second.json()["instances"]) == 2
+
+    removed = client.delete(f"/api/caption/instances/{instance['id']}")
+    assert removed.status_code == 200
+    assert [item["name"] for item in removed.json()["instances"]] == ["云端 VLM"]
+
+
+def test_last_caption_instance_cannot_be_deleted(client):
+    active_id = client.get("/api/caption/instances").json()["active_id"]
+    assert client.delete(f"/api/caption/instances/{active_id}").status_code == 400
+
+
+def test_caption_instance_errors_are_explicit(client):
+    assert client.patch("/api/caption/instances/nope", json={"backend": "local"}).status_code == 404
+    assert client.delete("/api/caption/instances/nope").status_code == 404
+    assert client.post("/api/caption/instances/nope/select", json={}).status_code == 404
+    assert client.post("/api/caption/instances/nope/test").status_code == 404

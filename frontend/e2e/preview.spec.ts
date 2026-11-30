@@ -273,11 +273,13 @@ test('shows the backend control page and split settings panels', async ({ page }
 
   await page.getByRole('button', { name: '工作台设置' }).click();
   await page.getByRole('tab', { name: 'Fizgig 训练' }).click();
-  await expect(page.getByText('本机 / SSH 启动器')).toBeVisible();
+  await expect(page.getByLabel('SSH host')).toBeVisible();
+  await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
   await page.getByRole('tab', { name: 'Modal 启动' }).click();
   await expect(page.getByText('Agent 唤醒配置')).toBeVisible();
   await page.getByRole('tab', { name: '放大后端' }).click();
-  await expect(page.getByText('连接与已保存端点')).toBeVisible();
+  await expect(page.getByLabel('T4 短边上限')).toBeVisible();
+  await expect(page.getByRole('button', { name: '新增实例' }).first()).toBeVisible();
   await page.getByRole('tab', { name: '打标后端' }).click();
   await expect(page.getByText('选择打标方式')).toBeVisible();
 });

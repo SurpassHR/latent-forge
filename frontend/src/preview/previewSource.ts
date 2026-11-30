@@ -17,6 +17,8 @@ import type {
   CaptionTestResult,
   ComfyStatus,
   ComfyUIConfig,
+  ComfyInstance,
+  ComfyInstanceInput,
   CropStatus,
   CaptionMode,
   CropSaveResult,
@@ -24,6 +26,9 @@ import type {
   DatasetItem,
   DatasetSummary,
   FizgigConnectionInput,
+  FizgigInstance,
+  FizgigInstanceInput,
+  FizgigInstances,
   FizgigOutputRun,
   FizgigProcessConfig,
   FizgigProcessStatus,
@@ -873,35 +878,89 @@ class PreviewDataSource implements StudioDataSource {
     return { job_id: id };
   }
 
-  async getComfyStatus(_url: string): Promise<ComfyStatus> { return { reachable: true, detail: 'ComfyUI 0.3.68 · CUDA/MPS ready' }; }
-  async getComfyConfig(): Promise<ComfyUIConfig> {
+  private comfyInstances: ComfyInstance[] = [{
+    id: 'ep_preview', name: 'SeedVR2 · Modal T4',
+    url: 'https://preview--seedvr2.modal.run', has_proxy_token: true,
+    workflow: '', color_correction: 'wavelet', max_short_edge: 1280,
+    max_resolution: 2048, created: 0, updated: 0,
+  }];
+  private comfyActiveId = 'ep_preview';
+
+  private comfySnapshot(): ComfyUIConfig {
+    const active = this.comfyInstances.find((item) => item.id === this.comfyActiveId)
+      ?? this.comfyInstances[0];
     return {
-      url: 'https://preview--seedvr2.modal.run', workflow: '', color_correction: 'wavelet',
-      max_short_edge: 1280, max_resolution: 2048, has_proxy_token: true,
-      endpoints: [{
-        id: 'ep_preview', name: 'preview--seedvr2.modal.run',
-        url: 'https://preview--seedvr2.modal.run', has_proxy_token: true,
-        created: 0, updated: 0,
-      }],
+      url: active.url, workflow: active.workflow,
+      color_correction: active.color_correction,
+      max_short_edge: active.max_short_edge,
+      max_resolution: active.max_resolution,
+      has_proxy_token: active.has_proxy_token,
+      active_id: active.id,
+      instances: structuredClone(this.comfyInstances),
     };
   }
+
+  async getComfyStatus(_url: string): Promise<ComfyStatus> { return { reachable: true, detail: 'ComfyUI 0.3.68 · CUDA/MPS ready' }; }
+  async getComfyConfig(): Promise<ComfyUIConfig> {
+    return this.comfySnapshot();
+  }
   async saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig> {
-    return { ...(await this.getComfyConfig()), ...input, has_proxy_token: input.proxy_token ? true : (await this.getComfyConfig()).has_proxy_token };
+    const active = this.comfyInstances.find((item) => item.id === this.comfyActiveId) ?? this.comfyInstances[0];
+    if (input.url !== undefined) active.url = input.url;
+    if (input.workflow !== undefined) active.workflow = input.workflow;
+    if (input.color_correction !== undefined) active.color_correction = input.color_correction;
+    if (input.max_short_edge !== undefined) active.max_short_edge = input.max_short_edge;
+    if (input.max_resolution !== undefined) active.max_resolution = input.max_resolution;
+    if (input.proxy_token) active.has_proxy_token = true;
+    return this.comfySnapshot();
   }
   async testComfyConfig(_input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus> {
     return { reachable: true, detail: 'T4 · 16GB · SeedVR2 3B ready' };
   }
-  async createComfyEndpoint(_input: { name?: string; url: string; proxy_token?: string | null }): Promise<ComfyUIConfig> {
-    return this.getComfyConfig();
+  async createComfyInstance(input: ComfyInstanceInput & { url: string }): Promise<ComfyUIConfig> {
+    const instance: ComfyInstance = {
+      id: `ep_preview_${this.comfyInstances.length + 1}`,
+      name: input.name || input.url,
+      url: input.url,
+      has_proxy_token: Boolean(input.proxy_token),
+      workflow: input.workflow || '',
+      color_correction: input.color_correction || 'wavelet',
+      max_short_edge: input.max_short_edge || 1280,
+      max_resolution: input.max_resolution || 2048,
+      created: nowSeconds(), updated: nowSeconds(),
+    };
+    this.comfyInstances = [...this.comfyInstances, instance];
+    this.comfyActiveId = instance.id;
+    return this.comfySnapshot();
   }
-  async updateComfyEndpoint(_endpointId: string, _input: { name?: string; url?: string; proxy_token?: string | null }): Promise<ComfyUIConfig> {
-    return this.getComfyConfig();
+  async updateComfyInstance(instanceId: string, input: ComfyInstanceInput): Promise<ComfyUIConfig> {
+    const instance = this.comfyInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览 ComfyUI 实例不存在');
+    if (input.name !== undefined) instance.name = input.name;
+    if (input.url !== undefined) instance.url = input.url;
+    if (input.workflow !== undefined) instance.workflow = input.workflow;
+    if (input.color_correction !== undefined) instance.color_correction = input.color_correction;
+    if (input.max_short_edge !== undefined) instance.max_short_edge = input.max_short_edge;
+    if (input.max_resolution !== undefined) instance.max_resolution = input.max_resolution;
+    if (input.proxy_token) instance.has_proxy_token = true;
+    instance.updated = nowSeconds();
+    return this.comfySnapshot();
   }
-  async deleteComfyEndpoint(_endpointId: string): Promise<ComfyUIConfig> {
-    return this.getComfyConfig();
+  async deleteComfyInstance(instanceId: string): Promise<ComfyUIConfig> {
+    if (this.comfyInstances.length <= 1) throw new Error('至少保留一个实例');
+    this.comfyInstances = this.comfyInstances.filter((item) => item.id !== instanceId);
+    if (this.comfyActiveId === instanceId) this.comfyActiveId = this.comfyInstances[0].id;
+    return this.comfySnapshot();
   }
-  async selectComfyEndpoint(_endpointId: string): Promise<ComfyUIConfig> {
-    return this.getComfyConfig();
+  async selectComfyInstance(instanceId: string): Promise<ComfyUIConfig> {
+    if (!this.comfyInstances.some((item) => item.id === instanceId)) {
+      throw new Error('预览 ComfyUI 实例不存在');
+    }
+    this.comfyActiveId = instanceId;
+    return this.comfySnapshot();
+  }
+  async testComfyInstance(_instanceId: string): Promise<ComfyStatus> {
+    return { reachable: true, detail: 'SeedVR2 3B ready · 冷启动 0s（预览）' };
   }
   async getCropStatus(name: string): Promise<CropStatus> {
     const items = this.itemsByProject[name] ?? [];
@@ -1226,6 +1285,98 @@ class PreviewDataSource implements StudioDataSource {
     this.fizgig.connected = true;
     this.fizgig.detail = 'Fizgig 已连接 · NVIDIA L4';
     return structuredClone(this.fizgig);
+  }
+
+  private fizgigInstances: FizgigInstance[] = [{
+    id: 'fz_preview',
+    name: 'Modal L4',
+    url: 'https://preview--fizgig.modal.run',
+    has_proxy_token: true,
+    has_password: false,
+    launcher: {
+      host: '', workdir: '/opt/fizgig',
+      start_command: 'bash /opt/fizgig/start.sh',
+      stop_command: "pkill -f 'bootstrap.py serve'",
+      health_url: '', startup_timeout_seconds: 600, stop_timeout_seconds: 60,
+    },
+    created: 0, updated: 0,
+  }, {
+    id: 'fz_local',
+    name: '本机 tunnel',
+    url: 'http://127.0.0.1:18081',
+    has_proxy_token: false,
+    has_password: false,
+    launcher: {
+      host: '', workdir: '/opt/fizgig',
+      start_command: 'bash /opt/fizgig/start.sh',
+      stop_command: "pkill -f 'bootstrap.py serve'",
+      health_url: 'http://127.0.0.1:18081',
+      startup_timeout_seconds: 600, stop_timeout_seconds: 60,
+    },
+    created: 0, updated: 0,
+  }];
+  private fizgigActiveId = 'fz_preview';
+
+  private fizgigInstancePayload(): FizgigInstances {
+    return { active_id: this.fizgigActiveId, instances: structuredClone(this.fizgigInstances) };
+  }
+
+  async getFizgigInstances(): Promise<FizgigInstances> {
+    return this.fizgigInstancePayload();
+  }
+
+  async createFizgigInstance(input: FizgigInstanceInput): Promise<FizgigInstances> {
+    const instance: FizgigInstance = {
+      id: `fz_preview_${this.fizgigInstances.length + 1}`,
+      name: input.name || input.url || '新实例',
+      url: input.url || '',
+      has_proxy_token: Boolean(input.proxy_token),
+      has_password: Boolean(input.password),
+      launcher: {
+        host: '', workdir: '', start_command: '', stop_command: '',
+        health_url: '', startup_timeout_seconds: 600, stop_timeout_seconds: 60,
+        ...(input.launcher || {}),
+      },
+      created: nowSeconds(), updated: nowSeconds(),
+    };
+    this.fizgigInstances = [...this.fizgigInstances, instance];
+    this.fizgigActiveId = instance.id;
+    return this.fizgigInstancePayload();
+  }
+
+  async updateFizgigInstance(instanceId: string, input: FizgigInstanceInput): Promise<FizgigInstances> {
+    const instance = this.fizgigInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览 Fizgig 实例不存在');
+    if (input.name !== undefined) instance.name = input.name;
+    if (input.url !== undefined) instance.url = input.url;
+    if (input.proxy_token) instance.has_proxy_token = true;
+    if (input.password) instance.has_password = true;
+    if (input.launcher) instance.launcher = { ...instance.launcher, ...input.launcher };
+    instance.updated = nowSeconds();
+    return this.fizgigInstancePayload();
+  }
+
+  async deleteFizgigInstance(instanceId: string): Promise<FizgigInstances> {
+    if (this.fizgigInstances.length <= 1) throw new Error('至少保留一个实例');
+    this.fizgigInstances = this.fizgigInstances.filter((item) => item.id !== instanceId);
+    if (this.fizgigActiveId === instanceId) this.fizgigActiveId = this.fizgigInstances[0].id;
+    return this.fizgigInstancePayload();
+  }
+
+  async selectFizgigInstance(instanceId: string): Promise<FizgigInstances> {
+    const instance = this.fizgigInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览 Fizgig 实例不存在');
+    this.fizgigActiveId = instanceId;
+    this.fizgig.url = instance.url;
+    this.fizgig.connected = true;
+    this.fizgig.detail = 'Fizgig 已连接 · NVIDIA L4';
+    return this.fizgigInstancePayload();
+  }
+
+  async testFizgigInstance(instanceId: string) {
+    const instance = this.fizgigInstances.find((item) => item.id === instanceId);
+    if (!instance) throw new Error('预览 Fizgig 实例不存在');
+    return { reachable: true, url: instance.url, detail: 'Fizgig 可达 · NVIDIA L4（预览）' };
   }
 
   async getFizgigProcess(): Promise<FizgigProcessStatus> {

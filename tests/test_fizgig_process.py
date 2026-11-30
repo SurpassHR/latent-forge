@@ -23,7 +23,7 @@ def test_config_defaults_and_round_trip(tmp_path):
     saved = load_config(tmp_path)
     assert saved["host"] == "myhost"
     assert saved["startup_timeout_seconds"] == 120
-    assert (tmp_path / "fizgig_process.json").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "fizgig.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_ssh_command_wraps_workdir_and_command():

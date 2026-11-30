@@ -15,6 +15,7 @@ import type {
   CaptionTestResult,
   ComfyStatus,
   ComfyUIConfig,
+  ComfyInstanceInput,
   CropStatus,
   CropSaveResult,
   DatasetDetail,
@@ -25,6 +26,8 @@ import type {
   ServerInfo,
   DatasetSummary,
   FizgigConnectionInput,
+  FizgigInstanceInput,
+  FizgigInstances,
   FizgigOutputRun,
   FizgigProcessConfig,
   FizgigProcessStatus,
@@ -154,10 +157,11 @@ export interface StudioDataSource {
   getComfyStatus(url: string): Promise<ComfyStatus>;
   getComfyConfig(): Promise<ComfyUIConfig>;
   saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }): Promise<ComfyUIConfig>;
-  createComfyEndpoint(input: { name?: string; url: string; proxy_token?: string | null }): Promise<ComfyUIConfig>;
-  updateComfyEndpoint(endpointId: string, input: { name?: string; url?: string; proxy_token?: string | null }): Promise<ComfyUIConfig>;
-  deleteComfyEndpoint(endpointId: string): Promise<ComfyUIConfig>;
-  selectComfyEndpoint(endpointId: string): Promise<ComfyUIConfig>;
+  createComfyInstance(input: ComfyInstanceInput & { url: string }): Promise<ComfyUIConfig>;
+  updateComfyInstance(instanceId: string, input: ComfyInstanceInput): Promise<ComfyUIConfig>;
+  deleteComfyInstance(instanceId: string): Promise<ComfyUIConfig>;
+  selectComfyInstance(instanceId: string): Promise<ComfyUIConfig>;
+  testComfyInstance(instanceId: string): Promise<ComfyStatus>;
   testComfyConfig(input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus>;
   getCropStatus(name: string): Promise<CropStatus>;
   cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }): Promise<CropSaveResult>;
@@ -180,6 +184,12 @@ export interface StudioDataSource {
 
   getFizgig(): Promise<FizgigState>;
   saveFizgig(input: FizgigConnectionInput): Promise<FizgigState>;
+  getFizgigInstances(): Promise<FizgigInstances>;
+  createFizgigInstance(input: FizgigInstanceInput): Promise<FizgigInstances>;
+  updateFizgigInstance(instanceId: string, input: FizgigInstanceInput): Promise<FizgigInstances>;
+  deleteFizgigInstance(instanceId: string): Promise<FizgigInstances>;
+  selectFizgigInstance(instanceId: string): Promise<FizgigInstances>;
+  testFizgigInstance(instanceId: string): Promise<{ reachable: boolean; url: string; detail: string }>;
   getFizgigProcess(): Promise<FizgigProcessStatus>;
   saveFizgigProcess(input: Partial<FizgigProcessConfig>): Promise<FizgigProcessStatus>;
   startFizgigProcess(): Promise<FizgigProcessStatus>;

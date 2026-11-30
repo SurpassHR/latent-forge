@@ -10,8 +10,9 @@ modal deploy modal/seedvr2/app.py
 modal workspace proxy-tokens create --name lora-seedvr2
 ```
 
-部署输出会给出 `*.modal.run` URL。把 URL 和代理令牌填进 Studio「放大」页的
-连接器；令牌保存在 `data/comfyui.json`（`0600`），不会回传浏览器。
+部署输出会给出 `*.modal.run` URL。把 URL 和代理令牌填进 Studio「工作台设置 → 放大后端」的
+一个 ComfyUI 实例（可保存多套，放大用「设为当前」的那一套）；令牌保存在
+`data/comfyui.json`（`0600`），不会回传浏览器。
 
 ## 资源与成本
 

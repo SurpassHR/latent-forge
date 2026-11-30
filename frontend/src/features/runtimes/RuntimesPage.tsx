@@ -52,6 +52,8 @@ export function RuntimesPage() {
     refetchInterval: 15_000,
     retry: 0,
   }).data;
+  const fizgigInstance = fizgig?.instances?.find((item) => item.id === fizgig.active_id) ?? null;
+  const comfyInstance = comfyConfig?.instances.find((item) => item.id === comfyConfig.active_id) ?? null;
   const [busy, setBusy] = useState('');
   const [stopFizgigOpen, setStopFizgigOpen] = useState(false);
   const [stopModalOpen, setStopModalOpen] = useState(false);
@@ -214,6 +216,8 @@ export function RuntimesPage() {
             <p className={styles.detail}>{fizgig?.detail || '尚未连接 Fizgig'}</p>
             <div className={styles.meta}>
               {fizgig?.url && <code>{fizgig.url}</code>}
+              {fizgigInstance && <span>实例 · {fizgigInstance.name}</span>}
+              {fizgig?.instances && fizgig.instances.length > 1 && <span>{fizgig.instances.length} 个实例</span>}
               {fizgig?.stats?.device_name && <span>{fizgig.stats.device_name}</span>}
               {modalManaged && <Badge tone="accent">Modal 托管</Badge>}
             </div>
@@ -261,6 +265,8 @@ export function RuntimesPage() {
             <p className={styles.detail}>{comfyStatus?.detail || '在「放大后端」设置 ComfyUI 地址和工作流。'}</p>
             <div className={styles.meta}>
               {comfyConfig?.url && <code>{comfyConfig.url}</code>}
+              {comfyInstance && <span>实例 · {comfyInstance.name}</span>}
+              {(comfyConfig?.instances.length ?? 0) > 1 && <span>{comfyConfig?.instances.length} 个实例</span>}
               <span>短边上限 {comfyConfig?.max_short_edge || 1280}px</span>
               <span>{comfyConfig?.workflow ? '自定义工作流' : '内置 SeedVR2'}</span>
             </div>

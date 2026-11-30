@@ -322,8 +322,9 @@ latent-forge/
 │   ├── raw/<任务名>/crop_state.json  # 裁剪记录与批次完成状态
 │   ├── modal.json       # 本机 Modal 启动配置（不含代理令牌）
 │   ├── modal_state.json # 启动阶段、日志和自动释放状态
-│   ├── fizgig.json      # Fizgig URL + Modal 代理令牌（0600）
-│   ├── fizgig_process.json       # 本机/SSH Fizgig 启动器（0600）
+│   ├── fizgig.json      # Fizgig 实例（URL/令牌 + 启动器）与训练默认值（0600）
+│   ├── comfyui.json     # ComfyUI 实例（地址/令牌/门控/工作流）（0600）
+│   ├── fizgig_process_state.json # Fizgig 启动器运行状态与日志
 │   ├── caption.json     # 打标后端与 LLM API Key（0600）
 │   ├── workflows.json   # Agent 工作流状态、步骤、日志和人工等待点
 │   ├── train_outputs/   # 工作流自动归档的 LoRA 产物

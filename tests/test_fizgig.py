@@ -305,7 +305,9 @@ def test_config_never_returns_secrets(tmp_path):
     assert public["has_proxy_token"] is True
     assert config["proxy_token"] == "wk-a.ws-b"
     assert config["epochs"] == 7
-    assert json.loads((tmp_path / "fizgig.json").read_text())["password"] == "legacy"
+    saved = json.loads((tmp_path / "fizgig.json").read_text())
+    assert saved["instances"][0]["password"] == "legacy"
+    assert "password" not in saved
     # None means keep; the connection modal sends an untouched token as absent.
     save_config(tmp_path, {"url": "https://next.modal.run", "proxy_token": None})
     assert load_config(tmp_path)["proxy_token"] == "wk-a.ws-b"

@@ -22,8 +22,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .fizgig import load_launcher, save_launcher
 
-CONFIG_FILE = "fizgig_process.json"
+
 STATE_FILE = "fizgig_process_state.json"
 ACTIVE_PHASES = {"starting", "stopping"}
 
@@ -41,9 +42,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
 class FizgigProcessError(RuntimeError):
     """A launcher failure that can be shown in the UI."""
 
-
-def _config_path(data_dir: Path) -> Path:
-    return Path(data_dir) / CONFIG_FILE
 
 
 def _state_path(data_dir: Path) -> Path:
@@ -78,14 +76,9 @@ def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
 
 
 def load_config(data_dir: Path) -> dict[str, Any]:
-    raw = _read_json(_config_path(data_dir))
+    """The active Fizgig instance's launcher; it travels with the instance."""
     config = dict(DEFAULT_CONFIG)
-    for key in ("host", "workdir", "start_command", "stop_command", "health_url"):
-        config[key] = str(raw.get(key) or "").strip()
-    config["startup_timeout_seconds"] = _as_int(
-        raw.get("startup_timeout_seconds"), 600, minimum=30, maximum=7200)
-    config["stop_timeout_seconds"] = _as_int(
-        raw.get("stop_timeout_seconds"), 60, minimum=5, maximum=600)
+    config.update(load_launcher(data_dir))
     return config
 
 
@@ -97,8 +90,8 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
     for key in ("startup_timeout_seconds", "stop_timeout_seconds"):
         if key in patch and patch[key] is not None:
             config[key] = _as_int(patch[key], config[key], minimum=5, maximum=7200)
-    _write_json(_config_path(data_dir), config)
-    return config
+    saved = save_launcher(data_dir, config)
+    return {**DEFAULT_CONFIG, **saved}
 
 
 def _argv(config: dict[str, Any], command: str) -> list[str]:

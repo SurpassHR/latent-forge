@@ -16,6 +16,7 @@ import type {
   ComfyStatus,
   ComfyUIConfig,
   CropStatus,
+  ComfyInstanceInput,
   CropSaveResult,
   DatasetDetail,
   DatasetConfigInput,
@@ -27,6 +28,8 @@ import type {
   FizgigProcessStatus,
   FizgigState,
   FizgigTrainInput,
+  FizgigInstanceInput,
+  FizgigInstances,
   FizgigTrainResult,
   ImportResult,
   ServerInfo,
@@ -331,17 +334,20 @@ class ApiStudioDataSource implements StudioDataSource {
   saveComfyConfig(input: Partial<ComfyUIConfig> & { proxy_token?: string | null }) {
     return json<ComfyUIConfig>('/api/comfyui', 'PUT', input);
   }
-  createComfyEndpoint(input: { name?: string; url: string; proxy_token?: string | null }) {
-    return json<ComfyUIConfig>('/api/comfyui/endpoints', 'POST', input);
+  createComfyInstance(input: ComfyInstanceInput & { url: string }) {
+    return json<ComfyUIConfig>('/api/comfyui/instances', 'POST', input);
   }
-  updateComfyEndpoint(endpointId: string, input: { name?: string; url?: string; proxy_token?: string | null }) {
-    return json<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}`, 'PATCH', input);
+  updateComfyInstance(instanceId: string, input: ComfyInstanceInput) {
+    return json<ComfyUIConfig>(`/api/comfyui/instances/${pathPart(instanceId)}`, 'PATCH', input);
   }
-  deleteComfyEndpoint(endpointId: string) {
-    return request<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}`, { method: 'DELETE' });
+  deleteComfyInstance(instanceId: string) {
+    return request<ComfyUIConfig>(`/api/comfyui/instances/${pathPart(instanceId)}`, { method: 'DELETE' });
   }
-  selectComfyEndpoint(endpointId: string) {
-    return json<ComfyUIConfig>(`/api/comfyui/endpoints/${pathPart(endpointId)}/select`, 'POST', {});
+  selectComfyInstance(instanceId: string) {
+    return json<ComfyUIConfig>(`/api/comfyui/instances/${pathPart(instanceId)}/select`, 'POST', {});
+  }
+  testComfyInstance(instanceId: string) {
+    return json<ComfyStatus>(`/api/comfyui/instances/${pathPart(instanceId)}/test`, 'POST', {});
   }
   testComfyConfig(input: { url?: string; proxy_token?: string | null }) {
     return json<ComfyStatus>('/api/comfyui/test', 'POST', input);
@@ -420,6 +426,26 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   saveFizgig(input: FizgigConnectionInput) {
     return json<FizgigState>('/api/fizgig', 'PUT', input);
+  }
+  getFizgigInstances() {
+    return request<FizgigInstances>('/api/fizgig/instances');
+  }
+  createFizgigInstance(input: FizgigInstanceInput) {
+    return json<FizgigInstances>('/api/fizgig/instances', 'POST', input);
+  }
+  updateFizgigInstance(instanceId: string, input: FizgigInstanceInput) {
+    return json<FizgigInstances>(`/api/fizgig/instances/${pathPart(instanceId)}`, 'PATCH', input);
+  }
+  deleteFizgigInstance(instanceId: string) {
+    return request<FizgigInstances>(`/api/fizgig/instances/${pathPart(instanceId)}`, { method: 'DELETE' });
+  }
+  selectFizgigInstance(instanceId: string) {
+    return json<FizgigInstances>(`/api/fizgig/instances/${pathPart(instanceId)}/select`, 'POST', {});
+  }
+  testFizgigInstance(instanceId: string) {
+    return json<{ reachable: boolean; url: string; detail: string }>(
+      `/api/fizgig/instances/${pathPart(instanceId)}/test`, 'POST', {},
+    );
   }
   getFizgigProcess() {
     return request<FizgigProcessStatus>('/api/fizgig/process');

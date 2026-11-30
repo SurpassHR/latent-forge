@@ -1,188 +1,258 @@
-import { useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Field, Input, Textarea, useToast } from '@xmsthc/studio-ui';
-import { useFizgig, useFizgigProcess, useModalRuntime } from '../../api/hooks';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Badge, Button, ConfirmDialog, EmptyState, Field, Input, Modal, Textarea, useToast } from '@xmsthc/studio-ui';
+import { useFizgigProcess } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { queryKeys } from '../../app/query';
-import type { FizgigProcessConfig } from '../../api/types';
+import type { FizgigInstance, FizgigInstanceInput, FizgigInstances, FizgigProcessConfig } from '../../api/types';
 import { fizgigProcessLabel } from '../../lib/runtimeLabels';
-import styles from './BackendSettings.module.css';
+import styles from './SettingsPage.module.css';
+import backend from './BackendSettings.module.css';
 
-const EMPTY_PROCESS: FizgigProcessConfig = {
-  host: '',
-  workdir: '',
-  start_command: '',
-  stop_command: '',
-  health_url: '',
-  startup_timeout_seconds: 600,
-  stop_timeout_seconds: 60,
+const INSTANCES_KEY = ['fizgig-instances'] as const;
+
+type InstanceDraft = { name: string; url: string; proxy_token: string; password: string; launcher: FizgigProcessConfig };
+
+type CreateDraft = { name: string; url: string; proxy_token: string; start_command: string; stop_command: string };
+
+const EMPTY_LAUNCHER: FizgigProcessConfig = {
+  host: '', workdir: '', start_command: '', stop_command: '', health_url: '', startup_timeout_seconds: 600, stop_timeout_seconds: 60,
 };
+
+const EMPTY_DRAFT: InstanceDraft = { name: '', url: '', proxy_token: '', password: '', launcher: EMPTY_LAUNCHER };
+
+const EMPTY_CREATE: CreateDraft = { name: '', url: '', proxy_token: '', start_command: '', stop_command: '' };
+
+function toDraft(instance: FizgigInstance): InstanceDraft {
+  return { name: instance.name, url: instance.url, proxy_token: '', password: '', launcher: { ...instance.launcher } };
+}
 
 export function FizgigPanel() {
   const source = useStudioSource();
   const client = useQueryClient();
   const navigate = useWorkspaceNavigate();
   const { pushToast } = useToast();
-  const fizgig = useFizgig().data;
-  const runtime = useModalRuntime().data;
+  const instancesQuery = useQuery({ queryKey: INSTANCES_KEY, queryFn: () => source.getFizgigInstances(), retry: 0 });
   const processQuery = useFizgigProcess();
-  const [url, setUrl] = useState('');
-  const [token, setToken] = useState('');
-  const [process, setProcess] = useState<FizgigProcessConfig>(EMPTY_PROCESS);
+  const data = instancesQuery.data;
+  const instances = data?.instances ?? [];
+  const [selectedId, setSelectedId] = useState('');
+  const [draft, setDraft] = useState<InstanceDraft>(EMPTY_DRAFT);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const hydrated = useRef(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createDraft, setCreateDraft] = useState<CreateDraft>(EMPTY_CREATE);
+  const [deleteTarget, setDeleteTarget] = useState<FizgigInstance | null>(null);
 
   useEffect(() => {
-    const saved = fizgig?.url || runtime?.fizgig_url || '';
-    if (saved) setUrl((current) => current || saved);
-  }, [fizgig?.url, runtime?.fizgig_url]);
+    if (!data) return;
+    setSelectedId((current) => (current && data.instances.some((item) => item.id === current) ? current : data.active_id || data.instances[0]?.id || ''));
+  }, [data]);
+
+  const selected = instances.find((item) => item.id === selectedId) ?? null;
+  const current = instances.find((item) => item.id === data?.active_id) ?? null;
 
   useEffect(() => {
-    if (!processQuery.data || hydrated.current) return;
-    hydrated.current = true;
-    const { phase: _phase, detail: _detail, error: _error, logs: _logs, pid: _pid,
-      started_at: _started, ready_at: _ready, stopped_at: _stopped, ...config } = processQuery.data;
-    setProcess((current) => ({ ...current, ...config }));
-  }, [processQuery.data]);
+    const target = data?.instances.find((item) => item.id === selectedId);
+    if (target) setDraft(toDraft(target));
+  }, [data, selectedId]);
 
-  const saveConnection = async () => {
-    setBusy('connection');
-    setError('');
-    try {
-      const state = await source.saveFizgig({
-        url: url.trim(),
-        ...(token.trim() ? { proxy_token: token.trim() } : {}),
-      });
-      client.setQueryData(queryKeys.fizgig, state);
-      setUrl(state.url || url);
-      await client.invalidateQueries({ queryKey: queryKeys.modalRuntime });
-      setToken('');
-      pushToast({
-        message: state.connected ? 'Fizgig 已连接' : '地址已保存，但暂时连不上；请检查 URL 和代理令牌',
-        tone: state.connected ? 'success' : 'danger',
-      });
-      if (!state.connected) setError(state.detail || 'Fizgig 未响应');
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : '保存 Fizgig 连接失败';
-      setError(message);
-      pushToast({ message, tone: 'danger' });
-    } finally {
-      setBusy('');
-    }
+  const fail = (reason: unknown, fallback: string) => {
+    const message = reason instanceof Error ? reason.message : fallback;
+    setError(message); pushToast({ message, tone: 'danger' });
   };
 
-  const saveProcess = async () => {
-    setBusy('process');
-    setError('');
-    try {
-      const state = await source.saveFizgigProcess(process);
-      client.setQueryData(queryKeys.fizgigProcess, state);
-      setProcess({
-        host: state.host, workdir: state.workdir, start_command: state.start_command,
-        stop_command: state.stop_command, health_url: state.health_url,
-        startup_timeout_seconds: state.startup_timeout_seconds,
-        stop_timeout_seconds: state.stop_timeout_seconds,
-      });
-      pushToast({ message: 'Fizgig 进程启动器已保存', tone: 'success' });
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : '保存 Fizgig 启动器失败';
-      setError(message);
-      pushToast({ message, tone: 'danger' });
-    } finally {
-      setBusy('');
-    }
+  const refresh = async (next: FizgigInstances) => {
+    client.setQueryData(INSTANCES_KEY, next);
+    await client.invalidateQueries({ queryKey: queryKeys.fizgig });
+    await client.invalidateQueries({ queryKey: queryKeys.fizgigProcess });
   };
 
-  const modalManaged = Boolean(fizgig?.url && /\.modal\.run(?:[:/]|$)/i.test(fizgig.url));
+  const save = async () => {
+    if (!selected) return;
+    const input: FizgigInstanceInput = { launcher: { ...draft.launcher } };
+    if (draft.name.trim() !== selected.name) input.name = draft.name.trim();
+    if (draft.url.trim() !== selected.url) input.url = draft.url.trim();
+    if (draft.proxy_token.trim()) input.proxy_token = draft.proxy_token.trim();
+    if (draft.password.trim()) input.password = draft.password.trim();
+    setBusy('save'); setError('');
+    try {
+      await refresh(await source.updateFizgigInstance(selected.id, input));
+      setDraft((currentDraft) => ({ ...currentDraft, proxy_token: '', password: '' }));
+      pushToast({ message: `实例「${draft.name.trim() || selected.name}」已保存`, tone: 'success' });
+    } catch (reason) {
+      fail(reason, '保存 Fizgig 实例失败');
+    } finally { setBusy(''); }
+  };
+
+  const test = async () => {
+    if (!selected) return;
+    setBusy('test'); setError('');
+    try {
+      const result = await source.testFizgigInstance(selected.id);
+      if (!result.reachable) setError(result.detail || `无法连接 ${result.url}`);
+      pushToast({ message: result.reachable ? `连接成功：${result.url}` : `连接失败：${result.detail || result.url}`, tone: result.reachable ? 'success' : 'danger' });
+    } catch (reason) {
+      fail(reason, '检测 Fizgig 连接失败');
+    } finally { setBusy(''); }
+  };
+
+  const setCurrent = async () => {
+    if (!selected) return;
+    setBusy('select'); setError('');
+    try {
+      await refresh(await source.selectFizgigInstance(selected.id));
+      pushToast({ message: `已将「${selected.name}」设为当前实例`, tone: 'success' });
+    } catch (reason) {
+      fail(reason, '切换当前实例失败');
+    } finally { setBusy(''); }
+  };
+
+  const create = async () => {
+    setBusy('create'); setError('');
+    try {
+      const next = await source.createFizgigInstance({
+        name: createDraft.name.trim(),
+        url: createDraft.url.trim(),
+        ...(createDraft.proxy_token.trim() ? { proxy_token: createDraft.proxy_token.trim() } : {}),
+        launcher: { start_command: createDraft.start_command, stop_command: createDraft.stop_command },
+      });
+      await refresh(next);
+      const created = next.instances.find((item) => !instances.some((old) => old.id === item.id));
+      if (created) setSelectedId(created.id);
+      setCreateOpen(false); setCreateDraft(EMPTY_CREATE);
+      pushToast({ message: 'Fizgig 实例已新增', tone: 'success' });
+    } catch (reason) {
+      fail(reason, '新增 Fizgig 实例失败');
+    } finally { setBusy(''); }
+  };
+
+  const remove = async () => {
+    const target = deleteTarget;
+    if (!target) return;
+    setDeleteTarget(null); setBusy('delete'); setError('');
+    try {
+      await refresh(await source.deleteFizgigInstance(target.id));
+      pushToast({ message: `已删除「${target.name}」`, tone: 'success' });
+    } catch (reason) {
+      fail(reason, '删除 Fizgig 实例失败');
+    } finally { setBusy(''); }
+  };
+
+  const launcher = draft.launcher;
+  const patchLauncher = (patch: Partial<FizgigProcessConfig>) => setDraft({ ...draft, launcher: { ...launcher, ...patch } });
+  const onlyOne = instances.length <= 1;
+  const phase = processQuery.data?.phase;
 
   return (
-    <div className={styles.body}>
-      <header className={styles.hero}>
+    <div className={styles.panel}>
+      <header className={backend.hero}>
         <span>FIZGIG / TRAINING</span>
-        <h3>训练后端连接与进程</h3>
-        <p>Fizgig 是训练执行端。这里保存连接和本机/SSH 启动命令；启停在后端控制页操作。</p>
+        <h3>训练后端实例</h3>
+        <p>每个实例是一套独立的 Fizgig 部署，拥有自己的连接与启动器；启动和停止在后端控制页操作。</p>
       </header>
-
-      <section className={styles.section}>
-        <div className={styles.sectionHead}>
-          <div><span className={styles.kicker}>01 · CONNECTION</span><strong>Fizgig Web 连接</strong></div>
-          <Badge tone={fizgig?.connected ? 'accent' : 'warn'} dot>{fizgig?.connected ? '已连接' : '未连接'}</Badge>
-        </div>
-        <div className={styles.fields}>
-          <Field label="Fizgig Web URL" hint="例如 https://…modal.run 或 http://127.0.0.1:18081">
-            <Input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="http://127.0.0.1:18081" />
-          </Field>
-          <Field label="代理令牌" hint={fizgig?.has_proxy_token || runtime?.has_proxy_token ? '已保存；留空保持不变' : 'Modal 代理令牌 / 后端鉴权令牌'}>
-            <Input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={fizgig?.has_proxy_token ? '已保存' : 'wk-…ws-…'} />
-          </Field>
-        </div>
-        <div className={styles.statusLine}>
-          <span>{fizgig?.detail || '还没有连接 Fizgig'}</span>
-          {fizgig?.stats?.device_name && <code>{fizgig.stats.device_name}</code>}
-          {modalManaged && <Badge tone="accent">Modal 托管</Badge>}
-        </div>
-        <div className={styles.actions}>
-          <Button variant="primary" icon="check" onClick={() => void saveConnection()} disabled={busy === 'connection' || !url.trim()}>
-            {busy === 'connection' ? '保存中…' : '保存并连接'}
-          </Button>
-          <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
-          <Button icon="server" onClick={() => openWorkspaceSettings('modal')}>Modal 启动配置</Button>
-        </div>
-        <p className={styles.hint}>Modal 托管时，启动/停止在 Modal 卡片；本机或 SSH Fizgig 使用下面的启动器。</p>
-      </section>
-
-      <section className={styles.section}>
-        <div className={styles.sectionHead}>
-          <div><span className={styles.kicker}>02 · PROCESS LAUNCHER</span><strong>本机 / SSH 启动器</strong></div>
-          <Badge tone={processQuery.data?.phase === 'ready' ? 'accent' : processQuery.data?.phase === 'error' ? 'danger' : 'default'} dot>
-            {fizgigProcessLabel(processQuery.data?.phase)}
-          </Badge>
-        </div>
-        <div className={styles.fields3}>
-          <Field label="SSH host" hint="留空=本机；例如 myhost">
-            <Input value={process.host} onChange={(event) => setProcess({ ...process, host: event.target.value })} placeholder="留空=本机" />
-          </Field>
-          <Field label="工作目录" hint="远端或本机的启动目录">
-            <Input value={process.workdir} onChange={(event) => setProcess({ ...process, workdir: event.target.value })} placeholder="/opt/fizgig" />
-          </Field>
-          <Field label="健康检查 URL" hint="留空时用上面的 Fizgig URL">
-            <Input value={process.health_url} onChange={(event) => setProcess({ ...process, health_url: event.target.value })} placeholder="http://127.0.0.1:18081" />
-          </Field>
-        </div>
-        <Field label="启动命令" hint="在本机或 SSH host 上执行；可以是启动脚本或隧道命令">
-          <Textarea rows={2} value={process.start_command} onChange={(event) => setProcess({ ...process, start_command: event.target.value })} placeholder="bash /opt/aigate/20_start_fizgig.sh" />
-        </Field>
-        <Field label="停止命令" hint="关闭 Fizgig 进程；SSH 模式下必填">
-          <Textarea rows={2} value={process.stop_command} onChange={(event) => setProcess({ ...process, stop_command: event.target.value })} placeholder="pkill -f 'bootstrap.py serve'" />
-        </Field>
-        <div className={styles.fields}>
-          <Field label="启动超时（秒）">
-            <Input type="number" min={30} max={7200} value={process.startup_timeout_seconds} onChange={(event) => setProcess({ ...process, startup_timeout_seconds: Math.max(30, Number(event.target.value) || 30) })} />
-          </Field>
-          <Field label="停止超时（秒）">
-            <Input type="number" min={5} max={600} value={process.stop_timeout_seconds} onChange={(event) => setProcess({ ...process, stop_timeout_seconds: Math.max(5, Number(event.target.value) || 5) })} />
-          </Field>
-        </div>
-        <div className={styles.actions}>
-          <Button variant="primary" icon="server" onClick={() => void saveProcess()} disabled={busy === 'process'}>
-            {busy === 'process' ? '保存中…' : '保存启动器'}
-          </Button>
-          <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制启停</Button>
-        </div>
-        {processQuery.data?.detail && <p className={styles.hint}>{processQuery.data.detail}</p>}
-        {processQuery.data?.error && <p className={styles.error}>{processQuery.data.error}</p>}
-        {processQuery.data?.logs?.length ? (
-          <details className={styles.hint}>
-            <summary>{processQuery.data.logs.length} 行启动日志</summary>
-            <pre>{processQuery.data.logs.slice(-80).join('\n')}</pre>
-          </details>
-        ) : null}
-      </section>
-
+      <div className={styles.panelActions}>
+        <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
+        <Button icon="server" onClick={() => openWorkspaceSettings('modal')}>Modal 启动配置</Button>
+      </div>
       {error && <p className={styles.error}>{error}</p>}
+      {instancesQuery.isLoading ? <div className={styles.loading}>正在读取 Fizgig 实例…</div> : instancesQuery.isError ? (
+        <EmptyState icon="warning" title="无法读取 Fizgig 实例" action={<Button onClick={() => instancesQuery.refetch()}>重试</Button>}>
+          {instancesQuery.error instanceof Error ? instancesQuery.error.message : '服务端没有返回实例列表。'}
+        </EmptyState>
+      ) : (
+        <div className={styles.layout}>
+          <section className={styles.providerColumn}>
+            <div className={styles.sectionHead}><span className={styles.label}>INSTANCES</span><span className={styles.label}>{instances.length}</span></div>
+            <div className={styles.providers}>
+              {instances.map((item) => (
+                <button type="button" key={item.id} className={`${styles.providerCard} ${item.id === selectedId ? styles.providerActive : ''}`} onClick={() => setSelectedId(item.id)}>
+                  <div><strong>{item.name}</strong>{item.id === data?.active_id && <Badge tone="accent">当前</Badge>}</div>
+                  <code>{item.url || '未填写地址'}</code>
+                  <div><Badge tone={item.has_proxy_token ? 'accent' : 'default'}>{item.has_proxy_token ? '令牌' : '无令牌'}</Badge><Badge tone={item.launcher.start_command ? 'accent' : 'default'}>{item.launcher.start_command ? '启动器' : '无启动器'}</Badge></div>
+                </button>
+              ))}
+              {!instances.length && <p className={styles.empty}>还没有 Fizgig 实例，先新增一个。</p>}
+            </div>
+          </section>
+
+          <section className={styles.modelColumn}>
+            <div className={styles.sectionHead}>
+              <div><span className={styles.label}>INSTANCE</span><h2>{selected?.name || '选择实例'}</h2></div>
+              <Badge tone={phase === 'ready' ? 'accent' : phase === 'error' ? 'danger' : 'default'} dot>{fizgigProcessLabel(phase)}</Badge>
+            </div>
+            {selected ? (
+              <div className={styles.form}>
+                <div className={backend.fields}>
+                  <Field label="名称"><Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Modal Fizgig" /></Field>
+                  <Field label="Fizgig Web URL" hint="https://…modal.run 或 http://127.0.0.1:18081"><Input value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} placeholder="http://127.0.0.1:18081" /></Field>
+                </div>
+                <div className={backend.fields}>
+                  <Field label="代理令牌" hint="Modal 代理令牌 / 后端鉴权令牌；留空保持不变"><Input type="password" value={draft.proxy_token} onChange={(event) => setDraft({ ...draft, proxy_token: event.target.value })} placeholder={selected.has_proxy_token ? '已保存；留空保持不变' : 'wk-…ws-…'} /></Field>
+                  <Field label="密码" hint="可选；实例启用 Basic Auth 时填写"><Input type="password" value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} placeholder={selected.has_password ? '已保存；留空保持不变' : '未设置'} /></Field>
+                </div>
+                <div className={styles.sectionHead}><div><span className={styles.label}>LAUNCHER</span><h2>本机 / SSH 启动器</h2></div></div>
+                <div className={backend.fields3}>
+                  <Field label="SSH host" hint="留空=本机"><Input value={launcher.host} onChange={(event) => patchLauncher({ host: event.target.value })} placeholder="留空=本机" /></Field>
+                  <Field label="工作目录" hint="启动命令执行目录"><Input value={launcher.workdir} onChange={(event) => patchLauncher({ workdir: event.target.value })} placeholder="/opt/fizgig" /></Field>
+                  <Field label="健康检查 URL" hint="留空时用上面的 Web URL"><Input value={launcher.health_url} onChange={(event) => patchLauncher({ health_url: event.target.value })} placeholder="http://127.0.0.1:18081" /></Field>
+                </div>
+                <Field label="启动命令" hint="在本机或 SSH host 上执行；可以是启动脚本或隧道命令"><Textarea rows={2} value={launcher.start_command} onChange={(event) => patchLauncher({ start_command: event.target.value })} placeholder="bash /opt/aigate/20_start_fizgig.sh" /></Field>
+                <Field label="停止命令" hint="关闭 Fizgig 进程；SSH 模式下必填"><Textarea rows={2} value={launcher.stop_command} onChange={(event) => patchLauncher({ stop_command: event.target.value })} placeholder="pkill -f 'bootstrap.py serve'" /></Field>
+                <div className={backend.fields}>
+                  <Field label="启动超时（秒）"><Input type="number" min={30} max={7200} value={launcher.startup_timeout_seconds} onChange={(event) => patchLauncher({ startup_timeout_seconds: Math.max(30, Number(event.target.value) || 30) })} /></Field>
+                  <Field label="停止超时（秒）"><Input type="number" min={5} max={600} value={launcher.stop_timeout_seconds} onChange={(event) => patchLauncher({ stop_timeout_seconds: Math.max(5, Number(event.target.value) || 5) })} /></Field>
+                </div>
+                <div className={backend.statusLine}>
+                  <span>进程：{fizgigProcessLabel(phase)}</span>{processQuery.data?.detail && <code>{processQuery.data.detail}</code>}
+                </div>
+                <p className={backend.hint}>启动器只作用于「当前」实例；启停请在「后端控制」页操作。</p>
+                <div className={backend.actions}>
+                  <Button variant="primary" icon="check" onClick={() => void save()} loading={busy === 'save'}>{busy === 'save' ? '保存中…' : '保存修改'}</Button>
+                  <Button icon="refresh" onClick={() => void test()} disabled={Boolean(busy)}>{busy === 'test' ? '检测中…' : '检测连接'}</Button>
+                  <Button variant="accent" icon="pin" onClick={() => void setCurrent()} disabled={Boolean(busy) || selected.id === data?.active_id}>设为当前</Button>
+                  <Button icon="play" onClick={() => navigate('/runtimes')}>去后端控制</Button>
+                </div>
+              </div>
+            ) : <p className={styles.empty}>选择左侧实例进行编辑。</p>}
+          </section>
+        </div>
+      )}
+
+      <div className={styles.defaultBar}>
+        <div>
+          <span className={styles.label}>CURRENT DEFAULT</span>
+          <strong>{current?.name || '未选择实例'}</strong>
+          <code>{current?.url || '没有当前实例'}</code>
+        </div>
+        <div className={styles.defaultActions}>
+          <Button variant="primary" icon="plus" onClick={() => { setCreateDraft(EMPTY_CREATE); setCreateOpen(true); }}>新增实例</Button>
+          <Button variant="quiet" icon="trash" onClick={() => selected && setDeleteTarget(selected)} disabled={Boolean(busy) || onlyOne || !selected} title={onlyOne ? '至少保留一个实例' : '删除所选实例'}>删除</Button>
+        </div>
+      </div>
+
+      <Modal open={createOpen} title="新增 Fizgig 实例" wide onClose={() => setCreateOpen(false)} footer={<><Button onClick={() => setCreateOpen(false)} disabled={Boolean(busy)}>取消</Button><Button variant="primary" icon="plus" onClick={() => void create()} disabled={Boolean(busy) || !createDraft.name.trim() || !createDraft.url.trim()}>{busy === 'create' ? '保存中…' : '新增实例'}</Button></>}>
+        <div className={styles.form}>
+          <Field label="名称"><Input value={createDraft.name} onChange={(event) => setCreateDraft({ ...createDraft, name: event.target.value })} placeholder="Modal Fizgig" /></Field>
+          <Field label="Fizgig Web URL" hint="https://…modal.run 或 http://127.0.0.1:18081"><Input value={createDraft.url} onChange={(event) => setCreateDraft({ ...createDraft, url: event.target.value })} placeholder="http://127.0.0.1:18081" /></Field>
+          <Field label="代理令牌" hint="Modal 代理令牌；可留空"><Input type="password" value={createDraft.proxy_token} onChange={(event) => setCreateDraft({ ...createDraft, proxy_token: event.target.value })} placeholder="wk-…ws-…" /></Field>
+          <Field label="启动命令" hint="可稍后在实例详情里补充"><Textarea rows={2} value={createDraft.start_command} onChange={(event) => setCreateDraft({ ...createDraft, start_command: event.target.value })} placeholder="bash /opt/aigate/20_start_fizgig.sh" /></Field>
+          <Field label="停止命令"><Textarea rows={2} value={createDraft.stop_command} onChange={(event) => setCreateDraft({ ...createDraft, stop_command: event.target.value })} placeholder="pkill -f 'bootstrap.py serve'" /></Field>
+          {error && <p className={styles.error}>{error}</p>}
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`删除实例「${deleteTarget?.name || ''}」？`}
+        message="只删除这个实例的连接与启动器配置，不影响其它实例和后端进程。"
+        confirmLabel="删除"
+        dangerous
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => void remove()}
+      />
     </div>
   );
 }

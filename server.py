@@ -54,14 +54,21 @@ from ldp.crop import (crop_fractions, crop_status as upscaled_crop_status,
                       restore_image,
                       restore_upscaled_crop, skip_upscaled_crop)
 from ldp.filters import Deduper
+from ldp import backend_instances as instance_store
 from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
-                        family_by_key, load_config, make_upload_zip,
-                        public_config, save_config)
+                        create_instance as create_fizgig_instance,
+                        delete_instance as delete_fizgig_instance,
+                        family_by_key, instance_connection as fizgig_instance_connection,
+                        load_config, make_upload_zip,
+                        public_config, public_instances as fizgig_public_instances,
+                        save_config,
+                        select_instance as select_fizgig_instance,
+                        update_instance as update_fizgig_instance)
 from ldp.fizgig_process import (FizgigProcessError, FizgigProcessRuntime,
                                 load_config as load_fizgig_process_config)
+from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
 from ldp.ingest import import_dataset as import_dataset_dir, import_dir as import_raw_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
-from ldp.modal_runtime import ModalRuntime, ModalRuntimeError
 from ldp.normalize import normalize_dir, variant_counts, variant_for
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
@@ -2356,6 +2363,7 @@ class UiSettings(BaseModel):
 
 
 COMFYUI_CONFIG_FILE = "comfyui.json"
+COMFY_INSTANCE_PREFIX = "ep"
 
 
 class ComfyUIConfigBody(BaseModel):
@@ -2367,23 +2375,79 @@ class ComfyUIConfigBody(BaseModel):
     max_resolution: int | None = Field(default=None, ge=0, le=4096)
 
 
-class ComfyEndpointBody(BaseModel):
+class ComfyInstanceBody(BaseModel):
     name: str = Field(default="", max_length=80)
-    url: str = Field(min_length=1, max_length=300)
+    url: str = Field(default="", max_length=300)
     proxy_token: str | None = None
+    workflow: str | None = Field(default=None, max_length=400)
+    color_correction: str | None = Field(default=None, max_length=16)
+    max_short_edge: int | None = Field(default=None, ge=512, le=2048)
+    max_resolution: int | None = Field(default=None, ge=0, le=4096)
 
 
-class ComfyEndpointPatch(BaseModel):
+class ComfyInstancePatch(BaseModel):
     name: str | None = Field(default=None, max_length=80)
-    url: str | None = Field(default=None, min_length=1, max_length=300)
+    url: str | None = Field(default=None, max_length=300)
     proxy_token: str | None = None
+    workflow: str | None = Field(default=None, max_length=400)
+    color_correction: str | None = Field(default=None, max_length=16)
+    max_short_edge: int | None = Field(default=None, ge=512, le=2048)
+    max_resolution: int | None = Field(default=None, ge=0, le=4096)
 
 
 def _comfyui_path() -> Path:
     return DATA_DIR / COMFYUI_CONFIG_FILE
 
 
-def _load_comfyui_config() -> dict:
+def _comfy_int(value: object, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        number = default if value in (None, "") else int(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(minimum, min(maximum, number))
+
+
+def _coerce_comfy_instance(raw: dict) -> dict:
+    """One ComfyUI backend: where it is and how the upscale stage calls it."""
+    return {
+        "url": _normalise_comfy_url(raw.get("url")),
+        "proxy_token": str(raw.get("proxy_token") or "").strip(),
+        "workflow": str(raw.get("workflow") or "").strip(),
+        "color_correction": str(raw.get("color_correction") or "wavelet").strip(),
+        "max_short_edge": _comfy_int(raw.get("max_short_edge"), 1280,
+                                     minimum=512, maximum=2048),
+        "max_resolution": _comfy_int(raw.get("max_resolution"), 2048,
+                                     minimum=0, maximum=4096),
+    }
+
+
+def _comfy_legacy_document(data: dict) -> dict:
+    """The old flat file (plus its ``endpoints`` list) as named instances."""
+    defaults = _coerce_comfy_instance(data)
+    url = defaults["url"]
+    instances = [{
+        "id": endpoint["id"],
+        "name": endpoint["name"],
+        "url": endpoint["url"],
+        "proxy_token": endpoint["proxy_token"],
+        "workflow": defaults["workflow"],
+        "color_correction": defaults["color_correction"],
+        "max_short_edge": defaults["max_short_edge"],
+        "max_resolution": defaults["max_resolution"],
+        "created": endpoint["created"],
+        "updated": endpoint["updated"],
+    } for endpoint in _normalise_comfy_endpoints(data.get("endpoints"))]
+    if not instances:
+        instances = [{**defaults, "id": "ep_default", "name": "默认"}]
+    elif url and all(item["url"] != url for item in instances):
+        instances.append({**defaults, "id": "ep_current",
+                          "name": _comfy_endpoint_name("", url)})
+    active_id = next((item["id"] for item in instances if item["url"] == url),
+                     instances[0]["id"])
+    return {"active_id": active_id, "instances": instances}
+
+
+def _load_comfyui_document() -> dict:
     path = _comfyui_path()
     data: dict = {}
     if path.exists():
@@ -2406,23 +2470,28 @@ def _load_comfyui_config() -> dict:
             # the dedicated Modal App cannot execute.
             "workflow": "",
         }
-    url = _normalise_comfy_url(data.get("url"))
-    token = str(data.get("proxy_token") or "")
-    endpoints = _normalise_comfy_endpoints(data.get("endpoints"))
-    if "endpoints" not in data and url:
-        endpoints = [{
-            "id": "ep_current", "name": _comfy_endpoint_name("", url), "url": url,
-            "proxy_token": token, "created": 0.0, "updated": 0.0,
-        }]
-    return {
-        "url": url,
-        "proxy_token": token,
-        "workflow": str(data.get("workflow") or ""),
-        "color_correction": str(data.get("color_correction") or "wavelet"),
-        "max_short_edge": int(data.get("max_short_edge") or 1280),
-        "max_resolution": int(data.get("max_resolution") or 2048),
-        "endpoints": endpoints,
-    }
+    raw = data if isinstance(data.get("instances"), list) else _comfy_legacy_document(data)
+    return instance_store.document(raw, prefix=COMFY_INSTANCE_PREFIX,
+                                   coerce=_coerce_comfy_instance)
+
+
+def _write_comfyui_document(document: dict) -> None:
+    path = _comfyui_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"active_id": document["active_id"], "instances": document["instances"]}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _load_comfyui_config() -> dict:
+    """The active instance's settings plus every instance, for the settings panel."""
+    document = _load_comfyui_document()
+    instance = instance_store.active(document)
+    return {**instance, "active_id": document["active_id"],
+            "instances": document["instances"]}
 
 
 def _normalise_comfy_url(url: object) -> str:
@@ -2455,6 +2524,21 @@ def _normalise_comfy_endpoints(raw: object) -> list[dict]:
     return endpoints
 
 
+def _public_comfyui_instance(instance: dict) -> dict:
+    return {
+        "id": instance["id"],
+        "name": instance["name"],
+        "url": instance["url"],
+        "has_proxy_token": bool(instance["proxy_token"]),
+        "workflow": instance["workflow"],
+        "color_correction": instance["color_correction"],
+        "max_short_edge": instance["max_short_edge"],
+        "max_resolution": instance["max_resolution"],
+        "created": instance["created"],
+        "updated": instance["updated"],
+    }
+
+
 def _public_comfyui_config() -> dict:
     config = _load_comfyui_config()
     return {
@@ -2464,37 +2548,27 @@ def _public_comfyui_config() -> dict:
         "max_short_edge": config["max_short_edge"],
         "max_resolution": config["max_resolution"],
         "has_proxy_token": bool(config["proxy_token"]),
-        "endpoints": [{
-            "id": endpoint["id"], "name": endpoint["name"], "url": endpoint["url"],
-            "has_proxy_token": bool(endpoint["proxy_token"]),
-            "created": endpoint["created"], "updated": endpoint["updated"],
-        } for endpoint in config["endpoints"]],
+        "active_id": config["active_id"],
+        "instances": [_public_comfyui_instance(item) for item in config["instances"]],
     }
 
 
 def _save_comfyui_config(patch: dict) -> dict:
-    config = _load_comfyui_config()
-    for key in ("url", "workflow", "color_correction"):
-        if key in patch and patch[key] is not None:
-            config[key] = (_normalise_comfy_url(patch[key]) if key == "url"
-                           else str(patch[key]).strip())
-    if "proxy_token" in patch and patch["proxy_token"] is not None:
-        config["proxy_token"] = str(patch["proxy_token"]).strip()
-    for key in ("max_short_edge", "max_resolution"):
-        if key in patch and patch[key] is not None:
-            config[key] = int(patch[key])
-    _write_comfyui_config(config)
-    return config
+    document = _load_comfyui_document()
+    fields = {key: patch[key] for key in ("url", "proxy_token", "workflow",
+                                          "color_correction", "max_short_edge",
+                                          "max_resolution")
+              if key in patch and patch[key] is not None}
+    if fields:
+        instance_store.update(document, document["active_id"],
+                              coerce=_coerce_comfy_instance, patch=fields)
+        _write_comfyui_document(document)
+    return _load_comfyui_config()
 
 
 def _write_comfyui_config(config: dict) -> None:
-    path = _comfyui_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, ensure_ascii=False, indent=1) + "\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    """Old helper: write these fields into the active instance."""
+    _save_comfyui_config(config)
 
 
 def _comfy_client(url: str = "", *, timeout: float = 300.0) -> ComfyUIClient:
@@ -2756,6 +2830,22 @@ class FizgigConnectionBody(BaseModel):
     sample_prompts: list[str] | None = None
 
 
+class FizgigInstanceBody(BaseModel):
+    name: str = Field(default="", max_length=80)
+    url: str = Field(default="", max_length=300)
+    proxy_token: str | None = None
+    password: str | None = None
+    launcher: dict | None = None
+
+
+class FizgigInstancePatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    url: str | None = Field(default=None, max_length=300)
+    proxy_token: str | None = None
+    password: str | None = None
+    launcher: dict | None = None
+
+
 class FizgigUploadBody(BaseModel):
     name: str = Field(min_length=1, max_length=64)
 
@@ -2846,7 +2936,7 @@ modal_runtime = ModalRuntime(
 
 def _fizgig_payload() -> dict:
     cfg = load_config(DATA_DIR)
-    public = public_config(cfg)
+    public = public_config(cfg, fizgig_public_instances(DATA_DIR))
     if not cfg["url"]:
         return {**public, "connected": False,
                 "detail": "尚未连接 Fizgig：部署 modal-fizgig 后，在这里填入 Web URL 和 Modal 代理令牌"}
@@ -2924,6 +3014,90 @@ def update_fizgig_connection(body: FizgigConnectionBody):
     save_config(DATA_DIR, patch)
     _reset_fizgig_client()
     return _fizgig_payload()
+
+
+def _fizgig_url_error(url: str):
+    if url and not url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "Fizgig 地址必须以 http:// 或 https:// 开头"},
+                            status_code=400)
+    return None
+
+
+@app.get("/api/fizgig/instances")
+def fizgig_instances():
+    return fizgig_public_instances(DATA_DIR)
+
+
+@app.post("/api/fizgig/instances")
+def create_fizgig_instance_endpoint(body: FizgigInstanceBody):
+    payload = body.model_dump(exclude_none=True)
+    error = _fizgig_url_error(str(payload.get("url") or "").strip())
+    if error:
+        return error
+    values = {key: payload[key]
+              for key in ("url", "proxy_token", "password", "launcher")
+              if key in payload}
+    try:
+        create_fizgig_instance(DATA_DIR, values, name=body.name)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    _reset_fizgig_client()
+    return fizgig_public_instances(DATA_DIR)
+
+
+@app.patch("/api/fizgig/instances/{instance_id}")
+def update_fizgig_instance_endpoint(instance_id: str, body: FizgigInstancePatch):
+    patch = body.model_dump(exclude_none=True)
+    if "url" in patch:
+        error = _fizgig_url_error(str(patch["url"]).strip())
+        if error:
+            return error
+    try:
+        update_fizgig_instance(DATA_DIR, instance_id, patch)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    _reset_fizgig_client()
+    return fizgig_public_instances(DATA_DIR)
+
+
+@app.delete("/api/fizgig/instances/{instance_id}")
+def delete_fizgig_instance_endpoint(instance_id: str):
+    try:
+        delete_fizgig_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        status = 400 if "保留" in str(exc) else 404
+        return JSONResponse({"error": str(exc)}, status_code=status)
+    _reset_fizgig_client()
+    return fizgig_public_instances(DATA_DIR)
+
+
+@app.post("/api/fizgig/instances/{instance_id}/select")
+def select_fizgig_instance_endpoint(instance_id: str):
+    try:
+        select_fizgig_instance(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    _reset_fizgig_client()
+    return fizgig_public_instances(DATA_DIR)
+
+
+@app.post("/api/fizgig/instances/{instance_id}/test")
+def test_fizgig_instance(instance_id: str):
+    """Probe one instance without switching away from the current one."""
+    try:
+        connection = fizgig_instance_connection(DATA_DIR, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    url = connection["url"]
+    if not url:
+        return {"reachable": False, "url": "", "detail": "这个实例还没有填 Fizgig URL"}
+    client = FizgigClient(url, connection["proxy_token"])
+    try:
+        stats = client.stats()
+    except FizgigError as exc:
+        return {"reachable": False, "url": url, "detail": str(exc)}
+    return {"reachable": True, "url": url,
+            "detail": f"Fizgig 可达 · {stats.get('device_name') or 'GPU'}"}
 
 
 @app.post("/api/fizgig/upload")
@@ -5196,91 +5370,93 @@ def put_comfyui_config(body: ComfyUIConfigBody):
     return _public_comfyui_config()
 
 
-@app.get("/api/comfyui/endpoints")
-def list_comfyui_endpoints():
+@app.get("/api/comfyui/instances")
+def list_comfyui_instances():
     return _public_comfyui_config()
 
 
-@app.post("/api/comfyui/endpoints")
-def create_comfyui_endpoint(body: ComfyEndpointBody):
-    config = _load_comfyui_config()
+@app.post("/api/comfyui/instances")
+def create_comfyui_instance(body: ComfyInstanceBody):
     url = _normalise_comfy_url(body.url)
     if not url:
         return JSONResponse({"error": "ComfyUI 地址不能为空"}, status_code=400)
-    now = time.time()
-    endpoint = next((item for item in config["endpoints"] if item["url"] == url), None)
-    if endpoint is None:
-        endpoint = {
-            "id": f"ep_{uuid.uuid4().hex[:12]}",
-            "name": _comfy_endpoint_name(body.name, url),
-            "url": url,
-            "proxy_token": str(body.proxy_token or "").strip(),
-            "created": now,
-            "updated": now,
-        }
-        config["endpoints"].append(endpoint)
+    document = _load_comfyui_document()
+    if any(item["url"] == url for item in document["instances"]):
+        return JSONResponse({"error": "这个 ComfyUI 地址已经在实例列表里"}, status_code=409)
+    values = {**body.model_dump(exclude_none=True), "url": url}
+    if instance_store.is_placeholder(document):
+        # A fresh install starts with one empty instance; configure it in place.
+        instance = instance_store.update(
+            document, document["active_id"], coerce=_coerce_comfy_instance,
+            patch={**values,
+                   "name": body.name or instance_store.fallback_name(values)})
     else:
-        if body.name.strip():
-            endpoint["name"] = _comfy_endpoint_name(body.name, url)
-        if body.proxy_token is not None:
-            endpoint["proxy_token"] = str(body.proxy_token).strip()
-        endpoint["updated"] = now
+        instance = instance_store.create(
+            document, prefix=COMFY_INSTANCE_PREFIX, coerce=_coerce_comfy_instance,
+            values=values, name=body.name)
     # Saving a connection means the user wants to use it now.
-    config["url"] = endpoint["url"]
-    config["proxy_token"] = endpoint["proxy_token"]
-    _write_comfyui_config(config)
+    document["active_id"] = instance["id"]
+    _write_comfyui_document(document)
     return _public_comfyui_config()
 
 
-@app.patch("/api/comfyui/endpoints/{endpoint_id}")
-def update_comfyui_endpoint(endpoint_id: str, body: ComfyEndpointPatch):
-    config = _load_comfyui_config()
-    endpoint = next((item for item in config["endpoints"] if item["id"] == endpoint_id), None)
-    if endpoint is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    was_active = config["url"] == endpoint["url"]
-    if body.url is not None:
-        url = _normalise_comfy_url(body.url)
+@app.patch("/api/comfyui/instances/{instance_id}")
+def update_comfyui_instance(instance_id: str, body: ComfyInstancePatch):
+    document = _load_comfyui_document()
+    patch = body.model_dump(exclude_none=True)
+    if "url" in patch:
+        url = _normalise_comfy_url(patch["url"])
         if not url:
             return JSONResponse({"error": "ComfyUI 地址不能为空"}, status_code=400)
-        duplicate = next((item for item in config["endpoints"]
-                          if item["id"] != endpoint_id and item["url"] == url), None)
-        if duplicate is not None:
-            return JSONResponse({"error": "这个 ComfyUI 地址已经在列表里"}, status_code=409)
-        endpoint["url"] = url
-    if body.name is not None:
-        endpoint["name"] = _comfy_endpoint_name(body.name, endpoint["url"])
-    if body.proxy_token is not None:
-        endpoint["proxy_token"] = str(body.proxy_token).strip()
-    endpoint["updated"] = time.time()
-    if was_active:
-        config["url"] = endpoint["url"]
-        config["proxy_token"] = endpoint["proxy_token"]
-    _write_comfyui_config(config)
+        if any(item["id"] != instance_id and item["url"] == url
+               for item in document["instances"]):
+            return JSONResponse({"error": "这个 ComfyUI 地址已经在实例列表里"},
+                                status_code=409)
+        patch["url"] = url
+        patch["proxy_token"] = patch.get("proxy_token", "")
+    try:
+        instance_store.update(document, instance_id,
+                              coerce=_coerce_comfy_instance, patch=patch)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    _write_comfyui_document(document)
     return _public_comfyui_config()
 
 
-@app.delete("/api/comfyui/endpoints/{endpoint_id}")
-def delete_comfyui_endpoint(endpoint_id: str):
-    config = _load_comfyui_config()
-    kept = [item for item in config["endpoints"] if item["id"] != endpoint_id]
-    if len(kept) == len(config["endpoints"]):
-        return JSONResponse({"error": "not found"}, status_code=404)
-    config["endpoints"] = kept
-    _write_comfyui_config(config)
+@app.delete("/api/comfyui/instances/{instance_id}")
+def delete_comfyui_instance(instance_id: str):
+    document = _load_comfyui_document()
+    try:
+        instance_store.delete(document, instance_id)
+    except instance_store.InstanceError as exc:
+        status = 400 if "保留" in str(exc) else 404
+        return JSONResponse({"error": str(exc)}, status_code=status)
+    _write_comfyui_document(document)
     return _public_comfyui_config()
 
 
-@app.post("/api/comfyui/endpoints/{endpoint_id}/select")
-def select_comfyui_endpoint(endpoint_id: str):
-    config = _load_comfyui_config()
-    endpoint = next((item for item in config["endpoints"] if item["id"] == endpoint_id), None)
-    if endpoint is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    config["url"] = endpoint["url"]
-    config["proxy_token"] = endpoint["proxy_token"]
-    _write_comfyui_config(config)
+@app.post("/api/comfyui/instances/{instance_id}/select")
+def select_comfyui_instance(instance_id: str):
+    document = _load_comfyui_document()
+    try:
+        instance_store.select(document, instance_id)
+    except instance_store.InstanceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    _write_comfyui_document(document)
     return _public_comfyui_config()
+
+
+@app.post("/api/comfyui/instances/{instance_id}/test")
+def test_comfyui_instance(instance_id: str):
+    """Probe one instance without switching away from the current one."""
+    instance = instance_store.find(_load_comfyui_document(), instance_id)
+    if instance is None:
+        return JSONResponse({"error": "实例不存在"}, status_code=404)
+    client = ComfyUIClient(instance["url"] or DEFAULT_COMFYUI_URL, timeout=300.0,
+                          proxy_token=instance["proxy_token"])
+    ok, detail = client.reachable()
+    return {"reachable": ok, "url": client.base_url, "detail": detail,
+            "instance_id": instance_id}
 
 
 @app.post("/api/comfyui/test")

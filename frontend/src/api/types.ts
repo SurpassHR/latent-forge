@@ -349,16 +349,31 @@ export interface ComfyUIConfig {
   max_short_edge: number;
   max_resolution: number;
   has_proxy_token: boolean;
-  endpoints: ComfyEndpoint[];
+  active_id: string;
+  instances: ComfyInstance[];
 }
 
-export interface ComfyEndpoint {
+export interface ComfyInstance {
   id: string;
   name: string;
   url: string;
   has_proxy_token: boolean;
+  workflow: string;
+  color_correction: string;
+  max_short_edge: number;
+  max_resolution: number;
   created: number;
   updated: number;
+}
+
+export interface ComfyInstanceInput {
+  name?: string;
+  url?: string;
+  proxy_token?: string | null;
+  workflow?: string;
+  color_correction?: string;
+  max_short_edge?: number;
+  max_resolution?: number;
 }
 
 export interface FizgigConnection {
@@ -371,6 +386,32 @@ export interface FizgigConnection {
   lora_name: string;
   sample_prompt: string;
   sample_prompts?: string[];
+  active_id?: string;
+  instances?: FizgigInstance[];
+}
+
+export interface FizgigInstance {
+  id: string;
+  name: string;
+  url: string;
+  has_proxy_token: boolean;
+  has_password: boolean;
+  launcher: FizgigProcessConfig;
+  created: number;
+  updated: number;
+}
+
+export interface FizgigInstanceInput {
+  name?: string;
+  url?: string;
+  proxy_token?: string | null;
+  password?: string | null;
+  launcher?: Partial<FizgigProcessConfig>;
+}
+
+export interface FizgigInstances {
+  active_id: string;
+  instances: FizgigInstance[];
 }
 
 export interface FizgigFormRow {

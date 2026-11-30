@@ -17,14 +17,22 @@
 - 「后端控制」页新增「Provider」卡片：显示 Agent 与「AI 生成 4 条」共用的 Provider 名称、
   Base URL、模型、鉴权和模型数量，可用性分可用 / 缓存可用 / 模型不可用 / 协议不兼容 /
   未配置 / 不可达六种；「检测」按钮会强制刷新模型列表。卡片 30 秒轮询，服务端模型列表缓存 60 秒。
-- Fizgig 新增本机/SSH 进程启动器（`data/fizgig_process.json`）：启动命令、停止命令、
-  工作目录、健康 URL 和超时；启动后轮询 Fizgig，停止时关闭进程。
+- Fizgig 实例自带本机/SSH 进程启动器：启动命令、停止命令、工作目录、健康 URL 和超时；
+  启动后轮询 Fizgig，停止时关闭进程。运行状态与日志仍写在 `data/fizgig_process_state.json`。
 - 打标新增「内置 JoyCaption / OpenAI 兼容 LLM」后端（`data/caption.json`）：模型目录、
   llama-server、Base URL、模型、API Key、max tokens/timeout 等；API Key 只写不读。
   `CaptionClient` 支持 Bearer 鉴权，服务端、MCP 与 CLI 共用配置。
-- 放大页的 ComfyUI 连接、已保存端点、T4 短边上限和自定义工作流搬到「放大后端」；
+- 放大页的 ComfyUI 连接、T4 短边上限和自定义工作流搬到「放大后端」；
   放大页只保留训练底座、强制处理和结果。
 - Modal 启动配置不再重复填写 Fizgig URL/代理令牌；启动时发现的值仍自动写回 Fizgig 连接。
+- 「Fizgig 训练」和「放大后端」改成实例列表（仿 Provider & Models）：每个实例是一套完整配置，
+  Fizgig = Web URL / 代理令牌 / 密码 + 本机或 SSH 启动器，ComfyUI = 地址 / 令牌 / T4 短边上限 /
+  自定义工作流；可新增、改名、检测、删除（至少保留一个）并「设为当前」。训练、放大、MCP、CLI
+  都读当前实例。
+- 配置格式迁移：`data/fizgig.json` 与 `data/comfyui.json` 变成 `{active_id, instances}`；旧的扁平配置、
+  `data/fizgig_process.json` 里的启动命令和 `comfyui.json` 里的 `endpoints` 会自动包成实例，
+  训练默认值（family / preset / epochs / megapixels / sample prompt）仍留在全局。
+- 「后端控制」页的训练后端与放大后端卡片显示当前实例名和实例数量。
 
 ### 恢复产物不再只认 Modal
 

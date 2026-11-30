@@ -4,11 +4,12 @@ Studio 的「训练」页可以连接本机、SSH 主机或 Modal 上的
 [`modal-fizgig`](https://github.com/shootthesound/Fizgig)
 （默认探测 `~/Projects/Code/jupyter-nbs/modal/modal-fizgig`），把已经审核、打标、组装好的
 `jpg + txt` 数据集交给 Fizgig 训练 LoRA。工作台设置拆成「Fizgig 训练」和「Modal 启动」：
-前者管连接与进程启动器，后者管 Agent 唤醒 Modal 的部署参数；启停集中在「后端控制」页。
+前者按实例管理 Fizgig 连接与进程启动器（可存多套，训练用「设为当前」的那一套），
+后者管 Agent 唤醒 Modal 的部署参数；启停集中在「后端控制」页。
 
 ## 连接 Fizgig
 
-「工作台设置 → Fizgig 训练」保存：
+「工作台设置 → Fizgig 训练」里每个实例保存下面这些字段，左列切换实例，底部可新增或删除：
 
 | 字段 | 作用 |
 |---|---|
@@ -20,8 +21,8 @@ Studio 的「训练」页可以连接本机、SSH 主机或 Modal 上的
 | `健康检查 URL` | 留空时使用 Fizgig Web URL |
 | `启动 / 停止超时` | 等待进程就绪或退出的秒数 |
 
-启动器配置保存到 `data/fizgig_process.json`，状态和日志保存到
-`data/fizgig_process_state.json`（均为 `0600`）。
+一个实例的启动器配置跟着它保存到 `data/fizgig.json` 的 `instances[].launcher`，
+运行状态和日志保存到 `data/fizgig_process_state.json`（均为 `0600`）。
 
 ## 一键启动 Modal + Fizgig
 

@@ -25,6 +25,7 @@ from typing import Any
 import requests
 
 from .sample_prompts import normalise_prompts
+from . import backend_instances
 
 
 CONFIG_FILE = "fizgig.json"
@@ -36,87 +37,239 @@ class FizgigError(RuntimeError):
     """A Fizgig request that could not be completed (readable in the UI)."""
 
 
+INSTANCE_PREFIX = "fz"
+PROCESS_FILE = "fizgig_process.json"
+CONNECTION_KEYS = ("url", "proxy_token", "password")
+LAUNCHER_KEYS = ("host", "workdir", "start_command", "stop_command", "health_url",
+                 "startup_timeout_seconds", "stop_timeout_seconds")
+
+
 def _config_path(data_dir: Path) -> Path:
     return Path(data_dir) / CONFIG_FILE
 
 
-def load_config(data_dir: Path) -> dict[str, Any]:
-    """Read the local connection/training defaults; never invents secrets."""
-    path = _config_path(data_dir)
+def _read_json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    raw_prompts = data.get("sample_prompts")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        number = default if value in (None, "") else int(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(minimum, min(maximum, number))
+
+
+def _coerce_launcher(raw: dict[str, Any]) -> dict[str, Any]:
+    launcher = raw.get("launcher") if isinstance(raw.get("launcher"), dict) else raw
+    return {
+        "host": str(launcher.get("host") or "").strip(),
+        "workdir": str(launcher.get("workdir") or "").strip(),
+        "start_command": str(launcher.get("start_command") or "").strip(),
+        "stop_command": str(launcher.get("stop_command") or "").strip(),
+        "health_url": str(launcher.get("health_url") or "").strip(),
+        "startup_timeout_seconds": _as_int(
+            launcher.get("startup_timeout_seconds"), 600, minimum=30, maximum=7200),
+        "stop_timeout_seconds": _as_int(
+            launcher.get("stop_timeout_seconds"), 60, minimum=5, maximum=600),
+    }
+
+
+def _coerce_instance(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "url": str(raw.get("url") or "").strip().rstrip("/"),
+        "proxy_token": str(raw.get("proxy_token") or "").strip(),
+        "password": str(raw.get("password") or "").strip(),
+        "launcher": _coerce_launcher(raw),
+    }
+
+
+def _legacy_instance(data_dir: Path, raw: dict[str, Any]) -> dict[str, Any]:
+    """The old flat fizgig.json (plus the separate launcher file) as one instance."""
+    launcher = {key: raw.get(key) for key in LAUNCHER_KEYS}
+    if all(value in (None, "") for value in launcher.values()):
+        stored = _read_json(Path(data_dir) / PROCESS_FILE)
+        launcher = {key: stored.get(key) for key in LAUNCHER_KEYS}
+    return {
+        "url": raw.get("url"),
+        "proxy_token": raw.get("proxy_token"),
+        "password": raw.get("password"),
+        "launcher": launcher,
+    }
+
+
+def _document(data_dir: Path) -> dict[str, Any]:
+    raw = _read_json(_config_path(data_dir))
+    return backend_instances.document(raw, prefix=INSTANCE_PREFIX,
+                                      coerce=_coerce_instance,
+                                      legacy=_legacy_instance(data_dir, raw))
+
+
+def _write_document(data_dir: Path, document: dict[str, Any],
+                    extra: dict[str, Any] | None = None) -> None:
+    raw = _read_json(_config_path(data_dir))
+    keep = {key: value for key, value in raw.items()
+            if key not in {"active_id", "instances"}
+            and key not in CONNECTION_KEYS and key not in LAUNCHER_KEYS}
+    keep.update(extra or {})
+    path = _config_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"active_id": document["active_id"],
+               "instances": document["instances"], **keep}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def load_config(data_dir: Path) -> dict[str, Any]:
+    """The active instance plus the global training defaults, as flat keys."""
+    raw = _read_json(_config_path(data_dir))
+    instance = backend_instances.active(_document(data_dir))
+    raw_prompts = raw.get("sample_prompts")
     if not isinstance(raw_prompts, list):
-        raw_prompts = data.get("sample_prompt")
+        raw_prompts = raw.get("sample_prompt")
     prompts = normalise_prompts(raw_prompts) or ["A high quality photo"]
     return {
-        "url": str(data.get("url") or "").rstrip("/"),
-        "proxy_token": str(data.get("proxy_token") or ""),
-        "password": str(data.get("password") or ""),
-        "family": str(data.get("family") or "krea2"),
-        "preset": str(data.get("preset") or ""),
-        "epochs": int(data.get("epochs") or 12),
-        "megapixels": str(data.get("megapixels") or "0.25"),
-        "lora_name": str(data.get("lora_name") or ""),
+        "instance_id": instance["id"],
+        "instance_name": instance["name"],
+        "url": instance["url"],
+        "proxy_token": instance["proxy_token"],
+        "password": instance["password"],
+        "family": str(raw.get("family") or "krea2"),
+        "preset": str(raw.get("preset") or ""),
+        "epochs": _as_int(raw.get("epochs"), 12, minimum=1, maximum=500),
+        "megapixels": str(raw.get("megapixels") or "0.25"),
+        "lora_name": str(raw.get("lora_name") or ""),
         "sample_prompt": "\n".join(prompts),
         "sample_prompts": prompts,
     }
 
 
 def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
-    """Merge a configuration patch into ``data/fizgig.json``.
+    """Merge a patch into the active instance and the training defaults.
 
-    ``None`` means "keep the current value" for the proxy token, so the
-    connection modal can leave it untouched.  An empty string clears it.
+    ``None`` means "keep the current value" for the connection secrets, so the
+    settings panel can leave the proxy token untouched.  An empty string clears
+    it.
     """
-    config = load_config(data_dir)
-    # The list form wins when both are present; keep the legacy string field
-    # in sync so older clients and existing fizgig.json files still work.
+    document = _document(data_dir)
+    connection = {key: patch[key] for key in CONNECTION_KEYS
+                  if patch.get(key) is not None}
+    if connection:
+        backend_instances.update(document, document["active_id"],
+                                 coerce=_coerce_instance, patch=connection)
+    prompts: list[str] | None = None
     if patch.get("sample_prompts") is not None:
         prompts = normalise_prompts(patch.get("sample_prompts"))
-        config["sample_prompts"] = prompts
-        config["sample_prompt"] = "\n".join(prompts)
     elif patch.get("sample_prompt") is not None:
         prompts = normalise_prompts(patch.get("sample_prompt"))
-        config["sample_prompts"] = prompts
-        config["sample_prompt"] = "\n".join(prompts)
-    for key, value in patch.items():
-        if key not in config or value is None:
-            continue
-        if key in {"sample_prompt", "sample_prompts"}:
-            continue
-        if key == "url":
-            config[key] = str(value).strip().rstrip("/")
-        elif key in {"proxy_token", "password", "preset", "megapixels", "lora_name"}:
-            config[key] = str(value).strip()
-        elif key == "epochs":
-            try:
-                config[key] = max(1, int(value))
-            except (TypeError, ValueError):
-                pass
-        elif key == "family":
-            config[key] = str(value).strip() or config[key]
-    path = _config_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    return config
+    extra: dict[str, Any] = {}
+    for key in ("family", "preset", "megapixels", "lora_name"):
+        if patch.get(key) is not None:
+            extra[key] = str(patch[key]).strip()
+    if patch.get("epochs") is not None:
+        extra["epochs"] = _as_int(patch["epochs"], 12, minimum=1, maximum=500)
+    if prompts:
+        extra["sample_prompts"] = prompts
+        extra["sample_prompt"] = "\n".join(prompts)
+    _write_document(data_dir, document, extra)
+    return load_config(data_dir)
 
 
-def public_config(config: dict[str, Any]) -> dict[str, Any]:
+def public_instance(instance: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": instance["id"],
+        "name": instance["name"],
+        "url": instance["url"],
+        "has_proxy_token": bool(instance["proxy_token"]),
+        "has_password": bool(instance["password"]),
+        "launcher": dict(instance["launcher"]),
+        "created": instance["created"],
+        "updated": instance["updated"],
+    }
+
+
+def public_instances(data_dir: Path) -> dict[str, Any]:
+    document = _document(data_dir)
+    return {
+        "active_id": document["active_id"],
+        "instances": [public_instance(item) for item in document["instances"]],
+    }
+
+
+def create_instance(data_dir: Path, values: dict[str, Any] | None = None,
+                    *, name: str = "") -> dict[str, Any]:
+    document = _document(data_dir)
+    values = values or {}
+    if backend_instances.is_placeholder(document) and str(values.get("url") or "").strip():
+        # A fresh install starts with one empty instance; the first saved
+        # connection configures it instead of leaving a stray 默认 behind.
+        backend_instances.update(
+            document, document["active_id"], coerce=_coerce_instance,
+            patch={**values, "name": name or backend_instances.fallback_name(values)})
+    else:
+        backend_instances.create(document, prefix=INSTANCE_PREFIX,
+                                 coerce=_coerce_instance, values=values, name=name)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def update_instance(data_dir: Path, instance_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    document = _document(data_dir)
+    merged = dict(patch)
+    if isinstance(patch.get("launcher"), dict):
+        # The launcher is a block: a partial patch must not drop the commands.
+        current = backend_instances.require(document, instance_id)["launcher"]
+        merged["launcher"] = {**current, **patch["launcher"]}
+    backend_instances.update(document, instance_id, coerce=_coerce_instance, patch=merged)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+def delete_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.delete(document, instance_id)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def select_instance(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    document = _document(data_dir)
+    backend_instances.select(document, instance_id)
+    _write_document(data_dir, document)
+    return public_instances(data_dir)
+
+
+def load_launcher(data_dir: Path) -> dict[str, Any]:
+    """The active instance's launch commands (``ldp.fizgig_process`` owns them)."""
+    return dict(backend_instances.active(_document(data_dir))["launcher"])
+
+
+def save_launcher(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
+    document = _document(data_dir)
+    launcher = dict(backend_instances.active(document)["launcher"])
+    for key, value in (patch or {}).items():
+        if value is not None and key in LAUNCHER_KEYS:
+            launcher[key] = value
+    backend_instances.update(document, document["active_id"],
+                             coerce=_coerce_instance, patch={"launcher": launcher})
+    _write_document(data_dir, document)
+    return load_launcher(data_dir)
+
+
+def public_config(config: dict[str, Any],
+                  instances: dict[str, Any] | None = None) -> dict[str, Any]:
     """The safe half of the config for the browser and MCP tools."""
     prompts = normalise_prompts(config.get("sample_prompts")
                                 or config.get("sample_prompt"))
     if not prompts:
         prompts = ["A high quality photo"]
-    return {
+    public = {
         "url": config.get("url", ""),
         "has_proxy_token": bool(config.get("proxy_token")),
         "family": config.get("family", "krea2"),
@@ -127,6 +280,10 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
         "sample_prompt": "\n".join(prompts),
         "sample_prompts": prompts,
     }
+    if instances is not None:
+        public["active_id"] = instances["active_id"]
+        public["instances"] = instances["instances"]
+    return public
 
 
 def _normalise_proxy_token(value: str) -> str:
@@ -134,6 +291,12 @@ def _normalise_proxy_token(value: str) -> str:
     if not value:
         return ""
     return value if value.lower().startswith("bearer ") else f"Bearer {value}"
+
+
+def instance_connection(data_dir: Path, instance_id: str) -> dict[str, Any]:
+    """URL and token of one instance, for a probe that must not switch to it."""
+    instance = backend_instances.require(_document(data_dir), instance_id)
+    return {"url": instance["url"], "proxy_token": instance["proxy_token"]}
 
 
 def _http_error(response: requests.Response) -> str:

@@ -99,12 +99,20 @@ INSTRUCTIONS = (
 
 
 def _comfy_config() -> dict:
+    """The active ComfyUI instance (``comfyui.json`` holds named instances)."""
     data_dir = Path(os.environ.get("LDP_DATA_DIR") or (ROOT / "data"))
     try:
         data = json.loads((data_dir / "comfyui.json").read_text())
     except (OSError, ValueError):
         data = {}
-    return data if isinstance(data, dict) else {}
+    data = data if isinstance(data, dict) else {}
+    instances = data.get("instances")
+    if isinstance(instances, list):
+        active_id = str(data.get("active_id") or "")
+        rows = [item for item in instances if isinstance(item, dict)]
+        return next((item for item in rows if str(item.get("id") or "") == active_id),
+                    rows[0] if rows else {})
+    return data
 
 
 # --------------------------------------------------------------- settings

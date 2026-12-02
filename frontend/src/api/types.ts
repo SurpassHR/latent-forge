@@ -1173,6 +1173,12 @@ export interface AgentAssistantMessage extends AgentMessageBase {
   text: string;
 }
 
+export interface AgentThinkingMessage extends AgentMessageBase {
+  role: 'thinking';
+  text: string;
+  status: 'in_progress' | 'completed' | 'failed';
+}
+
 export interface AgentErrorMessage extends AgentMessageBase {
   role: 'error';
   text: string;
@@ -1212,6 +1218,7 @@ export interface AgentNoticeMessage extends AgentMessageBase {
 export type AgentMessage =
   | AgentUserMessage
   | AgentAssistantMessage
+  | AgentThinkingMessage
   | AgentErrorMessage
   | AgentToolMessage
   | AgentCommandMessage

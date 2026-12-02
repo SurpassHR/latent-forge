@@ -391,6 +391,8 @@
 .toolBody > span:first-child { margin-top: 0; }
 .toolBody pre { max-height: 130px; margin: 0; overflow: auto; color: var(--studio-code-text); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); line-height: 1.55; white-space: pre-wrap; }
 .toolError { color: var(--studio-danger) !important; }
+.thinking { border-color: color-mix(in srgb, var(--studio-muted) 24%, var(--studio-line)); background: color-mix(in srgb, var(--studio-muted) 4%, var(--studio-surface-raised)); }
+.thinkingText { max-height: 180px !important; color: var(--studio-text-secondary) !important; line-height: 1.6 !important; white-space: pre-wrap; }
 .statusDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--studio-crop); }
 .completed { background: var(--studio-accent); }
 .failed { background: var(--studio-danger); }

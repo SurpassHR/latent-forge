@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Pi Agent 思考与最终输出隔离
+
+- thinking block 不再拼进 assistant 正文；最终总结只使用 text block。
+- 思考内容作为独立折叠卡进入「执行过程」，默认收起、本地持久化，并区分进行中、完成和失败状态。
+- Node sidecar 增加 `thinking_delta` 与最终 `thinking` 字段；Python 会话与前端消息类型支持独立的 `thinking` role。
+
 ### MCP 增加 i2i 合并能力
 
 - 新增 `studio_i2i_from_collections` / `studio_i2i_add_collections`：把两个已有采集按同名文件配对成 i2i；支持 `source=raw` 或 `_hr` 放大图，并可复用源采集的 caption。

@@ -11,6 +11,7 @@ import type {
   AgentMessage,
   AgentNoticeMessage,
   AgentSession,
+  AgentThinkingMessage,
   AgentToolMessage,
 } from '../api/types';
 import { useAgentSession, useAgentStatus, useAgentStream } from '../api/hooks';
@@ -73,10 +74,10 @@ function lastError(messages: AgentMessage[]): AgentErrorMessage | undefined {
 }
 
 function activityMessages(messages: AgentMessage[]): Array<
-  AgentToolMessage | AgentCommandMessage | AgentNoticeMessage
+  AgentThinkingMessage | AgentToolMessage | AgentCommandMessage | AgentNoticeMessage
 > {
-  return messages.filter((message): message is AgentToolMessage | AgentCommandMessage | AgentNoticeMessage => (
-    message.role === 'tool' || message.role === 'command' || message.role === 'notice'
+  return messages.filter((message): message is AgentThinkingMessage | AgentToolMessage | AgentCommandMessage | AgentNoticeMessage => (
+    message.role === 'thinking' || message.role === 'tool' || message.role === 'command' || message.role === 'notice'
   ));
 }
 
@@ -87,6 +88,13 @@ function toolStatusLabel(status: string) {
   return status || '已记录';
 }
 
+function thinkingStatusLabel(status: string) {
+  if (status === 'completed') return '已完成';
+  if (status === 'failed') return '已中断';
+  if (status === 'in_progress') return '思考中';
+  return status || '已记录';
+}
+
 function activityLabelFor(messages: AgentMessage[], running: boolean) {
   if (!running) return '';
   const liveTool = [...messages].reverse().find((message): message is AgentToolMessage => (
@@ -94,6 +102,9 @@ function activityLabelFor(messages: AgentMessage[], running: boolean) {
   ));
   if (liveTool) return `正在调用 ${liveTool.tool}`;
   const latest = messages[messages.length - 1];
+  if (latest?.role === 'thinking') {
+    return latest.status === 'in_progress' ? '正在思考…' : '思考完成，继续处理…';
+  }
   if (latest?.role === 'command') return '正在执行命令…';
   if (latest?.role === 'assistant') return '正在整理结果…';
   if (latest?.role === 'tool') return `${latest.tool} 已完成，继续处理…`;
@@ -611,12 +622,27 @@ function SummaryError({
 }
 
 function ActivityDetails({ messages }: { messages: Array<
-  AgentToolMessage | AgentCommandMessage | AgentNoticeMessage
+  AgentThinkingMessage | AgentToolMessage | AgentCommandMessage | AgentNoticeMessage
 > }) {
   return (
     <div className={styles.details} aria-label="执行过程">
-      {messages.length === 0 && <span className={styles.detailsEmpty}>这一轮还没有工具调用。</span>}
+      {messages.length === 0 && <span className={styles.detailsEmpty}>这一轮还没有工具调用或思考内容。</span>}
       {messages.map((message) => {
+        if (message.role === 'thinking') {
+          return (
+            <details className={`${styles.tool} ${styles.thinking}`} key={message.id}>
+              <summary>
+                <span className={`${styles.statusDot} ${styles[message.status] || ''}`} />
+                <code>思考过程</code>
+                <span>{thinkingStatusLabel(message.status)} · {message.text.length} 字</span>
+                <Icon name="chevron-down" size={12} />
+              </summary>
+              <div className={styles.toolBody}>
+                <pre className={styles.thinkingText}>{message.text}</pre>
+              </div>
+            </details>
+          );
+        }
         if (message.role === 'tool') {
           return (
             <details className={styles.tool} key={message.id}>
@@ -674,6 +700,21 @@ export function AgentMessageView({ message, onOpenSettings }: { message: AgentMe
           <small>{formatTime(message.ts)}</small>
         </div>
       </div>
+    );
+  }
+  if (message.role === 'thinking') {
+    return (
+      <details className={styles.toolMessage}>
+        <summary>
+          <span className={`${styles.toolDot} ${styles[message.status] || ''}`} />
+          <code>思考过程</code>
+          <span>{thinkingStatusLabel(message.status)} · {message.text.length} 字</span>
+          <Icon name="chevron-down" size={12} />
+        </summary>
+        <div className={styles.toolBody}>
+          <pre className={styles.thinkingText}>{message.text}</pre>
+        </div>
+      </details>
     );
   }
   if (message.role === 'tool') {

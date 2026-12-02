@@ -46,9 +46,12 @@ describe('AgentPanel', () => {
     const summary = await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 4_000 });
     expect(await screen.findByRole('heading', { name: '工作区检查' })).toBeInTheDocument();
     expect(summary).toHaveTextContent('待审核');
+    expect(summary).not.toHaveTextContent('先读取当前项目的阶段和数据集状态');
 
     expect(screen.queryByText('ldp_list_datasets')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /执行过程/ }));
+    expect(await screen.findByText('思考过程')).toBeInTheDocument();
+    expect(screen.getByText(/先读取当前项目的阶段和数据集状态/)).toBeInTheDocument();
     expect(await screen.findByText('ldp_list_datasets')).toBeInTheDocument();
     expect(screen.getByLabelText('Agent 指令')).toBeEnabled();
   });

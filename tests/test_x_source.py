@@ -15,13 +15,13 @@ from ldp.sources.x import (
 
 
 @pytest.mark.parametrize("tags,expected", [
-    (["gonggong_ill"], ("gonggong_ill", "")),
-    (["@gonggong_ill"], ("gonggong_ill", "")),
-    (["https://x.com/gonggong_ill"], ("gonggong_ill", "")),
-    (["https://x.com/gonggong_ill/media"], ("gonggong_ill", "")),
-    (["https://x.com/gonggong_ill/status/12345?s=20"], ("gonggong_ill", "12345")),
-    (["https://twitter.com/gonggong_ill"], ("gonggong_ill", "")),
-    (["x.com/gonggong_ill"], ("gonggong_ill", "")),
+    (["example_creator"], ("example_creator", "")),
+    (["@example_creator"], ("example_creator", "")),
+    (["https://x.com/example_creator"], ("example_creator", "")),
+    (["https://x.com/example_creator/media"], ("example_creator", "")),
+    (["https://x.com/example_creator/status/12345?s=20"], ("example_creator", "12345")),
+    (["https://twitter.com/example_creator"], ("example_creator", "")),
+    (["x.com/example_creator"], ("example_creator", "")),
 ])
 def test_parse_target(tags, expected):
     assert parse_target(tags) == expected
@@ -74,11 +74,11 @@ def test_profile_payload_keeps_available_photos_only(monkeypatch):
 
     source = XSource()
     monkeypatch.setattr(source, "_get", lambda *args, **kwargs: Response())
-    records = source._profile_records("gonggong_ill")
+    records = source._profile_records("example_creator")
 
     assert [r["id"] for r in records] == ["11"]
     assert records[0]["url"] == "https://pbs.twimg.com/media/A.jpg?name=orig"
-    assert records[0]["tags"] == ["x", "gonggong_ill", "art"]
+    assert records[0]["tags"] == ["x", "example_creator", "art"]
     assert (records[0]["width"], records[0]["height"]) == (1000, 1500)
 
 
@@ -114,10 +114,10 @@ def test_graphql_timeline_takes_own_photos_and_cursor():
         "instructions": [{"type": "TimelineAddEntries", "entries": entries}]
     }}}}}}
 
-    records, cursor = _records_from_timeline(payload, "gonggong_ill")
+    records, cursor = _records_from_timeline(payload, "example_creator")
 
     assert [r["id"] for r in records] == ["10"]  # retweet skipped
-    assert records[0]["tags"] == ["x", "gonggong_ill", "art"]
+    assert records[0]["tags"] == ["x", "example_creator", "art"]
     assert (records[0]["width"], records[0]["height"]) == (100, 200)
     assert cursor == "CURSOR"
 

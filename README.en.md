@@ -1,0 +1,181 @@
+# Latent Forge
+
+[中文](README.md) | **English**
+
+Latent Forge is a local workbench for the complete image-dataset and LoRA-training lifecycle:
+**capture / import → human review → SeedVR2 upscale → crop → local captioning → assembly / export → training queue**.
+It supports T2I and I2I datasets, bulk triage and merging, Fizgig / Modal training orchestration,
+and auditable agent-driven workflows. Captioning can run fully locally with JoyCaption
+(llama.cpp GGUF + Metal), without a cloud multimodal API.
+
+## Highlights
+
+- **Local-first workflow:** images, captions, review state, queue state, and generated artifacts stay
+  on the machine by default. `data/` and `artifacts/` are gitignored.
+- **Human review gates:** capture, crop, caption, and training approval are separate stages. Dangerous
+  actions are intentionally explicit instead of being hidden behind one-click automation.
+- **Dataset library:** search, stage status, caption coverage, import of existing kohya-style folders
+  or ZIP files, merge, rename, rebuild, export, and deletion controls.
+- **Review / upscale / crop separation:** Curate only keeps or rejects material. Upscale creates
+  `_hr_src/`; Crop writes `_hr/` and never overwrites source images.
+- **Local captioning:** JoyCaption runs through `llama-server`; the default path uses a 768 px copy of
+  `_hr` images while the training images keep their original resolution.
+- **Training orchestration:** test-first Fizgig / Modal queues, per-epoch previews, loss/LR/ETA logs,
+  checkpoint download, Hugging Face archive links, and safe Modal shutdown when the queue is idle.
+- **Pi Agent runtime:** a project-pinned Node sidecar inherits the global Pi model/auth configuration
+  and exposes only the project MCP tools plus a workspace-scoped `bash` tool.
+- **MCP interface:** the same pipeline is available to external agents through `ldp/mcp_server.py`.
+  `ldp_*` tools work against local data; `studio_*` tools drive the running web backend.
+
+## Requirements
+
+- Python 3.11+
+- Node.js 22.19+ and npm
+- `uv`
+- Optional: `ffmpeg`, a local ComfyUI instance, a Modal account, and a Fizgig deployment
+
+## Quick Start
+
+```bash
+./start.sh setup   # create .venv, install Python/frontend/Pi runtime deps, build frontend
+./start.sh         # start the web UI at http://127.0.0.1:8000
+./start.sh web --reload
+./start.sh dev     # Vite on 5173 + API on 8000
+./start.sh status  # web, caption service, ComfyUI, models, datasets, Pi Agent
+```
+
+Useful aliases:
+
+```bash
+./start.sh test
+./start.sh test-full
+./start.sh mcp
+./start.sh cli --help
+```
+
+## Captioning
+
+The built-in backend is JoyCaption Beta One served by `llama-server`. The model lookup order is:
+`$LDS_MODELS_DIR` → `./models` → `../lora-dataset-pipeline/models`. A symlink is often the simplest
+way to share a large model directory:
+
+```bash
+export LDS_MODELS_DIR=~/Models/joycaption
+# or: ln -s /path/to/model-directory ./models
+```
+
+The Settings → Caption backend panel can also switch to an OpenAI-compatible vision endpoint.
+Captioning can be started manually with `./start.sh caption`; jobs normally start it on demand.
+
+## Data Sources
+
+The source adapters include `danbooru`, `gelbooru`, `rule34xxx`, `bing`, `google`, `x`, and local
+imports / frame extraction. Authentication depends on the source:
+
+- public search: no key;
+- booru / Google: API key or a local Chrome relay route;
+- X: the local Chrome session or a public syndication snapshot;
+- local files: drag/drop, folder import, or video frame extraction.
+
+Use placeholders such as `example_character`, `example_creator`, or `example_dataset` when sharing
+commands or documentation. Do not publish real collection targets together with private work.
+
+## i2i Datasets
+
+i2i datasets pair `start` and `end` images with a shared pair prefix, for example
+`example_pair_start` and `example_pair_end`. The assembled training set uses `end` images and writes
+`start` images under `_control/` for Edit-LoRA training. i2i currently expects pre-cropped images with
+matching aspect ratios; cropping and geometric normalization are T2I-only stages for now.
+
+## Agent and MCP
+
+The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
+
+- models and credentials come from `PI_CODING_AGENT_DIR` (default `~/.pi/agent`);
+- the runtime does not load Pi coding tools, skills, extensions, or themes;
+- MCP tools are exposed as `mcp__latent_forge__<tool>`;
+- `bash` runs in `data/agent/workspaces/<session>/`, with workspace/TMPDIR writes and no network by
+  default on macOS;
+- dataset mutations must go through the `latent-forge` MCP server.
+
+For an external MCP client:
+
+```json
+{
+  "mcpServers": {
+    "latent-forge": {
+      "command": "/absolute/path/to/latent-forge/.venv/bin/python",
+      "args": ["-m", "ldp.mcp_server"],
+      "env": { "LDP_STUDIO_URL": "http://127.0.0.1:8000" }
+    }
+  }
+}
+```
+
+See [docs/mcp.md](docs/mcp.md) for the full tool list and safety gates.
+
+## Project Layout
+
+```text
+latent-forge/
+├── server.py              # FastAPI backend
+├── frontend/              # React 19 + TypeScript + Vite UI
+├── ldp/                   # pipeline engine, CLI, MCP server
+├── pi_runtime/            # pinned Pi Agent Node sidecar
+├── docs/                  # design, API, workflow, and operational notes
+├── data/                  # local datasets, exports, queues, agent state (gitignored)
+├── artifacts/             # disposable experiment outputs (gitignored)
+└── modal/seedvr2/         # optional Modal SeedVR2 deployment
+```
+
+See the Chinese README for the detailed directory tree and environment-specific notes.
+
+## Privacy and Local Data
+
+This public README deliberately uses placeholders. It does not list real dataset names, trigger
+words, queue IDs, training outputs, directory sizes, server addresses, or credentials.
+
+- `data/` and `artifacts/` are ignored by Git. Keep provenance in local manifests,
+  `dataset_info.json`, and `items.json`.
+- Never commit API keys, tokens, cookies, review contact sheets, training samples, LoRA weights, or
+  private server addresses.
+- Credential-bearing configurations must be `0600`. Rotate any token that may have been exposed.
+- Before publishing a branch, scan the diff for private names and paths and run the archive audit
+  process described in [AGENTS.md](AGENTS.md).
+
+## Testing
+
+```bash
+./start.sh test       # backend pytest + frontend/UI Vitest
+./start.sh test-full  # visual regression, package smoke tests, and Playwright E2E
+```
+
+Backend tests cover capture, validation, parallel fetching, assembly, dataset APIs, review/crop
+gates, settings, MCP tools, caption service, startup scripts, Modal lifecycle, Pi Agent sessions, and
+archive/config migration. Frontend tests cover stages, workflow graph, crop geometry, selection,
+settings, and the task assistant.
+
+## API
+
+The backend exposes REST endpoints for datasets, jobs, review, crop, captioning, export, training
+queues, workflows, settings, and the Pi Agent. A few important groups:
+
+- `GET /api/server`, `GET /api/version` — service status
+- `GET /api/datasets`, `GET /api/datasets/{name}` — dataset inventory and detail
+- `POST /api/jobs`, `GET /api/jobs/{id}/review` — capture and review gates
+- `GET /api/agent/status`, `POST /api/agent/sessions/.../messages` — Pi Agent
+- `GET /api/model-settings`, `GET /api/model-providers` — auxiliary models
+- `GET /api/workflows`, `GET /api/train/queue` — workflow and training state
+
+Read [docs/mcp.md](docs/mcp.md), [docs/workflows.md](docs/workflows.md), and the Chinese README for
+the detailed endpoint list and examples.
+
+## Troubleshooting
+
+- Run `./start.sh status` first: it checks the web process, caption service, ComfyUI, model directory,
+  dataset count, and Pi Agent runtime.
+- If the Agent is unavailable, run `pi --list-models` and `pi auth check`; fix global Pi configuration
+  in `~/.pi/agent` and start a new temporary Studio conversation.
+- If shell tools are disabled, verify that macOS `sandbox-exec` is available; the runtime fails closed
+  rather than running an unsandboxed shell.
+- If the frontend looks stale after source changes, run `./start.sh restart` or use `./start.sh dev`.

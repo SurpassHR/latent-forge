@@ -88,15 +88,15 @@ def test_collect_takes_loras_and_samples():
 
 def test_upload_puts_files_under_dataset_and_lora():
     api = FakeApi()
-    result = hf_backup.upload_run(FakeClient(), "demo_1", cfg(), dataset="gonggong",
+    result = hf_backup.upload_run(FakeClient(), "demo_1", cfg(), dataset="example_dataset",
                                   api=api)
 
     assert result["ok"] is True
     assert result["files"] == 3
     assert result["deleted"] is False
     names = [item["name"] for item in api.uploaded]
-    assert names[0] == "gonggong/demo_1/loras/demo_1.safetensors"
-    assert names[-1] == "gonggong/demo_1/samples/demo_1_e0.png"
+    assert names[0] == "example_dataset/demo_1/loras/demo_1.safetensors"
+    assert names[-1] == "example_dataset/demo_1/samples/demo_1_e0.png"
 
 
 def test_repo_name_can_follow_the_run():
@@ -112,12 +112,12 @@ def test_repo_name_can_follow_the_run():
 def test_one_repo_per_lora_when_the_template_uses_target():
     api = FakeApi()
     result = hf_backup.upload_run(FakeClient(), "demo_1",
-                                  cfg(repo="me/{target}"), dataset="gonggong",
+                                  cfg(repo="me/{target}"), dataset="example_dataset",
                                   target="demo", api=api)
 
     assert result["repo"] == "me/demo"          # not me/demo_1: one repo per LoRA
     assert api.created == [("me/demo", True)]
-    assert api.uploaded[0]["name"] == "gonggong/demo_1/loras/demo_1.safetensors"
+    assert api.uploaded[0]["name"] == "example_dataset/demo_1/loras/demo_1.safetensors"
 
 
 def test_repo_and_prefix_accept_target_lora_and_dataset():
@@ -128,13 +128,13 @@ def test_repo_and_prefix_accept_target_lora_and_dataset():
 
 
 def test_a_file_that_did_not_land_blocks_the_delete():
-    api = FakeApi(drop={"gonggong/demo_1/samples/demo_1_e0.png"})
+    api = FakeApi(drop={"example_dataset/demo_1/samples/demo_1_e0.png"})
     client = FakeClient()
     result = hf_backup.upload_run(client, "demo_1", cfg(delete_after_upload=True),
-                                  dataset="gonggong", history_id="h1", api=api)
+                                  dataset="example_dataset", history_id="h1", api=api)
 
     assert result["ok"] is False
-    assert result["missing"] == ["gonggong/demo_1/samples/demo_1_e0.png"]
+    assert result["missing"] == ["example_dataset/demo_1/samples/demo_1_e0.png"]
     assert client.deleted == []
 
 
@@ -142,7 +142,7 @@ def test_delete_runs_only_after_verification():
     api = FakeApi()
     client = FakeClient()
     result = hf_backup.upload_run(client, "demo_1", cfg(delete_after_upload=True),
-                                  dataset="gonggong", history_id="h1", api=api)
+                                  dataset="example_dataset", history_id="h1", api=api)
 
     assert result["ok"] is True
     assert result["deleted"] is True

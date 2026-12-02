@@ -115,7 +115,7 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="print the collected facts as JSON")
 
     p = sub.add_parser("hf-sync", help="upload a finished Fizgig run to Hugging Face")
-    p.add_argument("--run", required=True, help="run / LoRA name, e.g. gonggong_ill_v2_3")
+    p.add_argument("--run", required=True, help="run / LoRA name, e.g. example_subject_v2_3")
     p.add_argument("--dataset", default="", help="dataset name used in the repo path")
     p.add_argument("--history-id", default="", help="Fizgig history id (needed to delete after upload)")
     p.add_argument("--repo", default="", help="owner/name; defaults to data/hf_backup.json")

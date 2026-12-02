@@ -101,17 +101,17 @@ class TestFetchMulti:
         src_b = FakeSource("src_b", [post("src_b", 0, "https://y/0.png", "b0")])
         install_fake_sources({"src_a": src_a, "src_b": src_b})
         fetch_multi(["src_a", "src_b"], ["shared"], 2, tmp_path / "run",
-                    tags_map={"src_a": ["honoka_(doa)", "rating:general"],
-                              "src_b": ["honoka from doa"]})
-        assert src_a.seen_tag_lists == [["honoka_(doa)", "rating:general"]]
-        assert src_b.seen_tag_lists == [["honoka from doa"]]
+                    tags_map={"src_a": ["example_character", "rating:general"],
+                              "src_b": ["example character"]})
+        assert src_a.seen_tag_lists == [["example_character", "rating:general"]]
+        assert src_b.seen_tag_lists == [["example character"]]
 
     def test_bing_meta_tags_stripped(self, install_fake_sources, tmp_path):
         fake = FakeSource("bing", [post("bing", 0, "https://z/0.png", "z0")])
         monkey_srcs = {"bing": fake}
         install_fake_sources(monkey_srcs)
-        fetch_multi(["bing"], ["honoka", "rating:general"], 1, tmp_path / "run")
-        assert fake.seen_tag_lists == [["honoka"]]  # rating: stripped
+        fetch_multi(["bing"], ["example_character", "rating:general"], 1, tmp_path / "run")
+        assert fake.seen_tag_lists == [["example character"]]  # rating: stripped
 
     def test_source_failure_isolated(self, install_fake_sources, tmp_path):
         events = []

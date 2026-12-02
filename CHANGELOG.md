@@ -13,6 +13,7 @@
 
 - 侧栏新增 `#/agent`「Agent 对话」与 `#/agent/<id>` 会话详情；页面把底部胶囊产生的快速对话固定为持久对话，支持搜索、重命名、删除、查看历史并继续。
 - Agent 对话页不再渲染独立 textarea；同一个悬浮输入框在页面上常驻展开（仅输入模式，隐藏重复的总结/执行过程）。空白路由首次发送自动创建会话并跳转，历史-only 会话禁用输入。
+- Agent transcript 将连续命令折叠为一条默认收起的「命令执行 · N 步」摘要，展开后可查看每条命令、状态和退出码。
 - 修复 sidecar 没有读取 init 命令里的 `state_file`、导致新对话被误判为「仅历史」的问题；新增会话现在会立即写入 Pi 快照，且无快照的历史会话无法绕过前端继续发送。
 - 新增 `PATCH/DELETE /api/agent/sessions/{id}`；运行中的会话不能删除，返回 `409`。
 - Pi sidecar 把模型上下文快照写入 `data/agent/pi_sessions/<id>.json`（`0600`），重启 Studio、sidecar 空闲退出或下一轮消息时恢复；恢复时丢弃快照里的旧 system message，改用当前系统提示与工具集。

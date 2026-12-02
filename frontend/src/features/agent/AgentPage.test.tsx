@@ -5,7 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { StudioProvider } from '@xmsthc/studio-ui';
-import { AgentPage } from './AgentPage';
+import { AgentPage, groupAgentTranscript } from './AgentPage';
+import type { AgentMessage } from '../../api/types';
 import { ApiLayout } from '../../app/ApiLayout';
 import { DataSourceProvider } from '../../app/DataSourceContext';
 import { appLabels } from '../../app/uiLabels';
@@ -121,5 +122,22 @@ describe('AgentPage', () => {
     expect(await screen.findByRole('heading', { level: 2, name: '新的对话标题' })).toBeInTheDocument();
     const transcript = screen.getByRole('region', { name: 'Agent 对话内容' });
     expect(within(transcript).getByText('当前有 1 个项目待审核，建议先处理审核批次。')).toBeInTheDocument();
+  });
+
+  it('groups runs of commands while leaving a single command inline', () => {
+    const messages: AgentMessage[] = [
+      { id: 'u1', role: 'user', text: 'run', ts: 1 },
+      { id: 'c1', role: 'command', item_id: 'c1', command: 'pwd', status: 'completed', exit_code: 0, ts: 2 },
+      { id: 'c2', role: 'command', item_id: 'c2', command: 'ls', status: 'completed', exit_code: 0, ts: 3 },
+      { id: 'a1', role: 'assistant', text: 'done', ts: 4 },
+      { id: 'c3', role: 'command', item_id: 'c3', command: 'df -h', status: 'completed', exit_code: 0, ts: 5 },
+    ];
+    const items = groupAgentTranscript(messages);
+    expect(items.map((item) => item.kind)).toEqual(['message', 'commands', 'message', 'message']);
+    const grouped = items[1];
+    expect(grouped.kind).toBe('commands');
+    if (grouped.kind === 'commands') {
+      expect(grouped.messages.map((message) => message.command)).toEqual(['pwd', 'ls']);
+    }
   });
 });

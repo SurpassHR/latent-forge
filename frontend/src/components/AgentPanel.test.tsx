@@ -3,7 +3,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
-import { AgentPanel } from './AgentPanel';
+import { AgentCommandGroup, AgentPanel } from './AgentPanel';
+import type { AgentCommandMessage } from '../api/types';
 import { DataSourceProvider } from '../app/DataSourceContext';
 import { PreviewProvider } from '../app/PreviewContext';
 import { createPreviewDataSource } from '../preview/previewSource';
@@ -68,5 +69,25 @@ describe('AgentPanel', () => {
       expect(screen.queryByRole('region', { name: 'Agent 输出' })).not.toBeInTheDocument();
     });
     expect(screen.getByLabelText('Agent 指令')).toHaveValue('');
+  });
+
+  it('folds consecutive command rows behind one expandable summary', async () => {
+    const user = userEvent.setup();
+    const commands: AgentCommandMessage[] = [
+      { id: 'c1', role: 'command', item_id: 'c1', command: 'pwd', status: 'completed', exit_code: 0, ts: 1 },
+      { id: 'c2', role: 'command', item_id: 'c2', command: 'ls -la', status: 'completed', exit_code: 0, ts: 2 },
+      { id: 'c3', role: 'command', item_id: 'c3', command: 'find . -maxdepth 2', status: 'completed', exit_code: 0, ts: 3 },
+    ];
+    render(<AgentCommandGroup messages={commands} />);
+
+    const summary = screen.getByText('命令执行').closest('summary');
+    const group = summary?.closest('details');
+    expect(summary).toBeInTheDocument();
+    expect(group).not.toHaveAttribute('open');
+    expect(screen.getByText('3 步 · 已完成')).toBeInTheDocument();
+    await user.click(summary as HTMLElement);
+    expect(group).toHaveAttribute('open');
+    expect(screen.getByText('$ pwd')).toBeInTheDocument();
+    expect(screen.getByText('$ find . -maxdepth 2')).toBeInTheDocument();
   });
 });

@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   Badge, Button, ConfirmDialog, EmptyState, Icon, Input, Modal, Page, useToast,
 } from '@xmsthc/studio-ui';
-import type { AgentSessionSummary } from '../../api/types';
+import type { AgentCommandMessage, AgentMessage, AgentSessionSummary } from '../../api/types';
 import {
   useAgentSession, useAgentSessions, useDatasets, useServerStatus,
 } from '../../api/hooks';
@@ -15,7 +15,7 @@ import { queryKeys } from '../../app/query';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { nextProjectStage } from '../../lib/project';
 import { AppShell } from '../../components/AppShell';
-import { AgentMessageView } from '../../components/AgentPanel';
+import { AgentCommandGroup, AgentMessageView } from '../../components/AgentPanel';
 import styles from './AgentPage.module.css';
 
 function formatWhen(ts: number): string {
@@ -30,6 +30,34 @@ function statusTone(status: AgentSessionSummary['status']) {
   return status === 'running' ? 'accent' : status === 'error' ? 'danger' : 'default';
 }
 
+type TranscriptItem =
+  | { kind: 'message'; message: AgentMessage }
+  | { kind: 'commands'; id: string; messages: AgentCommandMessage[] };
+
+/** Collapse only runs of two or more commands; a lone command stays inline. */
+export function groupAgentTranscript(messages: AgentMessage[]): TranscriptItem[] {
+  const items: TranscriptItem[] = [];
+  let commands: AgentCommandMessage[] = [];
+  const flush = () => {
+    if (commands.length === 1) {
+      items.push({ kind: 'message', message: commands[0] });
+    } else if (commands.length > 1) {
+      items.push({ kind: 'commands', id: `commands_${commands[0].id}`, messages: commands });
+    }
+    commands = [];
+  };
+  for (const message of messages) {
+    if (message.role === 'command') {
+      commands.push(message);
+      continue;
+    }
+    flush();
+    items.push({ kind: 'message', message });
+  }
+  flush();
+  return items;
+}
+
 export function AgentPage() {
   const { sessionId = '' } = useParams();
   const navigate = useWorkspaceNavigate();
@@ -41,6 +69,10 @@ export function AgentPage() {
   const datasetsQuery = useDatasets();
   const sessionQuery = useAgentSession(sessionId || null);
   const session = sessionQuery.data ?? null;
+  const transcriptItems = useMemo(
+    () => groupAgentTranscript(session?.messages ?? []),
+    [session?.messages],
+  );
   const [query, setQuery] = useState('');
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
@@ -234,12 +266,16 @@ export function AgentPage() {
               <div className={styles.transcript} ref={transcriptRef}>
                 {session.messages.length === 0 ? (
                   <div className={styles.transcriptEmpty}>在下方悬浮输入框发送第一条消息。</div>
-                ) : session.messages.map((message) => (
-                  <AgentMessageView
-                    key={message.id}
-                    message={message}
-                    onOpenSettings={() => openWorkspaceSettings('agent')}
-                  />
+                ) : transcriptItems.map((item) => (
+                  item.kind === 'commands' ? (
+                    <AgentCommandGroup key={item.id} messages={item.messages} />
+                  ) : (
+                    <AgentMessageView
+                      key={item.message.id}
+                      message={item.message}
+                      onOpenSettings={() => openWorkspaceSettings('agent')}
+                    />
+                  )
                 ))}
               </div>
 

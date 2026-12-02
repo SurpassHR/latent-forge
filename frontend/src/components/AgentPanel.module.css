@@ -457,6 +457,10 @@
 .toolMessage code { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .toolMessage summary > span:nth-of-type(2) { margin-left: auto; }
 .toolDot { width: 6px; height: 6px; border-radius: 50%; background: var(--studio-crop); }
+.commandGroupBody { display: grid; gap: 2px; max-height: 260px; overflow: auto; padding: 6px 8px; border-top: 1px solid var(--studio-line); background: var(--studio-panel-sunken); }
+.commandRow { display: flex; align-items: center; gap: 8px; min-height: 22px; color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
+.commandRow code { flex: 1; min-width: 0; overflow: hidden; color: var(--studio-text-secondary); font-family: var(--studio-font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.commandRow span { flex: none; font-family: var(--studio-font-mono); }
 .commandMessage { display: flex; align-items: center; gap: 8px; margin: 0 0 8px 33px; padding: 6px 8px; border-left: 2px solid var(--studio-line-strong); color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
 .commandMessage code { flex: 1; overflow: hidden; font-family: var(--studio-font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .noticeMessage { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 10px 33px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--studio-accent) 20%, transparent); border-radius: 5px; background: color-mix(in srgb, var(--studio-accent) 4%, transparent); color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.55; }

@@ -6,10 +6,11 @@ Every method maps onto an existing endpoint in ``server.py``; no policy is
 added here (the crop gate, the refetch loop and the stage guards all stay
 server-side, so an agent cannot get further than the UI could).
 
-The MCP layer deliberately exposes only review reads, batch reject/restore and
-refetch.  ``submit_review(approve)`` and ``mark_crop_done`` remain HTTP client
-methods for compatibility, but they are not registered as agent tools: the
-final confirmation belongs to the human in the browser.
+The MCP layer exposes review reads, batch reject/restore, refetch, i2i pairing /
+finalize / caption / build, and training orchestration.  ``submit_review(approve)``
+and ``mark_crop_done`` remain HTTP client methods for compatibility, but they are
+not registered as agent tools: the final review confirmation belongs to the human
+in the browser.
 """
 
 from __future__ import annotations
@@ -85,6 +86,27 @@ class StudioClient:
 
     def dataset(self, name: str) -> dict:
         return self.request("GET", f"/api/datasets/{name}")
+
+    def i2i_state(self, name: str) -> dict:
+        return self.request("GET", f"/api/datasets/{name}/i2i")
+
+    def create_i2i_from_collections(self, body: dict) -> dict:
+        return self.request("POST", "/api/datasets/i2i/from-collections",
+                            json_body=body)
+
+    def add_i2i_collections(self, name: str, body: dict) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/i2i/from-collections",
+                            json_body=body)
+
+    def finalize_i2i(self, name: str) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/i2i/finalize")
+
+    def caption_i2i(self, name: str, body: dict) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/i2i/caption",
+                            json_body=body)
+
+    def build_i2i(self, name: str) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/i2i/build")
 
     def list_jobs(self) -> list[dict]:
         return self.request("GET", "/api/jobs")

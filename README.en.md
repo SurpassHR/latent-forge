@@ -94,6 +94,8 @@ The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
 - models and credentials come from `PI_CODING_AGENT_DIR` (default `~/.pi/agent`);
 - the runtime does not load Pi coding tools, skills, extensions, or themes;
 - MCP tools are exposed as `mcp__latent_forge__<tool>`;
+- i2i pairing from two existing collections is available through `studio_i2i_from_collections`,
+  followed by `studio_i2i_finalize`, `studio_i2i_caption`, and `studio_i2i_build`;
 - `bash` runs in `data/agent/workspaces/<session>/`, with workspace/TMPDIR writes and no network by
   default on macOS;
 - dataset mutations must go through the `latent-forge` MCP server.

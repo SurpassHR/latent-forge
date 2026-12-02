@@ -81,6 +81,9 @@ INSTRUCTIONS = (
     "Studio 采集的最终保留/排除由用户在审核页完成，agent 不要代替人工审核。\n"
     "1d) 误删撤回：离线数据集直接 ldp_restore；Web 审核批次用 studio_restore_review。"
     "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
+    "1e) i2i 配对：从两个已有采集建 i2i 用 studio_i2i_from_collections（source=raw|hr，"
+    "reuse_captions=True），再按需 studio_i2i_finalize、studio_i2i_caption(side=end)、"
+    "studio_i2i_build；不要手工复制 start/end 或绕过 MCP。\n"
     "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：用户说采集/抓取/收集/补图时，"
     "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
     "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
@@ -643,6 +646,84 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("画廊视图：数据集与进行中的任务（含阶段、进度、是否停在审核/已暂存）。")
         def studio_list_datasets() -> list[dict]:
             return client.list_datasets()
+
+        @tool("从两个已有采集创建 i2i 数据集：按同名文件自动配对，支持 raw 顶层或 _hr 放大图；"
+                         "reuse_captions=True 会复用源采集的 start/end caption。"
+                         "finalize=True 写入 start/end，build=True 同时组装 _control；"
+                         "build 需要 end caption 完整。")
+        def studio_i2i_from_collections(
+            name: str, start: str, end: str, trigger: str = "", scheme: str = "",
+            edit_instruction: str = "", caption_mode: str = "long",
+            source: str = "raw", reuse_captions: bool = True,
+            finalize: bool = False, build: bool = False,
+        ) -> dict:
+            if not name.strip() or name.strip() in {"start", "end"}:
+                raise ValueError("i2i 数据集名不能为空，也不能使用 start/end")
+            if source not in {"raw", "hr"}:
+                raise ValueError("source 只能是 raw 或 hr")
+            initial = client.create_i2i_from_collections({
+                "name": name.strip(), "start": start.strip(), "end": end.strip(),
+                "trigger": trigger, "scheme": scheme,
+                "edit_instruction": edit_instruction, "caption_mode": caption_mode,
+                "source": source, "reuse_captions": reuse_captions,
+            })
+            warnings = list(initial.get("warnings") or [])
+            created_pairs = len(initial.get("pairs") or [])
+            result = initial
+            finalized = bool(finalize or build)
+            if finalized:
+                result = {**initial, **client.finalize_i2i(name.strip())}
+            if build:
+                result = {**result, **client.build_i2i(name.strip())}
+            return {
+                **result, "name": name.strip(), "source": source,
+                "warnings": warnings, "created_pairs": created_pairs,
+                "finalized": finalized, "built": bool(build),
+                "next": ("已组装 i2i；可在队列中上传/训练" if build else
+                         "已写入 start/end；先补齐 end caption，再 studio_i2i_build"
+                         if finalized else
+                         "已自动配对；检查 warnings 后 studio_i2i_finalize，或重新调用并传 finalize=true"),
+            }
+
+        @tool("把两个已有采集追加到已有 i2i 数据集（按同名文件配对）。"
+                         "source=raw|hr；reuse_captions=True 复用源 caption。")
+        def studio_i2i_add_collections(
+            name: str, start: str, end: str, source: str = "raw",
+            reuse_captions: bool = True, finalize: bool = False,
+        ) -> dict:
+            if source not in {"raw", "hr"}:
+                raise ValueError("source 只能是 raw 或 hr")
+            initial = client.add_i2i_collections(name, {
+                "start": start.strip(), "end": end.strip(), "source": source,
+                "reuse_captions": reuse_captions,
+            })
+            warnings = list(initial.get("warnings") or [])
+            created_pairs = len(initial.get("pairs") or [])
+            result = initial
+            if finalize:
+                result = {**initial, **client.finalize_i2i(name)}
+            return {**result, "name": name, "warnings": warnings,
+                    "created_pairs": created_pairs, "finalized": bool(finalize)}
+
+        @tool("读取 i2i 配对状态：start/end 可用数、已配对数、finalize 与 caption 状态、warnings。")
+        def studio_i2i_state(name: str) -> dict:
+            return client.i2i_state(name)
+
+        @tool("把 i2i 配对写入 start/end（完成配对）。")
+        def studio_i2i_finalize(name: str) -> dict:
+            return client.finalize_i2i(name)
+
+        @tool("启动 i2i 打标任务；side=both|start|end，通常只用 end。返回 job_id，"
+                         "后续用 studio_job_status 查看进度。")
+        def studio_i2i_caption(name: str, side: str = "end", mode: str = "long",
+                               force: bool = False) -> dict:
+            if side not in {"both", "start", "end"}:
+                raise ValueError("side 只能是 both/start/end")
+            return client.caption_i2i(name, {"side": side, "mode": mode, "force": force})
+
+        @tool("组装 i2i 数据集：end 写到 image_dir，start 写到 _control，并生成 txt/清单。")
+        def studio_i2i_build(name: str) -> dict:
+            return client.build_i2i(name)
 
         @tool("创建采集+流水线任务（带人工审核）。sources 是数据源名列表，tags 是共享关键词，"
                                  "tags_by_source 可给单个源单独关键词。preset 选训练底座（决定几何整理与桶参数），"

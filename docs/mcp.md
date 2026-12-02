@@ -156,6 +156,12 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_restore_review` | 单步撤回当前审核轮次误删；省略 files 恢复该轮全部 rejected，不覆盖活动文件 |
 | `studio_refetch_review` | 补齐当前审核批次：按已排除数量补抓替换，并再次停在审核门 |
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
+| `studio_i2i_from_collections` | 从两个已有采集创建 i2i：按同名文件配对；`source=raw/hr`，`reuse_captions` 复用源 caption，可选 `finalize` / `build` |
+| `studio_i2i_add_collections` | 把两个已有采集追加到已有 i2i 数据集；同样支持 raw/hr 与 caption 复用 |
+| `studio_i2i_state` | 读取 i2i 配对、finalize、end caption 状态与 warnings |
+| `studio_i2i_finalize` | 把配对写入 `start/` 与 `end/` |
+| `studio_i2i_caption` | 启动 i2i 打标任务；通常 `side=end`，返回 `job_id` |
+| `studio_i2i_build` | 组装 i2i：`end` 进 image_dir，`start` 进 `_control/` |
 | `studio_fizgig_status` | 检查 Modal Fizgig 连接、GPU、当前 run、远端训练文件夹与输出 |
 | `studio_fizgig_upload` | 把已组装的 Studio 数据集打包上传到 Fizgig |
 | `studio_fizgig_run` | 读取当前 run 状态与增量日志 |
@@ -225,6 +231,19 @@ agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigge
 网页端对应「数据集库 → 导入数据集」（**选文件夹或选 .zip**，不填路径）与项目“组装与导出”里的
 「✂ 裁剪 → / 等比放大 →」；HTTP 侧另有 `POST /api/datasets/import/upload`（multipart）
 收浏览器上传，`POST /api/datasets/import`（JSON `source_dir`）收服务端路径。
+
+**4b) 两个已有 T2I 采集合并成 i2i**
+
+> 把两个已经组装好的 T2I 采集合并成一个 i2i；使用原始图并复用已有 caption。
+
+agent 调用 `studio_i2i_from_collections(name="example_pair", start="example_start",
+end="example_end", source="raw", reuse_captions=True, finalize=True, build=True)`。
+`source="hr"` 会改读两侧的 `_hr/` 放大图；`build=True` 会自动 finalize 并写出
+`data/dataset/example_pair/` 与 `_control/`。
+
+如果源采集没有 end caption，先调用 `studio_i2i_caption(name="example_pair", side="end")`，
+用 `studio_job_status` 等它完成，再调用 `studio_i2i_build`。不要用 shell 复制、重命名或手写
+`pairs.json` 绕过这套工具。
 
 **5) Modal Fizgig 训练**
 

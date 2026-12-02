@@ -241,7 +241,7 @@ Web 界面默认带人工审核。
   （导入即组装，可继续裁剪/放大/重打标/打包）——动漫角色的训练集不必再依赖 booru 标签
 - **`studio_*`**：驱动正在运行的 web 后端（`studio_create_job`、`studio_job_status`、
   `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_refetch_review`、
-  `studio_rerun_stage`、`studio_fizgig_*`、`studio_train_*`、`studio_modal_*`、
+  `studio_rerun_stage`、`studio_i2i_*`、`studio_fizgig_*`、`studio_train_*`、`studio_modal_*`、
   `studio_workflow_*`），保留「人工审核 → 裁剪 → 打标」门禁；最终 approve 与
   crop-done 只在浏览器里完成，不暴露给 agent。后端没跑时这些工具不会被注册，
   agent 只会拿到可用的 `ldp_*`

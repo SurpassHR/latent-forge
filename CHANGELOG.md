@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### MCP 增加 i2i 合并能力
+
+- 新增 `studio_i2i_from_collections` / `studio_i2i_add_collections`：把两个已有采集按同名文件配对成 i2i；支持 `source=raw` 或 `_hr` 放大图，并可复用源采集的 caption。
+- 新增 `studio_i2i_state`、`studio_i2i_finalize`、`studio_i2i_caption`、`studio_i2i_build`，agent 可以完成配对、写入 start/end、启动 end 打标和组装 `_control`，不再需要手工复制文件或点浏览器。
+- HTTP `/api/datasets/i2i/from-collections*` 新增 `source` 与 `reuse_captions`；i2i 源 caption 会按文件名 stem 迁移到配对后的 caption 清单。
+- 新增 i2i API、caption 复用、`_hr` 源和 MCP 工具调用测试。
+
 ### Web Agent 改为 Pi Agent 纯运行时
 
 - 新增 `pi_runtime/` Node sidecar，锁定 `@earendil-works/pi-agent-core` / `pi-ai` / `pi-mcp`；Web Agent 不再启动 `codex exec`，也不再读取或写入 `~/.codex`。

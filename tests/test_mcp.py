@@ -564,7 +564,10 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
             "studio_workflow_resume", "studio_workflow_approve_test",
             "studio_workflow_cancel", "studio_workflow_retry",
             "studio_dataset_rebuild", "studio_dataset_export",
-            "studio_train_download_outputs"} <= names
+            "studio_train_download_outputs",
+            "studio_i2i_from_collections", "studio_i2i_add_collections",
+            "studio_i2i_state", "studio_i2i_finalize", "studio_i2i_caption",
+            "studio_i2i_build"} <= names
     # The human gate is not an agent-callable tool: the agent can inspect and
     # refetch, but only the browser may mark the crop done and approve.
     assert "studio_mark_crop_done" not in names
@@ -600,6 +603,38 @@ def test_studio_review_flow_hits_the_gate_endpoints(studio_server, studio):
     body = [c for c in studio.calls if c["path"] == "/api/jobs/job123/review"
             and c["method"] == "POST"][0]["body"]
     assert body == {"rejected": [], "action": "refetch"}
+
+
+def test_studio_i2i_tools_hit_collection_finalize_and_build_endpoints(
+        studio_server, studio):
+    studio_server.connect()
+    result = studio_server.call_ok("studio_i2i_from_collections", {
+        "name": "paired", "start": "demo_start", "end": "demo_end",
+        "trigger": "demo", "source": "hr", "reuse_captions": True,
+        "finalize": True, "build": True,
+    })
+    assert result["name"] == "paired" and result["built"] is True
+    create = [c for c in studio.calls if c["path"] == "/api/datasets/i2i/from-collections"][0]
+    assert create["body"]["source"] == "hr"
+    assert create["body"]["reuse_captions"] is True
+    assert "/api/datasets/paired/i2i/finalize" in studio.paths()
+    assert "/api/datasets/paired/i2i/build" in studio.paths()
+
+    studio_server.call_ok("studio_i2i_caption", {
+        "name": "paired", "side": "end", "mode": "long", "force": True,
+    })
+    caption = [c for c in studio.calls
+               if c["path"] == "/api/datasets/paired/i2i/caption"][0]
+    assert caption["body"] == {"side": "end", "mode": "long", "force": True}
+
+    studio_server.call_ok("studio_i2i_add_collections", {
+        "name": "paired", "start": "demo_start", "end": "demo_end",
+        "source": "raw", "reuse_captions": False,
+    })
+    add = [c for c in studio.calls
+           if c["path"] == "/api/datasets/paired/i2i/from-collections"][0]
+    assert add["body"]["source"] == "raw"
+    assert add["body"]["reuse_captions"] is False
 
 
 def test_studio_fizgig_tools_hit_the_training_endpoints(studio_server, studio):
@@ -733,7 +768,7 @@ def test_docs_and_config_only_name_real_tools(studio_server):
     studio_server.connect()
     registered = set(studio_server.names())
     text = (ROOT / "docs" / "mcp.md").read_text()
-    documented = set(re.findall(r"\b((?:ldp|studio)_[a-z_]+)\b", text))
+    documented = set(re.findall(r"\b((?:ldp|studio)_[a-z0-9_]+)\b", text))
     assert documented, "docs/mcp.md documents no tools"
     assert documented <= registered, f"documented but not registered: {documented - registered}"
     # every tool the server exposes is documented somewhere in the reference

@@ -1,11 +1,6 @@
 import type {
   AgentContext,
-  AgentModel,
-  AgentModelSelection,
-  AgentModelSettings,
   AgentMessage,
-  AgentProvider,
-  AgentProviderInput,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -50,6 +45,11 @@ import type {
   MergeDatasetsResult,
   ModalRuntimeInput,
   ModalRuntimeStatus,
+  ModelInfo,
+  ModelProvider,
+  ModelProviderInput,
+  ModelProviderSettings,
+  ModelSelection,
   NormalizeResponse,
   PackResponse,
   PresetResponse,
@@ -194,37 +194,21 @@ function makeWorkflow(
   };
 }
 
-const PREVIEW_PROVIDERS: AgentProvider[] = [
+const PREVIEW_PROVIDERS: ModelProvider[] = [
   {
-    id: 'command_code', name: 'Command Code', base_url: 'http://127.0.0.1:10100/v1',
-    wire_api: 'responses', source: 'codex', editable: false, has_token: true,
-    auth_kind: 'config', manual_models: [], allow_unverified: false,
-    is_codex_default: true, compatible: true,
-  },
-  {
-    id: 'studio_local', name: 'Local Responses', base_url: 'http://127.0.0.1:1234/v1',
-    wire_api: 'responses', source: 'studio', editable: true, has_token: true,
+    id: 'studio_local', name: 'Local Vision', base_url: 'http://127.0.0.1:1234/v1',
+    source: 'studio', editable: true, has_token: true,
     auth_kind: 'studio', manual_models: ['local/manual-model'], allow_unverified: true,
-    is_codex_default: false, compatible: true,
+    compatible: true,
   },
 ];
 
-const PREVIEW_MODELS: Record<string, AgentModel[]> = {
-  command_code: [
-    ['gpt-5.6-terra', 'GPT-5.6-Terra'],
-    ['gpt-6-sol', 'GPT-6-Sol'],
-    ['commandcode/deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
-    ['google-antigravity/claude-sonnet-4-6', 'Claude Sonnet 4.6'],
-  ].map(([id, name]) => ({
-    id, display_name: name, provider_id: 'command_code', source: 'discovered',
-    available: true, verification: 'valid', description: 'Preview model',
-    context_window: 272000, reasoning_levels: ['low', 'medium', 'high'],
-  })),
+const PREVIEW_MODELS: Record<string, ModelInfo[]> = {
   studio_local: [
     {
       id: 'local/vision-agent', display_name: 'Local Vision Agent', provider_id: 'studio_local',
       source: 'discovered', available: true, verification: 'valid',
-      context_window: 131072, reasoning_levels: ['low', 'medium'],
+      description: 'Preview vision model',
     },
     {
       id: 'local/manual-model', display_name: 'Local Manual Model', provider_id: 'studio_local',
@@ -466,9 +450,9 @@ class PreviewDataSource implements StudioDataSource {
       dataset: ['failed', 'caption 仍缺 2 张', 'retry'],
     }, nowSeconds() - 1200, [], 'caption 仍缺 2 张'),
   ];
-  private agentProviders: AgentProvider[] = structuredClone(PREVIEW_PROVIDERS);
-  private agentSelection: AgentModelSelection = {
-    provider_id: 'command_code', model_id: 'google-antigravity/gemini-4-argon',
+  private modelProviders: ModelProvider[] = structuredClone(PREVIEW_PROVIDERS);
+  private modelSelection: ModelSelection = {
+    provider_id: 'studio_local', model_id: 'local/vision-agent',
   };
   private trainingQueue: TrainingQueueJob[] = [
     {
@@ -1063,65 +1047,68 @@ class PreviewDataSource implements StudioDataSource {
 
   async getAgentStatus(): Promise<AgentStatus> {
     return {
-      available: true, codex_path: 'preview-agent', error: null,
+      available: true, error: null,
       running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length,
-      model_selection: structuredClone(this.agentSelection),
+      runtime: 'pi-agent', runtime_path: 'pi_runtime/src/main.mjs',
+      runtime_version: '1.7.0', node_version: 'v24.20.0', agent_dir: '~/.pi/agent',
+      model: { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' },
+      model_name: 'DeepSeek V4 Pro', shell_available: true, warnings: [],
     };
   }
 
-  private agentSettingsFor(providerId = ''): AgentModelSettings {
-    const activeId = providerId || this.agentSelection.provider_id || this.agentProviders[0]?.id || '';
-    const provider = this.agentProviders.find((item) => item.id === activeId) || null;
+  private modelSettingsFor(providerId = ''): ModelProviderSettings {
+    const activeId = providerId || this.modelSelection.provider_id || this.modelProviders[0]?.id || '';
+    const provider = this.modelProviders.find((item) => item.id === activeId) || null;
     const models = structuredClone(PREVIEW_MODELS[activeId] || []);
-    const matching = this.agentSelection.provider_id === activeId
-      && models.some((model) => model.id === this.agentSelection.model_id && model.available);
+    const matching = this.modelSelection.provider_id === activeId
+      && models.some((model) => model.id === this.modelSelection.model_id && model.available);
     return {
-      providers: structuredClone(this.agentProviders),
+      providers: structuredClone(this.modelProviders),
       provider: provider ? structuredClone(provider) : null,
       models,
       models_status: 'ok',
       models_detail: '',
       models_cached: false,
-      selection: structuredClone(this.agentSelection),
+      selection: structuredClone(this.modelSelection),
       validation: matching
         ? { status: 'valid', detail: '模型在 Provider 的可用列表中', checked_at: nowSeconds(), suggestions: [] }
         : {
             status: 'invalid',
-            detail: this.agentSelection.provider_id === activeId
-              ? `Provider 的模型列表中没有 ${this.agentSelection.model_id}`
+            detail: this.modelSelection.provider_id === activeId
+              ? `Provider 的模型列表中没有 ${this.modelSelection.model_id}`
               : '当前默认模型属于另一个 Provider',
             checked_at: nowSeconds(),
             suggestions: models.filter((model) => model.available).map((model) => model.id).slice(0, 5),
           },
-      codex_home: '~/.codex',
+      config_path: 'data/model_providers.json',
     };
   }
 
-  async getAgentSettings(providerId = '', _refresh = false): Promise<AgentModelSettings> {
-    return this.agentSettingsFor(providerId);
+  async getModelSettings(providerId = '', _refresh = false): Promise<ModelProviderSettings> {
+    return this.modelSettingsFor(providerId);
   }
 
-  async saveAgentSettings(selection: AgentModelSelection): Promise<AgentModelSettings> {
-    this.agentSelection = structuredClone(selection);
-    return this.agentSettingsFor(selection.provider_id);
+  async saveModelSettings(selection: ModelSelection): Promise<ModelProviderSettings> {
+    this.modelSelection = structuredClone(selection);
+    return this.modelSettingsFor(selection.provider_id);
   }
 
-  async listAgentProviders(): Promise<AgentProvider[]> {
-    return structuredClone(this.agentProviders);
+  async listModelProviders(): Promise<ModelProvider[]> {
+    return structuredClone(this.modelProviders);
   }
 
-  async createAgentProvider(input: AgentProviderInput): Promise<AgentProvider> {
-    const provider: AgentProvider = {
+  async createModelProvider(input: ModelProviderInput): Promise<ModelProvider> {
+    const provider: ModelProvider = {
       id: `studio_preview_${Date.now()}`,
       name: input.name || 'Studio Provider',
       base_url: input.base_url || '',
-      wire_api: 'responses', source: 'studio', editable: true,
+      source: 'studio', editable: true,
       has_token: Boolean(input.api_key), auth_kind: 'studio',
       manual_models: input.manual_models || [],
       allow_unverified: Boolean(input.allow_unverified),
-      is_codex_default: false, compatible: true,
+      compatible: true,
     };
-    this.agentProviders.push(provider);
+    this.modelProviders.push(provider);
     PREVIEW_MODELS[provider.id] = (provider.manual_models || []).map((id) => ({
       id, display_name: id, provider_id: provider.id, source: 'manual',
       available: provider.allow_unverified, verification: 'unverified',
@@ -1129,8 +1116,8 @@ class PreviewDataSource implements StudioDataSource {
     return structuredClone(provider);
   }
 
-  async updateAgentProvider(providerId: string, input: AgentProviderInput): Promise<AgentProvider> {
-    const provider = this.agentProviders.find((item) => item.id === providerId);
+  async updateModelProvider(providerId: string, input: ModelProviderInput): Promise<ModelProvider> {
+    const provider = this.modelProviders.find((item) => item.id === providerId);
     if (!provider) throw new Error('预览 Provider 不存在');
     Object.assign(provider, {
       name: input.name || provider.name,
@@ -1142,26 +1129,18 @@ class PreviewDataSource implements StudioDataSource {
     return structuredClone(provider);
   }
 
-  async deleteAgentProvider(providerId: string): Promise<void> {
-    this.agentProviders = this.agentProviders.filter((item) => item.id !== providerId || item.source === 'codex');
+  async deleteModelProvider(providerId: string): Promise<void> {
+    this.modelProviders = this.modelProviders.filter((item) => item.id !== providerId);
   }
 
-  async testAgentProvider(providerId: string) {
-    const provider = this.agentProviders.find((item) => item.id === providerId);
+  async testModelProvider(providerId: string) {
+    const provider = this.modelProviders.find((item) => item.id === providerId);
     if (!provider) throw new Error('预览 Provider 不存在');
     return {
       ok: true, provider: structuredClone(provider),
       models: structuredClone(PREVIEW_MODELS[providerId] || []),
       status: 'ok', provider_id: providerId, detail: '预览连接成功', fetched_at: nowSeconds(),
     };
-  }
-
-  async setAgentSessionModel(sessionId: string, selection: AgentModelSelection) {
-    const session = this.agentSessions.get(sessionId);
-    if (!session) throw new Error('预览会话不存在');
-    session.model_selection = structuredClone(selection);
-    this.emitAgent(session);
-    return structuredClone(session);
   }
 
   async listAgentSessions(limit = 20): Promise<AgentSessionSummary[]> {
@@ -1187,8 +1166,8 @@ class PreviewDataSource implements StudioDataSource {
       created: now,
       updated: now,
       status: 'idle',
-      thread_id: null,
       context,
+      runtime_model: { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' },
       messages: [],
     };
     this.agentSessions.set(session.id, session);

@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useAgentSettings } from '../../api/hooks';
+import { useModelSettings } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
 import { Badge, Button, Checkbox, EmptyState, Field, Input, Textarea } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal, Icon, useToast } from '@xmsthc/studio-ui';
-import type { AgentProvider, AgentProviderInput } from '../../api/types';
+import type { ModelProvider, ModelProviderInput } from '../../api/types';
 import styles from './SettingsPage.module.css';
 
-type ProviderDraft = Required<Pick<AgentProviderInput, 'name' | 'base_url' | 'manual_models' | 'allow_unverified'>> & {
+type ProviderDraft = Required<Pick<ModelProviderInput, 'name' | 'base_url' | 'manual_models' | 'allow_unverified'>> & {
   api_key: string;
 };
 
@@ -19,18 +19,18 @@ const EMPTY_DRAFT: ProviderDraft = {
 export function ProviderModelsPanel() {
   const source = useStudioSource();
   const client = useQueryClient();
-  const settingsQuery = useAgentSettings();
+  const settingsQuery = useModelSettings();
   const [providerId, setProviderId] = useState('');
   const [modelId, setModelId] = useState('');
   const [query, setQuery] = useState('');
   const [providerOpen, setProviderOpen] = useState(false);
-  const [editingProvider, setEditingProvider] = useState<AgentProvider | null>(null);
+  const [editingProvider, setEditingProvider] = useState<ModelProvider | null>(null);
   const [draft, setDraft] = useState<ProviderDraft>(EMPTY_DRAFT);
-  const [deleteProvider, setDeleteProvider] = useState<AgentProvider | null>(null);
+  const [deleteProvider, setDeleteProvider] = useState<ModelProvider | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { pushToast } = useToast();
-  const activeSettings = useAgentSettings(providerId).data ?? settingsQuery.data;
+  const activeSettings = useModelSettings(providerId).data ?? settingsQuery.data;
   const settings = activeSettings;
   const providers = settings?.providers ?? [];
   const selectedProvider = settings?.provider ?? providers.find((item) => item.id === providerId) ?? null;
@@ -59,7 +59,7 @@ export function ProviderModelsPanel() {
   }, [query, settings?.models]);
 
   const invalidate = async () => {
-    await client.invalidateQueries({ queryKey: ['agent-settings'] });
+    await client.invalidateQueries({ queryKey: ['model-settings'] });
     await client.invalidateQueries({ queryKey: queryKeys.agentStatus });
   };
 
@@ -68,7 +68,7 @@ export function ProviderModelsPanel() {
     setBusy(true);
     setError('');
     try {
-      await source.saveAgentSettings({ provider_id: activeProviderId, model_id: modelId });
+      await source.saveModelSettings({ provider_id: activeProviderId, model_id: modelId });
       await invalidate();
       pushToast({ message: '默认 Provider / Model 已保存', tone: 'success' });
     } catch (reason) {
@@ -83,7 +83,7 @@ export function ProviderModelsPanel() {
     setBusy(true);
     setError('');
     try {
-      const result = await source.testAgentProvider(activeProviderId);
+      const result = await source.testModelProvider(activeProviderId);
       if (!result.ok) throw new Error(String(result.detail || 'Provider 连接失败'));
       await invalidate();
       pushToast({ message: 'Provider 连接成功，模型列表已刷新', tone: 'success' });
@@ -101,7 +101,7 @@ export function ProviderModelsPanel() {
     setProviderOpen(true);
   };
 
-  const openEdit = (provider: AgentProvider) => {
+  const openEdit = (provider: ModelProvider) => {
     setEditingProvider(provider);
     setDraft({
       name: provider.name, base_url: provider.base_url, api_key: '',
@@ -115,7 +115,7 @@ export function ProviderModelsPanel() {
     setBusy(true);
     setError('');
     try {
-      const input: AgentProviderInput = {
+      const input: ModelProviderInput = {
         name: draft.name,
         base_url: draft.base_url,
         manual_models: draft.manual_models,
@@ -123,8 +123,8 @@ export function ProviderModelsPanel() {
         ...(draft.api_key ? { api_key: draft.api_key } : {}),
       };
       const saved = editingProvider
-        ? await source.updateAgentProvider(editingProvider.id, input)
-        : await source.createAgentProvider(input);
+        ? await source.updateModelProvider(editingProvider.id, input)
+        : await source.createModelProvider(input);
       setProviderOpen(false);
       setProviderId(saved.id);
       await invalidate();
@@ -142,7 +142,7 @@ export function ProviderModelsPanel() {
     setDeleteProvider(null);
     setBusy(true);
     try {
-      await source.deleteAgentProvider(target.id);
+      await source.deleteModelProvider(target.id);
       setProviderId('');
       await invalidate();
       pushToast({ message: 'Provider 已删除', tone: 'success' });
@@ -162,9 +162,9 @@ export function ProviderModelsPanel() {
     <div className={styles.panel}>
       <div className={styles.panelHead}>
         <div>
-          <span className={styles.label}>AGENT / PROVIDERS / MODELS</span>
-          <h2>Provider &amp; Models</h2>
-          <p>管理 Codex Agent 的 Provider 与模型。选择只作用于 Studio，不修改全局 ~/.codex/config.toml。</p>
+          <span className={styles.label}>AUXILIARY / PROVIDERS / MODELS</span>
+          <h2>辅助模型</h2>
+          <p>供打标后端和采样 prompt 生成使用的 OpenAI-compatible 端点。Pi Agent 自己的模型由 ~/.pi/agent 管理。</p>
         </div>
         <div className={styles.panelActions}>
           <Button icon="refresh" onClick={() => void refreshModels()} disabled={busy || !activeProviderId}>刷新模型</Button>
@@ -189,10 +189,9 @@ export function ProviderModelsPanel() {
             <div className={styles.providers}>
               {providers.map((provider) => (
                 <button type="button" key={provider.id} className={`${styles.providerCard} ${activeProviderId === provider.id ? styles.providerActive : ''}`} onClick={() => { setProviderId(provider.id); setQuery(''); }}>
-                  <div><strong>{provider.name}</strong><Badge tone={provider.source === 'codex' ? 'default' : 'accent'}>{provider.source === 'codex' ? 'Codex' : 'Studio'}</Badge></div>
+                  <div><strong>{provider.name}</strong><Badge tone="accent">Studio</Badge></div>
                   <code>{provider.base_url}</code>
-                  <span>{provider.has_token ? '鉴权已配置' : '无密钥'} · {provider.wire_api}</span>
-                  {!provider.compatible && <em>仅支持 responses Provider</em>}
+                  <span>{provider.has_token ? '鉴权已配置' : '无密钥'}</span>
                 </button>
               ))}
             </div>
@@ -208,7 +207,7 @@ export function ProviderModelsPanel() {
                 <button type="button" key={model.id} className={`${styles.modelRow} ${modelId === model.id ? styles.modelSelected : ''}`} onClick={() => setModelId(model.id)} disabled={!model.available && !selectedProvider?.allow_unverified} title={model.description || model.id}>
                   <span className={styles.radio}>{modelId === model.id ? <Icon name="check" size={11} /> : null}</span>
                   <span className={styles.modelIdentity}><strong>{model.display_name || model.id}</strong><code>{model.id}</code></span>
-                  <span className={styles.modelMeta}>{model.context_window ? `${Math.round(model.context_window / 1000)}k ctx` : ''}</span>
+                  <span className={styles.modelMeta}>{model.owned_by || ''}</span>
                   <Badge tone={model.source === 'manual' ? 'warn' : 'default'}>{model.source === 'manual' ? '手工' : '发现'}</Badge>
                 </button>
               ))}
@@ -247,16 +246,16 @@ export function ProviderModelsPanel() {
       >
         <div className={styles.form}>
           <Field label="名称"><Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Local Responses" /></Field>
-          <Field label="Base URL" hint="支持 /v1/models 的 OpenAI Responses Provider"><Input value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="http://127.0.0.1:1234/v1" /></Field>
-          <Field label="API Key" hint={editingProvider?.has_token ? '已保存；留空保持不变' : '保存在本机 data/codex_providers.json（0600）'}><Input type="password" value={draft.api_key} onChange={(event) => setDraft({ ...draft, api_key: event.target.value })} placeholder={editingProvider?.has_token ? '已保存' : 'sk-…'} /></Field>
+          <Field label="Base URL" hint="支持 /v1/models 和 /chat/completions 的 OpenAI-compatible 端点"><Input value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="http://127.0.0.1:1234/v1" /></Field>
+          <Field label="API Key" hint={editingProvider?.has_token ? '已保存；留空保持不变' : '保存在本机 data/model_providers.json（0600）'}><Input type="password" value={draft.api_key} onChange={(event) => setDraft({ ...draft, api_key: event.target.value })} placeholder={editingProvider?.has_token ? '已保存' : 'sk-…'} /></Field>
           <Field label="手工模型" hint="每行或逗号分隔；发现接口不完整时使用"><Textarea value={draft.manual_models.join('\n')} onChange={(event) => setDraft({ ...draft, manual_models: event.target.value.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean) })} /></Field>
           <Checkbox label="允许使用未在 Provider 模型列表中出现的模型" checked={draft.allow_unverified} onChange={(event) => setDraft({ ...draft, allow_unverified: event.target.checked })} />
-          <p className={styles.hint}>Studio 不修改全局 Codex 配置；密钥只注入 Codex 子进程环境，不进入命令行或日志。</p>
+          <p className={styles.hint}>这里只管理辅助生成端点；密钥只保存在本机 0600 文件，不进入前端响应或日志。</p>
           {error && <p className={styles.error}>{error}</p>}
         </div>
       </Modal>
 
-      <ConfirmDialog open={Boolean(deleteProvider)} title={`删除 Provider「${deleteProvider?.name || ''}」？`} message="只删除 Studio 本地 Provider 和密钥，不影响 Codex config.toml。" confirmLabel="删除" dangerous onClose={() => setDeleteProvider(null)} onConfirm={() => void removeProvider()} />
+      <ConfirmDialog open={Boolean(deleteProvider)} title={`删除 Provider「${deleteProvider?.name || ''}」？`} message="只删除 Studio 本地辅助模型 Provider 和密钥，不影响 Pi Agent 的全局配置。" confirmLabel="删除" dangerous onClose={() => setDeleteProvider(null)} onConfirm={() => void removeProvider()} />
     </div>
   );
 }

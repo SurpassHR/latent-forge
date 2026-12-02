@@ -1,23 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentModelSettings, AgentProvider } from '../api/types';
+import type { ModelProvider, ModelProviderSettings } from '../api/types';
 import { PROVIDER_MISSING_HINT, providerAvailability } from './runtimeLabels';
 
-const PROVIDER: AgentProvider = {
+const PROVIDER: ModelProvider = {
   id: 'custom',
   name: 'Custom Responses',
   base_url: 'http://127.0.0.1:1234/v1',
-  wire_api: 'responses',
   source: 'studio',
   editable: true,
   has_token: false,
   auth_kind: 'studio',
   manual_models: [],
   allow_unverified: false,
-  is_codex_default: false,
   compatible: true,
 };
 
-function settings(patch: Partial<AgentModelSettings> = {}): AgentModelSettings {
+function settings(patch: Partial<ModelProviderSettings> = {}): ModelProviderSettings {
   return {
     providers: [PROVIDER],
     provider: PROVIDER,
@@ -27,7 +25,7 @@ function settings(patch: Partial<AgentModelSettings> = {}): AgentModelSettings {
     models_cached: false,
     selection: { provider_id: 'custom', model_id: 'glm-4.6' },
     validation: { status: 'valid', detail: '模型在 Provider 的可用列表中', checked_at: 0, suggestions: [] },
-    codex_home: '~/.codex',
+    config_path: 'data/model_providers.json',
     ...patch,
   };
 }
@@ -46,14 +44,6 @@ describe('providerAvailability', () => {
   it('asks for a provider when none is configured', () => {
     expect(providerAvailability(settings({ provider: null }))).toEqual({
       tone: 'default', label: '未配置', detail: PROVIDER_MISSING_HINT,
-    });
-  });
-
-  it('rejects providers that cannot speak responses', () => {
-    expect(providerAvailability(settings({ provider: { ...PROVIDER, compatible: false } }))).toEqual({
-      tone: 'danger',
-      label: '协议不兼容',
-      detail: 'Custom Responses 的 wire_api 不是 responses，Codex 用不了它。',
     });
   });
 

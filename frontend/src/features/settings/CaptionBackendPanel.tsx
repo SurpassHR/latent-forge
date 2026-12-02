@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, ConfirmDialog, EmptyState, Field, Input, Modal, Select, useToast } from '@xmsthc/studio-ui';
-import { useAgentSettings, useCaptionBackend } from '../../api/hooks';
+import { useCaptionBackend, useModelSettings } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
-import type { AgentProvider, CaptionInstance, CaptionInstanceInput, CaptionInstances, CaptionLocalConfig, CaptionOpenAIConfig } from '../../api/types';
+import type { CaptionInstance, CaptionInstanceInput, CaptionInstances, CaptionLocalConfig, CaptionOpenAIConfig, ModelProvider } from '../../api/types';
 import styles from './SettingsPage.module.css';
 import backend from './BackendSettings.module.css';
 
@@ -27,7 +27,7 @@ function kindLabel(kind: Kind): string {
   return kind === 'local' ? '内置 JoyCaption' : 'OpenAI 兼容 LLM';
 }
 
-function endpointOf(instance: CaptionInstance, providers: AgentProvider[] = []): string {
+function endpointOf(instance: CaptionInstance, providers: ModelProvider[] = []): string {
   if (instance.backend === 'openai') {
     const providerId = instance.openai.provider_id;
     if (providerId) {
@@ -61,7 +61,7 @@ export function CaptionBackendPanel() {
   const navigate = useWorkspaceNavigate();
   const { pushToast } = useToast();
   const service = useCaptionBackend().data;
-  const providers = useAgentSettings().data?.providers ?? [];
+  const providers = useModelSettings().data?.providers ?? [];
   const instancesQuery = useQuery({ queryKey: INSTANCES_KEY, queryFn: () => source.getCaptionInstances(), retry: 0 });
   const data = instancesQuery.data;
   const instances = data?.instances ?? [];
@@ -313,7 +313,7 @@ export function CaptionBackendPanel() {
                   </>
                 ) : (
                   <>
-                    <Field label="Provider" hint="选「Provider & Models」里的 Provider 就直接借用它的地址与密钥，不必再填 Base URL / API Key">
+                    <Field label="Provider" hint="选「辅助模型」里的 Provider 就直接借用它的地址与密钥，不必再填 Base URL / API Key">
                       <Select value={draft.openai.provider_id} onChange={(event) => patchOpenAi({ provider_id: event.target.value })}>
                         <option value="">手动填写</option>
                         {providers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -381,7 +381,7 @@ export function CaptionBackendPanel() {
             </div>
           ) : (
             <>
-              <Field label="Provider" hint="借用「Provider & Models」的地址与密钥；选「手动填写」则自己填">
+              <Field label="Provider" hint="借用「辅助模型」的地址与密钥；选「手动填写」则自己填">
                 <Select value={createDraft.openai.provider_id} onChange={(event) => setCreateDraft({ ...createDraft, openai: { ...createDraft.openai, provider_id: event.target.value } })}>
                   <option value="">手动填写</option>
                   {providers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}

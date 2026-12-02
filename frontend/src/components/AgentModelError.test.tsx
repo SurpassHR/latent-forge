@@ -20,7 +20,7 @@ describe('Agent model error', () => {
       />,
     );
     expect(screen.getByText('gpt-5.6-terra')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '切换模型' }));
+    await user.click(screen.getByRole('button', { name: '查看运行时' }));
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 });

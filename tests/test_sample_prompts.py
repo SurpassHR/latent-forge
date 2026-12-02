@@ -135,14 +135,14 @@ def test_generate_prompts_reports_an_empty_reply(prompt_stub):
 
 
 def _write_provider(tmp_path, stub: PromptStub, model_id: str = "prompt-stub"):
-    (tmp_path / "codex_providers.json").write_text(json.dumps({
+    (tmp_path / "model_providers.json").write_text(json.dumps({
         "providers": [{
             "id": "studio_test", "name": "stub", "base_url": stub.url,
-            "wire_api": "responses", "api_key": "test-key",
+            "api_key": "test-key",
             "manual_models": [], "allow_unverified": False,
         }],
     }))
-    (tmp_path / "agent_settings.json").write_text(json.dumps({
+    (tmp_path / "model_provider_settings.json").write_text(json.dumps({
         "provider_id": "studio_test", "model_id": model_id,
     }))
 
@@ -168,7 +168,7 @@ def test_endpoint_generates_with_the_configured_model(tmp_path, monkeypatch, pro
     _write_provider(tmp_path, prompt_stub)
     _write_dataset(tmp_path)
     prompt_stub.reply = "portrait in soft light\nfull body on a rooftop"
-    server_mod.agent_model_registry._cache.clear()
+    server_mod.model_provider_registry._cache.clear()
     client = TestClient(server_mod.app)
 
     response = client.post("/api/train/sample-prompts", json={
@@ -187,7 +187,7 @@ def test_endpoint_reports_an_unavailable_model(tmp_path, monkeypatch, prompt_stu
     monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
     _write_provider(tmp_path, prompt_stub, model_id="missing-model")
     _write_dataset(tmp_path)
-    server_mod.agent_model_registry._cache.clear()
+    server_mod.model_provider_registry._cache.clear()
     client = TestClient(server_mod.app)
 
     response = client.post("/api/train/sample-prompts", json={"dataset": "demo"})

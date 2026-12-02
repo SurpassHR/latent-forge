@@ -9,19 +9,18 @@ import type {
   AgentContext,
   AgentErrorMessage,
   AgentMessage,
-  AgentModelSelection,
   AgentNoticeMessage,
   AgentSession,
   AgentToolMessage,
 } from '../api/types';
-import { useAgentSession, useAgentSettings, useAgentStatus, useAgentStream } from '../api/hooks';
+import { useAgentSession, useAgentStatus, useAgentStream } from '../api/hooks';
 import { StudioApiError } from '../api/client';
 import { useStudioSource } from '../app/DataSourceContext';
 import { queryKeys } from '../app/query';
 import { openWorkspaceSettings } from '../app/workspaceSettings';
 import { usePreviewMode } from '../app/PreviewContext';
 import { useAgentStore } from '../store/agent';
-import { Icon, Select } from '@xmsthc/studio-ui';
+import { Icon } from '@xmsthc/studio-ui';
 import styles from './AgentPanel.module.css';
 
 interface AgentPanelError {
@@ -134,7 +133,6 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const wasOpen = useRef(open);
 
   const statusQuery = useAgentStatus(open || hovered || focused);
-  const settingsQuery = useAgentSettings('', open || hovered || focused);
   const sessionQuery = useAgentSession(activeSessionId);
   const session = sessionQuery.data ?? null;
   const running = session?.status === 'running' || sending;
@@ -144,12 +142,9 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     setPanelError({ message });
   });
 
-  const effectiveProvider = session?.model_selection?.provider_id
-    || settingsQuery.data?.selection.provider_id || '';
-  const effectiveModel = session?.model_selection?.model_id
-    || settingsQuery.data?.selection.model_id || '';
-  const providerQuery = useAgentSettings(effectiveProvider, expanded && Boolean(effectiveProvider));
-  const availableModels = providerQuery.data?.models ?? settingsQuery.data?.models ?? [];
+  const runtimeModel = session?.runtime_model || statusQuery.data?.model || null;
+  const modelLabel = runtimeModel?.model_name
+    || (runtimeModel ? `${runtimeModel.provider_id}/${runtimeModel.model_id}` : 'Pi 默认模型');
   const available = statusQuery.data?.available ?? true;
 
   const turn = useMemo(() => turnMessages(session), [session]);
@@ -343,28 +338,10 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     }
   };
 
-  const switchModel = async (selection: AgentModelSelection) => {
-    if (!selection.provider_id || !selection.model_id) return;
-    setPanelError(null);
-    try {
-      if (session && session.status !== 'running') {
-        const updated = await source.setAgentSessionModel(session.id, selection);
-        client.setQueryData(queryKeys.agentSession(session.id), updated);
-      } else {
-        await source.saveAgentSettings(selection);
-        await client.invalidateQueries({ queryKey: ['agent-settings'] });
-        await client.invalidateQueries({ queryKey: queryKeys.agentStatus });
-      }
-      setMenuOpen(false);
-    } catch (error) {
-      setPanelError(panelErrorFrom(error, '切换模型失败'));
-    }
-  };
-
   const openSettings = () => {
     setMenuOpen(false);
     setOpen(false);
-    openWorkspaceSettings('providers');
+    openWorkspaceSettings('agent');
   };
 
   return (
@@ -472,8 +449,8 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                 type="button"
                 className={styles.toolButton}
                 onClick={openSettings}
-                aria-label="打开模型设置"
-                title="模型设置"
+                aria-label="打开 Agent 运行时状态"
+                title="Agent 运行时状态"
               >
                 <Icon name="sliders" size={16} />
               </button>
@@ -554,31 +531,16 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                   <strong>临时会话</strong>
                   <span>{effectiveProject || '工作区'}{effectiveStage ? ` / ${effectiveStage}` : ''} · 关闭页面后不会恢复历史</span>
                 </div>
-                <label className={styles.modelField}>
+                <div className={styles.modelField}>
                   <span>模型</span>
-                  <Select
-                    value={effectiveModel}
-                    onChange={(event) => void switchModel({
-                      provider_id: effectiveProvider,
-                      model_id: event.target.value,
-                    })}
-                    aria-label="临时会话模型"
-                    disabled={running}
-                  >
-                    {!availableModels.some((model) => model.id === effectiveModel) && effectiveModel && (
-                      <option value={effectiveModel}>{effectiveModel} · 不可用</option>
-                    )}
-                    {availableModels.map((model) => (
-                      <option key={model.id} value={model.id}>{model.display_name || model.id}</option>
-                    ))}
-                  </Select>
-                </label>
+                  <code>{modelLabel} · Pi 全局默认</code>
+                </div>
                 <div className={styles.menuActions}>
                   <button type="button" onClick={newConversation} disabled={running}>
                     <Icon name="plus" size={13} /> 新对话
                   </button>
                   <button type="button" onClick={openSettings}>
-                    <Icon name="settings" size={13} /> 模型设置
+                    <Icon name="settings" size={13} /> 运行时状态
                   </button>
                 </div>
               </div>
@@ -591,14 +553,18 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                 <Icon name="warning" size={13} />
                 <span>{panelError.message}</span>
                 {panelError.code === 'model_unavailable' && (
-                  <button type="button" onClick={openSettings}>切换模型</button>
+                  <button type="button" onClick={openSettings}>查看运行时</button>
                 )}
               </div>
             )}
 
             <div className={styles.composerMeta}>
               <span className={styles.tempBadge}><span /> 临时会话</span>
-              <span>{available ? 'Agent 可执行本机命令 · Enter 发送' : 'Codex CLI 不可用'}</span>
+              <span>{!available
+                ? 'Pi Agent 不可用'
+                : statusQuery.data?.shell_available
+                  ? 'Pi Agent 可执行沙箱命令 · Enter 发送'
+                  : 'Pi Agent · MCP 工具可用 · Enter 发送'}</span>
             </div>
           </section>
         )}
@@ -636,7 +602,7 @@ function SummaryError({
         {message.code === 'model_unavailable' && (
           <div className={styles.suggestions}>
             {message.suggestions?.slice(0, 3).map((model) => <code key={model}>{model}</code>)}
-            <button type="button" onClick={onOpenSettings}>切换模型</button>
+            <button type="button" onClick={onOpenSettings}>查看运行时</button>
           </div>
         )}
       </div>
@@ -742,7 +708,7 @@ export function AgentMessageView({ message, onOpenSettings }: { message: AgentMe
         {message.code === 'model_unavailable' && (
           <div className={styles.errorActions}>
             {message.suggestions?.slice(0, 3).map((model) => <code key={model}>{model}</code>)}
-            <button type="button" onClick={onOpenSettings}>切换模型</button>
+            <button type="button" onClick={onOpenSettings}>查看运行时</button>
           </div>
         )}
       </div>

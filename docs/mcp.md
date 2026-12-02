@@ -14,11 +14,11 @@ agent（Claude Code / Codex / Cursor 等）可以自己完成「采集 → 打�
 启动时探测一次 Studio：不可达就**只注册 `ldp_*` 工具**（并保留一个说明原因的 `studio_status`），
 不会把用不了的工具塞给 agent。
 
-Web 界面顶栏的 `Agent`（`⌘J`）已经内置这个桥接：后端在本机启动 Codex CLI，显式注入本项目的
+Web 界面顶栏的 `Agent`（`⌘J`）已经内置这个桥接：后端在本机启动 Pi Agent sidecar，显式注入本项目的
 `latent-forge` MCP server，并把工具调用/命令/消息流式显示在对话面板里。会话记录保存在
 `data/agent/`；详细安全边界见 README 的「Agent 任务助手」。
-Provider / Model 由 Studio 的 `#/settings` 管理；MCP server 不接收模型凭据，Codex 子进程使用
-Studio 注入的局部 Provider/Model 覆盖，详见 [agent-models.md](agent-models.md)。
+Pi Agent 的 Provider / Model 继承 `~/.pi/agent`；MCP server 不接收模型凭据。打标与采样
+prompt 的辅助 Provider 在 Studio `#/settings` 管理，详见 [agent-models.md](agent-models.md)。
 
 ## 一次性准备
 

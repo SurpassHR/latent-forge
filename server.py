@@ -40,8 +40,8 @@ from ldp import schemes as scheme_mod
 from ldp import gpu_catalog
 from ldp import vram_estimate
 from ldp.agent import AgentManager
-from ldp.agent_models import (AgentModelError, CodexModelRegistry,
-                              ModelUnavailableError)
+from ldp.model_providers import (ModelProviderError, ModelProviderRegistry,
+                                 ModelUnavailableError)
 from ldp.build import append_to_dataset, build_dataset, compose_txt
 from ldp.caption import caption_dir
 from ldp.caption_backend import (create_instance as create_caption_instance,
@@ -103,8 +103,8 @@ from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-agent_model_registry = CodexModelRegistry(lambda: DATA_DIR)
-agent_manager = AgentManager(ROOT, lambda: DATA_DIR, model_registry=agent_model_registry)
+model_provider_registry = ModelProviderRegistry(lambda: DATA_DIR)
+agent_manager = AgentManager(ROOT, lambda: DATA_DIR)
 def _training_preflight(job: dict) -> tuple[bool, str]:
     """Pick the cheapest allowed Modal GPU that fits this job.
 
@@ -2647,7 +2647,7 @@ class AgentMessageBody(BaseModel):
     context: dict = Field(default_factory=dict)
 
 
-class AgentProviderBody(BaseModel):
+class ModelProviderBody(BaseModel):
     name: str = Field(default="", max_length=120)
     base_url: str = Field(default="", max_length=400)
     api_key: str | None = None
@@ -2655,13 +2655,9 @@ class AgentProviderBody(BaseModel):
     allow_unverified: bool = False
 
 
-class AgentSelectionBody(BaseModel):
+class ModelSelectionBody(BaseModel):
     provider_id: str = Field(min_length=1, max_length=64)
     model_id: str = Field(min_length=1, max_length=240)
-
-
-class AgentSessionModelBody(AgentSelectionBody):
-    pass
 
 
 _AGENT_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -2691,108 +2687,108 @@ def _agent_forbidden(request: Request):
 
 @app.get("/api/agent/status")
 def agent_status():
-    """Local Codex CLI availability for the in-app task assistant."""
+    """Pi Agent runtime availability for the in-app task assistant."""
     return agent_manager.status()
 
 
-def _agent_model_error(exc: Exception):
+def _model_provider_error(exc: Exception):
     if isinstance(exc, ModelUnavailableError):
         return JSONResponse(exc.as_payload(), status_code=409)
     if isinstance(exc, KeyError):
-        return JSONResponse({"error": "Agent 会话不存在"}, status_code=404)
-    if isinstance(exc, (AgentModelError, ValueError)):
+        return JSONResponse({"error": "Provider 不存在"}, status_code=404)
+    if isinstance(exc, (ModelProviderError, ValueError)):
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"error": str(exc)}, status_code=500)
 
 
-@app.get("/api/agent/settings")
-def get_agent_settings(request: Request, provider_id: str = "", refresh: bool = False):
+@app.get("/api/model-settings")
+def get_model_settings(request: Request, provider_id: str = "", refresh: bool = False):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        return agent_model_registry.settings_payload(
+        return model_provider_registry.settings_payload(
             provider_id=provider_id or None, refresh=refresh)
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
-@app.put("/api/agent/settings")
-def save_agent_settings(body: AgentSelectionBody, request: Request):
+@app.put("/api/model-settings")
+def save_model_settings(body: ModelSelectionBody, request: Request):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        selection = agent_model_registry.save_default(body.provider_id, body.model_id)
-        return {**agent_model_registry.settings_payload(
+        selection = model_provider_registry.save_default(body.provider_id, body.model_id)
+        return {**model_provider_registry.settings_payload(
             provider_id=body.provider_id), "selection": selection}
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
-@app.get("/api/agent/providers")
-def list_agent_providers(request: Request):
+@app.get("/api/model-providers")
+def list_model_providers(request: Request):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
-    return agent_model_registry.provider_public_list()
+    return model_provider_registry.provider_public_list()
 
 
-@app.post("/api/agent/providers")
-def create_agent_provider(body: AgentProviderBody, request: Request):
+@app.post("/api/model-providers")
+def create_model_provider(body: ModelProviderBody, request: Request):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        return agent_model_registry.create_provider(body.model_dump(exclude_none=True))
+        return model_provider_registry.create_provider(body.model_dump(exclude_none=True))
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
-@app.put("/api/agent/providers/{provider_id}")
-def update_agent_provider(provider_id: str, body: AgentProviderBody, request: Request):
+@app.put("/api/model-providers/{provider_id}")
+def update_model_provider(provider_id: str, body: ModelProviderBody, request: Request):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        return agent_model_registry.update_provider(provider_id, body.model_dump(exclude_none=True))
+        return model_provider_registry.update_provider(provider_id, body.model_dump(exclude_none=True))
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
-@app.delete("/api/agent/providers/{provider_id}")
-def delete_agent_provider(provider_id: str, request: Request):
+@app.delete("/api/model-providers/{provider_id}")
+def delete_model_provider(provider_id: str, request: Request):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        agent_model_registry.delete_provider(provider_id)
+        model_provider_registry.delete_provider(provider_id)
         return {"ok": True}
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
-@app.get("/api/agent/providers/{provider_id}/models")
-def agent_provider_models(provider_id: str, request: Request, refresh: bool = False):
+@app.get("/api/model-providers/{provider_id}/models")
+def model_provider_models(provider_id: str, request: Request, refresh: bool = False):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        return agent_model_registry.list_models(provider_id, refresh=refresh)
+        return model_provider_registry.list_models(provider_id, refresh=refresh)
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
-@app.post("/api/agent/providers/{provider_id}/test")
-def test_agent_provider(provider_id: str, request: Request):
+@app.post("/api/model-providers/{provider_id}/test")
+def test_model_provider(provider_id: str, request: Request):
     forbidden = _agent_forbidden(request)
     if forbidden:
         return forbidden
     try:
-        listing = agent_model_registry.list_models(provider_id, refresh=True)
+        listing = model_provider_registry.list_models(provider_id, refresh=True)
         return {"ok": listing.get("status") == "ok", **listing}
     except Exception as exc:  # noqa: BLE001
-        return _agent_model_error(exc)
+        return _model_provider_error(exc)
 
 
 @app.get("/api/agent/sessions")
@@ -2837,28 +2833,6 @@ def send_agent_message(session_id: str, body: AgentMessageBody, request: Request
             context=body.context,
             studio_url=str(request.base_url).rstrip("/"),
         )
-    except ModelUnavailableError as exc:
-        return JSONResponse(exc.as_payload(), status_code=409)
-    except AgentModelError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    except (KeyError, ValueError) as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-
-
-@app.put("/api/agent/sessions/{session_id}/model")
-def set_agent_session_model(session_id: str, body: AgentSessionModelBody, request: Request):
-    forbidden = _agent_forbidden(request)
-    if forbidden:
-        return forbidden
-    if _agent_session(session_id) is None:
-        return JSONResponse({"error": "agent session not found"}, status_code=404)
-    try:
-        return agent_manager.set_session_model(
-            session_id, body.provider_id, body.model_id)
-    except ModelUnavailableError as exc:
-        return JSONResponse(exc.as_payload(), status_code=409)
-    except AgentModelError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
     except (KeyError, ValueError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -3746,7 +3720,7 @@ def generate_train_sample_prompts(body: SamplePromptsBody):
     if dataset_dir is None:
         return JSONResponse({"error": "数据集不存在"}, status_code=404)
     mode = body.mode if body.mode in {"test", "formal"} else "test"
-    selection = agent_model_registry.default_selection()
+    selection = model_provider_registry.default_selection()
     provider_id = body.provider_id.strip() or str(selection.get("provider_id") or "")
     model_id = body.model_id.strip() or str(selection.get("model_id") or "")
     if not provider_id or not model_id:
@@ -3763,8 +3737,8 @@ def generate_train_sample_prompts(body: SamplePromptsBody):
             "error": "这个数据集还没有 caption 或标签，无法推断采样提示词",
         }, status_code=400)
     try:
-        agent_model_registry.require_available(provider_id, model_id)
-        provider = agent_model_registry.provider_connection(provider_id)
+        model_provider_registry.require_available(provider_id, model_id)
+        provider = model_provider_registry.provider_connection(provider_id)
         prompts = generate_sample_prompts(
             base_url=str(provider.get("base_url") or ""),
             token=str(provider.get("token") or ""),
@@ -3785,7 +3759,7 @@ def generate_train_sample_prompts(body: SamplePromptsBody):
         }
     except ModelUnavailableError as exc:
         return JSONResponse(exc.as_payload(), status_code=409)
-    except AgentModelError as exc:
+    except ModelProviderError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except SamplePromptError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)

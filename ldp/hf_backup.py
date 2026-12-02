@@ -167,8 +167,8 @@ def repo_and_prefix(cfg: dict, *, dataset: str = "", lora: str = "",
                     target: str = "") -> tuple[str, str]:
     """Where this run lands: one repo per LoRA ({target}), one folder per run.
 
-    {target} is the LoRA the run belongs to (gonggong_ill_v2), {lora} is the
-    run's own name (gonggong_ill_v2_7). Keeping {lora} in the *repo* template -
+    {target} is the LoRA the run belongs to (example_subject_v2), {lora} is the
+    run's own name (example_subject_v2_7). Keeping {lora} in the *repo* template -
     the old default - made every run its own repository.
     """
     target = str(target or lora).strip()

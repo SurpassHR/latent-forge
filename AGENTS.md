@@ -33,7 +33,7 @@
 | 训练样例 | `data/train_samples/<queue_id>/` | `<NN>_<sanitized-original>` | 不重编码；多 epoch 可放 `e<epoch>/` 子目录 |
 | LoRA 本机缓存 | `data/train_outputs/<archive_id>/` | 最终 `<lora>_r<rank>_e<epoch>.safetensors`；中间件放 `checkpoints/` | `archive_id` 普通队列用 `tq_*`，工作流用 `wf_*`（历史例外；manifest 同时记录 `queue_id` 与 `workflow_id`） |
 | 训练准备 | `data/train_prepared/<dataset>_<run>[_resume].json` | `<dataset>_<run>.json` | 只放规划/请求快照，不放权重；续训加 `_resume` |
-| Hugging Face 归档 | `SurpassHR/<target>/<dataset>/<lora>/` | `loras/`、`samples/`、`states/` | 长期唯一副本；本机 `train_outputs/` 只是缓存 |
+| Hugging Face 归档 | `<hf-owner>/<target>/<dataset>/<lora>/` | `loras/`、`samples/`、`states/` | 长期唯一副本；本机 `train_outputs/` 只是缓存 |
 | 配置 | `data/<name>.json` | `<name>.json` | 含密钥的文件必须 `0600`；API Key 只写不读 |
 | 运行时状态 | `data/train_queue.sqlite3`、`data/workflows.json`、`data/modal_state.json`、`data/fizgig_process_state.json` | 固定名 | 不是归档；备份前先停写，SQLite 用 `.backup`，不要把 `-wal`/`-shm` 单独拷走 |
 | 缩略图缓存 | `data/.thumbs/` | 内容哈希 | 可丢弃，随时重建；不要备份 |
@@ -47,7 +47,7 @@
 ### 3.1 数据集
 
 - 新数据集名：`<subject>_<content>[_v<N>]`，小写、下划线、3–64 个字符；需要迭代/重训时加 `_v<N>`（从 `_v1` 开始）。
-- i2i 配对：两侧使用同一 `<pair>` 前缀 + `_start` / `_end`，例如 `a2r_v3_start` / `a2r_v3_end`；禁止把 `start`、`end` 当独立数据集名。
+- i2i 配对：两侧使用同一 `<pair>` 前缀 + `_start` / `_end`，例如 `example_pair_start` / `example_pair_end`；禁止把 `start`、`end` 当独立数据集名。
 - 禁止的通用名：`start`、`end`、`test`、`tmp`、`new`、`final`、`latest`、`dataset`、`data`、纯随机 hex、`run_<随机>`。
 - 名称一旦出现 `data/raw/<name>/` 就冻结；改名必须走迁移脚本，不能只 `mv` 目录。
 - 中文显示名放 manifest/`dataset_info.json` 的 `title`，不要放进路径。
@@ -96,7 +96,7 @@
 
 - 配置备份：`data/backups/<name>_<YYYYMMDD-HHMMSS>.json`；含令牌/Key 时 `chmod 600`。
 - SQLite/JSON 迁移墓碑：`data/migrations/<name>_<YYYYMMDD-HHMMSS>.<ext>`；不要继续在 `data/` 根写 `.imported-*`、`.corrupt-*`、`.bak`。
-- 发现明文密钥文件：先改权限、再轮换令牌、最后在 README「当前问题」记录（不要写令牌值）。
+- 发现明文密钥文件：先改权限、再轮换令牌，最后写入本机私有审计记录（不要写令牌值，也不要把具体路径写进公开 README）。
 
 ## 4. Manifest 格式
 
@@ -107,14 +107,14 @@
   "schema": 1,
   "kind": "lora",
   "created_at": "2026-12-02T01:23:45+00:00",
-  "title": "gonggong_ill_v2 · r16 · e36",
-  "dataset": "gonggong_ill_v2",
-  "queue_id": "tq_2b41d87fed",
+  "title": "example_subject_v2 · r16 · e36",
+  "dataset": "example_subject_v2",
+  "queue_id": "tq_0123456789",
   "workflow_id": "",
   "source": "fizgig",
   "tool": "studio_train_download_outputs",
   "files": [
-    {"path": "gonggong_ill_v2_r16_e36.safetensors", "size": 66174480, "sha256": "..."}
+    {"path": "example_subject_v2_r16_e36.safetensors", "size": 0, "sha256": "..."}
   ]
 }
 ```
@@ -158,10 +158,10 @@
 
 ## 7. 旧归档与迁移
 
-- 现有不符合本文件的归档**冻结**：不自动重命名、不批量移动。它们列在 README「当前问题」中，迁移单独做。
+- 现有不符合本文件的归档**冻结**：不自动重命名、不批量移动。真实审计清单保留在本机私有记录中，不写入公开 README；迁移单独做。
 - 迁移脚本必须支持 `--dry-run`，输出 before/after 清单、sha256 和回滚路径；迁移前后都要能通过 `tests/`。
-- 已知旧例（不要模仿）：`data/raw/{start,end}`、`data/dataset/{start,end}`、裸 `data/exports/<dataset>.zip`、`data/fizgig.modal.bak.json`、`artifacts/ps2_1024_smoke/`。
-- 历史 `data/train_outputs/tq_2b41d87fed/` 顶层同时有最终 LoRA 和 checkpoint；迁移时把 checkpoint 移入 `checkpoints/`，不要删除。
+- 已知旧例（不要模仿）：`data/raw/{start,end}`、`data/dataset/{start,end}`、裸 `data/exports/<dataset>.zip`、`data/<legacy-config>.bak.json`、`artifacts/<legacy-smoke>/`。
+- 历史 `data/train_outputs/<legacy-id>/` 顶层同时有最终 LoRA 和 checkpoint；迁移时把 checkpoint 移入 `checkpoints/`，不要删除。
 
 ## 8. 禁止事项
 
@@ -252,6 +252,7 @@ Closes #...
 - [ ] `git diff --check` 通过；改到代码时相关测试通过（后端 / 前端 / Playwright 按需）。
 - [ ] 文档、`README.md`、`CHANGELOG.md` 与实际行为一致；归档规则变更同步 `AGENTS.md`。
 - [ ] 没有提交 `data/`、`artifacts/`、模型权重、密钥、`.env` 或大文件。
+- [ ] 文档、示例与测试数据没有真实数据集名、账号、路径、训练产物或凭据。
 - [ ] 涉及归档时：manifest 存在、SHA-256 已校验、旧归档未被覆盖。
 - [ ] 涉及迁移时：`--dry-run` 结果、回滚路径、兼容性说明齐全。
 - [ ] 涉及 UI 时：截图/录屏齐全，空状态、加载、错误、窄屏至少检查一项相关场景。

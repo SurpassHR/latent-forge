@@ -187,7 +187,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 
 **1) 全自动（无人值守）**
 
-> 用 danbooru 抓 40 张 hatsune_miku rating:general 到数据集 miku，
+> 用 danbooru 抓 40 张 example_character rating:general 到数据集 example_dataset，
 > 本地打标后按 sdxl 底座几何整理、组装并生成训练配置。
 
 agent 会依次调用 `ldp_fetch` →（`ldp_caption_status`）`ldp_caption` → `ldp_normalize`
@@ -205,7 +205,7 @@ agent 先 `ldp_frames(probe_only=True)` 出探测条（每集 12 帧，我看有
 
 **3) 带人工审核**
 
-> 采集 30 张 miku 的图，停在审核让我挑。
+> 采集 30 张 example_character 的图，停在审核让我挑。
 
 agent 调 `studio_create_job`，轮询 `studio_job_status` 到 `review`，再 `studio_review`
 把这一轮图片列给你；你在浏览器（http://127.0.0.1:8000/#/review，自动跳到项目的审核与裁剪阶段）里放大查看、删除、裁剪，

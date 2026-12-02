@@ -22,11 +22,11 @@
 ### 归档约定与现状审计
 
 - 新增 `AGENTS.md`：约束 LoRA、样例、数据集导出、实验产物、配置备份与 Agent 工作区的命名、位置、manifest 和清理条件；`data/` 与 `artifacts/` 继续不进 Git。
-- README 新增「当前问题（2026-12-02 审计）」与 Roadmap，列出孤儿产物、重复数据集、明文配置备份、导出命名不一致和文档漂移等现状。
+- README 增加通用归档注意事项与 Roadmap，不写入真实数据集名、本机路径或训练产物细节。
 - 修正 README 中已移除的「恢复产物」入口说明：正式 LoRA 以 HF 归档为准，`download-outputs` 仅保留兼容/脚本用途。
 - 补充目录树中的 `exports/`、`review/`、`train_prepared/`、`train_queue.sqlite3`、`hf_backup.json`、`backups/` 与 `artifacts/`。
 - 修正 `jpg + txt` 的过度限定：组装/导出保留 png/webp 原扩展名，文档改为 `0000.<ext> + 0000.txt`。
-- 审计时把含明文令牌的 `data/fizgig.modal.bak.json` 权限从 `0644` 收紧为 `0600`；令牌本身仍需轮换。
+- 审计时收紧了一个含明文令牌的本地配置权限，并从公开文档移除具体路径与名称；令牌本身仍需轮换。
 - 新增 PR 规范：`AGENTS.md` 第 9 节与 `.github/PULL_REQUEST_TEMPLATE.md`，要求写清变更、动机、影响面、验证、风险/回滚、UI 与归档 manifest。
 
 ### 审核页也能直接补图（对齐 i2i）
@@ -49,8 +49,8 @@
 
 ### HF 备份：一个 LoRA 一个仓
 
-- 仓库模板新增 `{target}`（这次训练所属的 LoRA，例如 `gonggong_ill_v2`），旧模板 `{lora}`（本次 run 名，例如 `gonggong_ill_v2_7`）继续兼容。
-- 默认配置迁移为 `repo=SurpassHR/{target}` + `path={dataset}/{lora}`：同一个 LoRA 的每个版本落在同一个仓的不同子目录，不再每次训练新建一个仓库。
+- 仓库模板新增 `{target}`（这次训练所属的 LoRA，例如 `example_subject_v2`），旧模板 `{lora}`（本次 run 名，例如 `example_subject_v2_7`）继续兼容。
+- 默认配置迁移为 `repo=<hf-owner>/{target}` + `path={dataset}/{lora}`：同一个 LoRA 的每个版本落在同一个仓的不同子目录，不再每次训练新建一个仓库。
 - 训练队列卡片显示备份结果（仓库、文件数、大小、打开链接），state 目录被跳过时给出原因。
 
 ### 训练结束后不再空转 Modal
@@ -418,9 +418,7 @@
   漏掉同级 checkout `../lora-dataset-pipeline/models`，于是 `./start.sh caption`
   直接 `FileNotFoundError: no .gguf model`。现在统一走 `ldp.serve.models_dir()`
   —— 那才是 web 后端 / MCP / 打标服务共用的那一份规则
-- 附带产出：**京阿尼（KyoAni）风格 × Krea 2 · 1536 桶**训练集
-  （`data/dataset/kyoani_style_v1/`，61 组配对文件），过程与遗留见
-  [docs/kyoani-style-krea2-1536.md](docs/kyoani-style-krea2-1536.md)
+- 附带产出：一个风格 LoRA 训练集验证；真实数据与训练记录只保留在本机，不写入公开文档。
 
 ## v0.9.3 (2026-10-18)
 
@@ -1001,7 +999,7 @@
   - 新增 `fetch_sources_summary` 事件：每轮抓取后显示「各源产出：danbooru 0 · bing 2」
   - 审核门消息自带各源产出分布：「抓取完成，N 张待人工审核（bing 2）」
   - 前端补上 `fetch_source_error` 处理，单源失败不再静默（此前只在服务端 stderr 打印）
-- 说明：danbooru 标签 `honoka_(doa) 3d` 的结果大多为 e/q 分级，在 SFW/SFW+ 过滤下
+- 说明：部分角色标签的结果大多为 e/q 分级，在 SFW/SFW+ 过滤下
   几乎必然零产出——这是过滤逻辑的正确行为，现在界面上能直接看到原因
 - **修复**：「前往审核」引导条（`#review-cta`）样式未生效——CSS 写成了类选择器而
   元素用的是 id；版本过期横幅按方向区分提示：页面旧于服务端 → 提示刷新页面，

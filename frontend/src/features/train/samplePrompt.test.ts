@@ -10,7 +10,7 @@ const prompts = [
 
 describe('promptForSample', () => {
   it('uses the prompt index encoded in the Fizgig filename', () => {
-    expect(promptForSample('aqua_crying_meme_e000003_02_20261125_1236.png', prompts))
+    expect(promptForSample('example_dataset_e000003_02_20261125_1236.png', prompts))
       .toBe('aq_cry, dark-haired girl');
   });
 

@@ -5,12 +5,12 @@ const takenBy = (...names: string[]) => (name: string) => names.includes(name);
 
 describe('datasetNameError', () => {
   it('accepts a free, legal name', () => {
-    expect(datasetNameError('merged_20260101', takenBy('gonggong_ill'))).toBeNull();
+    expect(datasetNameError('merged_20260101', takenBy('example_dataset'))).toBeNull();
   });
 
   it('flags a name that already exists', () => {
-    expect(datasetNameError('gonggong_ill', takenBy('gonggong_ill')))
-      .toBe('已有同名数据集「gonggong_ill」，换一个名字');
+    expect(datasetNameError('example_dataset', takenBy('example_dataset')))
+      .toBe('已有同名数据集「example_dataset」，换一个名字');
   });
 
   it('flags characters the server rejects', () => {

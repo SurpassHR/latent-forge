@@ -61,8 +61,8 @@ usage() {
   caption    预热本地打标服务（内置：web 任务与 MCP 工具会自己拉起，手动起只为预热）
   mcp        MCP 自检：真跑一次 stdio 握手并列出工具（客户端会按 .mcp.json 自己拉起，不用手动启动）
   cli        透传给 ldp 命令行，例如：
-               ./start.sh cli run --source danbooru --tags "hatsune_miku rating:general" \
-                                    --name miku --limit 50 --trigger miku --mode long
+               ./start.sh cli run --source danbooru --tags "example_character rating:general" \
+                                    --name example_dataset --limit 50 --trigger example_character --mode long
                ./start.sh cli fetch --source bing --tags "1girl" --limit 20 --out data/raw/demo
   test       跑后端 + 前端测试
   test-full  跑后端 + 前端/UI 单测、视觉回归、打包/React 18 冒烟和 E2E

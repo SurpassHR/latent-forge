@@ -1,5 +1,7 @@
 # Latent Forge · 潜像工坊
 
+**中文** | [English](README.en.md)
+
 本地图像数据集与 LoRA 训练编排工作台：**采集 / 导入 → 人工审核 → SeedVR2 放大 → 裁剪 → 本地打标 → 组装导出 → 训练后端与队列**。
 支持 T2I 与 I2I 数据集、批量筛选与合并、Fizgig / Modal 训练调度，以及由 Agent 驱动的可审计工作流。
 本地打标由 JoyCaption（llama.cpp GGUF + Metal）完成，不依赖云端多模态 LLM API。
@@ -207,8 +209,8 @@ export LDS_MODELS_DIR=~/Models/joycaption   # 或者 ln -s <已有模型目录> 
 ## 命令行（同一引擎）
 
 ```bash
-.venv/bin/python -m ldp.cli run --source danbooru,bing --tags "hatsune_miku rating:general" \
-  --name miku --limit 50 --ratings g --trigger miku --mode long
+.venv/bin/python -m ldp.cli run --source danbooru,bing --tags "example_character rating:general" \
+  --name example_dataset --limit 50 --ratings g --trigger example_character --mode long
 ```
 
 子命令：`fetch` / `caption` / `build` / `serve` / `run`。`--source` 支持逗号分隔多源
@@ -260,7 +262,7 @@ Web 界面默认带人工审核。
 | `rule34world` | — | 站点不可用（API 404，中继也取不到结果；界面上没有这个源） |
 | `bing` | 无需 | 默认严格安全搜索；小图被 512px 过滤属正常 |
 | `google` | key，或 macOS 本机 Chrome（免 key） | Google 图片搜索；单查询最多取 100 张（CSE 上限） |
-| `x` | 本机 Chrome 的 x.com 登录 cookie（免配置），或公开 syndication 快照 | 按作者采集：`tags` 填 `gonggong_ill` / `@gonggong_ill` / `https://x.com/gonggong_ill`。默认读 Chrome 里已登录的 x.com 会话，纯 HTTP 调 X GraphQL，取**实时时间线**（含 2026 最新作品）；Chrome 只读、不弹窗。没登录时退回公开快照（只到 2025）。也接受 `.../status/<id>` 只取单帖。转推、视频/GIF 跳过 |
+| `x` | 本机 Chrome 的 x.com 登录 cookie（免配置），或公开 syndication 快照 | 按作者采集：`tags` 填 `example_creator` / `@example_creator` / `https://x.com/example_creator`。默认读 Chrome 里已登录的 x.com 会话，纯 HTTP 调 X GraphQL，取**实时时间线**（含 2026 最新作品）；Chrome 只读、不弹窗。没登录时退回公开快照（只到 2025）。也接受 `.../status/<id>` 只取单帖。转推、视频/GIF 跳过 |
 
 ### Chrome 中继（`google` / `gelbooru` / `rule34xxx` 的浏览器路线）
 
@@ -372,76 +374,30 @@ latent-forge/
 > 归档文件（LoRA、样例、导出 zip、实验产物、配置备份）的命名与位置以
 > [AGENTS.md](AGENTS.md) 为准；`data/` 与 `artifacts/` 都已被 Git 忽略，禁止 `git add -f`。
 
-## 当前问题（2026-12-02 审计）
+## 隐私与本地数据
 
-以下是当前工作副本的审计结果，不是愿望清单。`data/` 合计约 **11 GB**：`train_outputs/` 2.7 GB、
-`train_samples/` 3.1 GB、`exports/` 166 MB；其余主要是 raw 采集与重复数据集。
+公开文档只描述通用能力，不列出真实数据集名、触发词、队列 ID、训练产物、目录大小、服务器地址或凭据。
 
-| # | 问题 | 现状与证据 | 影响 |
-|---|---|---|---|
-| 1 | 导出命名三套并存，且仍可覆盖 | `data/exports/` 同时有裸名 `aqua_crying_meme.zip`、`gonggong_ill.zip`，日期版 `gonggong_ill_sources_20261202.zip`，以及 `gonggong_ill_v2_curate_20261129-121216.zip`；`studio_dataset_export` 仍写裸 `<dataset>.zip` | 无法从文件名判断版本/内容；重复导出会覆盖旧包 |
-| 2 | 训练产物目录与队列脱节 | `data/train_outputs/` 有 9 个目录，队列只有 3 项，其中 7 个目录没有队列记录；普通归档用 `tq_*`，工作流归档用 `wf_*` | 产物无法反查任务，清理时有误删风险 |
-| 3 | 最终 LoRA 与 checkpoint 混放 | `tq_2b41d87fed/` 顶层同时有最终 `gonggong_ill_r16_e36.safetensors` 和 29 个 `gonggong_ill-0000NN_r16.safetensors`，该目录 2.1 GB | 容易把中间 checkpoint 当最终权重；目录难以按 manifest 清理 |
-| 4 | 样例缓存大量孤儿 | `data/train_samples/` 有 17 个目录，队列只有 3 项，16 个目录没有队列记录，合计 3.1 GB | 磁盘占用；样例与任务无法对应 |
-| 5 | 通用数据集名造成重复 | `data/raw/{start,end}` 与 `data/dataset/{start,end}` 是 `a2r_v3_{start,end}` 的低分辨率/2x 重复版本，多占约 1.6 GB | 通用名会和新数据集冲突，训练集来源不清 |
-| 6 | 未组装/损坏采集没有清理 | `data/raw/run_muftyqyn/meta.jsonl` 为 0 B；`data/raw/mt_s1_probe` 只有 `_probe/`；`honoka_v1_patch` 1.5 GB、`butakoma_300g_style_v1` 129 MB、`mt_rudeus_young_v1` 84 MB 未组装 | 占空间，数据集库出现无法推进的卡片 |
-| 7 | 联系表目录无归属 | `data/review/` 有 10 个目录，6 个没有对应 raw 数据集（`gonggong_ill`、`gonggong_ill_recent`、`konosuba_screaming_memes`、`kyoani_style_v1`、`mt_sylphiette_young_v1`、`ps2_style_end`） | 旧联系表混入当前工作，无法判断是否可删 |
-| 8 | 配置备份含明文密钥 | `data/fizgig.modal.bak.json` 原为 `0644`，包含 Modal 代理令牌（本次已改为 `0600`；令牌仍需轮换）；`data/train_queue.json.imported-1796064230` 是 16 B 的空队列墓碑（迁移机制本身合理，但按新约定应进 `data/migrations/`） | 明文令牌仍是风险；数据根目录出现无意义文件 |
-| 9 | 实验产物目录无清单 | `artifacts/ps2_1024_smoke/` 81 MB，混有参考图、生成图、contact sheet、prompt 和 71 MB `.safetensors`，没有 manifest | 无法区分可删缓存与唯一权重 |
-| 10 | 文档漂移 | 本次已修 README 的「恢复产物」、目录树和 `docs/workflows.md`；`docs/dataset-pipeline-plan.md` 仍停在 v0.4/阶段④，未覆盖训练队列、HF 归档与实例配置 | 读者会把旧方案当现状 |
-| 11 | 没有自动归档审计 | 现有测试覆盖归档只收 `.safetensors`、HF 路径格式和队列持久化，但没有对 `data/` 做 orphan/duplicate/manifest/密钥权限审计 | 上述问题会继续累积 |
-| 12 | HF 归档校验不足 | `ldp/hf_backup.py` 默认 `enabled=false`；本机已开启，但 `train_outputs/` 没有 sha256 清单，无法证明本地缓存可删 | 本地与 HF 可能各有一份，权重唯一副本不清 |
+- `data/` 与 `artifacts/` 已被 Git 忽略；真实溯源信息保留在本机 manifest、`dataset_info.json` 和 `items.json`。
+- 不要提交 API Key、令牌、Cookie、审核联系表、训练样例、LoRA 权重或私有服务器地址。
+- 含凭据的配置必须使用 `0600` 权限；任何曾经暴露过的令牌都应轮换。
+- 发布前请用 `rg` 检查 diff 与文档中的私有名称/路径，并按 [AGENTS.md](AGENTS.md) 的归档审计流程检查 manifest 与权限。
 
-### 功能与验证缺口
+## 已知限制
 
-- 真实 ComfyUI + SeedVR2 仍只在 stub 上验证，没有跑通一张真图（`docs/dataset-pipeline-plan.md` 第 4 节）。
-- 视频「先放大再抽帧」尚未实现（阶段④-5）；当前视频仍走审核页截帧。
-- `train_network.toml` / kohya 参数没有在目标训练机上验证。
-- i2i 本期不做裁剪/几何整理/放大，要求配对图已同裁剪、同比例。
+- 真实 ComfyUI + SeedVR2 端到端验证依赖本地 GPU/后端，不在 CI 中运行。
+- 视频「先放大再抽帧」尚未实现；当前仍使用审核页截帧。
+- 训练配置在本地目标机器验证，不在 CI 中验证。
+- i2i 目前要求预裁剪、同比例配对图。
+- 自动归档孤儿/重复审计尚未实现。
 
 ## Roadmap
 
-状态：`[x]` 已完成 · `[~]` 进行中 · `[ ]` 待做。顺序是先止血、再统一、后增强；每项都以
-「可审计、可回滚」为验收。
-
-### P0 · 止血（本周）
-
-- [x] 新增 `AGENTS.md`，统一归档命名、位置、manifest 与生命周期。
-- [x] README 增加当前问题审计，修正过期的「恢复产物」说明。
-- [~] 处理 `data/fizgig.modal.bak.json`：权限已收紧为 `0600`；仍待轮换令牌，并迁移到 `data/backups/` 或删除；`data/` 根不再新增 `.bak`。
-- [ ] 新增 `scripts/archive_audit.py --dry-run`：列出孤儿 `train_outputs`/`train_samples`/`review`、重复数据集、缺 manifest、明文密钥/过宽权限。
-- [ ] 为现有 `data/exports/`、`data/train_outputs/`、`artifacts/` 补 manifest（只读盘点，不移动文件）。
-- 验收：审计脚本可重复运行；0 个未知明文密钥；所有新归档有 manifest。
-
-### P1 · 命名与目录统一
-
-- [ ] `studio_dataset_export` 改为 `<dataset>_<kind>_<timestamp>.zip` + sidecar manifest，禁止覆盖。
-- [ ] 训练归档统一 `data/train_outputs/<queue-id>/`；工作流归档也用正式队列 id，`workflow_id` 写 manifest。
-- [ ] checkpoint 移入 `checkpoints/`；顶层只留最终 `_r<rank>_e<epoch>.safetensors`；迁移 `tq_2b41d87fed`。
-- [ ] `data/train_samples/<queue-id>/` 统一命名；孤儿目录先出清单再清理。
-- [ ] 处理 `start/end` vs `a2r_v3_*`：校验 sha256 后保留一份，另一份导出 `sources` 再删；禁止再用通用名。
-- 验收：`data/train_outputs/` 顶层只看到最终产物或 `checkpoints/`；`data/exports/` 无裸 `<dataset>.zip`。
-
-### P2 · 保留策略与可观测性
-
-- [ ] 实现 `data/` 保留策略：samples/artifacts 30 天、checkpoint 在 HF 校验后可删、raw 永不自动删。
-- [ ] 清理 0 B/`_probe` 采集、未组装的大目录（`honoka_v1_patch`、`butakoma_300g_style_v1`、`mt_rudeus_young_v1`）和 6 个孤儿联系表；清理前生成 `cleanup_<timestamp>.json`。
-- [ ] HF 归档：上传后校验 sha256/大小，`backup.state=done` 才允许删本地；默认策略与 UI 对齐。
-- [ ] UI/API 增加归档清单视图：按 dataset/queue/workflow 查 manifest、大小、哈希、下载链接。
-- [ ] 数据集 lineage：raw → curate → upscale → assemble → LoRA 的可追溯链。
-- 验收：任意归档可在 UI/CLI 找到 manifest 和来源；删除操作都有 dry-run 记录。
-
-### P3 · 功能补齐
-
-- [ ] 真实 ComfyUI + SeedVR2 跑通一张真图（当前只有 stub 验证）。
-- [ ] 视频先放大再抽帧（`docs/dataset-pipeline-plan.md` 阶段④-5）。
-- [ ] 在目标训练机验证 `train_network.toml` / kohya 参数。
-- [ ] i2i 的裁剪/几何整理/放大（当前要求预裁同比例）。
-- [ ] 归档审计纳入 `./start.sh test`（孤儿、重复、manifest、权限）。
-
-### 非目标
-
-- 不把 `data/`、`artifacts/` 纳入 Git；不为了「整齐」批量重命名旧归档；不在没有 HF/外部副本校验的情况下删除唯一权重。
+- 增加 `scripts/archive_audit.py --dry-run`：报告孤儿输出、重复数据集、缺失 manifest 与过宽权限。
+- 为已有导出、训练产物补齐 manifest。
+- 统一导出与 checkpoint 命名，并提供 dry-run 迁移方案。
+- 增加 raw → curate → upscale → assemble → LoRA → Hugging Face 的 lineage。
+- 在 UI/API 中增加归档清单视图。
 
 ## API
 

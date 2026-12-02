@@ -78,8 +78,8 @@ style，不改变角色或景色 caption。
 ## 在 CLI / MCP 里使用
 
 ```bash
-.venv/bin/python -m ldp.cli run --source danbooru --tags "hatsune_miku rating:general" \
-  --name miku --limit 30 --trigger miku --scheme anime_character
+.venv/bin/python -m ldp.cli run --source danbooru --tags "example_character rating:general" \
+  --name example_dataset --limit 30 --trigger example_character --scheme anime_character
 ```
 
 `ldp_caption`、`ldp_build`、`ldp_pack`、`studio_create_job` 都接受 `scheme`。

@@ -12,8 +12,8 @@ const samples: TrainingSample[] = [
 
 const job = {
   id: 'job-1',
-  name: 'ps2_style',
-  lora_name: 'ps2_style_edit',
+  name: 'example_style',
+  lora_name: 'example_style_edit',
   samples,
 } as TrainingQueueJob;
 

@@ -12,8 +12,8 @@ Two routes, neither one touches the browser UI:
    serves an embed timeline without a session. It needs no login, but as of
    2026 the payload only reaches back to 2025.
 
-``tags`` is the target, not a keyword: a handle (``gonggong_ill``,
-``@gonggong_ill``) or a profile URL (``https://x.com/gonggong_ill``). A post URL
+``tags`` is the target, not a keyword: a handle (``example_creator``,
+``@example_creator``) or a profile URL (``https://x.com/example_creator``). A post URL
 (``https://x.com/<handle>/status/<id>``) collects just that post through
 ``cdn.syndication.twimg.com/tweet-result``.
 
@@ -92,7 +92,7 @@ def parse_target(tags: list[str]) -> tuple[str, str]:
     """Tags -> (handle, status_id). Accepts a handle, @handle or a URL."""
     raw = " ".join(t for t in tags if t and t.strip()).strip()
     if not raw:
-        raise HttpError("x 源需要作者：tags 传 gonggong_ill 或 https://x.com/gonggong_ill")
+        raise HttpError("x 源需要作者：tags 传 example_creator 或 https://x.com/example_creator")
     raw = raw.split("?", 1)[0].rstrip("/")
     match = _PROFILE_RE.match(raw)
     if match:
@@ -101,7 +101,7 @@ def parse_target(tags: list[str]) -> tuple[str, str]:
     if match:
         return match.group(1), ""
     raise HttpError(
-        f"无法识别的 X 目标：{raw!r}。传作者名（gonggong_ill）、@作者名或主页链接"
+        f"无法识别的 X 目标：{raw!r}。传作者名（example_creator）、@作者名或主页链接"
     )
 
 

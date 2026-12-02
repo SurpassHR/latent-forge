@@ -36,6 +36,8 @@ const RANK: Record<string, number> = {
   completed: 10, approved: 11, canceled: 12,
 };
 
+type HfTool = 'curl' | 'wget' | 'aria2c';
+
 type TrainingGroup = {
   dataset: string;
   jobs: TrainingQueueJob[];
@@ -211,11 +213,11 @@ export function TrainingQueuePage() {
     pushToast({ message: `${job.name} 已重新排队`, tone: 'success' });
   });
 
-  const copyHfCommand = async (repo: string, path: string) => {
+  const copyHfCommand = async (repo: string, path: string, tool: HfTool) => {
     try {
-      const result = await source.hfDownloadCommand(repo, path);
+      const result = await source.hfDownloadCommand(repo, path, tool);
       await navigator.clipboard.writeText(result.command);
-      pushToast({ message: `已复制 ${result.file} 的下载命令（含令牌）`, tone: 'success' });
+      pushToast({ message: `已复制 ${result.file} 的 ${tool} 下载命令（含令牌）`, tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '复制失败', tone: 'danger' });
     }
@@ -323,7 +325,7 @@ export function TrainingQueuePage() {
       onApprove={() => setApproveJob(job)}
       onContinue={() => setContinueJob(job)}
       onDetails={() => setDetailJobId(job.id)}
-      onCopyHf={(repo, path) => void copyHfCommand(repo, path)}
+      onCopyHf={(repo, path, tool) => void copyHfCommand(repo, path, tool)}
     />
   );
 
@@ -644,6 +646,85 @@ function DatasetGroupCard({ group, onOpen }: { group: TrainingGroup; onOpen: () 
   );
 }
 
+type HfOption = { value: string; label: string; title?: string };
+
+function HfSelect({
+  value, options, onChange, ariaLabel, title, className, menuClassName,
+}: {
+  value: string;
+  options: HfOption[];
+  onChange: (value: string) => void;
+  ariaLabel: string;
+  title?: string;
+  className?: string;
+  menuClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: MouseEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const selected = options.find((option) => option.value === value) ?? options[0];
+  return (
+    <div
+      className={styles.hfSelectWrap}
+      ref={ref}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <button
+        type="button"
+        className={styles.hfPickerButton + ' ' + (className ?? '')}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        title={title ?? selected?.title ?? selected?.label}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className={styles.hfPickerValue}>{selected?.label ?? value}</span>
+        <Icon name="chevron-down" size={12} />
+      </button>
+      {open && (
+        <div
+          className={styles.hfMenu + ' ' + (menuClassName ?? '')}
+          role="listbox"
+          aria-label={ariaLabel}
+        >
+          {options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              className={styles.hfOption + ' ' + (option.value === value ? styles.hfOptionActive : '')}
+              title={option.title ?? option.label}
+              onClick={() => {
+                onChange(option.value);
+                setOpen(false);
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function QueueCard({
   job, busy, sampleUrl, onSamples, onSample, onStop, onRetry, onRemove, onApprove, onContinue, onDetails,
   onCopyHf,
@@ -659,7 +740,7 @@ function QueueCard({
   onApprove: () => void;
   onContinue: () => void;
   onDetails: () => void;
-  onCopyHf: (repo: string, path: string) => void;
+  onCopyHf: (repo: string, path: string, tool: HfTool) => void;
 }) {
   const active = ACTIVE_STATUS.includes(job.status);
   const waiting = job.status === 'waiting_approval';
@@ -673,7 +754,18 @@ function QueueCard({
     }))
     .filter((item): item is { group: (typeof promptGroups)[number]; sample: TrainingSample } => Boolean(item.sample));
   const artifacts = job.artifacts ?? [];
-  const hfLoras = (job.backup?.paths ?? []).filter((path) => path.includes('/loras/'));
+  const hfLoras = (job.backup?.paths ?? [])
+    .filter((path) => path.includes('/loras/'))
+    .sort((a, b) => {
+      const finalA = /-\d+\.safetensors$/.test(a) ? 0 : 1;
+      const finalB = /-\d+\.safetensors$/.test(b) ? 0 : 1;
+      return finalB - finalA;
+    });
+  const [hfPath, setHfPath] = useState('');
+  const [hfTool, setHfTool] = useState<HfTool>('curl');
+  const selectedHfPath = hfPath && hfLoras.includes(hfPath)
+    ? hfPath
+    : (hfLoras[0] ?? '');
   const promptCount = job.sample_prompts?.length
     ?? job.sample_prompt.split('\n').filter((line) => line.trim()).length;
   return (
@@ -803,9 +895,11 @@ function QueueCard({
       {(artifacts.length > 0 || hfLoras.length > 0) && (
         <div className={styles.artifacts}>
           <span className={styles.label}>
-            {job.strategy === 'test' ? '测试 LoRA' : job.strategy === 'continue' ? '续训 LoRA' : '正式训练 LoRA'}
+            {hfLoras.length === 0
+              ? '本机缓存（未备份 HF）'
+              : job.strategy === 'test' ? '测试 LoRA' : job.strategy === 'continue' ? '续训 LoRA' : '正式训练 LoRA'}
           </span>
-          {artifacts.map((artifact) => (
+          {hfLoras.length === 0 && artifacts.map((artifact) => (
             <a
               key={artifact.path}
               href={artifact.url}
@@ -817,31 +911,53 @@ function QueueCard({
               <small>{formatBytes(artifact.size)}</small>
             </a>
           ))}
-          {job.backup?.repo && hfLoras.map((path) => {
-            const name = path.split('/').pop() || path;
-            return (
-              <span key={path} className={styles.hfItem}>
-                <a
-                  href={'https://huggingface.co/' + job.backup?.repo + '/resolve/main/' + path}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={'Hugging Face 归档 · ' + path}
-                >
-                  <Icon name="download" size={12} />
-                  <span>{name}</span>
-                  <small>HF</small>
-                </a>
-                <button
-                  type="button"
-                  className={styles.hfCopy}
-                  title="复制带令牌的 curl 下载命令（私有仓需要）"
-                  onClick={() => job.backup?.repo && onCopyHf(job.backup.repo, path)}
-                >
-                  复制命令
-                </button>
-              </span>
-            );
-          })}
+          {job.backup?.repo && hfLoras.length > 0 && (
+            <span className={styles.hfPicker}>
+              <HfSelect
+                value={selectedHfPath}
+                options={hfLoras.map((path) => ({
+                  value: path,
+                  label: path.split('/').pop() || path,
+                  title: path,
+                }))}
+                onChange={setHfPath}
+                ariaLabel="选择要下载的 LoRA 文件"
+                title={selectedHfPath}
+                className={styles.hfSelect}
+                menuClassName={styles.hfMenuWide}
+              />
+              <HfSelect
+                value={hfTool}
+                options={[
+                  { value: 'curl', label: 'curl' },
+                  { value: 'wget', label: 'wget' },
+                  { value: 'aria2c', label: 'aria2c' },
+                ]}
+                onChange={(value) => setHfTool(value as HfTool)}
+                ariaLabel="下载命令工具"
+                title="选择下载命令工具"
+                className={styles.hfTool}
+                menuClassName={styles.hfMenuTool}
+              />
+              <a
+                href={'https://huggingface.co/' + job.backup.repo + '/resolve/main/' + selectedHfPath}
+                target="_blank"
+                rel="noreferrer"
+                title={'Hugging Face 文件 · ' + selectedHfPath}
+              >
+                <Icon name="download" size={12} />
+                <span>打开</span>
+              </a>
+              <button
+                type="button"
+                className={styles.hfCopy}
+                title={'复制带令牌的 ' + hfTool + ' 下载命令（私有仓需要）'}
+                onClick={() => job.backup?.repo && onCopyHf(job.backup.repo, selectedHfPath, hfTool)}
+              >
+                复制命令
+              </button>
+            </span>
+          )}
         </div>
       )}
       <div className={styles.jobActions}>

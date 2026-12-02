@@ -182,7 +182,8 @@ export interface StudioDataSource {
     overwrite?: boolean; delete_sources?: boolean;
   }): Promise<MergeDatasetsResult>;
   discardRaw(name: string): Promise<void>;
-  hfDownloadCommand(repo: string, path: string): Promise<{ command: string; url: string; file: string }>;
+  hfDownloadCommand(repo: string, path: string, tool?: 'curl' | 'wget' | 'aria2c'):
+    Promise<{ command: string; url: string; file: string; tool?: string }>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
 

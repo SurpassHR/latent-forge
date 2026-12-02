@@ -91,6 +91,21 @@
 .hfItem { display: inline-flex; align-items: center; gap: 4px; }
 .hfCopy { padding: 2px 6px; border: 1px solid var(--studio-line); border-radius: 4px; background: transparent; color: var(--studio-muted); font-size: var(--studio-font-size-micro); cursor: pointer; }
 .hfCopy:hover { border-color: var(--studio-accent); color: var(--studio-text); }
+.hfPicker { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hfSelectWrap { position: relative; display: inline-flex; }
+.hfSelect { width: min(320px, 72vw); }
+.hfTool { width: 86px; }
+.hfPickerButton { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; height: 28px; padding: 0 8px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); color: var(--studio-text); font-family: var(--studio-font-ui); font-size: var(--studio-font-size-micro); cursor: pointer; text-align: left; }
+.hfPickerButton:hover { border-color: var(--studio-line-strong); }
+.hfPickerButton:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.hfPickerButton[aria-expanded='true'] { border-color: color-mix(in srgb, var(--studio-accent) 62%, transparent); }
+.hfPickerValue { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hfMenu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; min-width: 100%; max-height: 320px; overflow-y: auto; padding: 4px; border: 1px solid var(--studio-line-strong); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); box-shadow: 0 12px 28px rgba(0, 0, 0, .35); }
+.hfMenuWide { width: 360px; }
+.hfMenuTool { width: 120px; }
+.hfOption { display: block; width: 100%; overflow: hidden; padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--studio-text-secondary); font-family: var(--studio-font-ui); font-size: var(--studio-font-size-micro); text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.hfOption:hover { background: var(--studio-surface-hover); color: var(--studio-text); }
+.hfOptionActive { color: var(--studio-accent); background: color-mix(in srgb, var(--studio-accent) 10%, transparent); }
 
 .inspector { padding: 14px; }
 .section { padding: 13px 0; border-bottom: 1px solid var(--studio-line); }

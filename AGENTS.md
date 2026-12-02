@@ -39,6 +39,7 @@
 | 缩略图缓存 | `data/.thumbs/` | 内容哈希 | 可丢弃，随时重建；不要备份 |
 | 配置备份/迁移 | `data/backups/<name>_<YYYYMMDD-HHMMSS>.json`、`data/migrations/` | `<name>_<timestamp>.json` | 禁止新的 `*.bak`、`*.old`、`*.imported-*` 落在 `data/` 根 |
 | Agent 会话 | `data/agent/sessions/<session_id>.json`、`data/agent/pi_sessions/<session_id>.json`、`data/agent/workspaces/<session_id>/` | 平台生成的 id | `pi_sessions` 是 Pi 模型上下文快照（`0600`，不是归档）；workspace 是 scratch，不是数据集归档 |
+| Agent 模型选择 | `data/agent_model.json` | 固定名 | Studio 选择的 Pi Agent 模型；只影响新建对话，`0600`，不含密钥 |
 | 实验产物 | `artifacts/<YYYYMMDD>-<slug>/` | `<YYYYMMDD>-<slug>` | 可丢弃；必须带 `manifest.json`；禁止把最终 LoRA 只放这里 |
 | 文档 | `docs/<kebab-case>.md` | `<kebab-case>.md` | 持久说明放 `docs/`，临时笔记不要放 `artifacts/` |
 

@@ -1,5 +1,6 @@
 import type {
   AgentContext,
+  AgentModelCatalog,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -618,6 +619,15 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getAgentStatus() {
     return request<AgentStatus>('/api/agent/status');
+  }
+  listAgentModels() {
+    return request<AgentModelCatalog>('/api/agent/models');
+  }
+  saveAgentModel(selection: ModelSelection) {
+    return json<AgentModelCatalog>('/api/agent/model', 'PUT', selection);
+  }
+  clearAgentModel() {
+    return json<AgentModelCatalog>('/api/agent/model', 'DELETE');
   }
   listAgentSessions(limit = 20) {
     return request<AgentSessionSummary[]>(`/api/agent/sessions?limit=${limit}`);

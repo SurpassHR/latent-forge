@@ -23,8 +23,8 @@
   Agent 页面复用同一个悬浮输入框，并常驻展开为页面唯一输入；页面内不再出现第二个 textarea。
   思考块单独折叠在「执行过程」里，最终总结只显示模型正文，不与思考混在一起。
   视觉判断使用 `ldp_contact_sheet(inline=True)` 把联系表作为图片输入，标签不作为画面结论。
-- 顶栏模型胶囊：显示 Pi Agent 全局 Provider / Model 与健康点；配置无效时进入 `#/settings`。
-  Agent 输入框的「更多」菜单显示 Pi 全局默认模型，并可进入运行时状态。
+- 顶栏模型胶囊：显示当前 Pi Agent Provider / Model（Studio 选择或 Pi 默认）与健康点；
+  配置无效时进入 `#/settings`。Agent 输入框的「更多」菜单显示当前模型，并可进入运行时状态。
 
 ## 视觉令牌
 
@@ -78,8 +78,8 @@
 - 工作流是全局的：`#/workflows` 列出所有 Agent 发起的持久流程，详情页用九节点流程图展示
   采集、人工审核、数据准备、Modal、测试、人工确认、正式训练、产物归档和资源释放。节点可跳转
   审核/训练并执行授权 GPU、确认测试、重试和停止；人工等待用琥珀色明确标出。
-- 设置页分为只读 Pi Agent 运行时和 Studio 辅助模型注册表；辅助模型支持发现、搜索、
-  手工补充和默认选择，Agent 模型只跟随 Pi 全局配置。
+- 设置页分为 Pi Agent 运行时/模型选择和 Studio 辅助模型注册表；Pi Agent 可选择 Studio
+  默认模型（只影响新建对话），辅助模型支持发现、搜索、手工补充和默认选择。
 - 数据集库打开项目后，数据集页内部显示该项目的操作流水线；切回数据集库再打开别的项目。
 - Agent 采集默认停在 Studio 人工审核门；agent 不持有 approve / crop-done，
   视觉筛选也不能替代用户在本轮审核里的最终确认。
@@ -99,7 +99,7 @@
 - `#/workflows`：Agent 工作流列表
 - `#/workflows/<id>`：工作流流程图与人工操作
 - `#/runtimes`：Fizgig / Modal / 放大 / 打标后端状态与启停
-- `#/settings`：Pi Agent 运行时状态与 Studio 辅助模型
+- `#/settings`：Pi Agent 运行时/模型选择与 Studio 辅助模型
 - `#/preview/...`：开发用 fixture 交互预览，不写真实数据。
 
 旧 `#/gallery/<name>`、`#/review`、`#/crop` 等入口会重定向。

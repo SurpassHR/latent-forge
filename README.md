@@ -83,7 +83,7 @@
   并折叠在执行过程里，最终总结只显示模型正文。Agent dock 在应用布局层常驻；进入 Agent
   对话页时会常驻展开为页面唯一的输入框，页面本身不再有独立 textarea。
 - **Pi Agent Runtime**：内置 Node sidecar 使用项目锁定版本的 `@earendil-works/pi-agent-core`，
-  模型与凭据继承 `~/.pi/agent`，Studio 只读展示默认 Provider/Model。Agent 工具只包含
+  模型与凭据继承 `~/.pi/agent`；Studio 设置页可选择 Agent 模型，只影响新建对话。Agent 工具只包含
   `latent-forge` MCP 和 workspace 沙箱内的 `bash`；不加载 Pi 的 coding tools、技能或扩展。
 - **辅助模型**：`#/settings` 的「辅助模型」管理 OpenAI-compatible 端点，仅供打标后端和
   sampling prompt 生成使用。Studio 不再读取 `~/.codex`；密钥只保存在本机 `0600` 文件，
@@ -157,8 +157,10 @@ npm --prefix frontend run test:ui:visual
 
 - 需要 Node.js 22.19+ 和可用的 Pi 全局配置；`./start.sh setup` 会安装锁定版本的
   `pi_runtime/` 依赖。运行时读取 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）的
-  `settings.json`、`models.json` 与 `auth.json`，Studio 只读展示默认 Provider/Model。
-- 默认模型变化只影响新建对话；已有对话保持创建时保存的模型。模型或鉴权错误会在
+  `settings.json`、`models.json` 与 `auth.json`；Studio 只读使用 Pi 凭据和模型目录，
+  但可以在「设置 → Pi Agent」选择一个 Studio Agent 模型。
+- Studio 模型选择写入 `data/agent_model.json`，只影响新建对话；已有对话保持创建时保存的模型。
+  Pi 全局默认模型变化也会作为「跟随 Pi 默认」时的来源。模型或鉴权错误会在
   Agent 面板提示，终端可用 `pi --list-models` / `pi auth check` 排查。
 - 视觉相关判断要求 agent 使用 `ldp_contact_sheet(inline=True)` 实际查看 contact sheet；
   标签共现只能用于候选召回，不能当作“画面符合”的结论。
@@ -359,6 +361,7 @@ latent-forge/
 │   ├── caption.json     # 打标后端与 LLM API Key（0600）
 │   ├── hf_backup.json   # Hugging Face 归档配置
 │   ├── workflows.json   # Agent 工作流状态、步骤、日志和人工等待点
+│   ├── agent_model.json # Studio 选择的 Pi Agent 模型（只影响新建对话，0600）
 │   ├── model_provider_settings.json # 辅助模型默认 Provider/Model
 │   ├── model_providers.json  # 辅助模型 Provider 与本地密钥（0600）
 │   ├── backups/         # 配置备份（含密钥时 0600）
@@ -413,6 +416,7 @@ latent-forge/
   网格专用，原图仍走 `/data/...`）
 - **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
   `GET/PATCH/DELETE /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
+  `GET /api/agent/models` · `PUT/DELETE /api/agent/model` ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
   · **辅助模型**：`GET/PUT /api/model-settings` · `GET/POST /api/model-providers` ·
   `PUT/DELETE /api/model-providers/{id}` · `GET .../models?refresh=` · `POST .../test`

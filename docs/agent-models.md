@@ -9,14 +9,23 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
   与作为配置适配器的 `pi-coding-agent`。它是纯 agent loop：不创建 coding-agent
   session，不加载 Pi 的技能、扩展、主题或 coding tools。
 - 模型目录、OAuth/API Key 和默认模型来自 Pi 全局配置：`PI_CODING_AGENT_DIR`，
-  默认 `~/.pi/agent`。Studio 只读展示，不编辑 `settings.json`、`models.json`
-  或 `auth.json`。
+  默认 `~/.pi/agent`。Studio 不编辑 `settings.json`、`models.json` 或 `auth.json`，
+  但可以通过 Studio Agent 模型选择覆盖新建对话使用的模型。
 - 默认模型取 `settings.json` 的 `defaultProvider` / `defaultModel`；指定模型不存在
   或没有可用凭据时运行时直接报错，不会静默换模型。修改全局默认后，新建 Studio
   对话才会使用新模型；已有对话继续使用创建时保存的模型。
 - 每个 Studio 会话拥有一个常驻 sidecar，多轮复用；30 分钟空闲后回收。关闭页面
   或后端重启后，再次发送会从 `data/agent/pi_sessions/<session>.json`（`0600`）
   恢复模型上下文；恢复时丢弃旧 system message，重新注入当前系统提示与工具集。
+
+## Studio Agent 模型选择
+
+- 「设置 → Pi Agent」会调用 `GET /api/agent/models` 列出当前 Pi 凭据可用的模型。
+- 保存后写入 `data/agent_model.json`（`0600`），只影响之后新建的 Studio 对话；
+  已有会话保持创建时保存的模型。
+- 「跟随 Pi 默认」会删除这个覆盖文件，继续使用 Pi 的 `settings.json` 默认模型。
+- 如果保存的模型后来从 Pi 模型目录或凭据中消失，新建对话会回退到 Pi 默认模型，
+  并在会话里写入一条提示；设置页会标记选择不可用。
 
 ## 工具边界
 
@@ -43,7 +52,7 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
 
 ## UI 与排查
 
-- 顶栏 Agent 面板只显示 Pi 全局默认模型；`#/agent` 会话详情显示该会话保存的模型。
-  不能在 Studio 内切换 Agent 模型；保存的模型失效时会回退到当前默认模型并写入提示。
-- `#/settings → Pi Agent` 显示运行时版本、agent dir、shell/告警，并提供刷新。
+- 顶栏 Agent 面板显示当前 Studio 选择或 Pi 默认模型；`#/agent` 会话详情显示该会话保存的模型。
+  保存的模型失效时会回退到当前默认模型并写入提示。
+- `#/settings → Pi Agent` 显示运行时版本、agent dir、shell/告警，并提供模型选择与刷新。
 - 终端排查：`pi --list-models`、`pi auth check`、`pi auth login <provider>`。

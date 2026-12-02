@@ -4,7 +4,8 @@
 .tabs { position: sticky; top: 0; display: flex; flex-direction: column; gap: 3px; padding: 4px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-sm); background: var(--studio-surface-raised); }
 .tabs button { min-height: 34px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--studio-muted); font-size: var(--studio-font-size-meta); text-align: left; cursor: pointer; }
 .tabs button:hover { color: var(--studio-text); }
-.tabs .tabActive { background: var(--studio-inverse-bg); color: var(--studio-inverse-ink); }
+.tabs .tabActive,
+.tabs .tabActive:hover { background: var(--studio-inverse-bg); color: var(--studio-inverse-ink); }
 .content { min-width: 0; min-height: 420px; }
 .hero { padding: 4px 2px 14px; border-bottom: 1px solid var(--studio-line); }
 .hero > span, .sectionHead span { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .09em; }

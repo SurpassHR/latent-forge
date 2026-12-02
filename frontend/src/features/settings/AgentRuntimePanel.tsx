@@ -1,17 +1,76 @@
+import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, EmptyState, Icon } from '@xmsthc/studio-ui';
-import { useAgentStatus } from '../../api/hooks';
+import {
+  Badge, Button, EmptyState, Field, Icon, Select, useToast,
+} from '@xmsthc/studio-ui';
+import { useAgentModels, useAgentStatus } from '../../api/hooks';
+import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
+import type { AgentModelInfo } from '../../api/types';
 import styles from './SettingsPage.module.css';
+
+function modelKey(model: Pick<AgentModelInfo, 'provider_id' | 'model_id'>): string {
+  return `${encodeURIComponent(model.provider_id)}|${encodeURIComponent(model.model_id)}`;
+}
+
+function modelRef(key: string): { provider_id: string; model_id: string } | null {
+  const [provider, id] = key.split('|');
+  if (!provider || !id) return null;
+  return { provider_id: decodeURIComponent(provider), model_id: decodeURIComponent(id) };
+}
 
 export function AgentRuntimePanel() {
   const client = useQueryClient();
   const status = useAgentStatus();
+  const modelsQuery = useAgentModels();
+  const source = useStudioSource();
+  const { pushToast } = useToast();
   const data = status.data;
+  const catalog = modelsQuery.data;
+  const [draftKey, setDraftKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const selectedKey = catalog?.selected ? modelKey(catalog.selected) : '';
+  const effective = catalog?.effective || data?.model || null;
+  const selectedInModels = Boolean(catalog?.selected && catalog.models.some((model) => (
+    model.provider_id === catalog.selected?.provider_id
+    && model.model_id === catalog.selected?.model_id
+  )));
+
+  useEffect(() => {
+    setDraftKey(selectedKey);
+  }, [selectedKey]);
 
   const refresh = async () => {
-    await status.refetch();
-    await client.invalidateQueries({ queryKey: queryKeys.agentStatus });
+    await Promise.all([status.refetch(), modelsQuery.refetch()]);
+    await Promise.all([
+      client.invalidateQueries({ queryKey: queryKeys.agentStatus }),
+      client.invalidateQueries({ queryKey: queryKeys.agentModels }),
+    ]);
+  };
+
+  const saveModel = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      if (!draftKey) {
+        await source.clearAgentModel();
+        pushToast({ message: '已跟随 Pi 默认模型', tone: 'success' });
+      } else {
+        const target = modelRef(draftKey);
+        if (!target) throw new Error('模型选择无效');
+        await source.saveAgentModel(target);
+        pushToast({ message: 'Studio Agent 模型已保存', tone: 'success' });
+      }
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.agentModels }),
+        client.invalidateQueries({ queryKey: queryKeys.agentStatus }),
+      ]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存 Agent 模型失败');
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (status.isLoading) {
@@ -29,14 +88,17 @@ export function AgentRuntimePanel() {
     );
   }
 
-  const model = data.model;
+  const warnings = [...new Set([
+    ...(catalog?.warnings || []),
+    ...data.warnings,
+  ])];
   return (
     <div className={styles.panel}>
       <div className={styles.panelHead}>
         <div>
           <span className={styles.label}>PI AGENT / RUNTIME</span>
           <h2>Pi Agent 运行时</h2>
-          <p>模型与凭据继承 Pi 全局配置；Studio 只读展示，不修改 ~/.pi/agent。</p>
+          <p>模型与凭据来自 Pi 全局配置；可以在 Studio 选择 Agent 默认模型，只影响新建对话。</p>
         </div>
         <div className={styles.panelActions}>
           <Button icon="refresh" onClick={() => void refresh()}>刷新状态</Button>
@@ -66,37 +128,109 @@ export function AgentRuntimePanel() {
 
         <section className={styles.modelColumn}>
           <div className={styles.sectionHead}>
-            <div><span className={styles.label}>GLOBAL MODEL</span><h2>{data.model_name || '未选择模型'}</h2></div>
+            <div>
+              <span className={styles.label}>STUDIO AGENT MODEL</span>
+              <h2>{effective?.model_name || data.model_name || '未选择模型'}</h2>
+            </div>
+            <Badge tone={catalog?.selected && catalog.selection_valid !== false ? 'accent' : 'default'}>
+              {catalog?.selected
+                ? catalog.selection_valid === false ? '选择不可用' : 'Studio 覆盖'
+                : 'Pi 默认'}
+            </Badge>
           </div>
-          {model ? (
+          {effective ? (
             <div className={`${styles.modelRow} ${styles.modelSelected}`}>
               <span className={styles.radio}><Icon name="check" size={11} /></span>
               <span className={styles.modelIdentity}>
-                <strong>{model.model_name || model.model_id}</strong>
-                <code>{model.provider_id}/{model.model_id}</code>
+                <strong>{effective.model_name || effective.model_id}</strong>
+                <code>{effective.provider_id}/{effective.model_id}</code>
               </span>
-              <Badge tone="accent">Pi 默认</Badge>
+              <Badge tone="accent">当前生效</Badge>
             </div>
           ) : (
             <p className={styles.empty}>Pi 没有返回可用模型。</p>
           )}
           <div className={styles.defaultBar}>
             <div>
-              <span className={styles.label}>AGENT DIR</span>
-              <code>{data.agent_dir || '~/.pi/agent'}</code>
+              <span className={styles.label}>PI DEFAULT</span>
+              <strong>{catalog?.pi_default?.model_name || data.pi_default_model?.model_name || '—'}</strong>
+              <code>{catalog?.pi_default
+                ? `${catalog.pi_default.provider_id}/${catalog.pi_default.model_id}`
+                : data.pi_default_model
+                  ? `${data.pi_default_model.provider_id}/${data.pi_default_model.model_id}`
+                  : data.agent_dir || '~/.pi/agent'}</code>
+              <Badge tone="default">Pi 全局</Badge>
             </div>
           </div>
           <div className={styles.form}>
-            <p className={styles.hint}>
-              在终端用 <code>pi --list-models</code> 查看模型、<code>pi auth check</code> 检查凭据；
-              修改 <code>settings.json</code> 后新建 Studio 对话生效。
-            </p>
-            {data.warnings.length > 0 && (
+            {modelsQuery.isLoading ? (
+              <div className={styles.loading}>正在读取 Pi 可用模型…</div>
+            ) : modelsQuery.isError || !catalog ? (
+              <div className={styles.warning}>
+                <Icon name="warning" size={15} />
+                <div>
+                  <strong>无法读取模型列表</strong>
+                  <span>{modelsQuery.error instanceof Error ? modelsQuery.error.message : '服务端没有返回 Pi 模型。'}</span>
+                </div>
+              </div>
+            ) : (
+              <>
+                <Field
+                  label="Studio Agent 模型"
+                  hint="只影响新建对话；已有对话保持创建时模型。Pi 凭据仍由 ~/.pi/agent 管理。"
+                >
+                  <Select
+                    aria-label="Studio Agent 模型"
+                    value={draftKey}
+                    onChange={(event) => setDraftKey(event.target.value)}
+                    disabled={busy}
+                  >
+                    <option value="">跟随 Pi 默认（{catalog.pi_default?.model_name || '当前 Pi 模型'}）</option>
+                    {catalog.selected && !selectedInModels && (
+                      <option value={selectedKey} disabled>
+                        {catalog.selected.provider_id} / {catalog.selected.model_name || catalog.selected.model_id}
+                        {' '}— {catalog.selected.model_id}（当前不可用）
+                      </option>
+                    )}
+                    {catalog.models.map((model) => (
+                      <option key={modelKey(model)} value={modelKey(model)}>
+                        {model.provider_id} / {model.model_name || model.model_id} — {model.model_id}
+                        {model.input?.includes('image') ? ' · 图像输入' : ''}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <div className={styles.defaultActions}>
+                  <Button
+                    variant="accent"
+                    icon="check"
+                    onClick={() => void saveModel()}
+                    disabled={busy || draftKey === selectedKey || !catalog.ok}
+                  >
+                    {busy ? '保存中…' : '保存模型'}
+                  </Button>
+                </div>
+                {catalog.selection_valid === false && (
+                  <p className={styles.warningLine}>
+                    已保存的 Studio 模型不在当前 Pi 可用列表中；新建对话会回退到 Pi 默认模型。
+                  </p>
+                )}
+                {!catalog.ok && (
+                  <p className={styles.warningLine}>{catalog.error || '无法读取 Pi 可用模型。'}</p>
+                )}
+                {error && <p className={styles.error}>{error}</p>}
+                <p className={styles.hint}>
+                  当前生效：{effective ? `${effective.provider_id}/${effective.model_id}` : '—'}；
+                  Pi 默认：{catalog.pi_default ? `${catalog.pi_default.provider_id}/${catalog.pi_default.model_id}` : '—'}。
+                </p>
+              </>
+            )}
+            {warnings.length > 0 && (
               <div className={styles.warning}>
                 <Icon name="warning" size={15} />
                 <div>
                   <strong>Pi 配置警告</strong>
-                  {data.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+                  {warnings.map((warning) => <span key={warning}>{warning}</span>)}
                 </div>
               </div>
             )}

@@ -190,6 +190,17 @@ export function useAgentStatus(enabled = true) {
   });
 }
 
+export function useAgentModels(enabled = true) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentModels,
+    queryFn: () => source.listAgentModels(),
+    enabled,
+    staleTime: 30_000,
+    retry: 0,
+  });
+}
+
 export function useModelSettings(providerId = '', enabled = true, refetchInterval = 0) {
   const source = useStudioSource();
   return useQuery({

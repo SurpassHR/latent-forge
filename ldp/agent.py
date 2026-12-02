@@ -26,6 +26,7 @@ from .pi_runtime import (
     PiRuntimeError,
     PiRuntimeProcess,
     default_runtime_entry,
+    probe_models,
     probe_runtime,
     redact,
     resolve_node,
@@ -111,6 +112,7 @@ class AgentManager:
         runtime_entry: Path | str | None = None,
         node: str | None = None,
         probe: Callable[..., dict] | None = None,
+        models_probe: Callable[..., dict] | None = None,
         idle_seconds: float = IDLE_SECONDS,
     ):
         self.root = Path(root).resolve()
@@ -118,9 +120,11 @@ class AgentManager:
         self._runtime_entry = Path(runtime_entry).resolve() if runtime_entry else default_runtime_entry(self.root)
         self._node = node or resolve_node()
         self._probe = probe or probe_runtime
+        self._models_probe = models_probe or probe_models
         self._idle_seconds = max(60.0, float(idle_seconds))
         self._lock = threading.RLock()
         self._probe_lock = threading.Lock()
+        self._models_lock = threading.Lock()
         self._sessions: dict[str, dict] = {}
         self._subscribers: dict[str, set[queue.Queue]] = {}
         self._runtimes: dict[str, PiRuntimeProcess] = {}
@@ -130,6 +134,7 @@ class AgentManager:
         self._run_failed: set[str] = set()
         self._delta_broadcast_at: dict[str, float] = {}
         self._probe_cache: tuple[float, dict] | None = None
+        self._models_cache: tuple[float, dict] | None = None
 
     # --------------------------------------------------------------- paths
     def _root(self) -> Path:
@@ -147,6 +152,62 @@ class AgentManager:
 
     def _runtime_state_path(self, session_id: str) -> Path:
         return self._root() / "agent" / "pi_sessions" / f"{_session_id(session_id)}.json"
+
+    def _model_selection_path(self) -> Path:
+        return self._root() / "agent_model.json"
+
+    def _read_model_selection(self) -> dict | None:
+        try:
+            data = json.loads(self._model_selection_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        provider = str(data.get("provider_id") or "").strip()
+        model_id = str(data.get("model_id") or "").strip()
+        if not provider or not model_id:
+            return None
+        return {
+            "provider_id": provider,
+            "model_id": model_id,
+            "model_name": str(data.get("model_name") or model_id),
+            "selection_source": "studio",
+        }
+
+    def _write_model_selection(self, selection: dict | None) -> None:
+        path = self._model_selection_path()
+        if selection is None:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": 1,
+            "provider_id": selection["provider_id"],
+            "model_id": selection["model_id"],
+            "model_name": selection.get("model_name") or selection["model_id"],
+            "updated_at": _now(),
+        }
+        tmp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.stem}.", suffix=".tmp", delete=False,
+            ) as handle:
+                tmp_name = handle.name
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        finally:
+            if tmp_name:
+                try:
+                    Path(tmp_name).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _context_available(self, session_id: str, session: dict) -> bool:
         """Whether the Pi sidecar can continue this conversation's context.
@@ -195,11 +256,38 @@ class AgentManager:
             self._probe_cache = (now, payload)
             return copy.deepcopy(payload)
 
+    def _models_payload(self, *, refresh: bool = False) -> dict:
+        now = time.monotonic()
+        with self._models_lock:
+            if not refresh and self._models_cache and now - self._models_cache[0] < PROBE_TTL:
+                return copy.deepcopy(self._models_cache[1])
+            try:
+                payload = self._models_probe(
+                    self.root,
+                    runtime_entry=self._runtime_entry,
+                    node=self._node,
+                )
+            except Exception as exc:  # noqa: BLE001 - surfaced in the UI
+                payload = {
+                    "ok": False,
+                    "error": f"Pi Agent 模型列表探测失败：{redact(exc)}",
+                    "models": [],
+                    "warnings": [],
+                }
+            if not isinstance(payload, dict):
+                payload = {"ok": False, "error": "Pi Agent 模型列表响应无效", "models": [], "warnings": []}
+            payload.setdefault("models", [])
+            payload.setdefault("warnings", [])
+            self._models_cache = (now, payload)
+            return copy.deepcopy(payload)
+
     @staticmethod
-    def _status_payload(probe: dict, running: int) -> dict:
-        model = probe.get("model") if isinstance(probe.get("model"), dict) else None
+    def _status_payload(probe: dict, running: int, selected: dict | None = None) -> dict:
+        pi_model = probe.get("model") if isinstance(probe.get("model"), dict) else None
+        model = selected or pi_model
         shell = probe.get("shell") if isinstance(probe.get("shell"), dict) else {}
-        available = bool(probe.get("ok") and model)
+        runtime_ready = bool(probe.get("runtime_path") and probe.get("node_version"))
+        available = bool(model and (probe.get("ok") or (selected and runtime_ready)))
         return {
             "available": available,
             "error": str(probe.get("error") or ""),
@@ -211,6 +299,8 @@ class AgentManager:
             "agent_dir": str(probe.get("agent_dir") or ""),
             "model": model,
             "model_name": str((model or {}).get("model_name") or ""),
+            "model_source": "studio" if selected else "pi-default",
+            "pi_default_model": pi_model,
             "shell_available": bool(shell.get("available")),
             "warnings": [redact(item) for item in (
                 probe.get("warnings") if isinstance(probe.get("warnings"), list) else []
@@ -226,7 +316,60 @@ class AgentManager:
                 1 for session in self._sessions.values()
                 if session.get("status") == "running"
             )
-        return self._status_payload(probe, running)
+        selected = self._read_model_selection()
+        return self._status_payload(probe, running, selected)
+
+    def model_catalog(self, *, refresh: bool = False) -> dict:
+        probe = self._probe_status(refresh=refresh)
+        listing = self._models_payload(refresh=refresh)
+        selected = self._read_model_selection()
+        models = listing.get("models") if isinstance(listing.get("models"), list) else []
+        pi_default = probe.get("model") if isinstance(probe.get("model"), dict) else None
+        valid: bool | None = None
+        if selected:
+            valid = any(
+                model.get("provider_id") == selected["provider_id"]
+                and model.get("model_id") == selected["model_id"]
+                for model in models
+            ) if listing.get("ok") else None
+        effective = (selected if valid is not False else pi_default) if selected else pi_default
+        warnings = []
+        for item in (listing.get("warnings") or []) + (probe.get("warnings") or []):
+            clean = redact(item).strip()
+            if clean and clean not in warnings:
+                warnings.append(clean)
+        return {
+            "ok": bool(listing.get("ok")),
+            "error": str(listing.get("error") or ""),
+            "agent_dir": str(listing.get("agent_dir") or probe.get("agent_dir") or ""),
+            "selected": selected,
+            "selection_valid": valid,
+            "effective": effective,
+            "pi_default": pi_default,
+            "models": models,
+            "warnings": warnings,
+        }
+
+    def save_model_selection(self, provider_id: str, model_id: str) -> dict:
+        catalog = self.model_catalog()
+        if not catalog.get("ok"):
+            raise ValueError(catalog.get("error") or "无法读取 Pi 可用模型")
+        match = next((
+            model for model in catalog.get("models", [])
+            if model.get("provider_id") == provider_id and model.get("model_id") == model_id
+        ), None)
+        if match is None:
+            raise ValueError(f"模型 {provider_id}/{model_id} 不在 Pi 可用列表中")
+        self._write_model_selection({
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "model_name": match.get("model_name") or model_id,
+        })
+        return self.model_catalog()
+
+    def clear_model_selection(self) -> dict:
+        self._write_model_selection(None)
+        return self.model_catalog()
 
     # ------------------------------------------------------------- sessions
     def _new_session(self, session_id: str, context, title: str,
@@ -255,7 +398,8 @@ class AgentManager:
             project = clean_context.get("project") if clean_context else None
             clean_title = f"{project} · 任务助手" if project else "新任务"
         probe = self._probe_status()
-        model = probe.get("model") if isinstance(probe.get("model"), dict) else None
+        selected = self._read_model_selection()
+        model = selected or (probe.get("model") if isinstance(probe.get("model"), dict) else None)
         with self._lock:
             session_id = uuid.uuid4().hex
             session = self._new_session(session_id, clean_context, clean_title, model)
@@ -460,7 +604,8 @@ class AgentManager:
         if context is not None and not isinstance(context, dict):
             raise ValueError("context 必须是 JSON 对象")
         probe = self._probe_status()
-        status = self._status_payload(probe, 0)
+        selected = self._read_model_selection()
+        status = self._status_payload(probe, 0, selected)
         if not status["available"]:
             raise ValueError(status["error"] or "Pi Agent 运行时不可用")
         clean_context = _jsonable(context) if context is not None else None

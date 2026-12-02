@@ -2651,6 +2651,11 @@ class AgentRenameBody(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
+class AgentModelBody(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=120)
+    model_id: str = Field(min_length=1, max_length=200)
+
+
 class ModelProviderBody(BaseModel):
     name: str = Field(default="", max_length=120)
     base_url: str = Field(default="", max_length=400)
@@ -2693,6 +2698,37 @@ def _agent_forbidden(request: Request):
 def agent_status():
     """Pi Agent runtime availability for the in-app task assistant."""
     return agent_manager.status()
+
+
+@app.get("/api/agent/models")
+def agent_models(request: Request, refresh: bool = False):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_manager.model_catalog(refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.put("/api/agent/model")
+def save_agent_model(body: AgentModelBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_manager.save_model_selection(
+            body.provider_id.strip(), body.model_id.strip())
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.delete("/api/agent/model")
+def clear_agent_model(request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    return agent_manager.clear_model_selection()
 
 
 def _model_provider_error(exc: Exception):

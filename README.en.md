@@ -92,6 +92,8 @@ matching aspect ratios; cropping and geometric normalization are T2I-only stages
 The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
 
 - models and credentials come from `PI_CODING_AGENT_DIR` (default `~/.pi/agent`);
+  Studio can select its own default Agent model under Settings → Pi Agent; the choice is
+  stored in `data/agent_model.json` and only affects new conversations;
 - the runtime does not load Pi coding tools, skills, extensions, or themes;
 - The assistant's final summary contains only text blocks; thinking is stored as a separate collapsed
   item under execution details;
@@ -172,7 +174,8 @@ queues, workflows, settings, and the Pi Agent. A few important groups:
 - `GET /api/server`, `GET /api/version` — service status
 - `GET /api/datasets`, `GET /api/datasets/{name}` — dataset inventory and detail
 - `POST /api/jobs`, `GET /api/jobs/{id}/review` — capture and review gates
-- `GET /api/agent/status`, `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,
+- `GET /api/agent/status`, `GET /api/agent/models`, `PUT/DELETE /api/agent/model`,
+  `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,
   `POST /api/agent/sessions/.../messages` — Pi Agent
 - `GET /api/model-settings`, `GET /api/model-providers` — auxiliary models
 - `GET /api/workflows`, `GET /api/train/queue` — workflow and training state

@@ -24,8 +24,31 @@ def probe(*_args, **_kwargs):
     }
 
 
+def models_probe(*_args, **_kwargs):
+    return {
+        "ok": True,
+        "runtime": "pi-agent",
+        "runtime_path": "/tmp/pi_runtime/main.mjs",
+        "runtime_version": "1.7.0",
+        "node_version": "v24.20.0",
+        "agent_dir": "/tmp/pi-agent",
+        "models": [
+            {"provider_id": "deepseek", "model_id": "deepseek-v4-pro",
+             "model_name": "DeepSeek V4 Pro", "reasoning": True,
+             "input": ["text"], "context_window": 1000000, "max_tokens": 384000},
+            {"provider_id": "deepseek", "model_id": "deepseek-flash",
+             "model_name": "DeepSeek V4.1 Flash", "reasoning": True,
+             "input": ["text", "image"], "context_window": 1000000, "max_tokens": 384000},
+        ],
+        "warnings": [],
+    }
+
+
 def make_client(tmp_path, monkeypatch):
-    manager = AgentManager(server_mod.ROOT, lambda: tmp_path / "data", probe=probe)
+    manager = AgentManager(
+        server_mod.ROOT, lambda: tmp_path / "data", probe=probe,
+        models_probe=models_probe,
+    )
     monkeypatch.setattr(server_mod, "agent_manager", manager)
     return TestClient(server_mod.app), manager
 
@@ -61,6 +84,48 @@ def test_agent_session_crud_and_status(tmp_path, monkeypatch):
     assert detail.status_code == 200
     assert detail.json()["context"]["project"] == "miku"
     assert client.get("/api/agent/sessions/..%2Fescape").status_code == 404
+
+
+def test_agent_model_selection_applies_to_new_sessions(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+
+    catalog = client.get("/api/agent/models").json()
+    assert catalog["ok"] is True
+    assert catalog["selected"] is None
+    assert catalog["effective"]["model_id"] == "deepseek-v4-pro"
+    assert {model["model_id"] for model in catalog["models"]} == {
+        "deepseek-v4-pro", "deepseek-flash",
+    }
+
+    saved = client.put("/api/agent/model", json={
+        "provider_id": "deepseek", "model_id": "deepseek-flash",
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["selected"]["model_id"] == "deepseek-flash"
+    assert saved.json()["effective"]["model_id"] == "deepseek-flash"
+    assert (tmp_path / "data" / "agent_model.json").is_file()
+
+    session = client.post("/api/agent/sessions", json={"context": {}}).json()
+    assert session["runtime_model"]["model_id"] == "deepseek-flash"
+    status = client.get("/api/agent/status").json()
+    assert status["model"]["model_id"] == "deepseek-flash"
+    assert status["model_source"] == "studio"
+    assert status["pi_default_model"]["model_id"] == "deepseek-v4-pro"
+
+    cleared = client.delete("/api/agent/model")
+    assert cleared.status_code == 200
+    assert cleared.json()["selected"] is None
+    fallback = client.post("/api/agent/sessions", json={"context": {}}).json()
+    assert fallback["runtime_model"]["model_id"] == "deepseek-v4-pro"
+
+
+def test_agent_model_selection_rejects_unknown_model(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+    response = client.put("/api/agent/model", json={
+        "provider_id": "deepseek", "model_id": "missing-model",
+    })
+    assert response.status_code == 400
+    assert "不在 Pi 可用列表" in response.json()["error"]
 
 
 def test_agent_message_endpoint_and_socket_snapshot(tmp_path, monkeypatch):

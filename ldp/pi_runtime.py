@@ -42,8 +42,8 @@ def default_runtime_entry(root: Path) -> Path:
     return Path(root) / "pi_runtime" / "src" / "main.mjs"
 
 
-def probe_runtime(root: Path, runtime_entry: Path | None = None,
-                  node: str | None = None, timeout: float = 8.0) -> dict:
+def _probe_json(root: Path, runtime_entry: Path | None, node: str | None,
+                flag: str, label: str, timeout: float) -> dict:
     entry = Path(runtime_entry or default_runtime_entry(root)).resolve()
     executable = node or resolve_node()
     if not executable:
@@ -62,7 +62,7 @@ def probe_runtime(root: Path, runtime_entry: Path | None = None,
         }
     try:
         completed = subprocess.run(
-            [executable, str(entry), "--status", "--json"],
+            [executable, str(entry), flag, "--json"],
             cwd=str(Path(root)),
             capture_output=True,
             text=True,
@@ -72,8 +72,7 @@ def probe_runtime(root: Path, runtime_entry: Path | None = None,
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
             "ok": False,
-            "error": f"Pi Agent 状态探测失败：{redact(exc)}",
-            "shell": {"available": False, "reason": "状态探测失败"},
+            "error": f"Pi Agent {label}失败：{redact(exc)}",
             "warnings": [],
         }
     payload: dict = {}
@@ -92,17 +91,29 @@ def probe_runtime(root: Path, runtime_entry: Path | None = None,
         detail = redact((completed.stderr or completed.stdout or "").strip()[-2000:])
         return {
             "ok": False,
-            "error": f"Pi Agent 状态探测没有返回 JSON（退出码 {completed.returncode}）"
+            "error": f"Pi Agent {label}没有返回 JSON（退出码 {completed.returncode}）"
                      + (f"：{detail}" if detail else ""),
-            "shell": {"available": False, "reason": "状态探测失败"},
             "warnings": [],
         }
     payload.setdefault("runtime", "pi-agent")
     payload.setdefault("warnings", [])
-    payload.setdefault("shell", {"available": False, "reason": "状态未知"})
     if completed.returncode != 0:
         payload["ok"] = False
-        payload.setdefault("error", f"Pi Agent 状态探测退出码 {completed.returncode}")
+        payload.setdefault("error", f"Pi Agent {label}退出码 {completed.returncode}")
+    return payload
+
+
+def probe_runtime(root: Path, runtime_entry: Path | None = None,
+                  node: str | None = None, timeout: float = 8.0) -> dict:
+    payload = _probe_json(root, runtime_entry, node, "--status", "状态探测", timeout)
+    payload.setdefault("shell", {"available": False, "reason": "状态未知"})
+    return payload
+
+
+def probe_models(root: Path, runtime_entry: Path | None = None,
+                 node: str | None = None, timeout: float = 8.0) -> dict:
+    payload = _probe_json(root, runtime_entry, node, "--models", "模型列表探测", timeout)
+    payload.setdefault("models", [])
     return payload
 
 

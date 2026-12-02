@@ -529,8 +529,8 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                 type="button"
                 className={styles.toolButton}
                 onClick={openSettings}
-                aria-label="打开 Agent 运行时状态"
-                title="Agent 运行时状态"
+                aria-label="打开 Agent 模型与运行时设置"
+                title="Agent 模型与运行时"
               >
                 <Icon name="sliders" size={16} />
               </button>
@@ -620,7 +620,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                     <Icon name="plus" size={13} /> 新对话
                   </button>
                   <button type="button" onClick={openSettings}>
-                    <Icon name="settings" size={13} /> 运行时状态
+                    <Icon name="settings" size={13} /> 模型与运行时
                   </button>
                   {!agentPage && (
                     <button type="button" onClick={openFullConversation}>

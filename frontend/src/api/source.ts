@@ -1,5 +1,6 @@
 import type {
   AgentContext,
+  AgentModelCatalog,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -249,6 +250,9 @@ export interface StudioDataSource {
   retryWorkflow(workflowId: string): Promise<Workflow>;
 
   getAgentStatus(): Promise<AgentStatus>;
+  listAgentModels(): Promise<AgentModelCatalog>;
+  saveAgentModel(selection: ModelSelection): Promise<AgentModelCatalog>;
+  clearAgentModel(): Promise<AgentModelCatalog>;
   listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;
   createAgentSession(context: AgentContext, title?: string): Promise<AgentSession>;
   getAgentSession(sessionId: string): Promise<AgentSession>;

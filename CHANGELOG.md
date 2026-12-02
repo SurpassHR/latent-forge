@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Studio 可选择 Pi Agent 模型
+
+- 「设置 → Pi Agent」新增 Studio Agent 模型选择，列出当前 Pi 凭据可用的模型；选择写入 `data/agent_model.json`（`0600`），只影响新建对话，已有对话保持创建时模型。
+- 支持「跟随 Pi 默认」清除 Studio 覆盖；保存的模型失效或凭据消失时回退到 Pi 默认模型并提示。
+- 新增 `GET /api/agent/models`、`PUT/DELETE /api/agent/model`；Node sidecar 增加 `--models --json` 模型目录探测。
+- 修复 Pi Agent 设置页选中 tab 在 hover 时文字与背景同色的问题。
+
 ### Agent 临时会话升级为持久对话
 
 - 侧栏新增 `#/agent`「Agent 对话」与 `#/agent/<id>` 会话详情；页面把底部胶囊产生的快速对话固定为持久对话，支持搜索、重命名、删除、查看历史并继续。

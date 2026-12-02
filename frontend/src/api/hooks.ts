@@ -202,11 +202,11 @@ export function useModelSettings(providerId = '', enabled = true, refetchInterva
   });
 }
 
-export function useAgentSessions(enabled = true) {
+export function useAgentSessions(limit = 20, enabled = true) {
   const source = useStudioSource();
   return useQuery({
     queryKey: queryKeys.agentSessions,
-    queryFn: () => source.listAgentSessions(),
+    queryFn: () => source.listAgentSessions(limit),
     enabled,
     staleTime: 2_000,
     retry: 0,

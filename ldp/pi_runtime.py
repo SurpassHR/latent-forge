@@ -120,6 +120,8 @@ class PiRuntimeProcess:
         system_prompt: str,
         studio_url: str,
         data_dir: Path,
+        state_file: Path | None = None,
+        model: dict | None = None,
         on_event: Callable[[dict], None],
         on_exit: Callable[[str], None],
         on_stderr: Callable[[str], None] | None = None,
@@ -132,6 +134,8 @@ class PiRuntimeProcess:
         self.system_prompt = system_prompt
         self.studio_url = studio_url
         self.data_dir = Path(data_dir)
+        self.state_file = Path(state_file) if state_file else None
+        self.model = model
         self.on_event = on_event
         self.on_exit = on_exit
         self.on_stderr = on_stderr
@@ -184,6 +188,8 @@ class PiRuntimeProcess:
                 "studio_url": self.studio_url,
                 "data_dir": str(self.data_dir),
                 "python": str(Path(sys.executable).resolve()),
+                "state_file": str(self.state_file) if self.state_file else "",
+                "model": self.model or None,
             })
         except Exception:
             self.terminate()

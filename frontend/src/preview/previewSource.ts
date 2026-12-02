@@ -274,7 +274,20 @@ class PreviewDataSource implements StudioDataSource {
   private triggerOverrides = new Map<string, string>();
   private schemeOverrides = new Map<string, string>();
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
-  private agentSessions = new Map<string, AgentSession>();
+  private agentSessions = new Map<string, AgentSession>([[`preview-agent-saved`, {
+    id: 'preview-agent-saved',
+    title: '检查工作区状态',
+    created: nowSeconds() - 3600,
+    updated: nowSeconds() - 240,
+    status: 'idle',
+    context: { route: '/agent', stage: 'agent' },
+    runtime_model: { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' },
+    context_available: true,
+    messages: [
+      { id: 'preview-agent-user', role: 'user', text: '检查这个项目下一步该做什么', ts: nowSeconds() - 300 },
+      { id: 'preview-agent-assistant', role: 'assistant', text: '当前有 1 个项目待审核，建议先处理审核批次。', ts: nowSeconds() - 240 },
+    ],
+  }]]);
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
   private agentTimers = new Map<string, number[]>();
   private fizgig: FizgigState = {
@@ -1157,6 +1170,7 @@ class PreviewDataSource implements StudioDataSource {
         status: session.status,
         message_count: session.messages.length,
         preview: [...session.messages].reverse().find((message) => message.role === 'assistant')?.text.slice(0, 120) || '尚无消息',
+        context_available: session.context_available,
       }));
   }
 
@@ -1170,6 +1184,7 @@ class PreviewDataSource implements StudioDataSource {
       status: 'idle',
       context,
       runtime_model: { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' },
+      context_available: true,
       messages: [],
     };
     this.agentSessions.set(session.id, session);
@@ -1180,6 +1195,21 @@ class PreviewDataSource implements StudioDataSource {
     const session = this.agentSessions.get(sessionId);
     if (!session) throw new Error('预览会话不存在');
     return structuredClone(session);
+  }
+
+  async renameAgentSession(sessionId: string, title: string): Promise<AgentSession> {
+    const session = this.agentSessions.get(sessionId);
+    if (!session) throw new Error('预览会话不存在');
+    session.title = title.trim().slice(0, 120) || '新对话';
+    this.emitAgent(session);
+    return structuredClone(session);
+  }
+
+  async deleteAgentSession(sessionId: string): Promise<void> {
+    if (this.agentSessions.get(sessionId)?.status === 'running') {
+      throw new Error('对话正在执行任务，停止后才能删除');
+    }
+    this.agentSessions.delete(sessionId);
   }
 
   private emitAgent(session: AgentSession) {

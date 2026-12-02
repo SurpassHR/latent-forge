@@ -10,6 +10,8 @@ import time
 
 from pathlib import Path
 
+import pytest
+
 from ldp.agent import AgentManager
 
 
@@ -22,6 +24,17 @@ import time
 def send(value):
     sys.stdout.write(json.dumps(value, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+state_path = ""
+
+def persist_state():
+    if not state_path:
+        return
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    with open(state_path, "w", encoding="utf-8") as handle:
+        json.dump({"schema": 1, "messages": [
+            {"role": "system", "content": "test"},
+        ]}, handle)
 
 log = os.environ.get("FAKE_PI_START_LOG")
 if log:
@@ -36,6 +49,8 @@ for raw in sys.stdin:
         continue
     kind = command.get("type")
     if kind == "init":
+        state_path = command.get("state_file") or ""
+        persist_state()
         send({
             "type": "ready", "available": True, "runtime_version": "1.7.0",
             "node_version": "v24.20.0", "agent_dir": "/tmp/pi-agent",
@@ -66,9 +81,11 @@ for raw in sys.stdin:
               "thinking": "先分析",
               "stop_reason": "stop", "error": ""})
         send({"type": "settled", "run_id": run_id, "aborted": False})
+        persist_state()
     elif kind == "abort":
         send({"type": "abort_ack"})
     elif kind == "shutdown":
+        persist_state()
         send({"type": "bye", "reason": "requested"})
         break
 '''
@@ -225,3 +242,151 @@ def test_legacy_codex_session_fields_are_removed(tmp_path):
     assert "model_selection" not in loaded
     assert loaded["status"] == "error"
     assert "服务重启" in loaded["messages"][-1]["text"]
+
+
+def test_context_available_tracks_the_runtime_snapshot(tmp_path):
+    data = tmp_path / "data"
+    sessions = data / "agent" / "sessions"
+    sessions.mkdir(parents=True)
+    session_id = "legacy-with-reply"
+    (sessions / f"{session_id}.json").write_text(json.dumps({
+        "id": session_id,
+        "title": "legacy",
+        "created": 1,
+        "updated": 1,
+        "status": "idle",
+        "messages": [
+            {"id": "u1", "role": "user", "text": "hello", "ts": 1},
+            {"id": "a1", "role": "assistant", "text": "hi", "ts": 2},
+        ],
+    }), encoding="utf-8")
+    first_turn = "first-turn"
+    (sessions / f"{first_turn}.json").write_text(json.dumps({
+        "id": first_turn,
+        "title": "new",
+        "created": 1,
+        "updated": 1,
+        "status": "idle",
+        "messages": [{"id": "u1", "role": "user", "text": "hello", "ts": 1}],
+    }), encoding="utf-8")
+    failed_start = "failed-start"
+    (sessions / f"{failed_start}.json").write_text(json.dumps({
+        "id": failed_start,
+        "title": "retry",
+        "created": 1,
+        "updated": 1,
+        "status": "error",
+        "messages": [
+            {"id": "u1", "role": "user", "text": "hello", "ts": 1},
+            {"id": "e1", "role": "error", "text": "runtime unavailable", "ts": 2},
+        ],
+    }), encoding="utf-8")
+    manager = AgentManager(tmp_path, lambda: data, probe=probe)
+
+    assert manager.get_session(session_id)["context_available"] is False
+    assert manager.get_session(first_turn)["context_available"] is True
+    assert manager.get_session(failed_start)["context_available"] is True
+    assert {item["id"]: item["context_available"] for item in manager.list_sessions()} == {
+        session_id: False,
+        first_turn: True,
+        failed_start: True,
+    }
+
+    state = data / "agent" / "pi_sessions" / f"{session_id}.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("{}", encoding="utf-8")
+    assert manager.get_session(session_id)["context_available"] is True
+    state.unlink()
+    assert manager.get_session(session_id)["context_available"] is False
+
+
+def test_delete_removes_the_snapshot_after_the_sidecar_stops(tmp_path):
+    data = tmp_path / "data"
+    manager = AgentManager(tmp_path, lambda: data, probe=probe)
+    session = manager.create_session({}, "删除")
+    state = data / "agent" / "pi_sessions" / f"{session['id']}.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("{}", encoding="utf-8")
+    stopped = []
+
+    class Runtime:
+        def shutdown(self, timeout=2.0):
+            stopped.append(timeout)
+            # The real sidecar writes its final snapshot during shutdown.
+            state.write_text('{"messages": []}', encoding="utf-8")
+
+        def terminate(self):
+            stopped.append("terminated")
+
+    manager._runtimes[session["id"]] = Runtime()
+    assert manager.delete_session(session["id"]) == {"ok": True, "id": session["id"]}
+    assert stopped == [1.0]
+    assert not state.exists()
+    assert not (data / "agent" / "sessions" / f"{session['id']}.json").exists()
+
+
+def test_ready_surfaces_a_model_fallback_notice_once(tmp_path):
+    manager = AgentManager(tmp_path, lambda: tmp_path / "data", probe=probe)
+    session = manager.create_session({}, "模型回退")
+    event = {
+        "available": True,
+        "model": {"provider_id": "fallback", "model_id": "default", "model_name": "Default"},
+        "model_warning": "保存的会话模型 old/model 不可用，已回退到 fallback/default",
+    }
+    manager._on_ready(session["id"], event)
+    manager._on_ready(session["id"], event)
+    notices = [
+        message for message in manager.get_session(session["id"])["messages"]
+        if message.get("role") == "notice" and "已回退" in message.get("text", "")
+    ]
+    assert len(notices) == 1
+    assert manager.get_session(session["id"])["runtime_model"]["model_id"] == "default"
+
+
+def test_send_rejects_a_history_only_session(tmp_path):
+    data = tmp_path / "data"
+    sessions = data / "agent" / "sessions"
+    sessions.mkdir(parents=True)
+    session_id = "history-only"
+    (sessions / f"{session_id}.json").write_text(json.dumps({
+        "id": session_id,
+        "title": "旧对话",
+        "created": 1,
+        "updated": 1,
+        "status": "idle",
+        "messages": [
+            {"id": "u1", "role": "user", "text": "hello", "ts": 1},
+            {"id": "a1", "role": "assistant", "text": "hi", "ts": 2},
+        ],
+    }), encoding="utf-8")
+    manager = AgentManager(tmp_path, lambda: data, probe=probe)
+
+    with pytest.raises(ValueError, match="只能查看历史"):
+        manager.send_message(session_id, "继续", {}, "http://127.0.0.1:8000")
+
+
+def test_ready_marks_an_empty_restore_as_lost_until_messages_return(tmp_path):
+    data = tmp_path / "data"
+    manager = AgentManager(tmp_path, lambda: data, probe=probe)
+    session = manager.create_session({}, "恢复")
+    manager._sessions[session["id"]]["messages"].append({
+        "id": "a-old", "role": "assistant", "text": "旧回复", "ts": 1,
+    })
+    state = data / "agent" / "pi_sessions" / f"{session['id']}.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"messages": []}', encoding="utf-8")
+    ready = {
+        "available": True,
+        "model": {"provider_id": "deepseek", "model_id": "deepseek-v4-pro",
+                  "model_name": "DeepSeek V4 Pro"},
+    }
+
+    manager._on_ready(session["id"], {**ready, "state_message_count": 0})
+    lost = manager.get_session(session["id"])
+    assert lost["context_lost"] is True
+    assert lost["context_available"] is False
+
+    manager._on_ready(session["id"], {**ready, "state_message_count": 2})
+    restored = manager.get_session(session["id"])
+    assert restored["context_lost"] is False
+    assert restored["context_available"] is True

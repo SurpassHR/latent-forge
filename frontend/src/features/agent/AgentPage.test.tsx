@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { ReactNode } from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { StudioProvider } from '@xmsthc/studio-ui';
+import { AgentPage } from './AgentPage';
+import { ApiLayout } from '../../app/ApiLayout';
+import { DataSourceProvider } from '../../app/DataSourceContext';
+import { appLabels } from '../../app/uiLabels';
+import { createPreviewDataSource } from '../../preview/previewSource';
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname}</output>;
+}
+
+function TestLayout() {
+  return (
+    <>
+      <ApiLayout />
+      <LocationProbe />
+    </>
+  );
+}
+
+function withProviders(node: ReactNode, path = '/agent', source = createPreviewDataSource()) {
+  return (
+    <DataSourceProvider source={source}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
+        <MemoryRouter initialEntries={[path]}>
+          <StudioProvider labels={appLabels}>
+            <Routes>
+              <Route element={<TestLayout />}>
+                <Route path="/agent" element={node} />
+                <Route path="/agent/:sessionId" element={node} />
+              </Route>
+            </Routes>
+          </StudioProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </DataSourceProvider>
+  );
+}
+
+describe('AgentPage', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('uses the floating composer as the only page input', async () => {
+    const user = userEvent.setup();
+    render(withProviders(<AgentPage />));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Agent 对话' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Agent 对话输入' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 })).toBeEnabled();
+
+    const saved = await screen.findByRole('button', { name: /检查工作区状态/ });
+    await user.click(saved);
+
+    expect(await screen.findByRole('heading', { level: 2, name: '检查工作区状态' })).toBeInTheDocument();
+    const transcript = screen.getByRole('region', { name: 'Agent 对话内容' });
+    expect(within(transcript).getByText('当前有 1 个项目待审核，建议先处理审核批次。')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Agent 指令' })).toBeEnabled();
+    expect(screen.queryByRole('region', { name: 'Agent 输出' })).not.toBeInTheDocument();
+  });
+
+  it('creates a new conversation from the floating composer on the blank route', async () => {
+    const user = userEvent.setup();
+    render(withProviders(<AgentPage />));
+
+    const input = await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 });
+    await user.type(input, '检查这个项目下一步该做什么{enter}');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/agent\/preview-agent-/);
+    });
+    const transcript = await screen.findByRole('region', { name: 'Agent 对话内容' });
+    expect(within(transcript).getByText('检查这个项目下一步该做什么')).toBeInTheDocument();
+  });
+
+  it('resets an open conversation back to the blank route', async () => {
+    const user = userEvent.setup();
+    render(withProviders(<AgentPage />, '/agent/preview-agent-saved'));
+
+    await screen.findByRole('heading', { level: 2, name: '检查工作区状态' });
+    await user.click(screen.getByRole('button', { name: '新对话' }));
+
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/agent$/));
+    expect(await screen.findByRole('heading', { level: 2, name: '把临时任务变成持久对话' })).toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Agent 指令' })).toBeEnabled();
+  });
+
+  it('disables the floating composer for a history-only conversation', async () => {
+    const base = createPreviewDataSource();
+    const getSession = base.getAgentSession.bind(base);
+    base.getAgentSession = async (sessionId: string) => ({
+      ...await getSession(sessionId),
+      context_available: false,
+    });
+    render(withProviders(<AgentPage />, '/agent/preview-agent-saved', base));
+
+    expect(await screen.findByText(/没有 Pi 运行时快照/)).toBeInTheDocument();
+    expect(await screen.findByRole('textbox', { name: 'Agent 指令' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Agent 指令' })).toHaveAttribute(
+      'placeholder', '这条对话只能查看历史；请新建对话',
+    );
+  });
+
+  it('renames a saved conversation without losing its transcript', async () => {
+    const user = userEvent.setup();
+    render(withProviders(<AgentPage />, '/agent/preview-agent-saved'));
+
+    await screen.findByRole('heading', { level: 2, name: '检查工作区状态' });
+    await user.click(screen.getByRole('button', { name: '重命名' }));
+    const input = await screen.findByLabelText('对话标题');
+    await user.clear(input);
+    await user.type(input, '新的对话标题');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByRole('heading', { level: 2, name: '新的对话标题' })).toBeInTheDocument();
+    const transcript = screen.getByRole('region', { name: 'Agent 对话内容' });
+    expect(within(transcript).getByText('当前有 1 个项目待审核，建议先处理审核批次。')).toBeInTheDocument();
+  });
+});

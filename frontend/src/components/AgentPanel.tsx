@@ -18,8 +18,14 @@ import { useAgentSession, useAgentStatus, useAgentStream } from '../api/hooks';
 import { StudioApiError } from '../api/client';
 import { useStudioSource } from '../app/DataSourceContext';
 import { queryKeys } from '../app/query';
+import { useWorkspaceNavigate } from '../app/useWorkspaceNavigate';
 import { openWorkspaceSettings } from '../app/workspaceSettings';
 import { usePreviewMode } from '../app/PreviewContext';
+import {
+  agentSessionIdFromPath,
+  FOCUS_AGENT_INPUT_EVENT,
+  isAgentPagePath,
+} from '../app/workspaceRoutes';
 import { useAgentStore } from '../store/agent';
 import { Icon } from '@xmsthc/studio-ui';
 import styles from './AgentPanel.module.css';
@@ -120,9 +126,12 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const setOpen = useAgentStore((state) => state.setOpen);
   const source = useStudioSource();
   const client = useQueryClient();
+  const navigate = useWorkspaceNavigate();
   const location = useLocation();
   const preview = usePreviewMode();
   const context = useMemo(() => contextFromLocation(location, preview), [location, preview]);
+  const agentPage = isAgentPagePath(location.pathname);
+  const routeSessionId = agentSessionIdFromPath(location.pathname, preview);
   const effectiveProject = projectName ?? context.project;
   const effectiveStage = stage ?? context.stage ?? 'library';
 
@@ -143,13 +152,14 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const closeTimer = useRef<number | null>(null);
   const wasOpen = useRef(open);
 
-  const statusQuery = useAgentStatus(open || hovered || focused);
-  const sessionQuery = useAgentSession(activeSessionId);
+  const effectiveSessionId = agentPage ? routeSessionId : activeSessionId;
+  const statusQuery = useAgentStatus(agentPage || open || hovered || focused);
+  const sessionQuery = useAgentSession(effectiveSessionId);
   const session = sessionQuery.data ?? null;
   const running = session?.status === 'running' || sending;
-  const expanded = open || hovered || focused || running || closing;
+  const expanded = agentPage || open || hovered || focused || running || closing;
 
-  useAgentStream(expanded ? activeSessionId : null, (message) => {
+  useAgentStream(expanded ? effectiveSessionId : null, (message) => {
     setPanelError({ message });
   });
 
@@ -157,13 +167,19 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   const modelLabel = runtimeModel?.model_name
     || (runtimeModel ? `${runtimeModel.provider_id}/${runtimeModel.model_id}` : 'Pi 默认模型');
   const available = statusQuery.data?.available ?? true;
+  const historyOnly = Boolean(agentPage && session && !session.context_available);
+  const sessionLoading = Boolean(agentPage && routeSessionId && sessionQuery.isLoading);
+  const sessionMissing = Boolean(
+    agentPage && routeSessionId && !sessionQuery.isLoading && !session,
+  );
+  const inputUnavailable = !available || historyOnly || sessionLoading || sessionMissing;
 
   const turn = useMemo(() => turnMessages(session), [session]);
   const summary = lastAssistant(turn);
   const summaryError = lastError(turn);
   const activity = activityMessages(turn);
   const summaryId = summary?.id ?? summaryError?.id ?? '';
-  const showSummary = !running && !closing && Boolean(summary || summaryError)
+  const showSummary = !agentPage && !running && !closing && Boolean(summary || summaryError)
     && dismissedSummary !== summaryId;
   const activityLabel = activityLabelFor(turn, running);
 
@@ -191,7 +207,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   };
 
   const collapse = () => {
-    if (running || closing) return;
+    if (agentPage || running || closing) return;
     clearLeaveTimer();
     setHovered(false);
     setFocused(false);
@@ -203,7 +219,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
 
   const scheduleCollapse = () => {
     clearLeaveTimer();
-    if (running) {
+    if (agentPage || running) {
       setHovered(false);
       return;
     }
@@ -220,6 +236,10 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   }, []);
 
   useEffect(() => {
+    if (agentPage) {
+      wasOpen.current = open;
+      return;
+    }
     if (wasOpen.current && !open) {
       setHovered(false);
       setFocused(false);
@@ -228,7 +248,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
       if (!running) beginClosing();
     }
     wasOpen.current = open;
-  }, [open, running]);
+  }, [agentPage, open, running]);
 
   useEffect(() => {
     if (!open) return;
@@ -237,18 +257,41 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   }, [open]);
 
   useEffect(() => {
+    if (!agentPage) return;
+    clearCloseTimer();
+    setClosing(false);
+    setActiveSessionId(routeSessionId);
+    setInput('');
+    setPanelError(null);
+    setMenuOpen(false);
+    setDetailsOpen(false);
+    setDismissedSummary(null);
+  }, [agentPage, routeSessionId]);
+
+  useEffect(() => {
+    const focus = () => inputRef.current?.focus();
+    window.addEventListener(FOCUS_AGENT_INPUT_EVENT, focus);
+    return () => window.removeEventListener(FOCUS_AGENT_INPUT_EVENT, focus);
+  }, []);
+
+  useEffect(() => {
     if (!expanded) return;
     const onPointerDown = (event: PointerEvent) => {
       if (rootRef.current?.contains(event.target as Node)) return;
+      if (agentPage) {
+        setMenuOpen(false);
+        setDetailsOpen(false);
+        return;
+      }
       if (running) return;
       collapse();
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [expanded, running, setOpen]);
+  }, [agentPage, expanded, running, setOpen]);
 
   useEffect(() => {
-    if (!expanded || !hovered || focused || running) return;
+    if (!expanded || agentPage || !hovered || focused || running) return;
     const onPointerMove = (event: PointerEvent) => {
       const rect = rootRef.current?.getBoundingClientRect();
       if (!rect) return;
@@ -259,7 +302,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     };
     document.addEventListener('pointermove', onPointerMove);
     return () => document.removeEventListener('pointermove', onPointerMove);
-  }, [expanded, focused, hovered, running, setOpen]);
+  }, [agentPage, expanded, focused, hovered, running, setOpen]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -269,19 +312,23 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
         setMenuOpen(false);
         return;
       }
+      if (agentPage) {
+        setDetailsOpen(false);
+        return;
+      }
       if (running) return;
       setDetailsOpen(false);
       collapse();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded, menuOpen, running]);
+  }, [agentPage, expanded, menuOpen, running]);
 
   useEffect(() => {
-    if (!sessionQuery.isError || !activeSessionId) return;
-    setPanelError(panelErrorFrom(sessionQuery.error, '读取临时会话失败'));
-    setActiveSessionId(null);
-  }, [activeSessionId, sessionQuery.error, sessionQuery.isError]);
+    if (!sessionQuery.isError || !effectiveSessionId) return;
+    setPanelError(panelErrorFrom(sessionQuery.error, '读取快速对话失败'));
+    if (!agentPage) setActiveSessionId(null);
+  }, [agentPage, effectiveSessionId, sessionQuery.error, sessionQuery.isError]);
 
   const openDock = () => {
     clearLeaveTimer();
@@ -304,12 +351,13 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     setMenuOpen(false);
     setOpen(true);
     setHovered(true);
+    if (agentPage) navigate('/agent');
     window.setTimeout(() => inputRef.current?.focus(), 40);
   };
 
   const send = async (textOverride?: string) => {
     const message = (textOverride ?? input).trim();
-    if (!message || sending || running || available === false) return;
+    if (!message || sending || running || inputUnavailable) return;
     setSending(true);
     setPanelError(null);
     setDismissedSummary(null);
@@ -319,12 +367,14 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     setClosing(false);
     setOpen(true);
     try {
-      let targetId = activeSessionId;
+      let targetId = effectiveSessionId;
       if (!targetId) {
         const created = await source.createAgentSession(context);
         targetId = created.id;
         setActiveSessionId(targetId);
         client.setQueryData(queryKeys.agentSession(targetId), created);
+        await client.invalidateQueries({ queryKey: queryKeys.agentSessions });
+        if (agentPage) navigate(`/agent/${encodeURIComponent(targetId)}`);
       }
       const runningSession = await source.sendAgentMessage(targetId, message, context);
       client.setQueryData(queryKeys.agentSession(targetId), runningSession);
@@ -337,11 +387,11 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
   };
 
   const stop = async () => {
-    if (!activeSessionId || stopping) return;
+    if (!effectiveSessionId || stopping) return;
     setStopping(true);
     try {
-      const stopped = await source.cancelAgentTurn(activeSessionId);
-      client.setQueryData(queryKeys.agentSession(activeSessionId), stopped);
+      const stopped = await source.cancelAgentTurn(effectiveSessionId);
+      client.setQueryData(queryKeys.agentSession(effectiveSessionId), stopped);
     } catch (error) {
       setPanelError(panelErrorFrom(error, '无法停止 Agent'));
     } finally {
@@ -354,6 +404,24 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     setOpen(false);
     openWorkspaceSettings('agent');
   };
+
+  const openFullConversation = () => {
+    setMenuOpen(false);
+    setOpen(false);
+    setHovered(false);
+    setFocused(false);
+    navigate(effectiveSessionId ? `/agent/${encodeURIComponent(effectiveSessionId)}` : '/agent');
+  };
+
+  const composerPlaceholder = historyOnly
+    ? '这条对话只能查看历史；请新建对话'
+    : sessionMissing
+      ? '无法读取当前对话'
+      : sessionLoading
+        ? '正在读取对话…'
+        : available
+          ? '描述您想让 agent 完成的任何更改…'
+          : 'Agent 当前不可用';
 
   return (
     <div
@@ -372,6 +440,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
       onBlurCapture={(event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         setFocused(false);
+        if (agentPage) return;
         if (!hovered && !running) collapse();
       }}
     >
@@ -412,7 +481,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                 执行过程 · {activity.length} 步
                 <Icon name="chevron-down" size={12} className={detailsOpen ? styles.chevronUp : ''} />
               </button>
-              <span>临时会话</span>
+              <span>快速对话</span>
             </div>
           )}
           {detailsOpen && <ActivityDetails messages={activity} />}
@@ -432,7 +501,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
           aria-expanded={expanded && !closing}
           aria-hidden={expanded && !closing ? true : undefined}
           tabIndex={expanded && !closing ? -1 : 0}
-          title="Agent 临时对话"
+          title="Agent 快速对话"
         >
           <Icon name="sparkles" size={17} />
           {Boolean(summary || summaryError) && dismissedSummary !== summaryId && (
@@ -443,7 +512,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
           <section
             className={`${styles.composer} ${closing ? styles.composerClosing : ''}`}
             role="region"
-            aria-label="Agent 临时会话"
+            aria-label={agentPage ? 'Agent 持久对话' : 'Agent 快速对话'}
           >
             <div className={styles.composerRow}>
               <button
@@ -451,7 +520,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                 className={styles.toolButton}
                 onClick={newConversation}
                 disabled={running}
-                aria-label="开始新的临时对话"
+                aria-label={agentPage ? '开始新的 Agent 对话' : '开始新的快速对话'}
                 title="新对话"
               >
                 <Icon name="plus" size={17} />
@@ -472,7 +541,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                     <span className={styles.pulse} aria-hidden="true" />
                     <span className={styles.activityText}>{activityLabel}</span>
                     {activity.length > 0 && <span className={styles.activityCount}>{activity.length} 步</span>}
-                    {activity.length > 0 && (
+                    {activity.length > 0 && !agentPage && (
                       <button
                         type="button"
                         className={styles.activityToggle}
@@ -497,8 +566,8 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                     }}
                     rows={1}
                     maxLength={4000}
-                    placeholder={available ? '描述您想让 agent 完成的任何更改…' : 'Agent 当前不可用'}
-                    disabled={!available}
+                    placeholder={composerPlaceholder}
+                    disabled={inputUnavailable}
                     aria-label="Agent 指令"
                   />
                 )}
@@ -528,7 +597,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                   type="button"
                   className={styles.sendButton}
                   onClick={() => void send()}
-                  disabled={!input.trim() || !available}
+                  disabled={!input.trim() || inputUnavailable}
                   aria-label="发送 Agent 请求"
                 >
                   <Icon name="arrow-up" size={17} />
@@ -539,8 +608,8 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
             {menuOpen && (
               <div className={styles.menu} role="dialog" aria-label="Agent 会话选项">
                 <div className={styles.menuIntro}>
-                  <strong>临时会话</strong>
-                  <span>{effectiveProject || '工作区'}{effectiveStage ? ` / ${effectiveStage}` : ''} · 关闭页面后不会恢复历史</span>
+                  <strong>{agentPage ? '持久对话' : '快速对话'}</strong>
+                  <span>{effectiveProject || '工作区'}{effectiveStage ? ` / ${effectiveStage}` : ''} · {agentPage ? '消息会写入当前会话' : '记录会保存在 Agent 页面'}</span>
                 </div>
                 <div className={styles.modelField}>
                   <span>模型</span>
@@ -553,11 +622,16 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                   <button type="button" onClick={openSettings}>
                     <Icon name="settings" size={13} /> 运行时状态
                   </button>
+                  {!agentPage && (
+                    <button type="button" onClick={openFullConversation}>
+                      <Icon name="sparkles" size={13} /> 打开完整对话
+                    </button>
+                  )}
                 </div>
               </div>
             )}
 
-            {running && detailsOpen && <ActivityDetails messages={activity} />}
+            {running && detailsOpen && !agentPage && <ActivityDetails messages={activity} />}
 
             {panelError && (
               <div className={styles.inlineError} role="alert">
@@ -570,7 +644,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
             )}
 
             <div className={styles.composerMeta}>
-              <span className={styles.tempBadge}><span /> 临时会话</span>
+              <span className={styles.tempBadge}><span /> {agentPage ? '持久对话' : '快速对话'}</span>
               <span>{!available
                 ? 'Pi Agent 不可用'
                 : statusQuery.data?.shell_available

@@ -5,6 +5,7 @@ import { createModels } from '@earendil-works/pi-ai';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 
 import { createPiAgent } from '../src/agent-runtime.mjs';
+import { restoreMessages } from '../src/state-store.mjs';
 
 test('maps assistant and tool events to the Studio protocol', async () => {
   const faux = fauxProvider();
@@ -43,5 +44,37 @@ test('maps assistant and tool events to the Studio protocol', async () => {
   assert.equal(final.text.includes('plan'), false);
   assert.ok(events.some((event) => event.type === 'tool_start' && event.tool === 'echo'));
   assert.ok(events.some((event) => event.type === 'tool_end' && event.tool === 'echo' && !event.is_error));
+  agent.dispose();
+});
+
+test('continues restored history under the current system prompt', async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage([fauxText('continued')])]);
+  const agent = createPiAgent({
+    runtime: models,
+    model: faux.getModel(),
+    thinkingLevel: 'off',
+    systemPrompt: 'current prompt',
+    initialMessages: restoreMessages([
+      { role: 'system', content: 'old prompt', timestamp: 0 },
+      { role: 'user', content: [{ type: 'text', text: 'earlier' }], timestamp: 1 },
+      fauxAssistantMessage([fauxText('previous')]),
+    ]),
+    sessionId: 'session-restore',
+    send: async () => {},
+    tools: [],
+  });
+
+  assert.deepEqual(agent.messages.map((message) => message.role), [
+    'system', 'user', 'assistant',
+  ]);
+  assert.equal(agent.messages[0].content, 'current prompt');
+  await agent.prompt('next');
+  assert.deepEqual(agent.messages.map((message) => message.role), [
+    'system', 'user', 'assistant', 'user', 'assistant',
+  ]);
+  assert.equal(agent.messages.at(-1).content[0].text, 'continued');
   agent.dispose();
 });

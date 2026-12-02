@@ -56,14 +56,14 @@ describe('AgentPanel', () => {
     expect(screen.getByLabelText('Agent 指令')).toBeEnabled();
   });
 
-  it('starts a fresh temporary conversation from the plus action', async () => {
+  it('starts a fresh quick conversation from the plus action', async () => {
     const user = userEvent.setup();
     renderPanel();
     await user.hover(screen.getByRole('button', { name: '打开 Agent 助手' }));
     await user.type(await screen.findByLabelText('Agent 指令'), '检查这个项目下一步该做什么{enter}');
     await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 4_000 });
 
-    await user.click(screen.getByRole('button', { name: '开始新的临时对话' }));
+    await user.click(screen.getByRole('button', { name: '开始新的快速对话' }));
     await waitFor(() => {
       expect(screen.queryByRole('region', { name: 'Agent 输出' })).not.toBeInTheDocument();
     });

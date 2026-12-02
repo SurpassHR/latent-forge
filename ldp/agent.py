@@ -36,6 +36,10 @@ PROBE_TTL = 30.0
 IDLE_SECONDS = 30 * 60
 
 
+class AgentSessionBusyError(RuntimeError):
+    """A conversation cannot be deleted while a turn is active."""
+
+
 def _now() -> float:
     """Seconds since epoch, matching the browser's ``Date.now()/1000``."""
     return round(time.time(), 3)
@@ -141,6 +145,29 @@ class AgentManager:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def _runtime_state_path(self, session_id: str) -> Path:
+        return self._root() / "agent" / "pi_sessions" / f"{_session_id(session_id)}.json"
+
+    def _context_available(self, session_id: str, session: dict) -> bool:
+        """Whether the Pi sidecar can continue this conversation's context.
+
+        A session gets a snapshot before its first model call, so a user message
+        without assistant output is still a live first turn. Once a turn has
+        produced output, a missing snapshot means only the Studio transcript is
+        left and the page must not pretend the model remembers it.
+        """
+        messages = session.get("messages") or []
+        if session.get("context_lost"):
+            return False
+        if not any(message.get("role") == "user" for message in messages):
+            return True
+        if self._runtime_state_path(session_id).is_file():
+            return True
+        return not any(
+            message.get("role") in {"assistant", "tool", "command"}
+            for message in messages
+        )
+
     def _path(self, session_id: str) -> Path:
         return self._sessions_dir() / f"{_session_id(session_id)}.json"
 
@@ -215,6 +242,8 @@ class AgentManager:
             "context": context,
             "messages": [],
             "runtime_model": copy.deepcopy(model) if model else None,
+            "context_lost": False,
+            "context_available": True,
         }
 
     def create_session(self, context: dict | None = None, title: str = "") -> dict:
@@ -239,6 +268,7 @@ class AgentManager:
         session_id = _session_id(session_id)
         cached = self._sessions.get(session_id)
         if cached is not None:
+            cached["context_available"] = self._context_available(session_id, cached)
             return cached
         path = self._path(session_id)
         if not path.is_file():
@@ -258,6 +288,7 @@ class AgentManager:
         session.setdefault("status", "idle")
         session.setdefault("context", None)
         session.setdefault("runtime_model", None)
+        session["context_available"] = self._context_available(session_id, session)
         for old in ("thread_id", "thread_provider", "model_selection"):
             session.pop(old, None)
         if session.get("status") == "running":
@@ -299,6 +330,8 @@ class AgentManager:
             )[:limit]
             summaries = []
             for session in sessions:
+                session_id = str(session.get("id") or "")
+                session["context_available"] = self._context_available(session_id, session)
                 assistant = next(
                     (message for message in reversed(session.get("messages", []))
                      if message.get("role") == "assistant"),
@@ -311,6 +344,7 @@ class AgentManager:
                     "updated": session.get("updated"),
                     "status": session.get("status", "idle"),
                     "message_count": len(session.get("messages", [])),
+                    "context_available": bool(session.get("context_available", True)),
                     "preview": (assistant.get("text", "")[:120]
                                 if assistant else "尚无消息"),
                 })
@@ -318,7 +352,45 @@ class AgentManager:
 
     def get_session(self, session_id: str) -> dict:
         with self._lock:
-            return copy.deepcopy(self._read_locked(session_id))
+            session = self._read_locked(session_id)
+            session["context_available"] = self._context_available(session_id, session)
+            return copy.deepcopy(session)
+
+    def rename_session(self, session_id: str, title: str) -> dict:
+        clean = " ".join(str(title or "").split()).strip()
+        if not clean:
+            raise ValueError("对话标题不能为空")
+        clean = clean[:120]
+        with self._lock:
+            session = self._read_locked(session_id)
+            session["title"] = clean
+            self._save_locked(session)
+            return copy.deepcopy(session)
+
+    def delete_session(self, session_id: str) -> dict:
+        session_id = _session_id(session_id)
+        with self._lock:
+            session = self._read_locked(session_id)
+            if self._busy(session_id, session):
+                raise AgentSessionBusyError("对话正在执行任务，停止后才能删除")
+            runtime = self._runtimes.pop(session_id, None)
+            self._tokens.pop(session_id, None)
+            self._runs.pop(session_id, None)
+            self._run_failed.discard(session_id)
+            self._threads.pop(session_id, None)
+            self._delta_broadcast_at.pop(session_id, None)
+            self._subscribers.pop(session_id, None)
+            self._sessions.pop(session_id, None)
+            self._path(session_id).unlink(missing_ok=True)
+        if runtime is not None:
+            try:
+                runtime.shutdown(timeout=1.0)
+            except Exception:
+                runtime.terminate()
+        # The sidecar persists one last snapshot while shutting down; remove it
+        # only after the process has actually stopped.
+        self._runtime_state_path(session_id).unlink(missing_ok=True)
+        return {"ok": True, "id": session_id}
 
     # --------------------------------------------------------------- streams
     def subscribe(self, session_id: str) -> queue.Queue:
@@ -396,8 +468,12 @@ class AgentManager:
             session = self._read_locked(session_id)
             if self._busy(session_id, session):
                 raise ValueError("Agent 正在执行上一条任务")
+            if not self._context_available(session_id, session):
+                raise ValueError("这条对话没有 Pi 运行时快照，只能查看历史；请新建对话")
             if clean_context is not None:
                 session["context"] = clean_context
+            has_user = any(message.get("role") == "user"
+                           for message in session.get("messages", []))
             session["messages"].append({
                 "id": f"u_{uuid.uuid4().hex[:16]}",
                 "role": "user",
@@ -405,6 +481,9 @@ class AgentManager:
                 "ts": _now(),
             })
             session["status"] = "running"
+            if not has_user and str(session.get("title") or "") in {"新任务", "新对话"}:
+                line = next((part.strip() for part in text.splitlines() if part.strip()), "新对话")
+                session["title"] = line[:48]
             if not session.get("runtime_model"):
                 session["runtime_model"] = copy.deepcopy(status.get("model"))
             token = self._tokens.get(session_id, 0) + 1
@@ -462,6 +541,8 @@ class AgentManager:
                 return runtime
             if runtime is not None:
                 self._runtimes.pop(session_id, None)
+            session = self._read_locked(session_id)
+            model = copy.deepcopy(session.get("runtime_model")) or None
         if not self._node:
             raise PiRuntimeError("找不到 node；请安装 Node.js 22.19+ 并重跑 ./start.sh setup")
         runtime = PiRuntimeProcess(
@@ -473,6 +554,8 @@ class AgentManager:
             system_prompt=SYSTEM_PROMPT,
             studio_url=studio_url,
             data_dir=self._root(),
+            state_file=self._runtime_state_path(session_id),
+            model=model,
             on_event=lambda event, sid=session_id: self._on_event(sid, event),
             on_exit=lambda reason, sid=session_id: self._on_runtime_exit(sid, reason),
         )
@@ -537,6 +620,41 @@ class AgentManager:
             model = event.get("model") if isinstance(event.get("model"), dict) else None
             if model:
                 session["runtime_model"] = copy.deepcopy(model)
+            has_history = any(
+                message.get("role") in {"assistant", "thinking", "tool", "command"}
+                for message in session.get("messages", [])
+            )
+            try:
+                restored_count = int(event.get("state_message_count") or 0)
+            except (TypeError, ValueError):
+                restored_count = 0
+            if has_history and restored_count <= 0:
+                session["context_lost"] = True
+            elif restored_count > 0:
+                session["context_lost"] = False
+            session["context_available"] = self._context_available(session_id, session)
+            model_warning = redact(str(event.get("model_warning") or "")).strip()
+            if model_warning and not any(
+                message.get("role") == "notice" and message.get("text") == model_warning
+                for message in session["messages"]
+            ):
+                session["messages"].append({
+                    "id": f"notice_{uuid.uuid4().hex[:16]}",
+                    "role": "notice",
+                    "text": model_warning,
+                    "ts": _now(),
+                })
+            state_error = redact(str(event.get("state_error") or "")).strip()
+            if state_error and not any(
+                message.get("role") == "notice" and message.get("text") == state_error
+                for message in session["messages"]
+            ):
+                session["messages"].append({
+                    "id": f"notice_{uuid.uuid4().hex[:16]}",
+                    "role": "notice",
+                    "text": state_error,
+                    "ts": _now(),
+                })
             if not event.get("available"):
                 session["messages"].append({
                     "id": f"err_{uuid.uuid4().hex[:16]}",
@@ -896,7 +1014,7 @@ class AgentManager:
                 session["messages"].append({
                     "id": f"notice_{uuid.uuid4().hex[:16]}",
                     "role": "notice",
-                    "text": "Pi Agent 运行时已退出；下次发送会开始新的模型上下文。",
+                    "text": "Pi Agent 运行时已退出；下次发送会重启运行时并恢复最近快照。",
                     "ts": _now(),
                 })
                 self._save_locked(session)

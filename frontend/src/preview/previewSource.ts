@@ -1,6 +1,9 @@
 import type {
   AgentContext,
+  AgentModelCatalog,
+  AgentModelInfo,
   AgentMessage,
+  AgentRuntimeModel,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -288,6 +291,17 @@ class PreviewDataSource implements StudioDataSource {
       { id: 'preview-agent-assistant', role: 'assistant', text: '当前有 1 个项目待审核，建议先处理审核批次。', ts: nowSeconds() - 240 },
     ],
   }]]);
+  private agentModelSelection: AgentRuntimeModel | null = null;
+  private agentModels: AgentModelInfo[] = [
+    {
+      provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro',
+      reasoning: true, input: ['text'], context_window: 1_000_000, max_tokens: 384_000,
+    },
+    {
+      provider_id: 'deepseek', model_id: 'deepseek-flash', model_name: 'DeepSeek V4.1 Flash',
+      reasoning: true, input: ['text', 'image'], context_window: 1_000_000, max_tokens: 384_000,
+    },
+  ];
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
   private agentTimers = new Map<string, number[]>();
   private fizgig: FizgigState = {
@@ -1060,15 +1074,77 @@ class PreviewDataSource implements StudioDataSource {
     return { name: name || 'imported_preview', imported: 8, captioned: 8, skipped: {}, near_duplicates: [] };
   }
 
+  private piDefaultAgentModel(): AgentRuntimeModel {
+    return { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' };
+  }
+
+  private effectiveAgentModel(): AgentRuntimeModel {
+    const selected = this.agentModelSelection;
+    if (selected && this.agentModels.some((model) => (
+      model.provider_id === selected.provider_id && model.model_id === selected.model_id
+    ))) {
+      return structuredClone(selected);
+    }
+    return this.piDefaultAgentModel();
+  }
+
+  private agentModelCatalog(): AgentModelCatalog {
+    const selected = this.agentModelSelection ? structuredClone(this.agentModelSelection) : null;
+    const piDefault = this.piDefaultAgentModel();
+    const effective = this.effectiveAgentModel();
+    return {
+      ok: true,
+      error: '',
+      agent_dir: '/tmp/pi-agent',
+      selected,
+      selection_valid: selected
+        ? this.agentModels.some((model) => (
+            model.provider_id === selected.provider_id && model.model_id === selected.model_id
+          ))
+        : null,
+      effective,
+      pi_default: piDefault,
+      models: structuredClone(this.agentModels),
+      warnings: [],
+    };
+  }
+
   async getAgentStatus(): Promise<AgentStatus> {
+    const model = this.effectiveAgentModel();
     return {
       available: true, error: null,
       running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length,
       runtime: 'pi-agent', runtime_path: 'pi_runtime/src/main.mjs',
       runtime_version: '1.7.0', node_version: 'v24.20.0', agent_dir: '~/.pi/agent',
-      model: { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' },
-      model_name: 'DeepSeek V4 Pro', shell_available: true, warnings: [],
+      model,
+      model_name: model.model_name || model.model_id,
+      model_source: this.agentModelSelection ? 'studio' : 'pi-default',
+      pi_default_model: this.piDefaultAgentModel(),
+      shell_available: true, warnings: [],
     };
+  }
+
+  async listAgentModels(): Promise<AgentModelCatalog> {
+    return this.agentModelCatalog();
+  }
+
+  async saveAgentModel(selection: ModelSelection): Promise<AgentModelCatalog> {
+    const match = this.agentModels.find((model) => (
+      model.provider_id === selection.provider_id && model.model_id === selection.model_id
+    ));
+    if (!match) throw new Error(`模型 ${selection.provider_id}/${selection.model_id} 不在预览模型中`);
+    this.agentModelSelection = {
+      provider_id: match.provider_id,
+      model_id: match.model_id,
+      model_name: match.model_name,
+      selection_source: 'studio',
+    };
+    return this.agentModelCatalog();
+  }
+
+  async clearAgentModel(): Promise<AgentModelCatalog> {
+    this.agentModelSelection = null;
+    return this.agentModelCatalog();
   }
 
   private modelSettingsFor(providerId = ''): ModelProviderSettings {
@@ -1183,7 +1259,7 @@ class PreviewDataSource implements StudioDataSource {
       updated: now,
       status: 'idle',
       context,
-      runtime_model: { provider_id: 'deepseek', model_id: 'deepseek-v4-pro', model_name: 'DeepSeek V4 Pro' },
+      runtime_model: this.effectiveAgentModel(),
       context_available: true,
       messages: [],
     };

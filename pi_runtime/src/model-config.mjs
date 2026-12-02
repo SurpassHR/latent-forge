@@ -135,6 +135,32 @@ export async function resolveModelSelection({ agentDir, providerId, modelId } = 
   };
 }
 
+export async function listAvailableModels({ agentDir } = {}) {
+  const { runtime, agentDir: directory } = await createModelRuntime({ agentDir });
+  const warnings = [];
+  const runtimeError = runtime.getError();
+  if (runtimeError) warnings.push(String(runtimeError));
+  let available = [];
+  try {
+    available = await runtime.getAvailable();
+  } catch (error) {
+    throw new Error(`无法读取 Pi 模型列表：${compactError(error)}`);
+  }
+  const models = available.map((model) => ({
+    provider_id: String(model.provider),
+    model_id: String(model.id),
+    model_name: String(model.name || model.id),
+    reasoning: Boolean(model.reasoning),
+    input: Array.isArray(model.input) ? model.input.map(String) : [],
+    context_window: Number(model.contextWindow || 0),
+    max_tokens: Number(model.maxTokens || 0),
+  })).sort((left, right) => (
+    left.provider_id.localeCompare(right.provider_id)
+    || left.model_id.localeCompare(right.model_id)
+  ));
+  return { runtime, agentDir: directory, models, warnings };
+}
+
 export function modelSummary(resolved) {
   return {
     provider_id: resolved.providerId,

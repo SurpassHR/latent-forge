@@ -5,6 +5,7 @@ import { JsonlDecoder, JsonlWriter } from './protocol.mjs';
 import { createPiAgent } from './agent-runtime.mjs';
 import {
   modelSummary,
+  listAvailableModels,
   PI_CORE_VERSION,
   resolveDefaultModel,
   resolveModelSelection,
@@ -63,6 +64,34 @@ async function statusCommand(args) {
       ok: false,
       ...base,
       error: compactError(error),
+    };
+  }
+}
+
+async function modelsCommand(args) {
+  const base = {
+    runtime: 'pi-agent',
+    runtime_path: fileURLToPath(import.meta.url),
+    runtime_version: PI_CORE_VERSION,
+    node_version: process.version,
+    shell: shellAvailability(),
+  };
+  try {
+    const listing = await listAvailableModels({ agentDir: args.agent_dir });
+    return {
+      ok: true,
+      ...base,
+      agent_dir: listing.agentDir,
+      models: listing.models,
+      warnings: listing.warnings,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      ...base,
+      error: compactError(error),
+      models: [],
+      warnings: [],
     };
   }
 }
@@ -339,6 +368,9 @@ async function runSession(args) {
 const args = parseArgs(process.argv.slice(2));
 if (args.status) {
   const result = await statusCommand(args);
+  process.stdout.write(JSON.stringify(result) + '\n');
+} else if (args.models) {
+  const result = await modelsCommand(args);
   process.stdout.write(JSON.stringify(result) + '\n');
 } else {
   await runSession(args);

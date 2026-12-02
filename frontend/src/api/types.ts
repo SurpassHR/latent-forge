@@ -1091,7 +1091,31 @@ export interface AgentStatus {
   agent_dir: string;
   model: AgentRuntimeModel | null;
   model_name: string;
+  model_source?: 'studio' | 'pi-default';
+  pi_default_model?: AgentRuntimeModel | null;
   shell_available: boolean;
+  warnings: string[];
+}
+
+export interface AgentModelInfo {
+  provider_id: string;
+  model_id: string;
+  model_name: string;
+  reasoning?: boolean;
+  input?: string[];
+  context_window?: number;
+  max_tokens?: number;
+}
+
+export interface AgentModelCatalog {
+  ok: boolean;
+  error: string;
+  agent_dir: string;
+  selected: AgentRuntimeModel | null;
+  selection_valid: boolean | null;
+  effective: AgentRuntimeModel | null;
+  pi_default: AgentRuntimeModel | null;
+  models: AgentModelInfo[];
   warnings: string[];
 }
 

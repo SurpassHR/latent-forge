@@ -163,18 +163,31 @@ def _download(client: FizgigClient, item: dict, target: Path) -> int:
     return written
 
 
+def repo_and_prefix(cfg: dict, *, dataset: str = "", lora: str = "",
+                    target: str = "") -> tuple[str, str]:
+    """Where this run lands: one repo per LoRA ({target}), one folder per run.
+
+    {target} is the LoRA the run belongs to (gonggong_ill_v2), {lora} is the
+    run's own name (gonggong_ill_v2_7). Keeping {lora} in the *repo* template -
+    the old default - made every run its own repository.
+    """
+    target = str(target or lora).strip()
+    fields = {"dataset": dataset or "datasets", "lora": lora, "target": target}
+    repo = str(cfg["repo"]).format(**fields).strip()
+    prefix = str(cfg.get("path") or "{dataset}/{lora}").format(**fields).strip("/")
+    return repo, prefix
+
+
 def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
-               dataset: str = "", history_id: str = "", delete: bool | None = None,
-               api=None, progress=None) -> dict:
+               dataset: str = "", target: str = "", history_id: str = "",
+               delete: bool | None = None, api=None, progress=None) -> dict:
     """Upload one run; delete it locally only when every file verified."""
     if not cfg.get("repo"):
         raise ValueError("没有配置 Hugging Face 仓库（hf_backup.json 的 repo）")
     files = collect(client, lora, cfg)
     if not files:
         raise ValueError(f"{lora} 没有可上传的文件")
-    repo = str(cfg["repo"]).format(dataset=dataset or "datasets", lora=lora).strip()
-    prefix = str(cfg.get("path") or "{dataset}/{lora}").format(
-        dataset=dataset or "datasets", lora=lora).strip("/")
+    repo, prefix = repo_and_prefix(cfg, dataset=dataset, lora=lora, target=target)
     if api is None:
         from huggingface_hub import HfApi
         api = HfApi(token=token() or None)
@@ -225,6 +238,12 @@ def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
               for info in infos}
     missing = [f for f in uploaded
                if landed.get(f["name"], -1) != int(f["size"])]
+    skipped: list[str] = []
+    if cfg["include"].get("states") and not any(
+            item["kind"] == "state" for item in files):
+        skipped.append(
+            "states：没有拿到可续训的 state 目录（Fizgig 只在 SSH 主机上打包；"
+            "Modal 运行时它们在 Volume 里）")
     result = {
         "ok": not missing,
         "repo": repo,
@@ -232,6 +251,8 @@ def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
         "files": len(uploaded),
         "bytes": total,
         "missing": [f["name"] for f in missing],
+        "paths": [f["name"] for f in uploaded],
+        "skipped": skipped,
         "deleted": False,
     }
     if missing:
@@ -253,7 +274,9 @@ def spawn(client: FizgigClient, job: dict, data_dir: Path, on_done=None) -> None
     lora = str((job.get("run") or {}).get("lora") or job.get("lora_name") or "")
     if not lora:
         return
-    repo = str(cfg["repo"]).format(dataset=str(job.get("name") or "datasets"), lora=lora)
+    target = str(job.get("target_lora") or "").strip() or lora
+    repo = str(cfg["repo"]).format(dataset=str(job.get("name") or "datasets"),
+                                   lora=lora, target=target)
 
     def work():
         job["backup"] = {"state": "running", "repo": repo}
@@ -261,6 +284,7 @@ def spawn(client: FizgigClient, job: dict, data_dir: Path, on_done=None) -> None
             result = upload_run(
                 client, lora, cfg,
                 dataset=str(job.get("name") or ""),
+                target=target,
                 history_id=str((job.get("run") or {}).get("history_id") or ""),
             )
             job["backup"] = {"state": "done" if result["ok"] else "partial", **result}

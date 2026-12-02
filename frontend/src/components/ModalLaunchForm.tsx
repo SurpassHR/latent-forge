@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ModalInstance, ModalInstanceInput } from '../api/types';
+import type { ModalGpuOption, ModalInstance, ModalInstanceInput } from '../api/types';
 import { Button, Checkbox, Field, Input, Select } from '@xmsthc/studio-ui';
 import styles from './ModalLaunchForm.module.css';
 
@@ -20,10 +20,12 @@ function launchSignature(status?: ModalInstance): string {
 export function ModalLaunchForm({
   initial,
   warning,
+  catalog,
   onSave,
 }: {
   initial?: ModalInstance;
   warning?: string;
+  catalog?: ModalGpuOption[];
   onSave: (input: ModalInstanceInput) => Promise<void>;
 }) {
   const [projectDir, setProjectDir] = useState('');
@@ -32,7 +34,9 @@ export function ModalLaunchForm({
   const [appName, setAppName] = useState('modal-fizgig');
   const [profile, setProfile] = useState('');
   const [environment, setEnvironment] = useState('');
-  const [gpu, setGpu] = useState('L4->A10G');
+  const [gpu, setGpu] = useState('L4');
+  const [allowedGpus, setAllowedGpus] = useState<string[]>([]);
+  const [autoGpu, setAutoGpu] = useState(true);
   const [minContainers, setMinContainers] = useState(1);
   const [prefetch, setPrefetch] = useState(false);
   const [autoToken, setAutoToken] = useState(true);
@@ -57,7 +61,9 @@ export function ModalLaunchForm({
     setAppName(source?.app_name || 'modal-fizgig');
     setProfile(source?.profile || '');
     setEnvironment(source?.environment || '');
-    setGpu(source?.gpu || 'L4->A10G');
+    setGpu(source?.gpu || 'L4');
+    setAllowedGpus(source?.allowed_gpus ?? []);
+    setAutoGpu(source?.auto_gpu ?? true);
     setMinContainers(source?.min_containers ?? 1);
     setPrefetch(Boolean(source?.prefetch_models));
     setAutoToken(source?.auto_proxy_token ?? true);
@@ -81,6 +87,8 @@ export function ModalLaunchForm({
         profile,
         environment,
         gpu,
+        allowed_gpus: allowedGpus,
+        auto_gpu: autoGpu,
         min_containers: minContainers,
         prefetch_models: prefetch,
         auto_proxy_token: autoToken,
@@ -134,8 +142,8 @@ export function ModalLaunchForm({
           <span className={styles.note}>部署本身不训练；启动 Fizgig 后 GPU 开始计费</span>
         </div>
         <div className={styles.pair}>
-          <Field label="GPU" hint="映射到 MODAL_GPU">
-            <Input aria-label="Modal GPU" value={gpu} onChange={(event) => setGpu(event.target.value)} placeholder="L4->A10G" />
+          <Field label="GPU" hint={autoGpu ? "自动选最便宜且装得下的卡（L4 起）" : "映射到 MODAL_GPU"}>
+            <Input aria-label="Modal GPU" value={gpu} onChange={(event) => setGpu(event.target.value)} placeholder="L4" readOnly={autoGpu} />
           </Field>
           <Field label="保活容器" hint="训练期间建议 1">
             <Select className={styles.select} aria-label="Modal 保活容器" value={minContainers} onChange={(event) => setMinContainers(Number(event.target.value))}>
@@ -143,6 +151,24 @@ export function ModalLaunchForm({
               <option value={0}>0 · 仅按请求启动（可能空闲中断）</option>
             </Select>
           </Field>
+        </div>
+        <div className={styles.gpuList}>
+          <Checkbox label="自动选择 GPU（按预估显存选最便宜的）" checked={autoGpu} onChange={(event) => setAutoGpu(event.target.checked)} />
+          {autoGpu && (catalog ?? []).map((option) => (
+            <Checkbox
+              key={option.id}
+              label={`${option.label} · ${option.vram_gb}GB · ${option.usd_per_hour.toFixed(2)}/h`}
+              checked={allowedGpus.includes(option.id)}
+              onChange={(event) => setAllowedGpus((current) => (event.target.checked
+                ? [...current, option.id]
+                : current.filter((item) => item !== option.id)))}
+            />
+          ))}
+          {autoGpu && (
+            <p className={styles.hint}>
+              按任务预估显存从允许的卡里挑最便宜的；一张都不勾选时用默认的 L4 / A10G / L40S / A100-40GB。
+            </p>
+          )}
         </div>
         <Checkbox
           label={<strong>训练完成后自动释放 Modal</strong>}

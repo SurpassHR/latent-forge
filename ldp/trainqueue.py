@@ -51,6 +51,7 @@ class TrainingQueue:
         dataset_check: Callable[[str], bool],
         upload_dataset: Callable[[str], dict],
         ready_check: Callable[[], tuple[bool, str]] | None = None,
+        preflight: Callable[[dict], tuple[bool, str]] | None = None,
         samples_dir: Callable[[], Path] | None = None,
         sample_fallback: Callable[[str, Path], bool] | None = None,
         on_completed: Callable[[dict], None] | None = None,
@@ -63,6 +64,7 @@ class TrainingQueue:
         self._dataset_check = dataset_check
         self._upload_dataset = upload_dataset
         self._ready_check = ready_check
+        self._preflight = preflight
         self._samples_dir = samples_dir
         self._sample_fallback = sample_fallback
         self._on_completed = on_completed
@@ -404,12 +406,32 @@ class TrainingQueue:
             if job.get("strategy") == "continue":
                 self._start_continue_locked(job, client)
                 return
-            current = client.run()
-            if str(current.get("state") or "idle") in {"starting", "running", "paused"}:
+            try:
+                current = client.run()
+            except FizgigError:
+                # The app may simply be stopped: the preflight below is allowed
+                # to bring it up on the GPU this job needs.
+                current = None
+            if current is not None and str(current.get("state") or "idle") in {
+                    "starting", "running", "paused"}:
                 job["status"] = "queued"
                 job["error"] = "Fizgig 当前有外部 run 占用 GPU，队列会自动等待"
                 self._save_locked()
                 return
+            if self._preflight is not None:
+                # Sizing runs before anything is uploaded: the container may have
+                # to be redeployed on another GPU, and a half-uploaded job would
+                # then start on the old card.
+                try:
+                    ok, detail = self._preflight(job)
+                except Exception as exc:  # noqa: BLE001 - park, never crash the worker
+                    ok, detail = False, f"资源预检失败：{exc}"
+                if not ok:
+                    job["status"] = "queued"
+                    job["error"] = detail or "资源预检未通过，任务会继续排队"
+                    job["waiting_for_runtime"] = True
+                    self._save_locked()
+                    return
             remote = next((item for item in client.datasets().get("datasets", [])
                            if item.get("name") == job["name"]), None)
             uploaded = None

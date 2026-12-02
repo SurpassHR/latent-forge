@@ -698,6 +698,29 @@ export interface TrainingQueueJob {
   samples?: TrainingSample[];
   artifacts?: TrainingArtifact[];
   samples_error?: string;
+  backup?: {
+    paths?: string[];
+    state?: 'running' | 'done' | 'failed';
+    ok?: boolean;
+    repo?: string;
+    prefix?: string;
+    files?: number;
+    bytes?: number;
+    missing?: string[];
+    skipped?: string[];
+    deleted?: boolean;
+    error?: string;
+  } | null;
+  resource_plan?: {
+    need_gb: number | null;
+    gpu: string;
+    usd_per_hour?: number;
+    switched_from?: string;
+    precision?: string;
+    megapixels?: number;
+    known?: boolean;
+    reason?: string;
+  } | null;
   parent_test?: string | null;
   approved_job?: string | null;
   parent_job?: string | null;
@@ -767,17 +790,6 @@ export interface TrainingContinueInput {
   confirm_stop?: boolean;
 }
 
-export interface TrainingRecoverInput {
-  include_checkpoints?: boolean;
-}
-
-export interface TrainingRecoverResult {
-  ok: boolean;
-  job: TrainingQueueJob;
-  samples: TrainingSample[];
-  artifacts: TrainingArtifact[];
-}
-
 export type ModalRuntimePhase =
   | 'unconfigured' | 'stopped' | 'preparing' | 'deploying'
   | 'starting_fizgig' | 'ready' | 'stopping' | 'error';
@@ -790,6 +802,8 @@ export interface ModalRuntimeConfig {
   profile: string;
   environment: string;
   gpu: string;
+  allowed_gpus?: string[];
+  auto_gpu?: boolean;
   min_containers: number;
   scaledown_seconds: number;
   prefetch_models: boolean;
@@ -802,6 +816,14 @@ export interface ModalRuntimeConfig {
 export interface ModalRuntimeInput extends Partial<ModalRuntimeConfig> {
   fizgig_url?: string;
   proxy_token?: string;
+}
+
+export interface ModalGpuOption {
+  id: string;
+  label: string;
+  vram_gb: number;
+  usable_gb: number;
+  usd_per_hour: number;
 }
 
 export interface ModalRuntimeStatus extends ModalRuntimeConfig {
@@ -823,6 +845,8 @@ export interface ModalRuntimeStatus extends ModalRuntimeConfig {
   auto_stop_wait?: number | null;
   fizgig_url: string;
   has_proxy_token: boolean;
+  gpu_catalog?: ModalGpuOption[];
+  gpu_price_source?: string;
   queue: {
     jobs: number;
     busy: boolean;

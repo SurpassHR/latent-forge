@@ -62,13 +62,10 @@ import type {
   SamplePromptsInput,
   StageStartResponse,
   TrainingApproveInput,
-  TrainingArtifact,
   TrainingContinueInput,
   TrainingEnqueueInput,
   TrainingQueueJob,
   TrainingQueueSummary,
-  TrainingRecoverInput,
-  TrainingRecoverResult,
   TrainingSample,
   UiSettings,
   UpscaleStatus,
@@ -1050,6 +1047,15 @@ class PreviewDataSource implements StudioDataSource {
   }
   async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }
+  async hfDownloadCommand(repo: string, path: string) {
+    const url = `https://huggingface.co/${repo}/resolve/main/${path}`;
+    const file = path.split('/').pop() || 'file';
+    return {
+      command: `curl -L -H 'Authorization: Bearer $HF_TOKEN' '${url}' -o '${file}'`,
+      url,
+      file,
+    };
+  }
 
   async importDataset(_files: File[], name: string, _trigger: string): Promise<ImportResult> {
     return { name: name || 'imported_preview', imported: 8, captioned: 8, skipped: {}, near_duplicates: [] };
@@ -2062,34 +2068,6 @@ class PreviewDataSource implements StudioDataSource {
     };
   }
 
-  async recoverTraining(jobId: string, _input: TrainingRecoverInput = {}): Promise<TrainingRecoverResult> {
-    const job = this.trainingQueue.find((entry) => entry.id === jobId);
-    if (!job) throw new Error('训练队列项不存在');
-    if (['uploading', 'starting', 'running'].includes(job.status)) {
-      throw new Error('训练还在进行；完成后再恢复产物');
-    }
-    const samples: TrainingSample[] = job.samples?.length ? job.samples : [0, 1, 2].map((index) => ({
-      name: `${job.lora_name}_e000012_0${index + 1}.png`,
-      path: `/out/sample/recovered-${jobId}-${index}.png`,
-      epoch: job.progress?.epoch ?? job.epochs,
-      time: nowSeconds() - index * 30,
-      prompt: job.sample_prompt,
-    }));
-    const artifacts: TrainingArtifact[] = job.artifacts?.length ? job.artifacts : [{
-      name: `${job.lora_name}.safetensors`,
-      path: `train_outputs/${jobId}/${job.lora_name}.safetensors`,
-      size: 74_486_248,
-      url: `data:text/plain;charset=utf-8,${encodeURIComponent(`preview LoRA: ${job.lora_name}`)}`,
-    }];
-    job.samples = samples;
-    job.artifacts = artifacts;
-    return {
-      ok: true,
-      job: structuredClone(job),
-      samples: structuredClone(samples),
-      artifacts: structuredClone(artifacts),
-    };
-  }
 
   trainingSampleUrl(jobId: string, path: string) {
     const index = Math.abs([...(`${jobId}${path}`)].reduce((sum, char) => sum + char.charCodeAt(0), 0));

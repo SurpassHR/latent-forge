@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import backend_instances
+from . import gpu_catalog
 
 
 CONFIG_FILE = "modal.json"
@@ -95,6 +96,16 @@ def _read_json(path: Path) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _allowed_gpus(values: Any) -> list[str]:
+    """Known GPU ids, cheapest first; None/[] means the default set."""
+    from . import gpu_catalog
+
+    if values in (None, "", []):
+        return list(gpu_catalog.DEFAULT_ALLOWED)
+    normalized = gpu_catalog.normalize_allowed(values)
+    return normalized or list(gpu_catalog.DEFAULT_ALLOWED)
+
+
 def _coerce_instance(raw: dict[str, Any]) -> dict[str, Any]:
     """One Modal launch instance, with the defaults the launcher relies on."""
     return {
@@ -108,7 +119,9 @@ def _coerce_instance(raw: dict[str, Any]) -> dict[str, Any]:
         ).strip() or DEFAULT_WORKSPACE_VOLUME,
         "profile": str(raw.get("profile") or "").strip(),
         "environment": str(raw.get("environment") or "").strip(),
-        "gpu": str(raw.get("gpu") or "L4->A10G").strip() or "L4->A10G",
+        "gpu": str(raw.get("gpu") or "L4").strip() or "L4",
+        "allowed_gpus": _allowed_gpus(raw.get("allowed_gpus")),
+        "auto_gpu": _as_bool(raw.get("auto_gpu"), True),
         "min_containers": _as_int(raw.get("min_containers"), 1, minimum=0, maximum=1),
         "scaledown_seconds": _as_int(
             raw.get("scaledown_seconds"), 3600, minimum=60, maximum=3600
@@ -164,6 +177,10 @@ def save_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
             config[key] = str(value).strip() or "app.py"
         elif key in {"app_name", "workspace_volume", "profile", "environment", "gpu"}:
             config[key] = str(value).strip() or config[key]
+        elif key == "allowed_gpus":
+            config[key] = _allowed_gpus(value)
+        elif key == "auto_gpu":
+            config[key] = _as_bool(value, config[key])
         elif key == "min_containers":
             config[key] = _as_int(value, config[key], minimum=0, maximum=1)
         elif key == "scaledown_seconds":
@@ -328,7 +345,7 @@ def build_deploy_env(config: dict[str, Any]) -> dict[str, str]:
         "FIZGIG_WORKSPACE_VOLUME": str(
             config.get("workspace_volume") or DEFAULT_WORKSPACE_VOLUME
         ),
-        "MODAL_GPU": str(config.get("gpu") or "L4->A10G"),
+        "MODAL_GPU": str(config.get("gpu") or "L4"),
         "FIZGIG_MIN_CONTAINERS": str(int(config.get("min_containers", 1))),
         "FIZGIG_SCALEDOWN_SECONDS": str(int(config.get("scaledown_seconds", 3600))),
         "FIZGIG_PREFETCH_MODELS": "1" if config.get("prefetch_models") else "0",
@@ -374,6 +391,69 @@ def _extract_url(text: str, app_name: str) -> str:
     return (preferred or urls or [""])[-1]
 
 
+def _known_modal_url(data_dir: Path) -> str:
+    """The last *.modal.run endpoint this machine used (backup or live config)."""
+    for name in ("fizgig.modal.bak.json", "fizgig.json"):
+        try:
+            payload = json.loads((data_dir / name).read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        url = str(payload.get("url") or "")
+        if ".modal.run" in url:
+            return url
+    return ""
+
+
+def _app_web_url(config: dict[str, Any]) -> str:
+    """The deployed app's *.modal.run address, from `modal app list --json`.
+
+    `modal deploy` only prints the dashboard link for a @modal.web_server app, so
+    the endpoint has to be read back from Modal instead of guessed. Any string in
+    the listing that looks like a Modal endpoint will do: the JSON keys differ
+    between Modal releases (web_url / url / endpoint).
+    """
+    cli = str(config.get("cli_resolved") or "")
+    if not cli:
+        return ""
+    args = [cli, "app", "list", "--json", *_flag_args(config)]
+    try:
+        result = subprocess.run(
+            args,
+            cwd=Path(config["project_dir"]) if config.get("project_dir") else None,
+            env=_modal_env(),
+            capture_output=True,
+            text=True,
+            timeout=25,      # a slow CLI must not hold the launch hostage
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    text = result.stdout or ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return _extract_url(text, str(config.get("app_name") or ""))
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str) and ".modal.run" in node:
+            found.append(node.strip())
+
+    walk(data)
+    app_name = str(config.get("app_name") or "").replace("-", "")
+    preferred = [url for url in found if app_name and app_name in url.replace("-", "")]
+    return (preferred or found or [""])[0]
+
+
 def _token_from_output(output: str) -> str:
     text = ANSI_RE.sub("", output or "").strip()
     try:
@@ -397,6 +477,36 @@ def _token_from_output(output: str) -> str:
 def _looks_like_missing_app(output: str) -> bool:
     lowered = (output or "").lower()
     return "no app with name" in lowered or "not found" in lowered or "no such app" in lowered
+
+
+def _device_from_detail(detail: str) -> str:
+    """Fizgig 已就绪 · NVIDIA L4 -> NVIDIA L4."""
+    text = str(detail or "")
+    if "·" not in text:
+        return ""
+    return text.split("·")[-1].strip()
+
+
+def _gpu_spec(value: str) -> str:
+    """Compare GPU specs: case, spaces and the L4->A10G arrow do not matter."""
+    text = str(value or "").replace("→", "->").replace(",", "->")
+    return " ".join(text.upper().split())
+
+def _device_matches(want: str, device: str) -> bool:
+    """Does the card Fizgig reports satisfy the requested spec?
+
+    Modal returns either "NVIDIA L4" or "NVIDIA A10" for A10G (AWS naming),
+    so the names are compared loosely after the vendor prefix is dropped.
+    """
+    if not device:
+        return True                     # unknown: never force a redeploy on a guess
+    wanted = _gpu_spec(want).replace("NVIDIA", "").split("->")[0].strip()
+    have = _gpu_spec(device).replace("NVIDIA", "").strip()
+    if not wanted:
+        return True
+    if wanted == have or have.startswith(wanted) or wanted.startswith(have):
+        return True
+    return wanted.startswith("A10") and have.startswith("A10")
 
 
 class ModalRuntime:
@@ -448,6 +558,7 @@ class ModalRuntime:
         self._idle_since = self._state.get("idle_since")
         self._saw_work = bool(self._state.get("saw_work"))
         self._auto_stopped = bool(self._state.get("auto_stopped"))
+        self._device = str(self._state.get("device") or "")
         self._holds: dict[str, str] = {}
         self._thread: threading.Thread | None = None
         self._monitor: threading.Thread | None = None
@@ -476,6 +587,7 @@ class ModalRuntime:
             "idle_since": self._idle_since,
             "saw_work": self._saw_work,
             "auto_stopped": self._auto_stopped,
+            "device": self._device,
         }
         path = _state_path(self._data_dir())
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -553,11 +665,14 @@ class ModalRuntime:
                 "ready_at": self._ready_at,
                 "stopped_at": self._stopped_at,
                 "auto_stopped": self._auto_stopped,
+                "device": self._device,
                 "auto_stop_wait": wait,
                 "holds": [{"id": hold_id, "reason": reason}
                           for hold_id, reason in self._holds.items()],
                 "fizgig_url": str(fizgig.get("url") or ""),
                 "has_proxy_token": bool(fizgig.get("proxy_token")),
+                "gpu_catalog": gpu_catalog.catalog_payload(),
+                "gpu_price_source": gpu_catalog.PRICE_SOURCE,
                 "queue": {
                     "jobs": len(jobs),
                     "busy": busy,
@@ -689,18 +804,49 @@ class ModalRuntime:
             deployed = True
 
             joined = "\n".join([*self._logs[-80:], output])
-            url = (_extract_url(joined, str(config["app_name"]))
-                   or str(self._fizgig_config().get("url") or ""))
-            if not url:
+            # `modal deploy` prints the dashboard link only. The web_server
+            # endpoint comes from Modal itself, or from the last launch that
+            # worked; never from the saved Fizgig url when that is a local one.
+            candidates: list[str] = []
+            for candidate in (
+                _extract_url(joined, str(config["app_name"])),
+                _app_web_url(config),
+                _known_modal_url(self._data_dir()),
+                str(self._fizgig_config().get("url") or ""),
+            ):
+                if candidate and candidate not in candidates:
+                    candidates.append(candidate)
+            modal_candidates = [item for item in candidates if ".modal.run" in item]
+            if not modal_candidates:
                 raise ModalRuntimeError(
-                    "Modal 部署成功，但没有发现 Fizgig Web URL；请在启动配置里填写 Fizgig URL"
+                    "Modal 部署成功，但没有拿到 *.modal.run 地址；"
+                    "请在启动配置里填写 Fizgig Web URL"
                 )
+            url = modal_candidates[0]
+            confirmed = False
+            for candidate in (modal_candidates if len(modal_candidates) > 1 else []):
+                ok, detail = self._probe(candidate, token)
+                if ok:
+                    url = candidate
+                    confirmed = True
+                    break
+                self._log(f"{candidate} 还没响应：{detail}")
             self._save_fizgig({"url": url})
             with self._lock:
                 self._phase = "starting_fizgig"
                 self._detail = "Modal 已部署，正在唤醒 Fizgig"
                 self._save_state_locked()
             self._log(f"Fizgig endpoint: {url}")
+            if confirmed:
+                with self._lock:
+                    self._phase = "ready"
+                    self._owned = True
+                    self._ready_at = self._clock()
+                    self._error = ""
+                    self._detail = "Fizgig 已就绪"
+                    self._save_state_locked()
+                self._log("Fizgig 已就绪")
+                return
 
             deadline = self._clock() + int(config["startup_timeout_seconds"])
             last = "Fizgig 还没有响应"
@@ -714,6 +860,8 @@ class ModalRuntime:
                         self._error = ""
                         self._detail = detail or "Fizgig 已就绪"
                         self._save_state_locked()
+                    self._device = _device_from_detail(detail)
+                    self._save_state_locked()
                     self._log(f"Fizgig 已就绪：{self._detail}")
                     return
                 last = detail or last
@@ -725,36 +873,17 @@ class ModalRuntime:
             raise ModalRuntimeError(f"等待 Fizgig 启动超时：{last}")
         except Exception as exc:  # noqa: BLE001 - surfaced as a launch failure
             error = _clean_line(str(exc))
-            cleanup_ok = True
-            cleanup_error = ""
-            if deployed and not self._cancel.is_set():
-                with self._lock:
-                    self._phase = "stopping"
-                    self._detail = "启动失败，正在回收 Modal 资源"
-                    self._save_state_locked()
-                self._log("启动失败；尝试停止刚部署的 Modal 应用…")
-                try:
-                    code, output = self._stop_app(config)
-                    if code != 0 and not _looks_like_missing_app(output):
-                        cleanup_ok = False
-                        cleanup_error = output.strip()[-300:]
-                except Exception as stop_exc:  # noqa: BLE001 - preserve the launch error
-                    cleanup_ok = False
-                    cleanup_error = str(stop_exc)
-                if cleanup_ok:
-                    self._log("已停止 Modal 应用，GPU 资源已释放")
+            # A failed launch leaves the deployment alone: Modal bills per
+            # request, an idle app costs nothing, and tearing it down only
+            # turns the next attempt into another cold start.
             with self._lock:
                 if self._cancel.is_set():
                     # stop() owns the final state; a cancelled deploy must not
                     # overwrite the resolved stopped/error status afterwards.
                     return
                 self._phase = "error"
-                self._owned = bool(deployed and not cleanup_ok)
+                self._owned = deployed
                 self._error = error
-                if deployed and cleanup_ok:
-                    self._error = f"{error}；已自动停止 Modal，释放 GPU"
-                elif deployed and not cleanup_ok:
-                    self._error = f"{error}；自动停止失败，请手动停止 Modal：{cleanup_error}"
                 self._detail = self._error
                 self._save_state_locked()
             self._log(f"启动失败：{self._error}")
@@ -782,6 +911,57 @@ class ModalRuntime:
         if wait:
             thread.join()
         return self.status()
+
+    def current_gpu(self) -> str:
+        """The GPU this instance deploys with (a fallback chain is allowed)."""
+        return str(self._config().get("gpu") or "").strip()
+
+    def fizgig_url(self) -> str:
+        """Where the queue's Fizgig client points right now."""
+        return str(self._fizgig_config().get("url") or "").strip()
+
+    def launch_config(self) -> dict[str, Any]:
+        """The active launch instance, as the settings panel sees it."""
+        return self._config()
+
+    def ensure_gpu(self, gpu_id: str, *, timeout: float = 600.0) -> tuple[bool, str]:
+        """Redeploy on gpu_id when needed; the app must be idle.
+
+        Two things can be wrong: the deployment spec (wanted vs configured) or
+        the card the running container actually got. Modal's scheduler does not
+        wait for a better card, so a fallback list like L4->A10G almost always
+        lands on A10G and stays there for the container's whole life. The spec
+        is therefore compared strictly, and the device Fizgig reports decides
+        whether a redeploy is needed.
+        """
+        wanted = str(gpu_id or "").strip()
+        if not wanted:
+            return True, ""
+        current = self.current_gpu()
+        on_modal = ".modal.run" in self.fizgig_url()
+        device = self._device
+        if on_modal and not device and self._phase == "ready":
+            ok, detail = self._probe(self.fizgig_url(), self._token())
+            if ok:
+                device = _device_from_detail(detail)
+                if device:
+                    self._device = device
+                    self._save_state_locked()
+        up = self._phase in {"ready", "starting_fizgig", "deploying", "preparing"}
+        if up and _gpu_spec(current) == _gpu_spec(wanted)                 and _device_matches(wanted, device):
+            return True, ""
+        note = f"（容器实际是 {device}）" if device else ""
+        self._log(f"切换 GPU：{current or '未设置'} → {wanted}{note}")
+        save_config(self._data_dir(), {"gpu": wanted})
+        if self._phase in {"ready", "starting_fizgig", "deploying", "preparing"}:
+            self.stop(wait=True)
+        self.start()
+        # Not waited on here: the queue's ready_check parks the job until the
+        # new container answers, so the queue lock is never held for minutes.
+        return True, f"已开始切换到 {wanted}"
+
+    def _token(self) -> str:
+        return str(self._fizgig_config().get("proxy_token") or "")
 
     def _stop_worker(self) -> None:
         config = self._config()

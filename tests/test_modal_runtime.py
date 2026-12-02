@@ -283,9 +283,10 @@ def test_failed_fizgig_wakeup_reclaims_the_deployed_app(tmp_path):
     runtime.start(wait=True)
     status = runtime.status()
     assert status["phase"] == "error"
-    assert status["owned"] is False
-    assert "已自动停止 Modal" in status["error"]
-    assert stopped == ["modal-fizgig"]
+    # a failed wake-up leaves the deployment alone: Modal bills per request,
+    # so tearing the app down only costs another cold start next time
+    assert stopped == []
+    assert "已自动停止" not in status["error"]
 
 
 def test_restart_after_interrupted_launch_keeps_a_manual_stop_path(tmp_path):

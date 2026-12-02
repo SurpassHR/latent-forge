@@ -37,6 +37,8 @@ from PIL import Image, ImageOps
 from ldp import fetch
 from ldp import i2i as i2i_store
 from ldp import schemes as scheme_mod
+from ldp import gpu_catalog
+from ldp import vram_estimate
 from ldp.agent import AgentManager
 from ldp.agent_models import (AgentModelError, CodexModelRegistry,
                               ModelUnavailableError)
@@ -103,12 +105,57 @@ DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 agent_model_registry = CodexModelRegistry(lambda: DATA_DIR)
 agent_manager = AgentManager(ROOT, lambda: DATA_DIR, model_registry=agent_model_registry)
+def _training_preflight(job: dict) -> tuple[bool, str]:
+    """Pick the cheapest allowed Modal GPU that fits this job.
+
+    Runs before the dataset upload: the GPU is part of the deployment spec, so
+    a mismatch means stop + deploy on the new card, and the job must not have
+    been half-started on the old one.
+    """
+    plan = vram_estimate.plan_for_job(job)
+    config = modal_runtime.launch_config()
+    current = str(config.get("gpu") or "").strip()
+    if not config.get("configured") or ".modal.run" not in modal_runtime.fizgig_url():
+        job["resource_plan"] = {**plan, "gpu": current,
+                                "reason": "Fizgig 不是 Modal 部署，跳过换卡"}
+        return True, ""
+    if not config.get("auto_gpu", True):
+        job["resource_plan"] = {**plan, "gpu": current,
+                                "reason": "自动选择已关闭，沿用固定 GPU"}
+        return True, ""
+    if not plan.get("known"):
+        job["resource_plan"] = {**plan, "gpu": current}
+        return True, ""
+    allowed = config.get("allowed_gpus") or list(gpu_catalog.DEFAULT_ALLOWED)
+    target = gpu_catalog.pick(float(plan["need_gb"]), allowed)
+    if not target:
+        biggest = max(gpu_catalog.usable_gb(item) for item in allowed) if allowed else 0.0
+        job["resource_plan"] = {**plan, "gpu": ""}
+        return False, (f"允许的 GPU 都装不下：预计需要 {plan['need_gb']:.1f} GB，"
+                       f"其中最大可用 {biggest:.1f} GB；把更大的卡加入允许列表")
+    entry = gpu_catalog.gpu(target)
+    plan.update({"gpu": target, "usd_per_hour": entry.usd_per_hour if entry else 0.0})
+    # ensure_gpu also checks the card the container actually got: Modal never
+    # waits for a better GPU, so a spec match can still be the wrong silicon.
+    ok, detail = modal_runtime.ensure_gpu(target)
+    if detail.startswith("已开始切换"):
+        plan["switched_from"] = current
+    job["resource_plan"] = plan
+    if not ok:
+        return False, f"切换到 {target} 失败：{detail}"
+    phase = str((modal_runtime.status() or {}).get("phase") or "")
+    if phase not in {"ready"}:
+        return False, f"Modal 正在按 {target} 启动，任务继续排队"
+    return True, ""
+
+
 training_queue = TrainingQueue(
     lambda: DATA_DIR / "train_queue.sqlite3",
     client_factory=lambda: _fizgig_client(),
     dataset_check=lambda name: _dataset_dir(name) is not None,
     upload_dataset=lambda name: _fizgig_upload(name),
     ready_check=lambda: modal_runtime.ready_state(),
+    preflight=_training_preflight,
     samples_dir=lambda: DATA_DIR / "train_samples",
     sample_fallback=lambda path, target: modal_runtime.fetch_volume_file(path, target),
     on_completed=lambda job: _hf_backup_after(job),
@@ -2947,12 +2994,20 @@ modal_runtime = ModalRuntime(
 )
 
 
+_FIZGIG_PAYLOAD_CACHE: dict = {"at": 0.0, "url": "", "payload": None}
+_FIZGIG_PAYLOAD_TTL = 20.0
+
+
 def _fizgig_payload() -> dict:
     cfg = load_config(DATA_DIR)
     public = public_config(cfg, fizgig_public_instances(DATA_DIR))
     if not cfg["url"]:
         return {**public, "connected": False,
                 "detail": "尚未连接 Fizgig：部署 modal-fizgig 后，在这里填入 Web URL 和 Modal 代理令牌"}
+    cached = _FIZGIG_PAYLOAD_CACHE
+    if (cached["payload"] and cached["url"] == cfg["url"]
+            and time.time() - float(cached["at"]) < _FIZGIG_PAYLOAD_TTL):
+        return {**cached["payload"]}
     try:
         client = _fizgig_client()
         schema = client.schema()
@@ -2960,10 +3015,12 @@ def _fizgig_payload() -> dict:
         run = client.run()
         datasets = client.datasets()
         outputs = client.outputs()
-        return {**public, "connected": True,
-                "detail": f"Fizgig 已连接 · {stats.get('device_name') or 'GPU'}",
-                "schema": schema, "stats": stats, "run": run,
-                "datasets": datasets, "outputs": outputs}
+        payload = {**public, "connected": True,
+                   "detail": f"Fizgig 已连接 · {stats.get('device_name') or 'GPU'}",
+                   "schema": schema, "stats": stats, "run": run,
+                   "datasets": datasets, "outputs": outputs}
+        _FIZGIG_PAYLOAD_CACHE.update(at=time.time(), url=cfg["url"], payload=payload)
+        return {**payload}
     except FizgigError as exc:
         return {**public, "connected": False, "detail": str(exc)}
 
@@ -3200,8 +3257,21 @@ def start_fizgig_training(body: FizgigTrainBody):
         return _fizgig_error(exc)
 
 
+def _training_has_active_run() -> bool:
+    try:
+        jobs = training_queue.summary().get("jobs") or []
+    except Exception:  # noqa: BLE001 - a broken queue must not break the log view
+        return False
+    return any(str(job.get("status") or "") in {"uploading", "starting", "running"}
+               for job in jobs)
+
+
 @app.get("/api/fizgig/run")
 def fizgig_run(since: int = 0):
+    # Idle: answer from memory. Polling a Modal container with nothing to train
+    # keeps it warm (and billed) for as long as the page stays open.
+    if not _training_has_active_run():
+        return {"run": None, "logs": [], "next": since}
     try:
         client = _fizgig_client()
         run = client.run()
@@ -3267,6 +3337,8 @@ class ModalRuntimeBody(BaseModel):
     profile: str | None = None
     environment: str | None = None
     gpu: str | None = None
+    allowed_gpus: list[str] | None = None
+    auto_gpu: bool | None = None
     min_containers: int | None = Field(default=None, ge=0, le=1)
     scaledown_seconds: int | None = Field(default=None, ge=60, le=3600)
     prefetch_models: bool | None = None
@@ -3385,6 +3457,8 @@ class ModalInstanceBody(BaseModel):
     profile: str | None = None
     environment: str | None = None
     gpu: str | None = None
+    allowed_gpus: list[str] | None = None
+    auto_gpu: bool | None = None
     min_containers: int | None = Field(default=None, ge=0, le=1)
     scaledown_seconds: int | None = Field(default=None, ge=60, le=3600)
     prefetch_models: bool | None = None
@@ -3637,10 +3711,6 @@ class TrainingContinueBody(BaseModel):
     confirm_stop: bool = False
 
 
-class TrainingRecoverBody(BaseModel):
-    include_checkpoints: bool = False
-
-
 class SamplePromptsBody(BaseModel):
     dataset: str = Field(min_length=1, max_length=64)
     count: int = Field(default=4, ge=1, le=8)
@@ -3785,41 +3855,32 @@ def continue_training(job_id: str, body: TrainingContinueBody):
         return _queue_error(exc)
 
 
-@app.post("/api/train/queue/{job_id}/recover")
-def recover_training_artifacts(job_id: str, body: TrainingRecoverBody):
-    """Recover previews/LoRA files: from the Fizgig host first, Modal second."""
-    job = next((item for item in training_queue.summary().get("jobs", [])
-                if item.get("id") == job_id), None)
-    if job is None:
-        return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
-    if job.get("status") in {"queued", "uploading", "starting", "running"}:
-        return JSONResponse({"error": "训练还在进行；完成后再恢复产物"}, status_code=400)
-    try:
-        # A run on a plain Fizgig host has nothing in the Modal volume; try
-        # that host's own download API first and only fall back to Modal.
-        fizgig_error = ""
-        try:
-            artifacts = _recover_job_from_fizgig(
-                job, include_checkpoints=body.include_checkpoints)
-        except Exception as exc:      # noqa: BLE001 - fall through to Modal
-            artifacts = []
-            fizgig_error = str(exc)
-        samples = None
-        if not artifacts:
-            try:
-                samples, artifacts = _recover_job_from_volume(
-                    job, include_samples=True, include_artifacts=True,
-                    include_checkpoints=body.include_checkpoints,
-                )
-            except (ValueError, OSError) as exc:
-                detail = f"Fizgig 里没有找到产物（{fizgig_error}）" if fizgig_error else str(exc)
-                raise ValueError(detail) from exc
-        if not (samples or artifacts):
-            raise ValueError("Fizgig 和 Modal Volume 里都没有找到这次训练的样例或 .safetensors 文件")
-        updated = training_queue.apply_recovery(job_id, samples=samples, artifacts=artifacts)
-        return {"ok": True, "job": updated, "samples": samples or [], "artifacts": artifacts or []}
-    except (ValueError, OSError) as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+@app.get("/api/hf/download-command")
+def hf_download_command(request: Request, repo: str = "", path: str = ""):
+    """A paste-and-run command for one private Hub file (token included).
+
+    The command carries the local HF token, so it is only served to loopback
+    callers (testclient is TestClient's host).
+    """
+    from ldp import hf_backup
+
+    host = (request.client.host if request.client else "") or ""
+    if host not in {"127.0.0.1", "::1", "localhost", "testclient", "testserver"}:
+        return JSONResponse({"error": "只允许本机访问"}, status_code=403)
+
+    repo = repo.strip().strip("/")
+    path = path.strip().lstrip("/")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not path or ".." in path:
+        return JSONResponse({"error": "仓库或路径不合法"}, status_code=400)
+    token = hf_backup.token()
+    if not token:
+        return JSONResponse(
+            {"error": "本机没有 Hugging Face 令牌（~/.huggingface/token 或 HF_TOKEN）"},
+            status_code=400)
+    url = f"https://huggingface.co/{repo}/resolve/main/{path}"
+    name = path.rsplit("/", 1)[-1] or "file"
+    command = f"curl -L -H 'Authorization: Bearer {token}' '{url}' -o '{name}'"
+    return {"command": command, "url": url, "file": name}
 
 
 @app.post("/api/train/queue/{job_id}/stop")
@@ -5955,6 +6016,28 @@ def raw_listing(name: str):
     return {"name": name, "preset": _raw_preset(name), "items": items}
 
 
+def _attach_imports_to_review(name: str, files: list[str]) -> int:
+    """Let images imported during a review join that round.
+
+    A topup job reviews a fixed snapshot (job.review_files); anything dropped,
+    pasted or picked into the raw folder afterwards would otherwise never show
+    up in the gallery or the approve.
+    """
+    if not files:
+        return 0
+    job = next((item for item in manager.jobs.values()
+                if item.name == name and item.status == "review"), None)
+    if job is None or job.review_files is None:
+        return 0
+    added = [item for item in files if item not in job.review_files]
+    if added:
+        job.review_files.extend(added)
+        job.emit({"type": "log",
+                  "message": f"审核批次新增 {len(added)} 张（手动导入）"})
+        job.save()
+    return len(added)
+
+
 @app.post("/api/raw/{name}/import")
 async def import_raw_images(name: str, files: list[UploadFile] = File(...),
                             origin: str = Form("upload")):
@@ -5993,7 +6076,8 @@ async def import_raw_images(name: str, files: list[UploadFile] = File(...),
         summary = import_raw_dir(staged, raw, recursive=False, origin=label)
         for reason, count in pre_skipped.items():
             summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
-        return {"ok": True, "name": name, **summary}
+        added = _attach_imports_to_review(name, summary.get("files") or [])
+        return {"ok": True, "name": name, **summary, "review_added": added}
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     finally:
@@ -6158,63 +6242,6 @@ def _workflow_stop_training(job_id: str) -> None:
 
 
 _SAMPLE_MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
-
-
-def _recover_job_from_fizgig(queue_job: dict, *, include_checkpoints: bool = False
-                             ) -> list[dict]:
-    """Pull this run's .safetensors off the Fizgig host through its own API.
-
-    Training does not have to run on the Modal deployment: Fizgig can be a
-    service on another machine (the url in data/fizgig.json), where the Modal
-    volume holds nothing at all. The files are at
-    <output_dir>/<lora>.safetensors and <lora>-0000NN.safetensors, so the
-    names are known without listing the folder.
-    """
-    job_id = str(queue_job.get("id") or "").strip()
-    if not job_id:
-        raise ValueError("训练队列项没有 ID")
-    run = queue_job.get("run") or {}
-    output_dir = str(run.get("output_dir") or "").rstrip("/")
-    lora = str(run.get("lora") or queue_job.get("lora_name") or "").strip()
-    if not output_dir or not lora:
-        raise ValueError("这个训练队列项没有记录输出目录或 LoRA 名称")
-    try:
-        epochs = int(queue_job.get("epochs") or 0)
-    except (TypeError, ValueError):
-        epochs = 0
-    names = [f"{lora}.safetensors"]
-    if include_checkpoints and epochs:
-        names += [f"{lora}-{index:06d}.safetensors" for index in range(1, epochs + 1)]
-    destination = DATA_DIR / "train_outputs" / job_id
-    destination.mkdir(parents=True, exist_ok=True)
-    client = _fizgig_client()
-    recovered: list[dict] = []
-    for name in names:
-        target = destination / name
-        if not target.is_file() or target.stat().st_size <= 0:
-            try:
-                response = client.open_download(f"{output_dir}/{name}")
-            except Exception:      # noqa: BLE001 - a missing epoch file is normal
-                continue
-            try:
-                with target.open("wb") as handle:
-                    for chunk in response.iter_content(1 << 20):
-                        if chunk:
-                            handle.write(chunk)
-            finally:
-                response.close()
-            if not target.is_file() or target.stat().st_size <= 0:
-                target.unlink(missing_ok=True)
-                continue
-        local = _finalize_artifact(destination, target, queue_job)
-        relative = local.relative_to(DATA_DIR).as_posix()
-        recovered.append({
-            "name": local.name,
-            "path": relative,
-            "size": local.stat().st_size,
-            "url": "/data/" + quote(relative, safe="/"),
-        })
-    return recovered
 
 
 def _recover_job_from_volume(queue_job: dict, *, include_samples: bool = True,

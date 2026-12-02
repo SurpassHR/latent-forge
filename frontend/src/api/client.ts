@@ -59,8 +59,6 @@ import type {
   TrainingApproveInput,
   TrainingContinueInput,
   TrainingEnqueueInput,
-  TrainingRecoverInput,
-  TrainingRecoverResult,
   TrainingQueueSummary,
   TrainingSample,
   UiSettings,
@@ -585,10 +583,8 @@ class ApiStudioDataSource implements StudioDataSource {
   trainingSampleUrl(jobId: string, path: string) {
     return `/api/train/queue/${pathPart(jobId)}/sample?path=${encodeURIComponent(path)}`;
   }
-  recoverTraining(jobId: string, input: TrainingRecoverInput = {}) {
-    return json<TrainingRecoverResult>(
-      `/api/train/queue/${pathPart(jobId)}/recover`, 'POST', input,
-    );
+  async hfDownloadCommand(repo: string, path: string): Promise<{ command: string; url: string; file: string }> {
+    return request(`/api/hf/download-command?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`);
   }
   listWorkflows() {
     return request<Workflow[]>('/api/workflows');

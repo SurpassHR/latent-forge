@@ -94,6 +94,8 @@ export function CuratePage() {
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
   const liveJob = jobsQuery.data?.find((entry) => entry.name === name && ['queued', 'running', 'review'].includes(entry.status));
   const rawMode = !job && Boolean(datasetQuery.data?.has_raw) && !liveJob;
+  // Review batches can take extra images too (paste / drop / picker), like i2i.
+  const canImport = rawMode || Boolean(job && job.status === 'review');
   const canReview = canReopenReview(datasetQuery.data, jobsQuery.data ?? []);
   const rawQuery = useQuery({
     queryKey: queryKeys.raw(name),
@@ -181,7 +183,7 @@ export function CuratePage() {
     origin: 'picker' | 'drop' | 'paste',
   ) => {
     const images = rawImageFiles(files);
-    if (!rawMode || importing) return;
+    if (!canImport || importing) return;
     if (!images.length) {
       pushToast({ message: '没有找到可导入的图片（jpg / png / webp）' });
       return;
@@ -192,6 +194,7 @@ export function CuratePage() {
       await Promise.all([
         client.invalidateQueries({ queryKey: queryKeys.raw(name) }),
         client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+        ...(job ? [client.invalidateQueries({ queryKey: queryKeys.review(job.id) })] : []),
       ]);
       const skipped = skippedText(result.skipped);
       if (result.imported) {
@@ -210,10 +213,10 @@ export function CuratePage() {
     } finally {
       setImporting(false);
     }
-  }, [client, datasetQuery.data?.built, importing, name, pushToast, rawMode, source]);
+  }, [canImport, client, datasetQuery.data?.built, importing, job, name, pushToast, source]);
 
   useEffect(() => {
-    if (!rawMode) return;
+    if (!canImport) return;
     const onPaste = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
@@ -224,7 +227,7 @@ export function CuratePage() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [importRawFiles, rawMode]);
+  }, [canImport, importRawFiles]);
 
   const updateReviewCache = (updater: (current: ReviewSession) => ReviewSession) => {
     if (!job) return;
@@ -450,24 +453,24 @@ export function CuratePage() {
     Array.from(event.dataTransfer.types).includes('Files')
   );
   const onDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!rawMode || !dragHasFiles(event)) return;
+    if (!canImport || !dragHasFiles(event)) return;
     event.preventDefault();
     dragDepth.current += 1;
     setDragActive(true);
   };
   const onDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!rawMode || !dragHasFiles(event)) return;
+    if (!canImport || !dragHasFiles(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
   };
   const onDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!rawMode || !dragHasFiles(event)) return;
+    if (!canImport || !dragHasFiles(event)) return;
     event.preventDefault();
     dragDepth.current = Math.max(0, dragDepth.current - 1);
     if (dragDepth.current === 0) setDragActive(false);
   };
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!rawMode || !dragHasFiles(event)) return;
+    if (!canImport || !dragHasFiles(event)) return;
     event.preventDefault();
     dragDepth.current = 0;
     setDragActive(false);
@@ -599,7 +602,7 @@ export function CuratePage() {
                   <span className={styles.count}><b>{items.length}</b> 张原图</span>
                 </>
               )}
-              {rawMode && (
+              {canImport && (
                 <>
                   <span className={styles.importHint}>支持拖入 / ⌘V 粘贴</span>
                   <Button icon="upload" onClick={() => importInput.current?.click()} disabled={importing}>
@@ -614,7 +617,7 @@ export function CuratePage() {
             }
           />
 
-          {rawMode && dragActive && (
+          {canImport && dragActive && (
             <div className={styles.dropOverlay} role="status" aria-live="polite">
               <div className={styles.dropCard}>
                 <Icon name="upload" size={30} />

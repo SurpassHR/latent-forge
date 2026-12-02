@@ -16,7 +16,7 @@ const INSTANCES_KEY = ['modal-instances'] as const;
 
 type CreateDraft = { name: string; project_dir: string; gpu: string; startup_timeout_seconds: number };
 
-const EMPTY_CREATE: CreateDraft = { name: '', project_dir: '', gpu: 'L4->A10G', startup_timeout_seconds: 1200 };
+const EMPTY_CREATE: CreateDraft = { name: '', project_dir: '', gpu: 'L4', startup_timeout_seconds: 1200 };
 
 function phaseTone(phase?: ModalRuntimePhase) {
   if (phase === 'ready') return 'accent' as const;
@@ -242,7 +242,7 @@ export function ModalPanel() {
             </div>
             {selected ? (
               <div className={styles.form}>
-                <ModalLaunchForm key={selected.id} initial={selected} warning={warning} onSave={save} />
+                <ModalLaunchForm key={selected.id} initial={selected} warning={warning} catalog={runtime?.gpu_catalog} onSave={save} />
                 {check && check.id === selected.id && (
                   <div className={backend.statusLine}>
                     <span>{check.result.configured ? '路径检查通过' : '路径检查未通过'}</span>
@@ -279,7 +279,7 @@ export function ModalPanel() {
           <Field label="名称"><Input value={createDraft.name} onChange={(event) => setCreateDraft({ ...createDraft, name: event.target.value })} placeholder="Modal L4" /></Field>
           <Field label="modal-fizgig 目录" hint="包含 app.py 与 deployment_config.py"><Input value={createDraft.project_dir} onChange={(event) => setCreateDraft({ ...createDraft, project_dir: event.target.value })} placeholder="~/Projects/…/modal-fizgig" /></Field>
           <div className={backend.fields}>
-            <Field label="GPU" hint="映射到 MODAL_GPU"><Input value={createDraft.gpu} onChange={(event) => setCreateDraft({ ...createDraft, gpu: event.target.value })} placeholder="L4->A10G" /></Field>
+            <Field label="GPU" hint="映射到 MODAL_GPU"><Input value={createDraft.gpu} onChange={(event) => setCreateDraft({ ...createDraft, gpu: event.target.value })} placeholder="L4" /></Field>
             <Field label="启动超时（秒）"><Input type="number" min={60} max={7200} value={createDraft.startup_timeout_seconds} onChange={(event) => setCreateDraft({ ...createDraft, startup_timeout_seconds: Math.max(60, Number(event.target.value) || 60) })} /></Field>
           </div>
           <p className={styles.hint}>新增后可以继续在这个面板里补充 app.py、profile、保活与释放策略。</p>

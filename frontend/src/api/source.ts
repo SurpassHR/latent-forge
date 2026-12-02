@@ -59,8 +59,6 @@ import type {
   TrainingApproveInput,
   TrainingContinueInput,
   TrainingEnqueueInput,
-  TrainingRecoverInput,
-  TrainingRecoverResult,
   TrainingQueueSummary,
   TrainingSample,
   UiSettings,
@@ -184,6 +182,7 @@ export interface StudioDataSource {
     overwrite?: boolean; delete_sources?: boolean;
   }): Promise<MergeDatasetsResult>;
   discardRaw(name: string): Promise<void>;
+  hfDownloadCommand(repo: string, path: string): Promise<{ command: string; url: string; file: string }>;
   exportUrl(name: string, trigger: string): string;
   importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
 
@@ -239,7 +238,6 @@ export interface StudioDataSource {
   removeTraining(jobId: string): Promise<TrainingQueueSummary>;
   getTrainingSamples(jobId: string): Promise<{ job_id: string; items: TrainingSample[]; error?: string }>;
   trainingSampleUrl(jobId: string, path: string): string;
-  recoverTraining(jobId: string, input?: TrainingRecoverInput): Promise<TrainingRecoverResult>;
 
   listWorkflows(): Promise<Workflow[]>;
   getWorkflow(workflowId: string): Promise<Workflow>;

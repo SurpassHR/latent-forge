@@ -109,6 +109,24 @@ def test_repo_name_can_follow_the_run():
     assert all(item["repo"] == "me/demo_1" for item in api.uploaded)
 
 
+def test_one_repo_per_lora_when_the_template_uses_target():
+    api = FakeApi()
+    result = hf_backup.upload_run(FakeClient(), "demo_1",
+                                  cfg(repo="me/{target}"), dataset="gonggong",
+                                  target="demo", api=api)
+
+    assert result["repo"] == "me/demo"          # not me/demo_1: one repo per LoRA
+    assert api.created == [("me/demo", True)]
+    assert api.uploaded[0]["name"] == "gonggong/demo_1/loras/demo_1.safetensors"
+
+
+def test_repo_and_prefix_accept_target_lora_and_dataset():
+    repo, prefix = hf_backup.repo_and_prefix(
+        {"repo": "me/{target}", "path": "{dataset}/{target}/{lora}"},
+        dataset="ds", lora="run_3", target="style")
+    assert (repo, prefix) == ("me/style", "ds/style/run_3")
+
+
 def test_a_file_that_did_not_land_blocks_the_delete():
     api = FakeApi(drop={"gonggong/demo_1/samples/demo_1_e0.png"})
     client = FakeClient()
@@ -140,3 +158,36 @@ def test_config_defaults_and_patch_round_trip(tmp_path):
     assert saved["repo"] == "me/x"
     assert saved["include"]["samples"] is False
     assert json.loads((tmp_path / "hf_backup.json").read_text())["repo"] == "me/x"
+
+
+def test_download_command_carries_the_local_token(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import server as server_mod
+
+    monkeypatch.setattr(hf_backup, "token", lambda: "hf_test")
+    client = TestClient(server_mod.app)
+
+    response = client.get("/api/hf/download-command", params={
+        "repo": "me/repo", "path": "ds/run/loras/run.safetensors"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["file"] == "run.safetensors"
+    assert "Authorization: Bearer hf_test" in body["command"]
+    assert body["url"] == ("https://huggingface.co/me/repo/resolve/main/"
+                           "ds/run/loras/run.safetensors")
+
+
+def test_download_command_rejects_bad_paths(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import server as server_mod
+
+    monkeypatch.setattr(hf_backup, "token", lambda: "hf_test")
+    client = TestClient(server_mod.app)
+
+    assert client.get("/api/hf/download-command", params={
+        "repo": "me/repo", "path": "../etc/passwd"}).status_code == 400
+    assert client.get("/api/hf/download-command", params={
+        "repo": "no-slash", "path": "a/b.safetensors"}).status_code == 400

@@ -43,6 +43,9 @@ export function TrainPage() {
   const connected = Boolean(fizgig?.connected);
   const lastRuntimePhase = useRef(runtime?.phase);
   const [liveRun, setLiveRun] = useState<FizgigRun | undefined>(undefined);
+  // Only stream while something is actually training: a 4s poll against a
+  // Modal container with nothing to do keeps it warm (and billed) forever.
+  const [streaming, setStreaming] = useState(false);
   const run = liveRun ?? fizgig?.run;
   const running = isRunning(run);
   const paused = run?.state === 'paused';
@@ -125,10 +128,17 @@ export function TrainPage() {
   }, [client, runtime?.phase]);
 
   useEffect(() => {
+    const state = String(fizgig?.run?.state || '');
+    if (['starting', 'running', 'paused'].includes(state)) setStreaming(true);
+  }, [fizgig?.run?.state]);
+
+  useEffect(() => {
     if (!connected) {
       setLiveRun(undefined);
+      setStreaming(false);
       return;
     }
+    if (!streaming) return;
     let alive = true;
     const tick = async () => {
       try {
@@ -139,6 +149,8 @@ export function TrainPage() {
           setLogs((current) => [...current.slice(-160), ...result.logs.map((line) => String(line.text ?? line))]);
         }
         since.current = result.next || since.current;
+        const next = String(result.run?.state || '');
+        if (!['starting', 'running', 'paused'].includes(next)) setStreaming(false);
       } catch {
         // The status query owns connection errors; the log stream is best-effort.
       }
@@ -146,7 +158,7 @@ export function TrainPage() {
     void tick();
     const timer = window.setInterval(tick, 4_000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [connected, source]);
+  }, [connected, source, streaming]);
 
   const refresh = async () => {
     await Promise.all([

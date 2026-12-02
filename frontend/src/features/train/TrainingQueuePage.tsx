@@ -211,13 +211,15 @@ export function TrainingQueuePage() {
     pushToast({ message: `${job.name} 已重新排队`, tone: 'success' });
   });
 
-  const recover = (job: TrainingQueueJob) => run('recover', job, async () => {
-    const result = await source.recoverTraining(job.id);
-    pushToast({
-      message: `已恢复 ${result.samples.length} 张样例、${result.artifacts.length} 个 LoRA 文件`,
-      tone: 'success',
-    });
-  });
+  const copyHfCommand = async (repo: string, path: string) => {
+    try {
+      const result = await source.hfDownloadCommand(repo, path);
+      await navigator.clipboard.writeText(result.command);
+      pushToast({ message: `已复制 ${result.file} 的下载命令（含令牌）`, tone: 'success' });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '复制失败', tone: 'danger' });
+    }
+  };
 
   const approve = async () => {
     if (!approveJob) return;
@@ -320,8 +322,8 @@ export function TrainingQueuePage() {
       onRemove={() => setRemoveJob(job)}
       onApprove={() => setApproveJob(job)}
       onContinue={() => setContinueJob(job)}
-      onRecover={() => void recover(job)}
       onDetails={() => setDetailJobId(job.id)}
+      onCopyHf={(repo, path) => void copyHfCommand(repo, path)}
     />
   );
 
@@ -643,7 +645,8 @@ function DatasetGroupCard({ group, onOpen }: { group: TrainingGroup; onOpen: () 
 }
 
 function QueueCard({
-  job, busy, sampleUrl, onSamples, onSample, onStop, onRetry, onRemove, onApprove, onContinue, onRecover, onDetails,
+  job, busy, sampleUrl, onSamples, onSample, onStop, onRetry, onRemove, onApprove, onContinue, onDetails,
+  onCopyHf,
 }: {
   job: TrainingQueueJob;
   busy: string;
@@ -655,8 +658,8 @@ function QueueCard({
   onRemove: () => void;
   onApprove: () => void;
   onContinue: () => void;
-  onRecover: () => void;
   onDetails: () => void;
+  onCopyHf: (repo: string, path: string) => void;
 }) {
   const active = ACTIVE_STATUS.includes(job.status);
   const waiting = job.status === 'waiting_approval';
@@ -670,7 +673,7 @@ function QueueCard({
     }))
     .filter((item): item is { group: (typeof promptGroups)[number]; sample: TrainingSample } => Boolean(item.sample));
   const artifacts = job.artifacts ?? [];
-  const recoverable = ['completed', 'stopped', 'failed', 'interrupted'].includes(job.status);
+  const hfLoras = (job.backup?.paths ?? []).filter((path) => path.includes('/loras/'));
   const promptCount = job.sample_prompts?.length
     ?? job.sample_prompt.split('\n').filter((line) => line.trim()).length;
   return (
@@ -704,6 +707,26 @@ function QueueCard({
         <span>{job.family}</span><i />
         <span>{job.epochs} epochs</span><i />
         <span>{job.megapixels} MP</span><i />
+        {job.resource_plan?.gpu && (
+          <>
+            <span
+              title={job.resource_plan.need_gb != null
+                ? `预计峰值 ${job.resource_plan.need_gb.toFixed(1)} GB（评估含 15% 余量）`
+                : job.resource_plan.reason || '没有显存基准'}
+            >
+              {job.resource_plan.need_gb != null ? `≈${job.resource_plan.need_gb.toFixed(1)} GB` : '显存未知'}
+              {' → '}{job.resource_plan.gpu}
+              {' · $'}{(job.resource_plan.usd_per_hour ?? 0).toFixed(2)}/h
+            </span>
+            <i />
+            {job.resource_plan.switched_from && (
+              <>
+                <span>已从 {job.resource_plan.switched_from} 换卡</span>
+                <i />
+              </>
+            )}
+          </>
+        )}
         {promptCount ? <><span title={job.sample_prompts?.join('\n') || job.sample_prompt}>{promptCount} prompts</span><i /></> : null}
         <span>{formatDate(job.created)}</span>
         {job.parent_test && <><i /><span>测试通过后的正式训练</span></>}
@@ -752,7 +775,32 @@ function QueueCard({
           </button>
         </div>
       )}
-      {artifacts.length > 0 && (
+      {job.backup && (job.backup.state === 'done' || job.backup.state === 'failed') && (
+        <div className={styles.jobMeta}>
+          {job.backup.state === 'done' ? (
+            <>
+              <span>
+                已备份 Hugging Face · {job.backup.repo}
+                {job.backup.files ? ` · ${job.backup.files} 文件` : ''}
+                {job.backup.bytes ? ` · ${formatBytes(job.backup.bytes)}` : ''}
+              </span>
+              <i />
+              <a href={`https://huggingface.co/${job.backup.repo}`} target="_blank" rel="noreferrer">
+                打开仓库
+              </a>
+              {job.backup.skipped?.length ? (
+                <>
+                  <i />
+                  <span title={job.backup.skipped.join('\n')}>部分内容跳过</span>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <span title={job.backup.error || '备份失败'}>Hugging Face 备份失败</span>
+          )}
+        </div>
+      )}
+      {(artifacts.length > 0 || hfLoras.length > 0) && (
         <div className={styles.artifacts}>
           <span className={styles.label}>
             {job.strategy === 'test' ? '测试 LoRA' : job.strategy === 'continue' ? '续训 LoRA' : '正式训练 LoRA'}
@@ -769,6 +817,31 @@ function QueueCard({
               <small>{formatBytes(artifact.size)}</small>
             </a>
           ))}
+          {job.backup?.repo && hfLoras.map((path) => {
+            const name = path.split('/').pop() || path;
+            return (
+              <span key={path} className={styles.hfItem}>
+                <a
+                  href={'https://huggingface.co/' + job.backup?.repo + '/resolve/main/' + path}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={'Hugging Face 归档 · ' + path}
+                >
+                  <Icon name="download" size={12} />
+                  <span>{name}</span>
+                  <small>HF</small>
+                </a>
+                <button
+                  type="button"
+                  className={styles.hfCopy}
+                  title="复制带令牌的 curl 下载命令（私有仓需要）"
+                  onClick={() => job.backup?.repo && onCopyHf(job.backup.repo, path)}
+                >
+                  复制命令
+                </button>
+              </span>
+            );
+          })}
         </div>
       )}
       <div className={styles.jobActions}>
@@ -782,11 +855,6 @@ function QueueCard({
         )}
         {samples.length > 0 && <Button size="sm" icon="zoom" onClick={onSamples}>查看样例</Button>}
         <Button size="sm" icon="list" onClick={onDetails}>详情</Button>
-        {recoverable && (samples.length === 0 || artifacts.length === 0) && (
-          <Button size="sm" icon="download" onClick={onRecover} disabled={busy === `recover:${job.id}`}>
-            {busy === `recover:${job.id}` ? '恢复中…' : '恢复产物'}
-          </Button>
-        )}
         {!active && <Button size="sm" variant="quiet" icon="trash" onClick={onRemove}>移除</Button>}
       </div>
     </article>

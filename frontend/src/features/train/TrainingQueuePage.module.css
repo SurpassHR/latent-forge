@@ -88,6 +88,9 @@
 .artifacts a { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-surface-raised); color: var(--studio-text-secondary); font-size: var(--studio-font-size-micro); text-decoration: none; }
 .artifacts a:hover { border-color: var(--studio-accent); color: var(--studio-text); }
 .artifacts small { color: var(--studio-muted); font-family: var(--studio-font-mono); }
+.hfItem { display: inline-flex; align-items: center; gap: 4px; }
+.hfCopy { padding: 2px 6px; border: 1px solid var(--studio-line); border-radius: 4px; background: transparent; color: var(--studio-muted); font-size: var(--studio-font-size-micro); cursor: pointer; }
+.hfCopy:hover { border-color: var(--studio-accent); color: var(--studio-text); }
 
 .inspector { padding: 14px; }
 .section { padding: 13px 0; border-bottom: 1px solid var(--studio-line); }

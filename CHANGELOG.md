@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### 审核页也能直接补图（对齐 i2i）
+
+- T2I 审核（curate）在有进行中的审核批次时，同样支持 **⌘V 粘贴 / 拖入 / 「导入图片」按钮**；之前只有「数据集原图」模式能用。
+- `POST /api/raw/{name}/import` 在导入后会把新文件名并进正在审核的那一轮（topup 任务的 `review_files` 快照），返回 `review_added`；pipeline 任务本来就是按目录列举，无需处理。
+- 导入完成后同时刷新审核会话，新图立即出现在画廊并可参与排除/确认。
+- 新增 `tests/test_review_import.py`。
+
+### 私有仓的 LoRA 直链带上一键复制命令
+
+- 新增 `GET /api/hf/download-command?repo=&path=`：返回带 `Authorization: Bearer <本机令牌>` 的 curl 命令（令牌取自 HF_TOKEN 或 ~/.huggingface/token），并校验仓库/路径形态，拒绝 `..`。
+- 训练队列卡片里每个 HF 归档的 LoRA 旁多一个「复制命令」按钮，复制后可直接粘贴下载私有仓文件。
+
+### 去掉「恢复产物」，直接给 Hugging Face 下载链接
+
+- 训练队列卡片移除「恢复产物」按钮、`POST /api/train/queue/{id}/recover` 与 Fizgig/Volume 双路恢复的实现；权重统一以 HF 归档为准。
+- 备份结果新增 `paths`（仓内路径），卡片在 LoRA 区域直接列出每个 epoch 的 HF 下载链接（`/resolve/main/<path>`），并保留「打开仓库」。
+- 保留内部的样例回退（`_recover_job_from_volume`）与 `download-outputs` 的 Volume 兜底，仅删除用户可见的恢复入口。
+
+### HF 备份：一个 LoRA 一个仓
+
+- 仓库模板新增 `{target}`（这次训练所属的 LoRA，例如 `gonggong_ill_v2`），旧模板 `{lora}`（本次 run 名，例如 `gonggong_ill_v2_7`）继续兼容。
+- 默认配置迁移为 `repo=SurpassHR/{target}` + `path={dataset}/{lora}`：同一个 LoRA 的每个版本落在同一个仓的不同子目录，不再每次训练新建一个仓库。
+- 训练队列卡片显示备份结果（仓库、文件数、大小、打开链接），state 目录被跳过时给出原因。
+
+### 训练结束后不再空转 Modal
+
+- `GET /api/fizgig/run` 在没有进行中的训练时直接返回空结果，不再去敲 Fizgig 的 `/api/run` + `/api/log`；之前页面开着就会无限轮询，把 Modal 容器一直保活（`/api/log` 每次挂 15 秒再 502）。
+- `GET /api/fizgig` 的五连查询（schema/stats/run/datasets/outputs）加了 20 秒进程内缓存，界面刷新不再放大成整片请求。
+- 训练页的日志流只在真的有 run 在跑时轮询（4 秒一次），run 结束立即停止；之前只要连上 Fizgig 就一直转。
+- Modal 实例默认改成 `min_containers=0`、`scaledown_seconds=300`：空闲 5 分钟容器自己缩容，不再靠 `min_containers=1` 常驻计费；`auto_stop` 仍保持关闭。
+- 新增 `tests/test_fizgig_idle.py`。
+
+### Modal 显卡列表与训练前资源预检
+
+- Modal 启动设置里的 GPU 从自由文本改为可勾选列表（显存 + $/h，价格取自 modal.com/pricing 2026-12-01），并新增「自动选择 GPU」开关；默认允许 L4 / A10G / L40S / A100-40GB。
+- 每个训练任务在启动前按 family × 精度 × 目标像素估算峰值显存（Fizgig 的实测 train_memory 锚点 × 1.15 余量），选允许列表里最便宜且装得下的卡。
+- 预估与当前容器不一致且容器空闲时，自动改 `MODAL_GPU` 重新部署（`ModalRuntime.ensure_gpu`）后再启动；有 run 在跑则保持排队，不打断。
+- 新增 `job.resource_plan`（需要多少 GB、选了哪张卡、$/h、从哪张卡切过来），队列卡片直接显示；未知 family 不自动换卡。
+- 启动失败不再自动停止 Modal 应用（按请求计费，空闲不扣费），只记录错误。
+- 新增 `tests/test_gpu_planning.py`。
+
 ### 设置项不再折叠
 
 - 页面内的 `StepSettings` 检查器（如「PACKAGE 训练包控制台」）改为始终展开，不再显示折叠/展开按钮。

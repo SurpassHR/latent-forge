@@ -6,6 +6,7 @@
 .note { max-width: 310px; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.5; text-align: right; }
 .select { height: 31px; min-height: 31px; font-size: var(--studio-font-size-meta); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.gpuList { display: grid; gap: 6px; padding: 8px 10px; border: 1px dashed var(--studio-line); border-radius: 5px; }
 .hint { margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.6; }
 .hint code { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .warning { margin: 0; padding: 7px 8px; border: 1px solid color-mix(in srgb, var(--studio-crop) 24%, transparent); border-radius: 4px; background: var(--studio-crop-soft); color: var(--studio-crop); font-size: var(--studio-font-size-micro); line-height: 1.55; }

@@ -57,8 +57,9 @@
   loss、LR、ETA、Fizgig run ID、输出目录和产物。
   训练步数不足时可在队列卡片「续训」或调用 MCP `studio_train_continue`，从最新 checkpoint
   继续到更大的总 epochs；不会原地修改正在运行的任务。
-  完成后的样例图和最终 `.safetensors` 会缓存到 `data/train_samples/`、`data/train_outputs/`；
-  若 Modal 已停止，可从 Volume 用队列卡片的「恢复产物」重新取回。
+  完成后的样例图会缓存到 `data/train_samples/<queue-id>/`；正式 LoRA 以 Hugging Face 归档为准，
+  队列卡片直接给出下载链接。界面不再提供「恢复产物」按钮；`download-outputs` 接口仍保留
+  Volume 兜底，仅供脚本/兼容使用。
   `#/train` 可跨数据集查看/停止/重试所有队列项并下载 LoRA。
   队列没有运行中、排队中或待确认的测试后，自动执行 `modal app stop` 释放 GPU；
   Volume 中的模型、数据和 LoRA 保留。
@@ -109,6 +110,13 @@
 npm --prefix frontend run dev:gallery --workspace @xmsthc/studio-ui
 npm --prefix frontend run test:ui:visual
 ```
+
+## 提交 PR
+
+- 从最新 `main` 开 `codex/<short-kebab-slug>` 分支；一个 PR 只做一件事，不直接 push `main`。
+- 标题用英文祈使句（≤72 字符）；正文至少写清：变更内容、为什么、影响面、验证命令与结果、风险与回滚、UI 截图（如有）、归档 manifest（如有）、关联 issue。
+- 模板见 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md)，完整规范见 [AGENTS.md](AGENTS.md) 第 9 节。
+- 合并前至少跑与改动相关的测试和 `git diff --check`；纯文档 PR 也要做链接/表格检查。
 
 ## 启动
 
@@ -306,6 +314,7 @@ i2i 的 start caption 只存档；Fizgig 训练使用 end caption，Edit 指令�
 
 ```
 latent-forge/
+├── AGENTS.md            # 归档/产物命名与位置约定
 ├── server.py            # FastAPI 后端（任务/进度/数据集 API）
 ├── frontend/            # React 19 + TS + Vite 前端（CSS Modules，构建到 dist/）
 │   └── packages/studio-ui/  # 可复用主题、控件、弹层与工作台外壳
@@ -314,24 +323,34 @@ latent-forge/
 │   ├── cli.py           # 命令行入口
 │   ├── modal_runtime.py # Modal deploy / app stop / Fizgig 唤醒与自动释放
 │   └── mcp_server.py    # MCP 工具（stdio，见 docs/mcp.md）
+├── docs/                # 设计、接口、工作流与任务记录
 ├── data/
 │   ├── raw/<任务名>/     # 原图 + meta.jsonl + captions.json（可换参数重新 build）
-│   ├── dataset/<任务名>/ # kohya 格式：0000.jpg + 0000.txt
+│   ├── dataset/<任务名>/ # kohya 格式：0000.<ext> + 0000.txt（保留 png/webp 原扩展名）
+│   ├── review/<任务名>/  # 联系表/审核记录（可再生产物）
 │   ├── raw/<任务名>/_hr_src/  # SeedVR2 未裁放大图
 │   ├── raw/<任务名>/_hr/      # 最终裁剪放大图（训练使用）
 │   ├── raw/<任务名>/crop_state.json  # 裁剪记录与批次完成状态
+│   ├── exports/         # 导出 zip + sidecar manifest（dataset/sources/curate/captions…）
+│   ├── train_outputs/<archive-id>/ # LoRA 本机缓存（普通 tq_*，工作流 wf_*；最终以 HF 为准）
+│   ├── train_samples/<queue-id>/  # 测试/正式训练样例的本地缓存
+│   ├── train_prepared/  # 训练前请求/规划快照
+│   ├── train_queue.sqlite3 # 全局训练队列（WAL/SHM 为运行时文件）
+│   ├── .thumbs/         # 缩略图缓存（可丢弃，随时重建）
 │   ├── modal.json       # 本机 Modal 启动配置（不含代理令牌）
 │   ├── modal_state.json # 启动阶段、日志和自动释放状态
 │   ├── fizgig.json      # Fizgig 实例（URL/令牌 + 启动器）与训练默认值（0600）
 │   ├── comfyui.json     # ComfyUI 实例（地址/令牌/门控/工作流）（0600）
 │   ├── fizgig_process_state.json # Fizgig 启动器运行状态与日志
 │   ├── caption.json     # 打标后端与 LLM API Key（0600）
+│   ├── hf_backup.json   # Hugging Face 归档配置
 │   ├── workflows.json   # Agent 工作流状态、步骤、日志和人工等待点
-│   ├── train_outputs/   # 工作流自动归档的 LoRA 产物
-│   ├── train_samples/   # 测试/正式训练样例的本地缓存（容器停止后仍可查看）
 │   ├── agent_settings.json   # Studio 默认 Provider/Model
 │   ├── codex_providers.json  # Studio 自定义 Provider 与本地密钥（0600）
+│   ├── backups/         # 配置备份（含密钥时 0600）
+│   ├── migrations/      # 旧 JSON/SQLite 迁移墓碑
 │   └── agent/           # Agent 会话、scratch workspace 与工具事件（本地持久化）
+├── artifacts/           # 实验产物（gitignored；可丢弃，需 manifest）
 ├── modal/seedvr2/       # 专用 Modal T4 headless ComfyUI + SeedVR2
 └── models/              # JoyCaption GGUF
 ```
@@ -344,6 +363,80 @@ latent-forge/
 > 从旧目录 `lora-dataset-studio` 迁移过来的机器：`data/dataset_info.json` 与
 > `train_network.toml` 里的绝对路径已随迁移重写；如果还有别的脚本硬编码了旧路径，
 > 用 `rg 'lora-dataset-studio' ~/Projects` 找出来改掉即可。
+
+> 归档文件（LoRA、样例、导出 zip、实验产物、配置备份）的命名与位置以
+> [AGENTS.md](AGENTS.md) 为准；`data/` 与 `artifacts/` 都已被 Git 忽略，禁止 `git add -f`。
+
+## 当前问题（2026-12-02 审计）
+
+以下是当前工作副本的审计结果，不是愿望清单。`data/` 合计约 **11 GB**：`train_outputs/` 2.7 GB、
+`train_samples/` 3.1 GB、`exports/` 166 MB；其余主要是 raw 采集与重复数据集。
+
+| # | 问题 | 现状与证据 | 影响 |
+|---|---|---|---|
+| 1 | 导出命名三套并存，且仍可覆盖 | `data/exports/` 同时有裸名 `aqua_crying_meme.zip`、`gonggong_ill.zip`，日期版 `gonggong_ill_sources_20261202.zip`，以及 `gonggong_ill_v2_curate_20261129-121216.zip`；`studio_dataset_export` 仍写裸 `<dataset>.zip` | 无法从文件名判断版本/内容；重复导出会覆盖旧包 |
+| 2 | 训练产物目录与队列脱节 | `data/train_outputs/` 有 9 个目录，队列只有 3 项，其中 7 个目录没有队列记录；普通归档用 `tq_*`，工作流归档用 `wf_*` | 产物无法反查任务，清理时有误删风险 |
+| 3 | 最终 LoRA 与 checkpoint 混放 | `tq_2b41d87fed/` 顶层同时有最终 `gonggong_ill_r16_e36.safetensors` 和 29 个 `gonggong_ill-0000NN_r16.safetensors`，该目录 2.1 GB | 容易把中间 checkpoint 当最终权重；目录难以按 manifest 清理 |
+| 4 | 样例缓存大量孤儿 | `data/train_samples/` 有 17 个目录，队列只有 3 项，16 个目录没有队列记录，合计 3.1 GB | 磁盘占用；样例与任务无法对应 |
+| 5 | 通用数据集名造成重复 | `data/raw/{start,end}` 与 `data/dataset/{start,end}` 是 `a2r_v3_{start,end}` 的低分辨率/2x 重复版本，多占约 1.6 GB | 通用名会和新数据集冲突，训练集来源不清 |
+| 6 | 未组装/损坏采集没有清理 | `data/raw/run_muftyqyn/meta.jsonl` 为 0 B；`data/raw/mt_s1_probe` 只有 `_probe/`；`honoka_v1_patch` 1.5 GB、`butakoma_300g_style_v1` 129 MB、`mt_rudeus_young_v1` 84 MB 未组装 | 占空间，数据集库出现无法推进的卡片 |
+| 7 | 联系表目录无归属 | `data/review/` 有 10 个目录，6 个没有对应 raw 数据集（`gonggong_ill`、`gonggong_ill_recent`、`konosuba_screaming_memes`、`kyoani_style_v1`、`mt_sylphiette_young_v1`、`ps2_style_end`） | 旧联系表混入当前工作，无法判断是否可删 |
+| 8 | 配置备份含明文密钥 | `data/fizgig.modal.bak.json` 原为 `0644`，包含 Modal 代理令牌（本次已改为 `0600`；令牌仍需轮换）；`data/train_queue.json.imported-1796064230` 是 16 B 的空队列墓碑（迁移机制本身合理，但按新约定应进 `data/migrations/`） | 明文令牌仍是风险；数据根目录出现无意义文件 |
+| 9 | 实验产物目录无清单 | `artifacts/ps2_1024_smoke/` 81 MB，混有参考图、生成图、contact sheet、prompt 和 71 MB `.safetensors`，没有 manifest | 无法区分可删缓存与唯一权重 |
+| 10 | 文档漂移 | 本次已修 README 的「恢复产物」、目录树和 `docs/workflows.md`；`docs/dataset-pipeline-plan.md` 仍停在 v0.4/阶段④，未覆盖训练队列、HF 归档与实例配置 | 读者会把旧方案当现状 |
+| 11 | 没有自动归档审计 | 现有测试覆盖归档只收 `.safetensors`、HF 路径格式和队列持久化，但没有对 `data/` 做 orphan/duplicate/manifest/密钥权限审计 | 上述问题会继续累积 |
+| 12 | HF 归档校验不足 | `ldp/hf_backup.py` 默认 `enabled=false`；本机已开启，但 `train_outputs/` 没有 sha256 清单，无法证明本地缓存可删 | 本地与 HF 可能各有一份，权重唯一副本不清 |
+
+### 功能与验证缺口
+
+- 真实 ComfyUI + SeedVR2 仍只在 stub 上验证，没有跑通一张真图（`docs/dataset-pipeline-plan.md` 第 4 节）。
+- 视频「先放大再抽帧」尚未实现（阶段④-5）；当前视频仍走审核页截帧。
+- `train_network.toml` / kohya 参数没有在目标训练机上验证。
+- i2i 本期不做裁剪/几何整理/放大，要求配对图已同裁剪、同比例。
+
+## Roadmap
+
+状态：`[x]` 已完成 · `[~]` 进行中 · `[ ]` 待做。顺序是先止血、再统一、后增强；每项都以
+「可审计、可回滚」为验收。
+
+### P0 · 止血（本周）
+
+- [x] 新增 `AGENTS.md`，统一归档命名、位置、manifest 与生命周期。
+- [x] README 增加当前问题审计，修正过期的「恢复产物」说明。
+- [~] 处理 `data/fizgig.modal.bak.json`：权限已收紧为 `0600`；仍待轮换令牌，并迁移到 `data/backups/` 或删除；`data/` 根不再新增 `.bak`。
+- [ ] 新增 `scripts/archive_audit.py --dry-run`：列出孤儿 `train_outputs`/`train_samples`/`review`、重复数据集、缺 manifest、明文密钥/过宽权限。
+- [ ] 为现有 `data/exports/`、`data/train_outputs/`、`artifacts/` 补 manifest（只读盘点，不移动文件）。
+- 验收：审计脚本可重复运行；0 个未知明文密钥；所有新归档有 manifest。
+
+### P1 · 命名与目录统一
+
+- [ ] `studio_dataset_export` 改为 `<dataset>_<kind>_<timestamp>.zip` + sidecar manifest，禁止覆盖。
+- [ ] 训练归档统一 `data/train_outputs/<queue-id>/`；工作流归档也用正式队列 id，`workflow_id` 写 manifest。
+- [ ] checkpoint 移入 `checkpoints/`；顶层只留最终 `_r<rank>_e<epoch>.safetensors`；迁移 `tq_2b41d87fed`。
+- [ ] `data/train_samples/<queue-id>/` 统一命名；孤儿目录先出清单再清理。
+- [ ] 处理 `start/end` vs `a2r_v3_*`：校验 sha256 后保留一份，另一份导出 `sources` 再删；禁止再用通用名。
+- 验收：`data/train_outputs/` 顶层只看到最终产物或 `checkpoints/`；`data/exports/` 无裸 `<dataset>.zip`。
+
+### P2 · 保留策略与可观测性
+
+- [ ] 实现 `data/` 保留策略：samples/artifacts 30 天、checkpoint 在 HF 校验后可删、raw 永不自动删。
+- [ ] 清理 0 B/`_probe` 采集、未组装的大目录（`honoka_v1_patch`、`butakoma_300g_style_v1`、`mt_rudeus_young_v1`）和 6 个孤儿联系表；清理前生成 `cleanup_<timestamp>.json`。
+- [ ] HF 归档：上传后校验 sha256/大小，`backup.state=done` 才允许删本地；默认策略与 UI 对齐。
+- [ ] UI/API 增加归档清单视图：按 dataset/queue/workflow 查 manifest、大小、哈希、下载链接。
+- [ ] 数据集 lineage：raw → curate → upscale → assemble → LoRA 的可追溯链。
+- 验收：任意归档可在 UI/CLI 找到 manifest 和来源；删除操作都有 dry-run 记录。
+
+### P3 · 功能补齐
+
+- [ ] 真实 ComfyUI + SeedVR2 跑通一张真图（当前只有 stub 验证）。
+- [ ] 视频先放大再抽帧（`docs/dataset-pipeline-plan.md` 阶段④-5）。
+- [ ] 在目标训练机验证 `train_network.toml` / kohya 参数。
+- [ ] i2i 的裁剪/几何整理/放大（当前要求预裁同比例）。
+- [ ] 归档审计纳入 `./start.sh test`（孤儿、重复、manifest、权限）。
+
+### 非目标
+
+- 不把 `data/`、`artifacts/` 纳入 Git；不为了「整齐」批量重命名旧归档；不在没有 HF/外部副本校验的情况下删除唯一权重。
 
 ## API
 
@@ -414,14 +507,15 @@ latent-forge/
   · `POST /api/train/queue/{id}/continue` 从最新 checkpoint 续训到更大的总 epochs
   · `POST /api/train/sample-prompts` 用已配置模型生成多条采样 prompt
   · `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`
-  · `POST /api/train/queue/{id}/download-outputs` 归档正式训练 safetensors
+  · `POST /api/train/queue/{id}/download-outputs` 兼容接口：把正式训练 safetensors
+    拉到本机缓存（界面主路径是 HF 归档链接）
 - **Agent 工作流**：`GET/POST /api/workflows` · `GET /api/workflows/{id}`
   · `POST /api/workflows/{id}/resume|approve-test|cancel|retry`
 - `POST /api/datasets/{name}/recover` 恢复未登记采集（审核 → 打标 → 组装）
   · `DELETE /api/raw/{name}` 丢弃未登记采集记录
 - `DELETE /api/datasets/{name}` 删除数据集（`?raw=1` 同时删除 `data/raw/<name>` 原始采集，
   否则数据集库会留一张「未登记」卡片）· `POST /api/datasets/{name}/rebuild` 重建
-  · `GET /api/datasets/{name}/export` 导出 .zip（已组装的 jpg + txt 成对文件，
+  · `GET /api/datasets/{name}/export` 导出 .zip（已组装的图片 + txt 成对文件，
   `filename*` 支持中文名；未组装报 400）· 可选 `?trigger=` 给包里每行 caption 前置触发词，
   统一为 `触发词, 描述`（英文逗号 + 空格），行首已有该词不重复，磁盘上的数据集不变
 

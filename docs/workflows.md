@@ -39,7 +39,10 @@ MCP 和 `#/workflows` 页面读写同一份状态，刷新页面或重启 Studio
 - `GET /api/workflows/{id}`
 - `POST /api/workflows/{id}/resume|approve-test|cancel|retry`
 - 状态持久化：`data/workflows.json`
-- LoRA 归档：`data/train_outputs/<workflow-id>/`
+- LoRA 归档：普通队列手动归档用 `data/train_outputs/<queue-job-id>/`；工作流归档用
+  `data/train_outputs/<workflow-id>/`（目标：两种 id 都写进 `manifest.json`，后续统一为队列 id）
 - 数据集导出：`data/exports/`
+
+归档命名、manifest 和清理条件见 [AGENTS.md](../AGENTS.md)。
 
 工作流只负责任务编排和状态观察，不替代现有审核、裁剪、打标、放大、组装与训练队列实现。

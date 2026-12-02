@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 归档约定与现状审计
+
+- 新增 `AGENTS.md`：约束 LoRA、样例、数据集导出、实验产物、配置备份与 Agent 工作区的命名、位置、manifest 和清理条件；`data/` 与 `artifacts/` 继续不进 Git。
+- README 新增「当前问题（2026-12-02 审计）」与 Roadmap，列出孤儿产物、重复数据集、明文配置备份、导出命名不一致和文档漂移等现状。
+- 修正 README 中已移除的「恢复产物」入口说明：正式 LoRA 以 HF 归档为准，`download-outputs` 仅保留兼容/脚本用途。
+- 补充目录树中的 `exports/`、`review/`、`train_prepared/`、`train_queue.sqlite3`、`hf_backup.json`、`backups/` 与 `artifacts/`。
+- 修正 `jpg + txt` 的过度限定：组装/导出保留 png/webp 原扩展名，文档改为 `0000.<ext> + 0000.txt`。
+- 审计时把含明文令牌的 `data/fizgig.modal.bak.json` 权限从 `0644` 收紧为 `0600`；令牌本身仍需轮换。
+- 新增 PR 规范：`AGENTS.md` 第 9 节与 `.github/PULL_REQUEST_TEMPLATE.md`，要求写清变更、动机、影响面、验证、风险/回滚、UI 与归档 manifest。
+
 ### 审核页也能直接补图（对齐 i2i）
 
 - T2I 审核（curate）在有进行中的审核批次时，同样支持 **⌘V 粘贴 / 拖入 / 「导入图片」按钮**；之前只有「数据集原图」模式能用。

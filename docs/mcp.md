@@ -129,7 +129,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_fetch` | 采集：按 `sources` 多源并行下载到 `data/raw/<name>`，跨源去重、断点续抓；`tags_by_source` 可给单源单独关键词 |
 | `ldp_caption` | 本地打标：给采集目录生成描述写进 `captions.json`（断点续打，`overwrite` 重跑；服务不可用时自动拉起内置的本地 JoyCaption） |
 | `ldp_normalize` | 几何整理：去边框、限长边（不放大）→ `_norm/`，幂等 |
-| `ldp_build` | 组装 kohya 数据集：`0000.jpg` + `0000.txt` 成对文件（取 `_hr` > `_norm` > 原图） |
+| `ldp_build` | 组装 kohya 数据集：`0000.<ext>` + `0000.txt` 成对文件（保留 png/webp 原扩展名；取 `_hr` > `_norm` > 原图） |
 | `ldp_pack` | 生成 `train_network.toml`（含桶参数）与 `preflight.md/json` 自检报告 |
 | `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr_src/`；裁剪由用户在 Crop 页完成；`plan_only` 只看计划不连 ComfyUI |
 | `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |

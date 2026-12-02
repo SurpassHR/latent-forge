@@ -21,7 +21,7 @@
 │   ↓                                           │                   │
 │ upscale（等比放大，流水线可选步）──────────────┼───────────────────┘
 │   ↓  未选预设/不可达只记日志跳过，不阻断       │
-│ build（0000.jpg + 0000.txt，自动选 _hr/_norm） │        ┌──────────────────────┐
+│ build（0000.<ext> + 0000.txt，取 _hr/_norm）  │        ┌──────────────────────┐
 │   ↓                                           │        │  kohya/sd-scripts    │
 │ pack（train_network.toml + 训练前自检）────────┼───────▶│  训练（本机没有）     │
 └───────────────────────────────────────────────┘        └──────────────────────┘
@@ -44,7 +44,7 @@
 | 训练底座预设（**可选**） | `GET /api/presets`；审核/裁剪/放大页「训练底座」下拉；`JobConfig.preset` | `sd15`(512/256–1024/64)、`sdxl`(1024/512–1536/64)、`flux`(1024/512–2048/64，VAE 16 对齐)；`""` = 不启用，保持旧行为 |
 | 几何整理 | `ldp normalize`；`POST /api/datasets/{n}/stages/normalize`；数据集页「几何整理」 | 去均匀边框（角落同色才算边框；不透明图最多裁 40%、透明边最多 90%）、长边上限 = `max_bucket_reso`、透明合成白底；**永不放大**；产物 `raw/<n>/_norm/`，日志 `normalize.json`，幂等可续跑 |
 | 训练包 | `ldp pack`；`POST /api/datasets/{n}/stages/pack`；数据集页「生成训练包」 | 写 `train_network.toml`（`enable_bucket` / `resolution` / `min|max_bucket_reso` / `bucket_reso_steps` / `num_repeats` / `batch_size` / `shuffle_caption` / `keep_tokens` / `caption_tag_dropout_rate`）+ `preflight.json` + `preflight.md`。**注意：产出的是训练配置，不含图片** |
-| 导出 .zip（v0.4.3） | 数据集页「导出 .zip」；`GET /api/datasets/{n}/export` | 把已组装的 **jpg + txt 成对文件**打包下载（可直接当 kohya `image_dir`）；清单/配置文件不入包（绝对路径出包即失效）；未组装的采集报「尚未组装」 |
+| 导出 .zip（v0.4.3） | 数据集页「导出 .zip」；`GET /api/datasets/{n}/export` | 把已组装的 **图片 + txt 成对文件**打包下载（保留原扩展名，可直接当 kohya `image_dir`）；清单/配置文件不入包（绝对路径出包即失效）；未组装的采集报「尚未组装」 |
 | 训练前自检 | 同上（`preflight.md`） | 尺寸分布、桶内裁剪估计、caption 覆盖率、触发词首位率、md5 重复、打不开的文件、标签长尾；状态 `ok/warn/fail` |
 | 自动流水线 | 采集表单（可勾「审核通过后自动等比放大」）后 `POST /api/jobs` | 审核通过 → 几何整理 → 打标 → 等比放大（可选）→ 组装 → 训练包，日志逐步可见 |
 

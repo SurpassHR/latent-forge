@@ -3830,11 +3830,13 @@ def continue_training(job_id: str, body: TrainingContinueBody):
 
 
 @app.get("/api/hf/download-command")
-def hf_download_command(request: Request, repo: str = "", path: str = ""):
+def hf_download_command(request: Request, repo: str = "", path: str = "",
+                        tool: str = "curl"):
     """A paste-and-run command for one private Hub file (token included).
 
     The command carries the local HF token, so it is only served to loopback
-    callers (testclient is TestClient's host).
+    callers (testclient is TestClient's host). The tool argument picks curl,
+    wget or aria2c; all three resume partial downloads by default.
     """
     from ldp import hf_backup
 
@@ -3842,6 +3844,10 @@ def hf_download_command(request: Request, repo: str = "", path: str = ""):
     if host not in {"127.0.0.1", "::1", "localhost", "testclient", "testserver"}:
         return JSONResponse({"error": "只允许本机访问"}, status_code=403)
 
+    tool = (tool or "curl").strip().lower()
+    if tool not in {"curl", "wget", "aria2c"}:
+        return JSONResponse({"error": "下载工具只能是 curl / wget / aria2c"},
+                            status_code=400)
     repo = repo.strip().strip("/")
     path = path.strip().lstrip("/")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not path or ".." in path:
@@ -3853,8 +3859,16 @@ def hf_download_command(request: Request, repo: str = "", path: str = ""):
             status_code=400)
     url = f"https://huggingface.co/{repo}/resolve/main/{path}"
     name = path.rsplit("/", 1)[-1] or "file"
-    command = f"curl -L -H 'Authorization: Bearer {token}' '{url}' -o '{name}'"
-    return {"command": command, "url": url, "file": name}
+    if tool == "wget":
+        command = (f"wget -c --header='Authorization: Bearer {token}' "
+                   f"-O '{name}' '{url}'")
+    elif tool == "aria2c":
+        command = (f"aria2c -c --header='Authorization: Bearer {token}' "
+                   f"-o '{name}' '{url}'")
+    else:
+        command = (f"curl -L -C - -H 'Authorization: Bearer {token}' "
+                   f"'{url}' -o '{name}'")
+    return {"command": command, "url": url, "file": name, "tool": tool}
 
 
 @app.post("/api/train/queue/{job_id}/stop")

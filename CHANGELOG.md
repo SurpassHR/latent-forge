@@ -12,6 +12,13 @@
 - 新增 Pi Agent 设置页、`/api/model-providers` 与 `/api/model-settings`；`./start.sh setup/status/test` 纳入 `pi_runtime`。
 - 后端、前端与 Node runtime 测试同步替换；新增 fake sidecar 事件映射、辅助 Provider 迁移、Pi 协议与系统提示测试。
 
+### Hugging Face 下载改为下拉选择 + 多工具命令
+
+- 训练队列的 HF LoRA 列表由一排按钮改为「LoRA 下拉框 + 工具下拉框（curl / wget / aria2c）+ 复制命令」，不再把几十个 checkpoint 全部铺开；下拉框是自绘菜单，避免原生 select 弹出层与深色 UI 不一致。
+- 有 HF 归档时，队列卡片和详情弹窗不再同时展示本机 train_outputs 的 LoRA 按钮；只有未备份的 run 才显示「本机缓存（未备份 HF）」。
+- GET /api/hf/download-command 新增 tool 参数，返回对应工具的命令；三种命令都带断点续传（curl 用 -C -，wget / aria2c 用 -c）。
+- tests/test_hf_backup.py 增加 wget / aria2c 与非法工具的用例。
+
 ### 归档约定与现状审计
 
 - 新增 `AGENTS.md`：约束 LoRA、样例、数据集导出、实验产物、配置备份与 Agent 工作区的命名、位置、manifest 和清理条件；`data/` 与 `artifacts/` 继续不进 Git。

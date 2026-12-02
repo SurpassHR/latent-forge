@@ -98,6 +98,7 @@ export function TrainingJobDetailModal({
   const samples = job.samples ?? [];
   const sampleGroups = groupSamplesByPrompt(samples, job.sample_prompts);
   const artifacts = job.artifacts ?? [];
+  const hfLoras = (job.backup?.paths ?? []).filter((path) => path.includes('/loras/'));
 
   return (
     <Modal
@@ -173,11 +174,11 @@ export function TrainingJobDetailModal({
           </div>
         </section>
 
-        {(samples.length > 0 || artifacts.length > 0) && (
+        {(samples.length > 0 || artifacts.length > 0 || hfLoras.length > 0) && (
           <section className={styles.outputsBox}>
             <div className={styles.sectionHead}>
               <span>产物</span>
-              <span>{samples.length} 张样例 · {artifacts.length} 个 LoRA 文件</span>
+              <span>{samples.length} 张样例 · {hfLoras.length || artifacts.length} 个 LoRA 文件</span>
             </div>
             {samples.length > 0 && (
               <div className={styles.promptSampleGroups}>
@@ -213,7 +214,18 @@ export function TrainingJobDetailModal({
                 ))}
               </div>
             )}
-            {artifacts.length > 0 && (
+            {hfLoras.length > 0 && job.backup?.repo ? (
+              <div className={styles.artifacts}>
+                <a
+                  href={'https://huggingface.co/' + job.backup.repo}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Icon name="download" size={13} />
+                  <span>Hugging Face 归档 · {hfLoras.length} 个 LoRA</span>
+                </a>
+              </div>
+            ) : artifacts.length > 0 ? (
               <div className={styles.artifacts}>
                 {artifacts.map((artifact) => (
                   <a key={artifact.path} href={artifact.url} download={artifact.name}>
@@ -223,7 +235,7 @@ export function TrainingJobDetailModal({
                   </a>
                 ))}
               </div>
-            )}
+            ) : null}
           </section>
         )}
 

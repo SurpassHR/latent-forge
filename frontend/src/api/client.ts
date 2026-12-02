@@ -583,8 +583,15 @@ class ApiStudioDataSource implements StudioDataSource {
   trainingSampleUrl(jobId: string, path: string) {
     return `/api/train/queue/${pathPart(jobId)}/sample?path=${encodeURIComponent(path)}`;
   }
-  async hfDownloadCommand(repo: string, path: string): Promise<{ command: string; url: string; file: string }> {
-    return request(`/api/hf/download-command?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`);
+  async hfDownloadCommand(
+    repo: string,
+    path: string,
+    tool: 'curl' | 'wget' | 'aria2c' = 'curl',
+  ): Promise<{ command: string; url: string; file: string; tool?: string }> {
+    const params = 'repo=' + encodeURIComponent(repo)
+      + '&path=' + encodeURIComponent(path)
+      + '&tool=' + encodeURIComponent(tool);
+    return request('/api/hf/download-command?' + params);
   }
   listWorkflows() {
     return request<Workflow[]>('/api/workflows');

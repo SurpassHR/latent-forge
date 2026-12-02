@@ -1031,14 +1031,16 @@ class PreviewDataSource implements StudioDataSource {
   }
   async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
   exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }
-  async hfDownloadCommand(repo: string, path: string) {
-    const url = `https://huggingface.co/${repo}/resolve/main/${path}`;
+  async hfDownloadCommand(repo: string, path: string, tool: 'curl' | 'wget' | 'aria2c' = 'curl') {
+    const url = 'https://huggingface.co/' + repo + '/resolve/main/' + path;
     const file = path.split('/').pop() || 'file';
-    return {
-      command: `curl -L -H 'Authorization: Bearer $HF_TOKEN' '${url}' -o '${file}'`,
-      url,
-      file,
-    };
+    const header = 'Authorization: Bearer $HF_TOKEN';
+    const command = tool === 'wget'
+      ? 'wget -c --header=' + JSON.stringify(header) + ' -O ' + JSON.stringify(file) + ' ' + JSON.stringify(url)
+      : tool === 'aria2c'
+        ? 'aria2c -c --header=' + JSON.stringify(header) + ' -o ' + JSON.stringify(file) + ' ' + JSON.stringify(url)
+        : 'curl -L -C - -H ' + JSON.stringify(header) + ' ' + JSON.stringify(url) + ' -o ' + JSON.stringify(file);
+    return { command, url, file, tool };
   }
 
   async importDataset(_files: File[], name: string, _trigger: string): Promise<ImportResult> {

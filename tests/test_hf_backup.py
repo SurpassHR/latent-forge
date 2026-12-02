@@ -191,3 +191,30 @@ def test_download_command_rejects_bad_paths(monkeypatch):
         "repo": "me/repo", "path": "../etc/passwd"}).status_code == 400
     assert client.get("/api/hf/download-command", params={
         "repo": "no-slash", "path": "a/b.safetensors"}).status_code == 400
+
+
+def test_download_command_supports_wget_and_aria2c(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import server as server_mod
+
+    monkeypatch.setattr(hf_backup, "token", lambda: "hf_test")
+    client = TestClient(server_mod.app)
+    params = {"repo": "me/repo", "path": "ds/run/loras/run.safetensors"}
+
+    wget = client.get("/api/hf/download-command", params={**params, "tool": "wget"})
+    assert wget.status_code == 200
+    body = wget.json()
+    assert body["tool"] == "wget"
+    assert body["command"].startswith("wget -c ")
+    assert "Authorization: Bearer hf_test" in body["command"]
+
+    aria = client.get("/api/hf/download-command", params={**params, "tool": "aria2c"})
+    assert aria.status_code == 200
+    body = aria.json()
+    assert body["tool"] == "aria2c"
+    assert body["command"].startswith("aria2c -c ")
+    assert "Authorization: Bearer hf_test" in body["command"]
+
+    bad = client.get("/api/hf/download-command", params={**params, "tool": "ftp"})
+    assert bad.status_code == 400

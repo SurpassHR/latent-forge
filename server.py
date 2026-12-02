@@ -39,7 +39,7 @@ from ldp import i2i as i2i_store
 from ldp import schemes as scheme_mod
 from ldp import gpu_catalog
 from ldp import vram_estimate
-from ldp.agent import AgentManager
+from ldp.agent import AgentManager, AgentSessionBusyError
 from ldp.model_providers import (ModelProviderError, ModelProviderRegistry,
                                  ModelUnavailableError)
 from ldp.build import append_to_dataset, build_dataset, compose_txt
@@ -2647,6 +2647,10 @@ class AgentMessageBody(BaseModel):
     context: dict = Field(default_factory=dict)
 
 
+class AgentRenameBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
 class ModelProviderBody(BaseModel):
     name: str = Field(default="", max_length=120)
     base_url: str = Field(default="", max_length=400)
@@ -2816,6 +2820,34 @@ def get_agent_session(session_id: str, request: Request):
     if session is None:
         return JSONResponse({"error": "agent session not found"}, status_code=404)
     return session
+
+
+@app.patch("/api/agent/sessions/{session_id}")
+def rename_agent_session(session_id: str, body: AgentRenameBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.rename_session(session_id, body.title)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.delete("/api/agent/sessions/{session_id}")
+def delete_agent_session(session_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    if _agent_session(session_id) is None:
+        return JSONResponse({"error": "agent session not found"}, status_code=404)
+    try:
+        return agent_manager.delete_session(session_id)
+    except AgentSessionBusyError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except (KeyError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 @app.post("/api/agent/sessions/{session_id}/messages")

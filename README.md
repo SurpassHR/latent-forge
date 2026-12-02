@@ -77,9 +77,11 @@
 - **大图集性能**：网格使用 `/api/thumb` 生成的缓存 WebP 缩略图，配合懒加载、异步解码和
   `content-visibility`；原图只在预览/编辑器/裁剪画布中加载。
 - **Agent 任务助手**：页面底部悬浮 sparkle 胶囊，hover 即展开输入框（`⌘J` 也可展开）。
-  每次从胶囊进入都是临时会话，不显示或恢复历史；思考块、工具调用和命令分开展示并折叠在
-  执行过程里，最终总结只显示模型正文，从输入框上方向上展开。Agent dock 在应用布局层常驻，切换数据集或
-  阶段不会丢失当前临时会话；运行中的 turn 可以停止，`+` 直接开始新会话。
+  胶囊是「快速对话」入口：`+` 会新建一条会话，但不加载旧记录；所有会话都会自动保存，
+  侧栏 `#/agent` 的「Agent 对话」页可搜索、重命名、删除并继续任意一条。Pi 运行时快照随会话
+  落盘，重启 Studio 或 sidecar 空闲退出后仍能恢复模型上下文。思考块、工具调用和命令分开展示
+  并折叠在执行过程里，最终总结只显示模型正文。Agent dock 在应用布局层常驻；进入 Agent
+  对话页时会常驻展开为页面唯一的输入框，页面本身不再有独立 textarea。
 - **Pi Agent Runtime**：内置 Node sidecar 使用项目锁定版本的 `@earendil-works/pi-agent-core`，
   模型与凭据继承 `~/.pi/agent`，Studio 只读展示默认 Provider/Model。Agent 工具只包含
   `latent-forge` MCP 和 workspace 沙箱内的 `bash`；不加载 Pi 的 coding tools、技能或扩展。
@@ -146,14 +148,17 @@ npm --prefix frontend run test:ui:visual
 
 ## Agent 任务助手
 
-页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 Pi Agent sidecar，并为本次临时会话显式注入
+页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 Pi Agent sidecar，并为本次「快速对话」显式注入
 项目自带的 `latent-forge` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
-放大、组装和打包。UI 不加载历史会话；运行记录仍写入 `data/agent/` 便于诊断。
+放大、组装和打包。胶囊本身不展示历史；`data/agent/sessions/` 保存 Studio 对话记录，
+`data/agent/pi_sessions/` 保存 Pi 模型上下文快照（`0600`），`#/agent` 页面据此恢复并继续
+任意一条持久对话。Agent 页面复用同一个悬浮输入框：在空白路由输入首条消息会自动创建会话并
+跳转到 `#/agent/<id>`，页面只负责列表、transcript 和标题操作。
 
 - 需要 Node.js 22.19+ 和可用的 Pi 全局配置；`./start.sh setup` 会安装锁定版本的
   `pi_runtime/` 依赖。运行时读取 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）的
   `settings.json`、`models.json` 与 `auth.json`，Studio 只读展示默认 Provider/Model。
-- 默认模型变化只影响新建临时会话；已有会话保持启动时的模型。模型或鉴权错误会在
+- 默认模型变化只影响新建对话；已有对话保持创建时保存的模型。模型或鉴权错误会在
   Agent 面板提示，终端可用 `pi --list-models` / `pi auth check` 排查。
 - 视觉相关判断要求 agent 使用 `ldp_contact_sheet(inline=True)` 实际查看 contact sheet；
   标签共现只能用于候选召回，不能当作“画面符合”的结论。
@@ -165,6 +170,8 @@ npm --prefix frontend run test:ui:visual
   `LDS_AGENT_ALLOW_REMOTE=1`，并自行承担本地工具执行权限风险。
 - 运行中可点「停止」，后端会发送 abort 并在必要时结束整个进程组；一次会话只允许一个 turn，
   后续消息复用同一 Pi Agent sidecar。
+- 旧对话没有 Pi 运行时快照时在 `#/agent` 标记为「仅历史」，可查看/重命名/删除，但不能继续；
+  新建对话会从当前系统提示和工具集重新建立上下文。
 - 采集/打标等长任务不会阻塞 HTTP：消息接口立即返回，结果通过 `WS /ws/agent/{id}` 推送。
 
 `start.sh` 只是把下面这些原命令包了一层：
@@ -356,7 +363,7 @@ latent-forge/
 │   ├── model_providers.json  # 辅助模型 Provider 与本地密钥（0600）
 │   ├── backups/         # 配置备份（含密钥时 0600）
 │   ├── migrations/      # 旧 JSON/SQLite 迁移墓碑
-│   └── agent/           # Agent 会话、scratch workspace 与工具事件（本地持久化）
+│   └── agent/           # Agent 会话、Pi 运行时快照、scratch workspace 与工具事件（本地持久化）
 ├── artifacts/           # 实验产物（gitignored；可丢弃，需 manifest）
 ├── modal/seedvr2/       # 专用 Modal T4 headless ComfyUI + SeedVR2
 └── models/              # JoyCaption GGUF
@@ -405,7 +412,7 @@ latent-forge/
 - `GET /api/thumb?path=dataset/<名>/<file>&w=360` 缓存 WebP 缩略图（也支持 `raw/<名>/<file>`；
   网格专用，原图仍走 `/data/...`）
 - **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
-  `GET /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
+  `GET/PATCH/DELETE /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
   · **辅助模型**：`GET/PUT /api/model-settings` · `GET/POST /api/model-providers` ·
   `PUT/DELETE /api/model-providers/{id}` · `GET .../models?refresh=` · `POST .../test`

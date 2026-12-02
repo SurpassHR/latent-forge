@@ -95,6 +95,11 @@ The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
 - the runtime does not load Pi coding tools, skills, extensions, or themes;
 - The assistant's final summary contains only text blocks; thinking is stored as a separate collapsed
   item under execution details;
+- Every conversation is persisted. The sidebar `#/agent` page lists saved threads and can search,
+  rename, delete, or continue one; Pi runtime snapshots under `data/agent/pi_sessions/` (mode
+  `0600`) restore model context after a Studio restart or an idle sidecar exit;
+- On `#/agent` the shared floating composer stays expanded as the only input; the page itself has
+  no second textarea, and sending from the blank route creates and opens a new conversation;
 - MCP tools are exposed as `mcp__latent_forge__<tool>`;
 - i2i pairing from two existing collections is available through `studio_i2i_from_collections`,
   followed by `studio_i2i_finalize`, `studio_i2i_caption`, and `studio_i2i_build`;
@@ -167,7 +172,8 @@ queues, workflows, settings, and the Pi Agent. A few important groups:
 - `GET /api/server`, `GET /api/version` — service status
 - `GET /api/datasets`, `GET /api/datasets/{name}` — dataset inventory and detail
 - `POST /api/jobs`, `GET /api/jobs/{id}/review` — capture and review gates
-- `GET /api/agent/status`, `POST /api/agent/sessions/.../messages` — Pi Agent
+- `GET /api/agent/status`, `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,
+  `POST /api/agent/sessions/.../messages` — Pi Agent
 - `GET /api/model-settings`, `GET /api/model-providers` — auxiliary models
 - `GET /api/workflows`, `GET /api/train/queue` — workflow and training state
 
@@ -179,7 +185,7 @@ the detailed endpoint list and examples.
 - Run `./start.sh status` first: it checks the web process, caption service, ComfyUI, model directory,
   dataset count, and Pi Agent runtime.
 - If the Agent is unavailable, run `pi --list-models` and `pi auth check`; fix global Pi configuration
-  in `~/.pi/agent` and start a new temporary Studio conversation.
+  in `~/.pi/agent` and start a new Studio conversation.
 - If shell tools are disabled, verify that macOS `sandbox-exec` is available; the runtime fails closed
   rather than running an unsandboxed shell.
 - If the frontend looks stale after source changes, run `./start.sh restart` or use `./start.sh dev`.

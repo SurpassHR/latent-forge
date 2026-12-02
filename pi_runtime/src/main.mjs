@@ -3,9 +3,20 @@ import { fileURLToPath } from 'node:url';
 
 import { JsonlDecoder, JsonlWriter } from './protocol.mjs';
 import { createPiAgent } from './agent-runtime.mjs';
-import { modelSummary, PI_CORE_VERSION, resolveDefaultModel } from './model-config.mjs';
+import {
+  modelSummary,
+  PI_CORE_VERSION,
+  resolveDefaultModel,
+  resolveModelSelection,
+} from './model-config.mjs';
 import { connectMcpTools } from './mcp-tools.mjs';
 import { createBashTool, shellAvailability } from './shell-tool.mjs';
+import {
+  loadAgentState,
+  restoreMessages,
+  saveAgentState,
+  stateFileFromInit,
+} from './state-store.mjs';
 import { compactError, logStderr } from './util.mjs';
 
 function parseArgs(argv) {
@@ -61,6 +72,7 @@ async function runSession(args) {
   const sessionId = String(args.session_id || '');
   const workspace = resolve(String(args.workspace || process.cwd()));
   const projectRoot = resolve(String(args.project_root || process.cwd()));
+  let stateFile = '';
   let shuttingDown = false;
   let initialised = false;
   let modelError = '';
@@ -71,6 +83,14 @@ async function runSession(args) {
   let abortRequested = false;
   let runCounter = 0;
   let initPromise = null;
+
+  async function persistState() {
+    if (!stateFile || !piAgent) return;
+    await saveAgentState(stateFile, {
+      model: resolvedModel ? modelSummary(resolvedModel) : null,
+      messages: piAgent.snapshot(),
+    });
+  }
 
   const send = (record) => writer.write(record).catch((error) => {
     logStderr('protocol write failed', compactError(error));
@@ -83,6 +103,7 @@ async function runSession(args) {
     try { await activePrompt; } catch { /* ignore */ }
     try { await initPromise; } catch { /* ignore */ }
     try { await mcp?.close(); } catch { /* ignore */ }
+    try { await persistState(); } catch (error) { logStderr('state persist failed', compactError(error)); }
     await send({ type: 'bye', reason });
     writer.close();
     setTimeout(() => process.exit(0), 20).unref();
@@ -99,10 +120,35 @@ async function runSession(args) {
       await send({ type: 'fatal', message: '缺少 session_id 或 system_prompt' });
       return;
     }
+    stateFile = stateFileFromInit(command);
+    const saved = await loadAgentState(stateFile);
+    const restoredMessages = restoreMessages(saved.messages);
+    const preferred = command.model && typeof command.model === 'object'
+      && command.model.provider_id && command.model.model_id
+      ? command.model : null;
     try {
-      resolvedModel = await resolveDefaultModel({ agentDir: command.agent_dir });
+      resolvedModel = preferred
+        ? await resolveModelSelection({
+            agentDir: command.agent_dir,
+            providerId: preferred.provider_id,
+            modelId: preferred.model_id,
+          })
+        : await resolveDefaultModel({ agentDir: command.agent_dir });
     } catch (error) {
-      modelError = compactError(error);
+      // A saved session model may have disappeared; fall back to the current
+      // default rather than making the entire persistent conversation unusable.
+      if (preferred) {
+        try {
+          resolvedModel = await resolveDefaultModel({ agentDir: command.agent_dir });
+        } catch (fallbackError) {
+          modelError = compactError(fallbackError);
+        }
+      } else {
+        modelError = compactError(error);
+      }
+    }
+    if (!resolvedModel) {
+      if (!modelError) modelError = '无法解析 Pi 会话模型';
       await send({
         type: 'ready',
         available: false,
@@ -116,6 +162,10 @@ async function runSession(args) {
     }
 
     const warnings = [...resolvedModel.warnings];
+    if (saved.error) warnings.push(saved.error);
+    if (preferred && resolvedModel.selectionSource !== 'session') {
+      warnings.push(`保存的会话模型不可用，已回退到 ${resolvedModel.providerId}/${resolvedModel.modelId}`);
+    }
     const tools = [];
     const shell = shellAvailability();
     if (shell.available) tools.push(createBashTool({ workspace }));
@@ -140,9 +190,11 @@ async function runSession(args) {
       thinkingLevel: resolvedModel.thinkingLevel,
       tools,
       systemPrompt,
+      initialMessages: restoredMessages,
       sessionId,
       send,
     });
+    try { await persistState(); } catch (error) { warnings.push(`Pi 会话快照写入失败：${compactError(error)}`); }
 
     await send({
       type: 'ready',
@@ -158,6 +210,12 @@ async function runSession(args) {
         tools: mcp?.rawTools?.length || 0,
         error: mcp ? '' : warnings.find((item) => item.startsWith('MCP 连接失败')) || '',
       },
+      model_warning: preferred && resolvedModel.selectionSource !== 'session'
+        ? `保存的会话模型 ${preferred.provider_id}/${preferred.model_id} 不可用，已回退到 ${resolvedModel.providerId}/${resolvedModel.modelId}`
+        : '',
+      state_restored: restoredMessages.length > 0,
+      state_message_count: restoredMessages.length,
+      state_error: saved.error,
       warnings,
     });
   }
@@ -174,6 +232,7 @@ async function runSession(args) {
         message: compactError(error),
       });
     } finally {
+      try { await persistState(); } catch (error) { logStderr('state persist failed', compactError(error)); }
       await send({ type: 'settled', run_id: runId, aborted: abortRequested });
     }
   }

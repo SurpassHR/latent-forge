@@ -13,6 +13,7 @@ import { TrainingQueuePage } from '../features/train/TrainingQueuePage';
 import { WorkflowsPage } from '../features/workflows/WorkflowsPage';
 import { WorkflowDetailPage } from '../features/workflows/WorkflowDetailPage';
 import { RuntimesPage } from '../features/runtimes/RuntimesPage';
+import { AgentPage } from '../features/agent/AgentPage';
 import { PreviewPage } from '../preview/PreviewPage';
 import { ApiLayout } from './ApiLayout';
 import { useDatasets, useJobs } from '../api/hooks';
@@ -72,6 +73,8 @@ export const router = createHashRouter([
       { path: 'collect', element: <CollectPage /> },
       { path: 'train', element: <TrainingQueuePage /> },
       { path: 'train/:name', element: <TrainingQueuePage /> },
+      { path: 'agent', element: <AgentPage /> },
+      { path: 'agent/:sessionId', element: <AgentPage /> },
       { path: 'workflows', element: <WorkflowsPage /> },
       { path: 'workflows/:id', element: <WorkflowDetailPage /> },
       { path: 'runtimes', element: <RuntimesPage /> },
@@ -101,6 +104,8 @@ export const router = createHashRouter([
       { path: 'collect', element: <CollectPage /> },
       { path: 'train', element: <TrainingQueuePage /> },
       { path: 'train/:name', element: <TrainingQueuePage /> },
+      { path: 'agent', element: <AgentPage /> },
+      { path: 'agent/:sessionId', element: <AgentPage /> },
       { path: 'workflows', element: <WorkflowsPage /> },
       { path: 'workflows/:id', element: <WorkflowDetailPage /> },
       { path: 'runtimes', element: <RuntimesPage /> },

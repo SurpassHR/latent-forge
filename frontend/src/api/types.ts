@@ -2,7 +2,7 @@ export type JobStatus = 'queued' | 'running' | 'review' | 'done' | 'error' | 'ca
 export type JobKind = 'pipeline' | 'topup' | 'recover' | 'caption' | 'i2i_caption' | 'upscale';
 export type JobStage = 'fetch' | 'upscale' | 'crop' | 'caption' | 'build';
 export type ProjectStage = 'start' | 'pairs' | 'curate' | 'upscale' | 'crop' | 'caption' | 'package' | 'train';
-export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'workflows' | 'runtimes' | 'settings' | ProjectStage;
+export type WorkspaceStage = 'library' | 'collect' | 'queue' | 'agent' | 'workflows' | 'runtimes' | 'settings' | ProjectStage;
 
 export interface DatasetSummary {
   name: string;
@@ -1232,6 +1232,7 @@ export interface AgentSession {
   status: 'idle' | 'running' | 'error';
   context: AgentContext | null;
   runtime_model?: AgentRuntimeModel | null;
+  context_available: boolean;
   messages: AgentMessage[];
 }
 
@@ -1243,6 +1244,7 @@ export interface AgentSessionSummary {
   status: 'idle' | 'running' | 'error';
   message_count: number;
   preview: string;
+  context_available: boolean;
 }
 
 export interface AgentStreamEvent {

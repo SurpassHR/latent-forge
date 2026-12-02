@@ -16,6 +16,7 @@ export function createPiAgent({
   thinkingLevel,
   tools,
   systemPrompt,
+  initialMessages = [],
   sessionId,
   send,
 }) {
@@ -28,6 +29,7 @@ export function createPiAgent({
       model,
       thinkingLevel,
       tools,
+      messages: initialMessages.length ? initialMessages : undefined,
     },
     streamFn: runtime.streamSimple.bind(runtime),
     sessionId,
@@ -102,6 +104,9 @@ export function createPiAgent({
   return {
     get busy() { return busy; },
     get messages() { return agent.state.messages; },
+    snapshot() {
+      return JSON.parse(JSON.stringify(agent.state.messages));
+    },
     setRunId(value) { runId = String(value || ''); },
     async prompt(text) {
       if (busy) throw new Error('Agent 正在执行上一条任务');

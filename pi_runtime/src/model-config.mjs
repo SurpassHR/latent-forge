@@ -106,6 +106,35 @@ export async function resolveDefaultModel({ agentDir } = {}) {
   };
 }
 
+export async function resolveModelSelection({ agentDir, providerId, modelId } = {}) {
+  const provider = String(providerId || '').trim();
+  const wanted = String(modelId || '').trim();
+  if (!provider || !wanted) return null;
+  const { runtime, agentDir: directory, settingsPath } = await createModelRuntime({ agentDir });
+  const model = runtime.getModel(provider, wanted);
+  if (!model) {
+    throw new Error(`保存的会话模型 ${provider}/${wanted} 不在当前 Pi 模型目录中`);
+  }
+  const available = await runtime.getAvailable(provider);
+  if (!available.some((item) => item.provider === provider && item.id === wanted)) {
+    throw new Error(`保存的会话模型 ${provider}/${wanted} 没有可用凭据`);
+  }
+  let thinkingLevel = 'medium';
+  try { thinkingLevel = clampThinkingLevel(model, 'medium'); } catch { /* no thinking support */ }
+  return {
+    runtime,
+    agentDir: directory,
+    settingsPath,
+    model,
+    providerId: provider,
+    modelId: wanted,
+    modelName: String(model.name || wanted),
+    thinkingLevel,
+    selectionSource: 'session',
+    warnings: [],
+  };
+}
+
 export function modelSummary(resolved) {
   return {
     provider_id: resolved.providerId,

@@ -628,6 +628,12 @@ class ApiStudioDataSource implements StudioDataSource {
   getAgentSession(sessionId: string) {
     return request<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}`);
   }
+  renameAgentSession(sessionId: string, title: string) {
+    return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}`, 'PATCH', { title });
+  }
+  async deleteAgentSession(sessionId: string) {
+    await request(`/api/agent/sessions/${pathPart(sessionId)}`, { method: 'DELETE' });
+  }
   sendAgentMessage(sessionId: string, text: string, context: AgentContext) {
     return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/messages`, 'POST', { text, context });
   }

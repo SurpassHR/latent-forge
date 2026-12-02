@@ -48,6 +48,7 @@ def test_agent_session_crud_and_status(tmp_path, monkeypatch):
     session = created.json()
     assert session["title"] == "整理 miku"
     assert session["messages"] == []
+    assert session["context_available"] is True
     assert "thread_id" not in session
     assert "model_selection" not in session
     assert session["runtime_model"]["model_id"] == "deepseek-v4-pro"
@@ -55,6 +56,7 @@ def test_agent_session_crud_and_status(tmp_path, monkeypatch):
     listing = client.get("/api/agent/sessions").json()
     assert [item["id"] for item in listing] == [session["id"]]
     assert "messages" not in listing[0]
+    assert listing[0]["context_available"] is True
     detail = client.get(f"/api/agent/sessions/{session['id']}")
     assert detail.status_code == 200
     assert detail.json()["context"]["project"] == "miku"
@@ -107,6 +109,38 @@ def test_agent_running_turn_is_reported_as_bad_request(tmp_path, monkeypatch):
 def test_cancel_unknown_session_is_404(tmp_path, monkeypatch):
     client, _ = make_client(tmp_path, monkeypatch)
     assert client.post("/api/agent/sessions/nope/cancel").status_code == 404
+
+
+def test_agent_session_rename_and_delete_removes_both_records(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+    session = client.post("/api/agent/sessions", json={"context": {}}).json()
+    state = tmp_path / "data" / "agent" / "pi_sessions" / f"{session['id']}.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("{}", encoding="utf-8")
+
+    renamed = client.patch(f"/api/agent/sessions/{session['id']}", json={"title": "新的标题"})
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "新的标题"
+    assert client.get(f"/api/agent/sessions/{session['id']}").json()["title"] == "新的标题"
+    assert client.patch(f"/api/agent/sessions/{session['id']}", json={"title": "  "}).status_code == 400
+
+    deleted = client.delete(f"/api/agent/sessions/{session['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"ok": True, "id": session["id"]}
+    assert client.get(f"/api/agent/sessions/{session['id']}").status_code == 404
+    assert not state.exists()
+    assert not (tmp_path / "data" / "agent" / "sessions" / f"{session['id']}.json").exists()
+
+
+def test_agent_session_delete_rejects_a_running_turn(tmp_path, monkeypatch):
+    client, manager = make_client(tmp_path, monkeypatch)
+    session = client.post("/api/agent/sessions", json={"context": {}}).json()
+    manager._sessions[session["id"]]["status"] = "running"
+
+    response = client.delete(f"/api/agent/sessions/{session['id']}")
+    assert response.status_code == 409
+    assert "正在执行" in response.json()["error"]
+    assert client.get(f"/api/agent/sessions/{session['id']}").status_code == 200
 
 
 def test_old_agent_model_routes_are_gone(tmp_path, monkeypatch):

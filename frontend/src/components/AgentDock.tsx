@@ -2,7 +2,7 @@ import { lazy, Suspense } from 'react';
 
 const AgentPanel = lazy(() => import('./AgentPanel').then((module) => ({ default: module.AgentPanel })));
 
-/** Mount once per app layout so the temporary conversation survives routes. */
+/** Mount once per app layout so the quick conversation survives routes. */
 export function AgentDock() {
   return (
     <Suspense fallback={null}>

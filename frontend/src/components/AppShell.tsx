@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Badge,
   StudioIcon,
@@ -14,6 +14,7 @@ import { useServerInfo } from '../api/hooks';
 import { useAgentStore } from '../store/agent';
 import { usePreviewMode } from '../app/PreviewContext';
 import { normalizeWorkspaceSettingsTab, type WorkspaceSettingsTab } from '../app/workspaceSettings';
+import { FOCUS_AGENT_INPUT_EVENT, isAgentPagePath } from '../app/workspaceRoutes';
 import { WorkspaceSettingsModal } from './WorkspaceSettingsModal';
 import { StepSettings } from './StepSettings';
 import styles from './AppShell.module.css';
@@ -46,6 +47,7 @@ const NAV_ITEMS: Array<{ stage: WorkspaceStage; label: string; icon: IconName }>
   { stage: 'library', label: '数据集库', icon: 'library' },
   { stage: 'collect', label: '采集', icon: 'collect' },
   { stage: 'queue', label: '训练队列', icon: 'list' },
+  { stage: 'agent', label: 'Agent 对话', icon: 'sparkles' },
   { stage: 'workflows', label: '工作流', icon: 'workflow' },
   { stage: 'runtimes', label: '后端控制', icon: 'server' },
 ];
@@ -54,6 +56,7 @@ const STAGE_COMMANDS: Array<{ stage: WorkspaceStage; label: string; keywords: st
   { stage: 'library', label: '前往数据集库', keywords: 'library gallery 数据集' },
   { stage: 'collect', label: '开始新的采集', keywords: 'collect 采集 抓取' },
   { stage: 'queue', label: '查看训练队列', keywords: 'train queue 训练 队列' },
+  { stage: 'agent', label: '打开 Agent 对话', keywords: 'agent chat conversation 对话 会话' },
   { stage: 'workflows', label: '查看 Agent 工作流', keywords: 'workflow agent 自动化 流程' },
   { stage: 'runtimes', label: '打开后端控制', keywords: 'backend runtime modal fizgig comfyui caption 启停 后端' },
   { stage: 'curate', label: '审核当前项目', keywords: 'review curate 审核', projectOnly: true },
@@ -100,6 +103,8 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const routerNavigate = useNavigate();
+  const location = useLocation();
+  const agentPage = isAgentPagePath(location.pathname);
   const inPreview = usePreviewMode();
   const showPreview = preview ?? inPreview;
   const agentOpen = useAgentStore((state) => state.open);
@@ -130,12 +135,16 @@ export function AppShell({
     const keydown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j') {
         event.preventDefault();
+        if (agentPage) {
+          window.dispatchEvent(new CustomEvent(FOCUS_AGENT_INPUT_EVENT));
+          return;
+        }
         toggleAgent();
       }
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [toggleAgent]);
+  }, [agentPage, toggleAgent]);
 
   const commands = useMemo<CommandItem[]>(() => {
     const stages = STAGE_COMMANDS
@@ -159,11 +168,14 @@ export function AppShell({
       },
       {
         id: 'agent',
-        label: agentOpen ? '收起任务助手' : '打开任务助手',
+        label: agentPage ? '聚焦 Agent 输入框' : agentOpen ? '收起任务助手' : '打开任务助手',
         keywords: 'agent pi 助手 ⌘J',
         group: '操作',
         icon: <StudioIcon name="sparkles" size={15} />,
-        run: toggleAgent,
+        run: () => {
+          if (agentPage) window.dispatchEvent(new CustomEvent(FOCUS_AGENT_INPUT_EVENT));
+          else toggleAgent();
+        },
       },
     ];
     const projects = datasets.slice(0, 8).map((dataset) => ({
@@ -176,7 +188,7 @@ export function AppShell({
       run: () => onOpenProject?.(dataset.name),
     }));
     return [...stages, ...preferences, ...projects];
-  }, [agentOpen, datasets, onNavigate, onOpenProject, projectName, theme, toggleAgent, toggleTheme]);
+  }, [agentOpen, agentPage, datasets, onNavigate, onOpenProject, projectName, theme, toggleAgent, toggleTheme]);
 
   return (
     <>

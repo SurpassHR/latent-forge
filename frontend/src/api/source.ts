@@ -252,6 +252,8 @@ export interface StudioDataSource {
   listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;
   createAgentSession(context: AgentContext, title?: string): Promise<AgentSession>;
   getAgentSession(sessionId: string): Promise<AgentSession>;
+  renameAgentSession(sessionId: string, title: string): Promise<AgentSession>;
+  deleteAgentSession(sessionId: string): Promise<void>;
   sendAgentMessage(sessionId: string, text: string, context: AgentContext): Promise<AgentSession>;
   getModelSettings(providerId?: string, refresh?: boolean): Promise<ModelProviderSettings>;
   saveModelSettings(selection: ModelSelection): Promise<ModelProviderSettings>;

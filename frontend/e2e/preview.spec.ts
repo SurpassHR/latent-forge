@@ -151,6 +151,20 @@ test('switches the current Agent model from the conversation panel', async ({ pa
   await expect(page.getByLabel('Provider 与模型设置')).toContainText('gpt-5.6-terra');
 });
 
+test('opens a saved Agent conversation from the sidebar', async ({ page }) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: 'Agent 对话' }).click();
+  await expect(page).toHaveURL(/#\/preview\/agent$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Agent 对话' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Agent 指令' })).toBeVisible();
+
+  await page.getByRole('button', { name: /检查工作区状态/ }).click();
+  await expect(page).toHaveURL(/#\/preview\/agent\/preview-agent-saved$/);
+  await expect(page.getByRole('heading', { level: 2, name: '检查工作区状态' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Agent 指令' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Agent 对话输入' })).toHaveCount(0);
+});
+
 test('does not navigate away while a collection is running', async ({ page }) => {
   await page.goto('/#/preview/collect');
   await page.getByRole('button', { name: '开始采集' }).click();

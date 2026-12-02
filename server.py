@@ -4487,10 +4487,15 @@ class I2iPairBody(BaseModel):
     end: str = Field(min_length=1, max_length=200)
 
 
-class I2iFromCollectionsBody(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
+class I2iCollectionsBody(BaseModel):
     start: str = Field(min_length=1, max_length=64)
     end: str = Field(min_length=1, max_length=64)
+    source: str = "raw"
+    reuse_captions: bool = True
+
+
+class I2iFromCollectionsBody(I2iCollectionsBody):
+    name: str = Field(min_length=1, max_length=64)
     trigger: str = Field(default="", max_length=160)
     scheme: str = Field(default="", max_length=32)
     edit_instruction: str = Field(default="", max_length=400)
@@ -4506,6 +4511,15 @@ class I2iCaptionBody(BaseModel):
 def _i2i_raw(name: str) -> Path | None:
     raw = DATA_DIR / "raw" / name
     return raw if raw.is_dir() and i2i_store.is_i2i(raw) else None
+
+
+def _i2i_collection_dir(name: str, source: str) -> Path:
+    raw = DATA_DIR / "raw" / str(name or "").strip()
+    if source == "hr":
+        raw = raw / "_hr"
+    elif source != "raw":
+        raise ValueError("source 只能是 raw 或 hr")
+    return raw
 
 
 def _i2i_edit_instruction(name: str) -> str:
@@ -4946,8 +4960,11 @@ def i2i_from_collections(body: I2iFromCollectionsBody):
         return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
     if body.scheme and not scheme_mod.is_known(body.scheme):
         return JSONResponse({"error": f"未知数据集 scheme: {body.scheme}"}, status_code=400)
-    start_dir = DATA_DIR / "raw" / body.start.strip()
-    end_dir = DATA_DIR / "raw" / body.end.strip()
+    try:
+        start_dir = _i2i_collection_dir(body.start, body.source)
+        end_dir = _i2i_collection_dir(body.end, body.source)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     if not start_dir.is_dir() or not end_dir.is_dir():
         return JSONResponse({"error": "选择的 start/end 采集不存在"}, status_code=404)
     try:
@@ -4955,6 +4972,7 @@ def i2i_from_collections(body: I2iFromCollectionsBody):
             DATA_DIR / "raw" / name, start_dir, end_dir,
             trigger=body.trigger, edit_instruction=body.edit_instruction,
             caption_mode=body.caption_mode, scheme=scheme_mod.normalize(body.scheme),
+            reuse_captions=body.reuse_captions,
         )
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -4962,18 +4980,22 @@ def i2i_from_collections(body: I2iFromCollectionsBody):
 
 
 @app.post("/api/datasets/{name}/i2i/from-collections")
-def i2i_add_collections(name: str, body: I2iPairBody):
+def i2i_add_collections(name: str, body: I2iCollectionsBody):
     """Pair two existing raw collections into an existing empty i2i dataset."""
     raw = _i2i_raw(name)
     if raw is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    start_dir = DATA_DIR / "raw" / body.start.strip()
-    end_dir = DATA_DIR / "raw" / body.end.strip()
+    try:
+        start_dir = _i2i_collection_dir(body.start, body.source)
+        end_dir = _i2i_collection_dir(body.end, body.source)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     if not start_dir.is_dir() or not end_dir.is_dir():
         return JSONResponse({"error": "选择的 start/end 采集不存在"}, status_code=404)
     try:
         summary = i2i_store.from_collections(
             raw, start_dir, end_dir, append=True,
+            reuse_captions=body.reuse_captions,
         )
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)

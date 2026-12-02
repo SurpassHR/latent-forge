@@ -309,6 +309,28 @@ def _captions(raw_dir: Path, side: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _caption_lookup(directory: Path) -> dict[str, dict]:
+    """Caption rows keyed by stem; `_hr` borrows its parent collection's file."""
+    directory = Path(directory)
+    candidates = [directory / "captions.json"]
+    if directory.name == "_hr":
+        candidates.append(directory.parent / "captions.json")
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        rows: dict[str, dict] = {}
+        for name, row in data.items():
+            if isinstance(row, dict) and row.get("caption"):
+                rows[Path(str(name)).stem.casefold()] = dict(row)
+        if rows:
+            return rows
+    return {}
+
+
 def save_captions(raw_dir: Path, side: str, captions: dict) -> None:
     _write_json(Path(raw_dir) / side / "captions.json", captions)
 
@@ -443,7 +465,7 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
 def from_collections(raw_dir: Path, start_dir: Path, end_dir: Path, *,
                      trigger: str = "", edit_instruction: str = "",
                      caption_mode: str = "long", scheme: str = "",
-                     append: bool = False) -> dict:
+                     append: bool = False, reuse_captions: bool = False) -> dict:
     """Create a paired i2i dataset from two existing raw collections.
 
     Files are matched by stem (case-insensitive, extension may differ).  One
@@ -469,6 +491,10 @@ def from_collections(raw_dir: Path, start_dir: Path, end_dir: Path, *,
         raise ValueError("两个采集里没有同名文件，无法配对")
     pairs: list[dict] = []
     warnings: list[str] = []
+    start_captions = _caption_lookup(start_dir) if reuse_captions else {}
+    end_captions = _caption_lookup(end_dir) if reuse_captions else {}
+    start_reused: dict[str, dict] = {}
+    end_reused: dict[str, dict] = {}
     for stem in common:
         start, end = starts[stem], ends[stem]
         start_name = _safe_filename(start.name)
@@ -479,12 +505,26 @@ def from_collections(raw_dir: Path, start_dir: Path, end_dir: Path, *,
             warnings.append(f"{start.name}: 重复或无法读取，已跳过")
             continue
         try:
-            pairs.append(add_pair(raw_dir, left["imported"][0], right["imported"][0]))
+            pair = add_pair(raw_dir, left["imported"][0], right["imported"][0])
+            pairs.append(pair)
+            if start_captions.get(stem):
+                start_reused[left["imported"][0]] = start_captions[stem]
+            if end_captions.get(stem):
+                end_reused[right["imported"][0]] = end_captions[stem]
         except ValueError as exc:
             warnings.append(f"{start.name} / {end.name}: {exc}")
     if not pairs:
         if not append:
             shutil.rmtree(raw_dir, ignore_errors=True)
         raise ValueError("没有一对可用：" + "；".join(warnings[:5]))
+    if start_reused:
+        merged = _captions(raw_dir, "start")
+        merged.update(start_reused)
+        save_captions(raw_dir, "start", merged)
+    if end_reused:
+        merged = _captions(raw_dir, "end")
+        merged.update(end_reused)
+        save_captions(raw_dir, "end", merged)
     return {"pairs": pairs, "warnings": warnings,
-            "start": len(starts), "end": len(ends)}
+            "start": len(starts), "end": len(ends),
+            "captions_reused": len(start_reused) + len(end_reused)}

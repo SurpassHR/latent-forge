@@ -188,18 +188,47 @@ def test_create_i2i_from_two_existing_collections(client):
     raw = server_mod.DATA_DIR / "raw"
     for side in ("demo_start", "demo_end"):
         (raw / side).mkdir(parents=True)
+        captions = {}
         for index in range(2):
-            (raw / side / f"{index:04d}.png").write_bytes(
+            name = f"{index:04d}.png"
+            (raw / side / name).write_bytes(
                 blob(color=(index * 20, 40 if side == "demo_start" else 200, 60)))
+            captions[name] = {"caption": f"{side} caption {index}"}
+        (raw / side / "captions.json").write_text(json.dumps(captions))
     r = client.post("/api/datasets/i2i/from-collections", json={
         "name": "paired", "start": "demo_start", "end": "demo_end",
         "trigger": "demo",
     })
     assert r.status_code == 200, r.text
     assert len(r.json()["pairs"]) == 2
+    assert r.json()["captions_reused"] == 4
     detail = client.get("/api/datasets/paired").json()
     assert detail["type"] == "i2i"
     assert len(detail["i2i"]["pairs"]) == 2
+    assert client.post("/api/datasets/paired/i2i/finalize").status_code == 200
+    built = client.post("/api/datasets/paired/i2i/build")
+    assert built.status_code == 200, built.text
+    assert built.json()["info"]["pairs"] == 2
+
+
+def test_from_collections_can_use_hr_source(client):
+    raw = server_mod.DATA_DIR / "raw"
+    for side in ("hr_start", "hr_end"):
+        (raw / side / "_hr").mkdir(parents=True)
+        captions = {}
+        for index in range(2):
+            name = f"{index:04d}.png"
+            (raw / side / "_hr" / name).write_bytes(
+                blob(color=(20 + index * 20, 40 if side == "hr_start" else 200, 60)))
+            captions[name] = {"caption": f"{side} {index}"}
+        (raw / side / "captions.json").write_text(json.dumps(captions))
+    r = client.post("/api/datasets/i2i/from-collections", json={
+        "name": "hr_pairs", "start": "hr_start", "end": "hr_end",
+        "source": "hr",
+    })
+    assert r.status_code == 200, r.text
+    assert len(r.json()["pairs"]) == 2
+    assert r.json()["captions_reused"] == 4
 
 
 def test_add_existing_collections_into_empty_i2i(client):

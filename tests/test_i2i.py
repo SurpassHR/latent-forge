@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 
 import pytest
 
@@ -104,3 +105,29 @@ def test_from_two_existing_collections(tmp_path):
     assert len(summary["pairs"]) == 2
     assert any("长宽比" in warning for warning in summary["warnings"])
     assert len(i2i.load_pairs(raw)["pairs"]) == 2
+
+
+def test_from_collections_reuses_captions_and_hr_source(tmp_path):
+    start = tmp_path / "raw" / "demo_start"
+    end = tmp_path / "raw" / "demo_end"
+    for root, rgb in ((start, (20, 30, 40)), (end, (4, 8, 12))):
+        (root / "_hr").mkdir(parents=True)
+        captions = {}
+        for index in range(2):
+            name = f"{index:04d}.png"
+            (root / "_hr" / name).write_bytes(
+                blob(color=(rgb[0] + index * 20, rgb[1], rgb[2])))
+            captions[name] = {"caption": f"caption {index}", "mode": "long"}
+        (root / "captions.json").write_text(json.dumps(captions))
+
+    raw = tmp_path / "raw" / "pairs"
+    summary = i2i.from_collections(
+        raw, start / "_hr", end / "_hr", trigger="demo", reuse_captions=True,
+    )
+    assert len(summary["pairs"]) == 2
+    assert summary["captions_reused"] == 4
+    i2i.finalize(raw)
+    state = i2i.state(raw)
+    assert state["sides"]["end"]["captioned"] == 2
+    info = i2i.build_i2i(raw, tmp_path / "dataset")
+    assert info["images"] == 2 and info["pairs"] == 2

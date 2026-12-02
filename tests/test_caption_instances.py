@@ -84,9 +84,9 @@ def test_caption_instance_errors_are_explicit(client):
 
 
 def test_openai_instance_can_borrow_a_studio_provider(tmp_path):
-    (tmp_path / "codex_providers.json").write_text(json.dumps({"providers": [{
+    (tmp_path / "model_providers.json").write_text(json.dumps({"providers": [{
         "id": "vision", "name": "Vision", "base_url": "https://llm.example/v1/",
-        "api_key": "sk-provider", "wire_api": "responses",
+        "api_key": "sk-provider",
     }]}))
     save_config(tmp_path, {"backend": "openai",
                            "openai": {"provider_id": "vision", "model": "vision-8b"}})

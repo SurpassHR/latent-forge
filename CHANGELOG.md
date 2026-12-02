@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Web Agent 改为 Pi Agent 纯运行时
+
+- 新增 `pi_runtime/` Node sidecar，锁定 `@earendil-works/pi-agent-core` / `pi-ai` / `pi-mcp`；Web Agent 不再启动 `codex exec`，也不再读取或写入 `~/.codex`。
+- Pi 模型与凭据继承 `~/.pi/agent`（或 `PI_CODING_AGENT_DIR`），Studio 只读展示默认 Provider/Model；删除会话级模型切换和 Codex thread resume。
+- 每个 Studio 会话使用一个常驻 sidecar，事件映射为现有 assistant/tool/command 卡；停止先发 abort，必要时再结束进程组。
+- 保留 workspace-scoped `bash`：macOS `sandbox-exec` 限制为 workspace/TMPDIR 可写、默认禁网；数据集变更仍只走 `latent-forge` MCP。
+- 原 Provider & Models 改为「辅助模型」，仅服务打标与 sampling prompt；配置迁移到 `data/model_providers.json` / `data/model_provider_settings.json`，旧配置文件原样保留。
+- 新增 Pi Agent 设置页、`/api/model-providers` 与 `/api/model-settings`；`./start.sh setup/status/test` 纳入 `pi_runtime`。
+- 后端、前端与 Node runtime 测试同步替换；新增 fake sidecar 事件映射、辅助 Provider 迁移、Pi 协议与系统提示测试。
+
 ### Hugging Face 下载改为下拉选择 + 多工具命令
 
 - 训练队列的 HF LoRA 列表由一排按钮改为「LoRA 下拉框 + 工具下拉框（curl / wget / aria2c）+ 复制命令」，不再把几十个 checkpoint 全部铺开；下拉框是自绘菜单，避免原生 select 弹出层与深色 UI 不一致。

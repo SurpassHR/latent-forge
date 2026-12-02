@@ -15,6 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 PY="$ROOT/.venv/bin/python"
 FRONTEND="$ROOT/frontend"
+PI_RUNTIME="$ROOT/pi_runtime"
 HOST="${HOST:-127.0.0.1}"
 
 die() { printf '✗ %s\n' "$*" >&2; exit 1; }
@@ -35,7 +36,7 @@ EOF
 }
 
 need_frontend() {
-  command -v npm >/dev/null 2>&1 || die "需要 Node.js / npm：请先安装 Node 20+，然后跑 ./start.sh setup"
+  command -v npm >/dev/null 2>&1 || die "需要 Node.js / npm：请先安装 Node 22.19+，然后跑 ./start.sh setup"
   [ -d "$FRONTEND/node_modules" ] || die "前端依赖还没装。先跑：./start.sh setup"
 }
 
@@ -306,10 +307,23 @@ print(f"{mark(bool(cards))} 数据集      {len(cards)} 个" +
       (f"：{', '.join(c['name'] for c in cards[:5])}" +
        ("…" if len(cards) > 5 else "") if cards else "（还没采集过）"))
 EOF
-  if command -v codex >/dev/null 2>&1; then
-    say "✓ Agent       Codex CLI $(command -v codex)"
+  if command -v node >/dev/null 2>&1 && [ -d "$PI_RUNTIME/node_modules" ]; then
+    PI_STATUS="$(node "$PI_RUNTIME/src/main.mjs" --status --json 2>/dev/null || true)" \
+      "$PY" - <<'PY'
+import json, os
+try:
+    data = json.loads(os.environ.get("PI_STATUS") or "{}")
+except Exception:
+    data = {}
+model = data.get("model") or {}
+if data.get("ok") and model:
+    print(f"✓ Agent       Pi Agent {data.get('runtime_version', '')} · "
+          f"{model.get('provider_id')}/{model.get('model_id')}")
+else:
+    print("· Agent       " + (data.get("error") or "Pi Agent 不可用"))
+PY
   else
-    say "· Agent       未找到 Codex CLI（Web Agent 面板会显示不可用）"
+    say "· Agent       未安装 Pi Agent runtime（先跑 ./start.sh setup）"
   fi
 }
 
@@ -317,11 +331,16 @@ cmd_setup() {
   command -v uv >/dev/null 2>&1 || die "需要 uv：brew install uv"
   [ -x "$PY" ] || uv venv .venv
   uv pip install -p "$PY" -r "$ROOT/requirements.txt"
-  command -v npm >/dev/null 2>&1 || die "还需要 Node.js / npm 来构建前端：安装 Node 20+ 后重跑 ./start.sh setup"
+  command -v npm >/dev/null 2>&1 || die "还需要 Node.js / npm：安装 Node 22.19+ 后重跑 ./start.sh setup"
   if [ -f "$FRONTEND/package-lock.json" ]; then
     (cd "$FRONTEND" && npm ci)
   else
     (cd "$FRONTEND" && npm install)
+  fi
+  if [ -f "$PI_RUNTIME/package-lock.json" ]; then
+    (cd "$PI_RUNTIME" && npm ci --ignore-scripts --no-audit --no-fund)
+  else
+    (cd "$PI_RUNTIME" && npm install --ignore-scripts --no-audit --no-fund)
   fi
   build_frontend
   say "✓ 依赖就绪。下一步：./start.sh"
@@ -349,15 +368,19 @@ main() {
     test)
       need_venv
       need_frontend
+      [ -d "$PI_RUNTIME/node_modules" ] || die "Pi Agent runtime 依赖未安装。先跑：./start.sh setup"
       build_frontend
       "$PY" -m pytest tests/ -q "$@"
+      (cd "$PI_RUNTIME" && npm test)
       (cd "$FRONTEND" && npm run test:all)
       ;;
     test-full)
       need_venv
       need_frontend
+      [ -d "$PI_RUNTIME/node_modules" ] || die "Pi Agent runtime 依赖未安装。先跑：./start.sh setup"
       build_frontend
       "$PY" -m pytest tests/ -q "$@"
+      (cd "$PI_RUNTIME" && npm test)
       (cd "$FRONTEND" && npm run test:full)
       ;;
     status)  cmd_status "$@" ;;

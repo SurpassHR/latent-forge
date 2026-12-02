@@ -203,15 +203,15 @@ def _fallback_name(values: dict[str, Any]) -> str:
 
 
 def provider_connection(data_dir: Path, provider_id: str) -> dict[str, Any]:
-    """Resolve one Provider & Models entry (endpoint + token), on demand."""
-    from .agent_models import CodexModelRegistry
-    return CodexModelRegistry(lambda: Path(data_dir)).provider_connection(provider_id)
+    """Resolve one auxiliary model-provider entry (endpoint + token), on demand."""
+    from .model_providers import ModelProviderRegistry
+    return ModelProviderRegistry(lambda: Path(data_dir)).provider_connection(provider_id)
 
 
 def resolve_openai(data_dir: Path, config: dict[str, Any]) -> dict[str, Any]:
     """The OpenAI-compatible endpoint a caption call should use.
 
-    A caption instance can borrow a ``Provider & Models`` provider instead of
+    A caption instance can borrow an auxiliary model provider instead of
     storing its own base URL and key: ``openai.provider_id`` wins over the
     manually typed fields, and the provider's token never lands in caption.json.
     """

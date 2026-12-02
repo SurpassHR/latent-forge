@@ -105,6 +105,7 @@ describe('AppShell', () => {
     expect(screen.queryByRole('button', { name: 'Provider 与模型设置' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '工作台设置' }));
     expect(screen.getByRole('dialog', { name: '工作台设置' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Provider & Models' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Pi Agent' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '辅助模型' })).toBeInTheDocument();
   });
 });

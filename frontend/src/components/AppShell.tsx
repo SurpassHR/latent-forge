@@ -160,7 +160,7 @@ export function AppShell({
       {
         id: 'agent',
         label: agentOpen ? '收起任务助手' : '打开任务助手',
-        keywords: 'agent codex 助手 ⌘J',
+        keywords: 'agent pi 助手 ⌘J',
         group: '操作',
         icon: <StudioIcon name="sparkles" size={15} />,
         run: toggleAgent,

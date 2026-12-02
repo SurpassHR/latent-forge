@@ -5,6 +5,7 @@ import { FizgigPanel } from '../features/settings/FizgigPanel';
 import { ModalPanel } from '../features/settings/ModalPanel';
 import { UpscaleBackendPanel } from '../features/settings/UpscaleBackendPanel';
 import { CaptionBackendPanel } from '../features/settings/CaptionBackendPanel';
+import { AgentRuntimePanel } from '../features/settings/AgentRuntimePanel';
 import { ProviderModelsPanel } from '../features/settings/ProviderModelsPanel';
 import styles from './WorkspaceSettingsModal.module.css';
 
@@ -16,7 +17,8 @@ const TABS: Array<{ id: WorkspaceSettingsTab; label: string }> = [
   { id: 'modal', label: 'Modal 启动' },
   { id: 'upscale', label: '放大后端' },
   { id: 'caption', label: '打标后端' },
-  { id: 'providers', label: 'Provider & Models' },
+  { id: 'agent', label: 'Pi Agent' },
+  { id: 'providers', label: '辅助模型' },
 ];
 
 function Stat({ label, value, tone = 'default' }: {
@@ -75,7 +77,8 @@ export function WorkspaceSettingsModal({
             ))}
           </div>
           <div id={`settings-panel-${tab}`} className={styles.content} role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
-          {tab === 'providers' ? <ProviderModelsPanel />
+          {tab === 'agent' ? <AgentRuntimePanel />
+            : tab === 'providers' ? <ProviderModelsPanel />
             : tab === 'fizgig' ? <FizgigPanel />
             : tab === 'modal' ? <ModalPanel />
             : tab === 'upscale' ? <UpscaleBackendPanel />

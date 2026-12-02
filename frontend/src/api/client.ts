@@ -5,10 +5,10 @@ import type {
   AgentStatus,
   AgentStreamEvent,
   BulkDeleteDatasetsResult,
-  AgentModelSelection,
-  AgentModelSettings,
-  AgentProvider,
-  AgentProviderInput,
+  ModelProvider,
+  ModelProviderInput,
+  ModelProviderSettings,
+  ModelSelection,
   CaptionBackendInput,
   CaptionBackendState,
   CaptionInstanceInput,
@@ -631,36 +631,31 @@ class ApiStudioDataSource implements StudioDataSource {
   sendAgentMessage(sessionId: string, text: string, context: AgentContext) {
     return json<AgentSession>(`/api/agent/sessions/${pathPart(sessionId)}/messages`, 'POST', { text, context });
   }
-  getAgentSettings(providerId = '', refresh = false) {
+  getModelSettings(providerId = '', refresh = false) {
     const params = new URLSearchParams();
     if (providerId) params.set('provider_id', providerId);
     if (refresh) params.set('refresh', 'true');
     const query = params.toString();
-    return request<AgentModelSettings>(`/api/agent/settings${query ? `?${query}` : ''}`);
+    return request<ModelProviderSettings>(`/api/model-settings${query ? `?${query}` : ''}`);
   }
-  saveAgentSettings(selection: AgentModelSelection) {
-    return json<AgentModelSettings>('/api/agent/settings', 'PUT', selection);
+  saveModelSettings(selection: ModelSelection) {
+    return json<ModelProviderSettings>('/api/model-settings', 'PUT', selection);
   }
-  listAgentProviders() {
-    return request<AgentProvider[]>('/api/agent/providers');
+  listModelProviders() {
+    return request<ModelProvider[]>('/api/model-providers');
   }
-  createAgentProvider(input: AgentProviderInput) {
-    return json<AgentProvider>('/api/agent/providers', 'POST', input);
+  createModelProvider(input: ModelProviderInput) {
+    return json<ModelProvider>('/api/model-providers', 'POST', input);
   }
-  updateAgentProvider(providerId: string, input: AgentProviderInput) {
-    return json<AgentProvider>(`/api/agent/providers/${pathPart(providerId)}`, 'PUT', input);
+  updateModelProvider(providerId: string, input: ModelProviderInput) {
+    return json<ModelProvider>(`/api/model-providers/${pathPart(providerId)}`, 'PUT', input);
   }
-  async deleteAgentProvider(providerId: string) {
-    await request(`/api/agent/providers/${pathPart(providerId)}`, { method: 'DELETE' });
+  async deleteModelProvider(providerId: string) {
+    await request(`/api/model-providers/${pathPart(providerId)}`, { method: 'DELETE' });
   }
-  testAgentProvider(providerId: string) {
+  testModelProvider(providerId: string) {
     return json<{ ok: boolean; [key: string]: unknown }>(
-      `/api/agent/providers/${pathPart(providerId)}/test`, 'POST', {},
-    );
-  }
-  setAgentSessionModel(sessionId: string, selection: AgentModelSelection) {
-    return json<AgentSession>(
-      `/api/agent/sessions/${pathPart(sessionId)}/model`, 'PUT', selection,
+      `/api/model-providers/${pathPart(providerId)}/test`, 'POST', {},
     );
   }
   cancelAgentTurn(sessionId: string) {

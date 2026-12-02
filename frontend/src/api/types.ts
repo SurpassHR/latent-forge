@@ -1082,33 +1082,45 @@ export interface AgentContext {
 
 export interface AgentStatus {
   available: boolean;
-  codex_path: string | null;
   error: string | null;
   running: number;
-  model_selection?: AgentModelSelection;
+  runtime: 'pi-agent';
+  runtime_path: string;
+  runtime_version: string;
+  node_version: string;
+  agent_dir: string;
+  model: AgentRuntimeModel | null;
+  model_name: string;
+  shell_available: boolean;
+  warnings: string[];
 }
 
-export interface AgentModelSelection {
+export interface AgentRuntimeModel {
+  provider_id: string;
+  model_id: string;
+  model_name?: string;
+  selection_source?: string;
+}
+
+export interface ModelSelection {
   provider_id: string;
   model_id: string;
 }
 
-export interface AgentProvider {
+export interface ModelProvider {
   id: string;
   name: string;
   base_url: string;
-  wire_api: string;
-  source: 'codex' | 'studio';
+  source: 'studio';
   editable: boolean;
   has_token: boolean;
-  auth_kind: 'config' | 'env' | 'studio' | 'none';
+  auth_kind: 'studio';
   manual_models: string[];
   allow_unverified: boolean;
-  is_codex_default: boolean;
   compatible: boolean;
 }
 
-export interface AgentModel {
+export interface ModelInfo {
   id: string;
   display_name: string;
   provider_id: string;
@@ -1117,31 +1129,28 @@ export interface AgentModel {
   verification: 'valid' | 'unverified';
   owned_by?: string;
   description?: string;
-  context_window?: number | null;
-  default_reasoning_level?: string | null;
-  reasoning_levels?: string[];
 }
 
-export interface AgentModelValidation {
+export interface ModelValidation {
   status: 'valid' | 'invalid' | 'unknown';
   detail: string;
   checked_at: number;
   suggestions: string[];
 }
 
-export interface AgentModelSettings {
-  providers: AgentProvider[];
-  provider: AgentProvider | null;
-  models: AgentModel[];
+export interface ModelProviderSettings {
+  providers: ModelProvider[];
+  provider: ModelProvider | null;
+  models: ModelInfo[];
   models_status: 'ok' | 'error' | 'stale';
   models_detail: string;
   models_cached: boolean;
-  selection: AgentModelSelection;
-  validation: AgentModelValidation;
-  codex_home: string;
+  selection: ModelSelection;
+  validation: ModelValidation;
+  config_path: string;
 }
 
-export interface AgentProviderInput {
+export interface ModelProviderInput {
   name?: string;
   base_url?: string;
   api_key?: string | null;
@@ -1214,9 +1223,8 @@ export interface AgentSession {
   created: number;
   updated: number;
   status: 'idle' | 'running' | 'error';
-  thread_id: string | null;
   context: AgentContext | null;
-  model_selection?: AgentModelSelection | null;
+  runtime_model?: AgentRuntimeModel | null;
   messages: AgentMessage[];
 }
 

@@ -1,48 +1,47 @@
-# Agent Provider 与模型设置
+# Pi Agent 运行时与辅助模型
 
-Studio 的 Agent 仍由本机 Codex CLI 执行，但 Provider 与模型改由 Studio 选择。这样可以避免
-`~/.codex/config.toml` 中的一个失效模型让项目内所有对话都无法启动，同时不修改其他项目的全局配置。
+Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启动 Codex CLI。
+本页说明模型来源、工具边界和辅助生成 Provider 的分工。
 
-## 数据来源
+## Pi Agent 运行时
 
-- **Codex Provider**：只读读取 `~/.codex/config.toml` 的 `model_providers`，包括默认 Provider；
-  不复制或回显其中的 token。
-- **Studio Provider**：`#/settings` 新增 OpenAI-compatible Responses Provider；API Key 保存在
-  `data/codex_providers.json`（`0600`）。
-- **模型发现**：请求 Provider 的 `/models`（自动尝试 `/v1/models`），并与 `models.json` 的
-  显示名、上下文窗口、reasoning levels 合并；结果缓存 60 秒。
-- **手工模型**：允许添加发现接口未列出的模型，默认显示为未验证；Provider 可显式允许未验证模型。
+- `pi_runtime/` 固定 `@earendil-works/pi-agent-core@1.7.0`、`pi-ai`、`pi-mcp`
+  与作为配置适配器的 `pi-coding-agent`。它是纯 agent loop：不创建 coding-agent
+  session，不加载 Pi 的技能、扩展、主题或 coding tools。
+- 模型目录、OAuth/API Key 和默认模型来自 Pi 全局配置：`PI_CODING_AGENT_DIR`，
+  默认 `~/.pi/agent`。Studio 只读展示，不编辑 `settings.json`、`models.json`
+  或 `auth.json`。
+- 默认模型取 `settings.json` 的 `defaultProvider` / `defaultModel`；指定模型不存在
+  或没有可用凭据时运行时直接报错，不会静默换模型。修改全局默认后，新建 Studio
+  临时会话才会使用新模型。
+- 每个 Studio 会话拥有一个常驻 sidecar，多轮复用；30 分钟空闲后回收。关闭页面
+  或后端重启都不会恢复旧会话上下文，与前端“临时会话”的定位一致。
 
-## 选择与生效
+## 工具边界
 
-- Studio 默认选择保存在 `data/agent_settings.json`。
-- 每个 Agent 会话可保存自己的 `model_selection`，优先于 Studio 默认。
-- Codex 不允许在 `thread/resume` 时切换 Provider；Studio 会检测该情况，自动携带最近对话上下文
-  开启新 thread，并在消息流里显示提示。同一 Provider 内切换模型仍复用原 thread。
-- Codex 通过 `-c model=... -c model_provider=...` 使用选择；Studio 自定义 Provider 通过
-  `env_key` 配置，密钥仅注入 Codex 子进程环境，不在命令行、日志或 API 响应中。
-- Studio 不启用 Codex 的 `--approve-for-me`：自动审批固定请求 `codex-auto-review`，第三方
-  Provider 通常没有该模型。Studio 改为对自带 MCP server 使用
-  `default_tools_approval_mode="approve"`，同时把 Codex 限制在 `workspace-write` 沙箱；
-  数据集删除、Modal 花费、测试通过等危险动作仍由 MCP 的显式确认参数拦截。
-- 第三方 Provider 常使用短模型 ID（如 `deepseek-v4.1-flash`），而共享 catalog 可能只有
-  `opencode-go/deepseek-v4.1-flash`。Studio 会生成 `data/agent/model_catalog.json`，用同一份
-  元数据补一个短 ID 别名并通过 `model_catalog_json` 注入，避免 Codex 退回 fallback metadata。
-- 发送消息前会校验模型：Provider 模型列表成功返回且不含目标模型时，API 返回
-  `model_unavailable`，不会写入用户消息；界面提供候选模型和设置入口。
-- Codex 运行时仍出现 403 / `No usable ... account lists the model` 时，错误会归一化为简洁中文，
-  并在错误卡上提供“切换模型”。
+- 唯一的数据变更入口是项目自带的 `latent-forge` MCP server；工具以
+  `mcp__latent_forge__<tool>` 直接暴露给模型。
+- `bash` 只用于诊断：cwd 是 `data/agent/workspaces/<session>/`，
+  经 macOS `sandbox-exec` 限制为 workspace 可写、项目其余位置只读、默认禁网。
+  沙箱不可用时 shell 被禁用，不回退到无保护执行。
+- Agent 不加载 Pi 的 `read` / `edit` / `write` / coding prompt；数据集删除、
+  Modal 花费和测试通过仍由 MCP 工具的显式确认参数与浏览器人工门禁控制。
 
-## UI
+## 辅助模型
 
-- 顶栏模型胶囊显示当前 Provider / Model 与健康状态，点击进入 `#/settings`。
-- `#/settings` 左侧为 Provider，右侧为可搜索模型注册表，检查器显示默认选择、连接测试和刷新。
-- Agent 面板上下文栏提供当前会话模型下拉；标题栏齿轮进入完整设置。
-- `#/preview/settings` 是纯 fixture Demo，可体验无效模型提示、模型切换和 Provider 切换，不写真实配置。
+打标后端和训练 sampling prompt 生成仍使用 `#/settings → 辅助模型`：
 
-## 安全边界
+- Provider 是 OpenAI-compatible 端点，地址与密钥保存在
+  `data/model_providers.json`（`0600`）；默认选择在
+  `data/model_provider_settings.json`。
+- 支持 `/v1/models` 发现、手工模型和未验证模型开关；调用使用
+  `/v1/chat/completions`。
+- 首次读取时会把旧 `data/codex_providers.json` 和
+  `data/agent_settings.json` 复制到新文件；旧文件原样保留，不读取 `~/.codex`。
+- 密钥不会出现在前端响应、日志或 MCP 工具参数中。
 
-- 不修改 `~/.codex/config.toml`。
-- 不向前端或 MCP 返回 Provider 密钥。
-- 仅支持 Codex 当前接受的 `wire_api="responses"`。
-- 所有设置 API 仍只接受本机回环访问。
+## UI 与排查
+
+- 顶栏 Agent 面板只显示 Pi 全局默认模型；不能在 Studio 内切换 Agent 模型。
+- `#/settings → Pi Agent` 显示运行时版本、agent dir、shell/告警，并提供刷新。
+- 终端排查：`pi --list-models`、`pi auth check`、`pi auth login <provider>`。

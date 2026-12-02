@@ -3,10 +3,10 @@ import type {
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
-  AgentModelSelection,
-  AgentModelSettings,
-  AgentProvider,
-  AgentProviderInput,
+  ModelProvider,
+  ModelProviderInput,
+  ModelProviderSettings,
+  ModelSelection,
   AgentStreamEvent,
   BulkDeleteDatasetsResult,
   CaptionBackendInput,
@@ -252,14 +252,13 @@ export interface StudioDataSource {
   createAgentSession(context: AgentContext, title?: string): Promise<AgentSession>;
   getAgentSession(sessionId: string): Promise<AgentSession>;
   sendAgentMessage(sessionId: string, text: string, context: AgentContext): Promise<AgentSession>;
-  getAgentSettings(providerId?: string, refresh?: boolean): Promise<AgentModelSettings>;
-  saveAgentSettings(selection: AgentModelSelection): Promise<AgentModelSettings>;
-  listAgentProviders(): Promise<AgentProvider[]>;
-  createAgentProvider(input: AgentProviderInput): Promise<AgentProvider>;
-  updateAgentProvider(providerId: string, input: AgentProviderInput): Promise<AgentProvider>;
-  deleteAgentProvider(providerId: string): Promise<void>;
-  testAgentProvider(providerId: string): Promise<{ ok: boolean; [key: string]: unknown }>;
-  setAgentSessionModel(sessionId: string, selection: AgentModelSelection): Promise<AgentSession>;
+  getModelSettings(providerId?: string, refresh?: boolean): Promise<ModelProviderSettings>;
+  saveModelSettings(selection: ModelSelection): Promise<ModelProviderSettings>;
+  listModelProviders(): Promise<ModelProvider[]>;
+  createModelProvider(input: ModelProviderInput): Promise<ModelProvider>;
+  updateModelProvider(providerId: string, input: ModelProviderInput): Promise<ModelProvider>;
+  deleteModelProvider(providerId: string): Promise<void>;
+  testModelProvider(providerId: string): Promise<{ ok: boolean; [key: string]: unknown }>;
   cancelAgentTurn(sessionId: string): Promise<AgentSession>;
   openAgentStream(sessionId: string, handlers: AgentStreamHandlers): JobStream;
 

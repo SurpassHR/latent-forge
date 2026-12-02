@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, ConfirmDialog, Page, PageHeader, useToast } from '@xmsthc/studio-ui';
 import { AppShell } from '../../components/AppShell';
 import { ModalRuntimeCard } from '../../components/ModalRuntimeCard';
-import { useAgentSettings, useCaptionBackend, useDatasets, useFizgig, useFizgigProcess, useModalRuntime, useServerStatus, useTrainingQueue } from '../../api/hooks';
+import { useAgentStatus, useCaptionBackend, useDatasets, useFizgig, useFizgigProcess, useModalRuntime, useModelSettings, useServerStatus, useTrainingQueue } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { workspaceStagePath } from '../../app/workspaceRoutes';
@@ -32,11 +32,12 @@ export function RuntimesPage() {
   const queue = useTrainingQueue().data;
   const caption = useCaptionBackend().data;
 
-  const agentQuery = useAgentSettings('', true, 30_000);
-  const providerError = agentQuery.isError
-    ? (agentQuery.error instanceof Error ? agentQuery.error.message : '无法读取 Provider 设置')
+  const agentStatus = useAgentStatus().data;
+  const modelSettingsQuery = useModelSettings('', true, 30_000);
+  const providerError = modelSettingsQuery.isError
+    ? (modelSettingsQuery.error instanceof Error ? modelSettingsQuery.error.message : '无法读取辅助模型设置')
     : '';
-  const providerSettings = agentQuery.data;
+  const providerSettings = modelSettingsQuery.data;
   const provider = providerAvailability(providerSettings, providerError);
   const providerId = providerSettings?.provider?.id || providerSettings?.selection.provider_id || '';
   const providerModel = providerSettings?.selection.model_id || '';
@@ -189,9 +190,9 @@ export function RuntimesPage() {
     if (!providerId) return;
     setBusy('provider-test');
     try {
-      const result = await source.testAgentProvider(providerId);
+      const result = await source.testModelProvider(providerId);
       if (!result.ok) throw new Error(String(result.detail || 'Provider 连接失败'));
-      await client.invalidateQueries({ queryKey: ['agent-settings'] });
+      await client.invalidateQueries({ queryKey: ['model-settings'] });
       pushToast({ message: `Provider 可用 · ${providerId}`, tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '检测 Provider 失败', tone: 'danger' });
@@ -315,16 +316,41 @@ export function RuntimesPage() {
 
           <section className={styles.card}>
             <div className={styles.head}>
-              <div><span className={styles.kicker}>PROVIDER / AGENT + 生成</span><strong>Provider</strong></div>
+              <div><span className={styles.kicker}>PI AGENT / RUNTIME</span><strong>Pi Agent</strong></div>
+              <Badge tone={agentStatus ? (agentStatus.available ? 'accent' : 'danger') : 'default'} dot>
+                {agentStatus ? (agentStatus.available ? '可用' : '不可用') : '读取中'}
+              </Badge>
+            </div>
+            <p className={styles.detail}>
+              {agentStatus?.available
+                ? `${agentStatus.runtime_version || 'Pi Agent'} · ${agentStatus.model_name || '默认模型'}`
+                : agentStatus?.error || '正在读取 Pi Agent 运行时…'}
+            </p>
+            <div className={styles.meta}>
+              {agentStatus?.model && <code>{agentStatus.model.provider_id}/{agentStatus.model.model_id}</code>}
+              {agentStatus?.agent_dir && <span>{agentStatus.agent_dir}</span>}
+              <span>{agentStatus?.shell_available ? 'shell 沙箱可用' : 'shell 不可用'}</span>
+            </div>
+            <div className={styles.statusLine}>
+              <span>运行中</span><span>{agentStatus?.running ?? 0}</span>
+              <span>Node</span><span>{agentStatus?.node_version || '—'}</span>
+              {agentStatus?.warnings?.length ? <span>{agentStatus.warnings.length} 条配置警告</span> : null}
+            </div>
+            <div className={styles.actions}>
+              <Button size="sm" icon="settings" onClick={() => openWorkspaceSettings('agent')}>查看运行时</Button>
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <div className={styles.head}>
+              <div><span className={styles.kicker}>AUXILIARY / MODELS</span><strong>辅助模型</strong></div>
               <Badge tone={provider.tone} dot>{provider.label}</Badge>
             </div>
             <p className={styles.detail}>{provider.detail}</p>
             <div className={styles.meta}>
               {providerSettings?.provider && (
                 <>
-                  <Badge tone={providerSettings.provider.source === 'codex' ? 'default' : 'accent'}>
-                    {providerSettings.provider.source === 'codex' ? 'Codex' : 'Studio'}
-                  </Badge>
+                  <Badge tone="accent">Studio</Badge>
                   <span>{providerSettings.provider.name}</span>
                 </>
               )}

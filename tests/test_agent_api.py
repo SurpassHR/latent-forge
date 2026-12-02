@@ -1,4 +1,4 @@
-"""HTTP and WebSocket surface for the in-app agent task panel."""
+"""HTTP and WebSocket surface for the Pi Agent task panel."""
 
 from fastapi.testclient import TestClient
 
@@ -6,17 +6,39 @@ import server as server_mod
 from ldp.agent import AgentManager
 
 
+def probe(*_args, **_kwargs):
+    return {
+        "ok": True,
+        "runtime": "pi-agent",
+        "runtime_path": "/tmp/pi_runtime/main.mjs",
+        "runtime_version": "1.7.0",
+        "node_version": "v24.20.0",
+        "agent_dir": "/tmp/pi-agent",
+        "model": {
+            "provider_id": "deepseek",
+            "model_id": "deepseek-v4-pro",
+            "model_name": "DeepSeek V4 Pro",
+        },
+        "shell": {"available": True, "reason": ""},
+        "warnings": [],
+    }
+
+
 def make_client(tmp_path, monkeypatch):
-    manager = AgentManager(server_mod.ROOT, lambda: tmp_path / "data")
+    manager = AgentManager(server_mod.ROOT, lambda: tmp_path / "data", probe=probe)
     monkeypatch.setattr(server_mod, "agent_manager", manager)
     return TestClient(server_mod.app), manager
 
 
-def test_agent_session_crud_and_validation(tmp_path, monkeypatch):
+def test_agent_session_crud_and_status(tmp_path, monkeypatch):
     client, _ = make_client(tmp_path, monkeypatch)
     status = client.get("/api/agent/status")
     assert status.status_code == 200
-    assert set(status.json()) >= {"available", "codex_path", "error", "running"}
+    assert set(status.json()) >= {
+        "available", "error", "running", "runtime", "runtime_version",
+        "node_version", "agent_dir", "model", "shell_available", "warnings",
+    }
+    assert status.json()["runtime"] == "pi-agent"
 
     created = client.post("/api/agent/sessions", json={
         "title": "整理 miku",
@@ -26,6 +48,9 @@ def test_agent_session_crud_and_validation(tmp_path, monkeypatch):
     session = created.json()
     assert session["title"] == "整理 miku"
     assert session["messages"] == []
+    assert "thread_id" not in session
+    assert "model_selection" not in session
+    assert session["runtime_model"]["model_id"] == "deepseek-v4-pro"
 
     listing = client.get("/api/agent/sessions").json()
     assert [item["id"] for item in listing] == [session["id"]]
@@ -39,9 +64,8 @@ def test_agent_session_crud_and_validation(tmp_path, monkeypatch):
 def test_agent_message_endpoint_and_socket_snapshot(tmp_path, monkeypatch):
     client, manager = make_client(tmp_path, monkeypatch)
     session = client.post("/api/agent/sessions", json={"context": {}}).json()
+
     def fake_send(session_id, text, context=None, studio_url=""):
-        # Do not launch Codex in this endpoint test; assert the HTTP contract
-        # with a deterministic, already-finished snapshot.
         current = manager.get_session(session_id)
         current["status"] = "idle"
         current["context"] = context
@@ -83,3 +107,9 @@ def test_agent_running_turn_is_reported_as_bad_request(tmp_path, monkeypatch):
 def test_cancel_unknown_session_is_404(tmp_path, monkeypatch):
     client, _ = make_client(tmp_path, monkeypatch)
     assert client.post("/api/agent/sessions/nope/cancel").status_code == 404
+
+
+def test_old_agent_model_routes_are_gone(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+    assert client.get("/api/agent/settings").status_code == 404
+    assert client.get("/api/agent/providers").status_code == 404

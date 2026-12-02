@@ -1,4 +1,4 @@
-"""Named backend instances, in the shape the Provider & Models panel uses.
+"""Named backend instances, in the shape the auxiliary model panel uses.
 
 Every backend keeps one file holding the instances the user can switch between::
 

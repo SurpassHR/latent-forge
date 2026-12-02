@@ -78,10 +78,12 @@
   每次从胶囊进入都是临时会话，不显示或恢复历史；思考、工具调用和命令折叠在输入框内
   实时刷新，最终总结从输入框上方向上展开。Agent dock 在应用布局层常驻，切换数据集或
   阶段不会丢失当前临时会话；运行中的 turn 可以停止，`+` 直接开始新会话。
-- **Provider & Models**：顶栏模型胶囊显示当前 Provider/Model 与健康状态，`#/settings` 可读取
-  `~/.codex/config.toml` 的 Provider、自动发现 `/v1/models`、添加 Studio 本地 OpenAI Responses
-  Provider，并为全局默认和当前会话切换模型。无效模型会在发送前被阻止，旧会话可保留 thread
-  直接换模型继续。密钥只保存在本机 `0600` 文件，不进入 UI 响应、日志或命令行参数。
+- **Pi Agent Runtime**：内置 Node sidecar 使用项目锁定版本的 `@earendil-works/pi-agent-core`，
+  模型与凭据继承 `~/.pi/agent`，Studio 只读展示默认 Provider/Model。Agent 工具只包含
+  `latent-forge` MCP 和 workspace 沙箱内的 `bash`；不加载 Pi 的 coding tools、技能或扩展。
+- **辅助模型**：`#/settings` 的「辅助模型」管理 OpenAI-compatible 端点，仅供打标后端和
+  sampling prompt 生成使用。Studio 不再读取 `~/.codex`；密钥只保存在本机 `0600` 文件，
+  不进入 UI 响应、日志或命令行参数。
 - **Agent 工作流**：MCP 可以从新采集或已有数据集启动持久工作流，依次完成审核门、数据准备、
   Modal/Fizgig、低分辨率测试、人工确认、正式训练、LoRA 归档和资源释放。`#/workflows` 用
   自绘流程图展示所有运行，人工等待节点可直接跳转审核、查看测试样例或授权 GPU；人工门禁不会
@@ -133,7 +135,8 @@ npm --prefix frontend run test:ui:visual
 ./start.sh status     # 看现在什么在跑（Web / 打标服务 / ComfyUI / 模型目录 / 数据集）
 ```
 
-`setup` 会安装 Python 与 npm 依赖并构建 `frontend/dist`；之后 `web` 只在源码比产物新时重建。
+`setup` 会安装 Python、前端和 `pi_runtime/` 的 npm 依赖并构建 `frontend/dist`；
+之后 `web` 只在源码比产物新时重建。Pi Agent 需要 Node.js 22.19+。
 
 `web` 发现端口已被占用时不会重复启动，而是报出**正在服务的那个进程**（pid / 版本 / 已运行时长），
 如果源码比进程新还会提示 `restart`。界面右上角也有同样的指示：绿点「服务运行中 · 12 分钟」，
@@ -141,24 +144,25 @@ npm --prefix frontend run test:ui:visual
 
 ## Agent 任务助手
 
-页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 `codex exec`，并为本次临时会话显式注入
+页面底部的 sparkle 胶囊不是营销占位：它会在本机启动 Pi Agent sidecar，并为本次临时会话显式注入
 项目自带的 `latent-forge` MCP server。agent 可以自己读取数据集状态、创建采集、补打标、
 放大、组装和打包。UI 不加载历史会话；运行记录仍写入 `data/agent/` 便于诊断。
 
-- 需要本机安装并登录 Codex CLI。默认自动查找 `codex`，macOS 也会尝试 ChatGPT App 内置路径；
-  可用 `LDS_CODEX_CLI=/path/to/codex` 指定。
-- Provider/Model 默认从 Codex 配置继承，也可在 Studio 设置页覆盖；Studio 不修改
-  `~/.codex/config.toml`，每次 `codex exec` 只注入本次选择的模型与 Provider。
-  详见 [docs/agent-models.md](docs/agent-models.md)。
+- 需要 Node.js 22.19+ 和可用的 Pi 全局配置；`./start.sh setup` 会安装锁定版本的
+  `pi_runtime/` 依赖。运行时读取 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）的
+  `settings.json`、`models.json` 与 `auth.json`，Studio 只读展示默认 Provider/Model。
+- 默认模型变化只影响新建临时会话；已有会话保持启动时的模型。模型或鉴权错误会在
+  Agent 面板提示，终端可用 `pi --list-models` / `pi auth check` 排查。
 - 视觉相关判断要求 agent 使用 `ldp_contact_sheet(inline=True)` 实际查看 contact sheet；
   标签共现只能用于候选召回，不能当作“画面符合”的结论。
 - Agent 的工作目录是 `data/agent/workspaces/<session>/`，提示词禁止修改仓库代码或执行 git；
-  数据集变更必须通过 MCP 工具。Studio 对自带 MCP server 的工具做预授权，并让 Codex 运行在
-  `workspace-write` 沙箱中；不使用依赖 `codex-auto-review` 的自动审批，因此第三方 Provider
-  （如 OpenCode Go）也能正常调用工具。危险操作仍由 MCP 的 `confirm_spend` / 人工确认门禁拦截。
+  数据集变更必须通过 MCP 工具。`bash` 工具经 macOS `sandbox-exec` 运行：workspace 可写、
+  项目其余位置只读、默认禁网；沙箱不可用时 shell 禁用而不是无保护执行。危险操作仍由
+  MCP 的 `confirm_spend` / 人工确认门禁拦截。
 - API 只接受本机回环地址请求。若确实要从局域网访问，需显式设置
   `LDS_AGENT_ALLOW_REMOTE=1`，并自行承担本地工具执行权限风险。
-- 运行中可点「停止」，后端会结束整个进程组；一次会话只允许一个 turn，后续消息会 resume 同一 Codex thread。
+- 运行中可点「停止」，后端会发送 abort 并在必要时结束整个进程组；一次会话只允许一个 turn，
+  后续消息复用同一 Pi Agent sidecar。
 - 采集/打标等长任务不会阻塞 HTTP：消息接口立即返回，结果通过 `WS /ws/agent/{id}` 推送。
 
 `start.sh` 只是把下面这些原命令包了一层：
@@ -319,10 +323,11 @@ latent-forge/
 ├── frontend/            # React 19 + TS + Vite 前端（CSS Modules，构建到 dist/）
 │   └── packages/studio-ui/  # 可复用主题、控件、弹层与工作台外壳
 ├── ldp/                 # 流水线引擎（fetch/caption/build/serve）
-│   ├── agent.py         # Web Agent 的 Codex CLI 会话桥
+│   ├── agent.py         # Pi Agent sidecar 的会话与事件桥
 │   ├── cli.py           # 命令行入口
 │   ├── modal_runtime.py # Modal deploy / app stop / Fizgig 唤醒与自动释放
 │   └── mcp_server.py    # MCP 工具（stdio，见 docs/mcp.md）
+├── pi_runtime/          # 项目锁定的 Pi Agent Node sidecar（pi-agent-core/pi-mcp）
 ├── docs/                # 设计、接口、工作流与任务记录
 ├── data/
 │   ├── raw/<任务名>/     # 原图 + meta.jsonl + captions.json（可换参数重新 build）
@@ -345,8 +350,8 @@ latent-forge/
 │   ├── caption.json     # 打标后端与 LLM API Key（0600）
 │   ├── hf_backup.json   # Hugging Face 归档配置
 │   ├── workflows.json   # Agent 工作流状态、步骤、日志和人工等待点
-│   ├── agent_settings.json   # Studio 默认 Provider/Model
-│   ├── codex_providers.json  # Studio 自定义 Provider 与本地密钥（0600）
+│   ├── model_provider_settings.json # 辅助模型默认 Provider/Model
+│   ├── model_providers.json  # 辅助模型 Provider 与本地密钥（0600）
 │   ├── backups/         # 配置备份（含密钥时 0600）
 │   ├── migrations/      # 旧 JSON/SQLite 迁移墓碑
 │   └── agent/           # Agent 会话、scratch workspace 与工具事件（本地持久化）
@@ -446,9 +451,8 @@ latent-forge/
 - **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
   `GET /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
-  · **Provider/Model**：`GET /api/agent/settings` · `PUT /api/agent/settings` ·
-  `GET/POST /api/agent/providers` · `PUT/DELETE /api/agent/providers/{id}` ·
-  `GET .../models?refresh=` · `POST .../test` · `PUT /api/agent/sessions/{id}/model`
+  · **辅助模型**：`GET/PUT /api/model-settings` · `GET/POST /api/model-providers` ·
+  `PUT/DELETE /api/model-providers/{id}` · `GET .../models?refresh=` · `POST .../test`
 - `GET/PUT /api/settings` 界面控件状态持久化（`PUT` 保存，`POST` 等价供 sendBeacon 使用）
 - `POST /api/jobs` 创建任务（`sources: [{name, tags}]` 每源独立标签，多源并行抓取；
   `upscale: true` 开启流水线自动放大步，`preset` 可选；同名数据集进行中时拒绝）

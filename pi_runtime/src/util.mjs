@@ -4,11 +4,19 @@ export function textFromContent(content) {
   return content.map((block) => {
     if (!block || typeof block !== 'object') return '';
     if (block.type === 'text') return String(block.text ?? '');
-    if (block.type === 'thinking') return String(block.thinking ?? block.text ?? '');
     if (block.type === 'image') return '[image]';
     if (block.type === 'toolCall') return '';
     return '';
   }).filter(Boolean).join('\n');
+}
+
+export function thinkingFromContent(content) {
+  if (!Array.isArray(content)) return '';
+  return content.map((block) => {
+    if (!block || typeof block !== 'object') return '';
+    if (block.type !== 'thinking' || block.redacted) return '';
+    return String(block.thinking ?? block.text ?? '');
+  }).filter(Boolean).join('\n\n');
 }
 
 export function previewResult(result, limit = 20_000) {

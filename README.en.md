@@ -93,6 +93,8 @@ The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
 
 - models and credentials come from `PI_CODING_AGENT_DIR` (default `~/.pi/agent`);
 - the runtime does not load Pi coding tools, skills, extensions, or themes;
+- The assistant's final summary contains only text blocks; thinking is stored as a separate collapsed
+  item under execution details;
 - MCP tools are exposed as `mcp__latent_forge__<tool>`;
 - i2i pairing from two existing collections is available through `studio_i2i_from_collections`,
   followed by `studio_i2i_finalize`, `studio_i2i_caption`, and `studio_i2i_build`;

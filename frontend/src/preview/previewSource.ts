@@ -1205,11 +1205,27 @@ class PreviewDataSource implements StudioDataSource {
     session.messages.push(userMessage);
     this.emitAgent(session);
     const timers: number[] = [];
-    const toolId = `tool-${Date.now()}`;
     const fetchRequested = /采集|抓取|fetch/i.test(text);
+    const thinkingId = `thinking-${Date.now()}`;
+    const thinkingText = fetchRequested
+      ? '先确认采集目标和现有队列，再把任务停在人工审核门。'
+      : '先读取当前项目的阶段和数据集状态，再决定下一步。';
+    timers.push(window.setTimeout(() => {
+      this.appendAgentMessage(session, {
+        id: thinkingId, role: 'thinking', text: thinkingText,
+        status: 'in_progress', ts: nowSeconds(),
+      });
+    }, 120));
+    timers.push(window.setTimeout(() => {
+      this.appendAgentMessage(session, {
+        id: thinkingId, role: 'thinking', text: thinkingText,
+        status: 'completed', ts: nowSeconds(),
+      });
+    }, 900));
+    const toolId = `tool-${Date.now()}`;
     const toolName = fetchRequested ? 'ldp_fetch' : 'ldp_list_datasets';
     const toolArgs = fetchRequested
-      ? { sources: ['danbooru'], tags: 'hatsune_miku', name: 'preview_collection', limit: 30 }
+      ? { sources: ['danbooru'], tags: 'example_character', name: 'preview_collection', limit: 30 }
       : {};
     timers.push(window.setTimeout(() => {
       this.appendAgentMessage(session, {

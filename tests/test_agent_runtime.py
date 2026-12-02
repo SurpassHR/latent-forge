@@ -48,6 +48,7 @@ for raw in sys.stdin:
         run_id = command.get("id") or "run"
         text = command.get("message") or ""
         send({"type": "accepted", "run_id": run_id})
+        send({"type": "thinking_delta", "run_id": run_id, "text": "先分析"})
         if "slow" in text:
             time.sleep(2.0)
         send({"type": "assistant_delta", "run_id": run_id, "text": "检查"})
@@ -62,6 +63,7 @@ for raw in sys.stdin:
               "tool": "bash", "preview": "/tmp/workspace", "is_error": False,
               "details": {"exit_code": 0}})
         send({"type": "assistant_message", "run_id": run_id, "text": "完成",
+              "thinking": "先分析",
               "stop_reason": "stop", "error": ""})
         send({"type": "settled", "run_id": run_id, "aborted": False})
     elif kind == "abort":
@@ -140,9 +142,14 @@ def test_send_maps_events_and_reuses_one_runtime(tmp_path, monkeypatch):
         final = wait_for(lambda: (lambda s: s if s["status"] != "running" else None)(
             manager.get_session(session["id"])))
         roles = [item["role"] for item in final["messages"]]
-        assert roles[:2] == ["user", "assistant"]
+        assert roles[0] == "user"
+        assert "thinking" in roles
         assistant = next(item for item in final["messages"] if item["role"] == "assistant")
         assert assistant["text"] == "完成"
+        thinking = next(item for item in final["messages"] if item["role"] == "thinking")
+        assert thinking["text"] == "先分析"
+        assert thinking["status"] == "completed"
+        assert "先分析" not in assistant["text"]
         tool = next(item for item in final["messages"] if item.get("tool") == "ldp_list_datasets")
         assert tool["server"] == "latent-forge"
         assert tool["status"] == "completed"

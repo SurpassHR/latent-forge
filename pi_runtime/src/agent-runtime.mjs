@@ -1,9 +1,13 @@
 import { Agent } from '@earendil-works/pi-agent-core';
 
-import { jsonSafe, previewResult, textFromContent } from './util.mjs';
+import { jsonSafe, previewResult, textFromContent, thinkingFromContent } from './util.mjs';
 
 function assistantText(message) {
   return textFromContent(message?.content);
+}
+
+function assistantThinking(message) {
+  return thinkingFromContent(message?.content);
 }
 
 export function createPiAgent({
@@ -40,6 +44,8 @@ export function createPiAgent({
       const update = event.assistantMessageEvent;
       if (update?.type === 'text_delta' && update.delta) {
         void send({ type: 'assistant_delta', run_id: runId, text: String(update.delta) });
+      } else if (update?.type === 'thinking_delta' && update.delta) {
+        void send({ type: 'thinking_delta', run_id: runId, text: String(update.delta) });
       }
       return;
     }
@@ -49,6 +55,7 @@ export function createPiAgent({
         type: 'assistant_message',
         run_id: runId,
         text: assistantText(message),
+        thinking: assistantThinking(message),
         stop_reason: message.stopReason || '',
         error: message.stopReason === 'error'
           ? String(message.errorMessage || '模型请求失败')

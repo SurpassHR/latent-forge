@@ -500,6 +500,8 @@ class AgentManager:
             changed = False
             if kind == "assistant_delta":
                 changed = self._assistant_delta(session, run_id, str(event.get("text") or ""))
+            elif kind == "thinking_delta":
+                changed = self._thinking_delta(session, run_id, str(event.get("text") or ""))
             elif kind == "assistant_message":
                 changed = self._assistant_message(session, run_id, event)
             elif kind == "tool_start":
@@ -512,7 +514,7 @@ class AgentManager:
                 changed = self._runtime_error(session, session_id, event)
             elif kind == "settled":
                 changed = self._settled(session, session_id, run_id, event)
-            if kind == "assistant_delta" and changed:
+            if kind in {"assistant_delta", "thinking_delta"} and changed:
                 # Token deltas are display-only; persist the authoritative
                 # message in message_end instead of rewriting the session for
                 # every chunk. Throttle broadcasts so a fast stream cannot flood
@@ -566,6 +568,61 @@ class AgentManager:
         })
         return True
 
+    def _thinking_delta(self, session: dict, run_id: str, delta: str) -> bool:
+        if not delta:
+            return False
+        message_id = f"th_{run_id}"
+        for message in session["messages"]:
+            if message.get("id") == message_id:
+                message["text"] = str(message.get("text") or "") + delta
+                message["status"] = "in_progress"
+                message["ts"] = _now()
+                return True
+        session["messages"].append({
+            "id": message_id,
+            "role": "thinking",
+            "text": delta,
+            "status": "in_progress",
+            "ts": _now(),
+        })
+        return True
+
+    def _thinking_message(self, session: dict, run_id: str, text: str,
+                          status: str = "completed") -> bool:
+        message_id = f"th_{run_id}"
+        for message in session["messages"]:
+            if message.get("id") != message_id:
+                continue
+            changed = False
+            if text and message.get("text") != text:
+                message["text"] = text
+                changed = True
+            if message.get("status") != status:
+                message["status"] = status
+                changed = True
+            if changed:
+                message["ts"] = _now()
+            return changed
+        if not text:
+            return False
+        session["messages"].append({
+            "id": message_id,
+            "role": "thinking",
+            "text": text,
+            "status": status,
+            "ts": _now(),
+        })
+        return True
+
+    def _finish_thinking(self, session: dict, run_id: str, status: str) -> bool:
+        message_id = f"th_{run_id}"
+        for message in session["messages"]:
+            if message.get("id") == message_id and message.get("status") == "in_progress":
+                message["status"] = status
+                message["ts"] = _now()
+                return True
+        return False
+
     def _assistant_message(self, session: dict, run_id: str, event: dict) -> bool:
         text = str(event.get("text") or "")
         message_id = self._assistant_message_id(run_id)
@@ -587,6 +644,11 @@ class AgentManager:
                 })
                 changed = True
         error_text = str(event.get("error") or "").strip()
+        thinking_changed = self._thinking_message(
+            session, run_id, str(event.get("thinking") or "").strip(),
+            status="failed" if error_text else "completed",
+        )
+        changed = changed or thinking_changed
         if error_text:
             self._run_failed.add(session["id"])
             if _is_context_error(error_text):
@@ -673,6 +735,9 @@ class AgentManager:
             "text": redact(text),
             "ts": _now(),
         })
+        run_id = str(event.get("run_id") or self._runs.get(session_id) or "")
+        if run_id:
+            self._finish_thinking(session, run_id, "failed")
         return True
 
     def _settled(self, session: dict, session_id: str, run_id: str, event: dict) -> bool:
@@ -683,6 +748,9 @@ class AgentManager:
         failed = session_id in self._run_failed
         self._run_failed.discard(session_id)
         session["status"] = "error" if failed else "idle"
+        self._finish_thinking(
+            session, run_id, "failed" if failed or event.get("aborted") else "completed"
+        )
         return True
 
     # ------------------------------------------------------------- failures
@@ -724,6 +792,7 @@ class AgentManager:
         session_id = _session_id(session_id)
         with self._lock:
             session = self._read_locked(session_id)
+            run_id = str(self._runs.get(session_id) or "")
             self._tokens[session_id] = self._tokens.get(session_id, 0) + 1
             self._runs.pop(session_id, None)
             self._delta_broadcast_at.pop(session_id, None)
@@ -735,6 +804,8 @@ class AgentManager:
                 or self._runs.get(session_id)
             )
             if was_running:
+                if run_id:
+                    self._finish_thinking(session, run_id, "failed")
                 session["messages"].append({
                     "id": f"cancel_{uuid.uuid4().hex[:16]}",
                     "role": "notice",
@@ -771,8 +842,14 @@ class AgentManager:
         with self._lock:
             runtimes = list(self._runtimes.values())
             self._runtimes.clear()
-            for session_id in list(self._runs):
+            for session_id, run_id in list(self._runs.items()):
                 self._tokens[session_id] = self._tokens.get(session_id, 0) + 1
+                try:
+                    session = self._read_locked(session_id)
+                except KeyError:
+                    session = None
+                if session is not None and self._finish_thinking(session, run_id, "failed"):
+                    self._save_locked(session)
             self._runs.clear()
             self._threads.clear()
             for session_id, session in self._sessions.items():

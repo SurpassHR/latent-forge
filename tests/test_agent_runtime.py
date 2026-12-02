@@ -186,6 +186,12 @@ def test_missing_runtime_surfaces_an_error_card(tmp_path, monkeypatch):
         final = wait_for(lambda: (lambda s: s if s["status"] == "error" else None)(
             manager.get_session(session["id"])))
         assert any(item["role"] == "error" for item in final["messages"])
+        # A startup failure must release the run token; otherwise every later
+        # message is rejected as "still running" forever.
+        manager.send_message(session["id"], "retry", {}, "http://127.0.0.1:8000")
+        retried = wait_for(lambda: (lambda s: s if s["status"] == "error" else None)(
+            manager.get_session(session["id"])))
+        assert sum(item["role"] == "error" for item in retried["messages"]) >= 2
     finally:
         manager.close_all()
 

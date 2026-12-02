@@ -48,3 +48,22 @@ test('reports an invalid configured default instead of silently switching', asyn
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('rejects a configured default without usable credentials', async () => {
+  const dir = fixture(
+    { defaultProvider: 'deepseek', defaultModel: 'deepseek-v4-pro' },
+    {},
+  );
+  const previous = process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  try {
+    await assert.rejects(
+      () => resolveDefaultModel({ agentDir: dir }),
+      /没有可用凭据/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

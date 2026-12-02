@@ -60,8 +60,15 @@ export async function resolveDefaultModel({ agentDir } = {}) {
       );
     }
     let available = [];
-    try { available = await runtime.getAvailable(wantedProvider); } catch (error) { warnings.push(compactError(error)); }
-    if (available.length && !available.some((item) => item.provider === wantedProvider && item.id === wantedModel)) {
+    try {
+      available = await runtime.getAvailable(wantedProvider);
+    } catch (error) {
+      throw new Error(
+        `无法检查 Pi 默认模型的凭据：${compactError(error)}；`
+        + '请运行 pi auth check 或 pi auth login',
+      );
+    }
+    if (!available.some((item) => item.provider === wantedProvider && item.id === wantedModel)) {
       throw new Error(
         `Pi 默认模型 ${wantedProvider}/${wantedModel} 没有可用凭据；`
         + '请在终端运行 pi auth check 或 pi auth login',

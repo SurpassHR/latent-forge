@@ -446,10 +446,9 @@ class AgentManager:
                 return
             runtime.prompt(run_id, prompt)
         except Exception as exc:  # noqa: BLE001 - shown as an error card
-            self._append_error(
+            self._fail_turn(
                 session_id, token,
                 f"Pi Agent 启动或执行失败：{redact(exc)}",
-                mark_status=True,
             )
         finally:
             with self._lock:
@@ -701,8 +700,8 @@ class AgentManager:
             self._save_locked(session)
             return True
 
-    def _append_error(self, session_id: str, token: int, text: str,
-                      mark_status: bool = True) -> None:
+    def _fail_turn(self, session_id: str, token: int, text: str) -> None:
+        """End a turn whose sidecar never accepted or completed the prompt."""
         clean = redact(text).strip() or "Pi Agent 执行失败"
 
         def add(session: dict) -> bool:
@@ -712,8 +711,10 @@ class AgentManager:
                 "text": clean,
                 "ts": _now(),
             })
-            if mark_status:
-                session["status"] = "error"
+            session["status"] = "error"
+            self._runs.pop(session_id, None)
+            self._run_failed.discard(session_id)
+            self._delta_broadcast_at.pop(session_id, None)
             return True
 
         self._mutate(session_id, token, add)

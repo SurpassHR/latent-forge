@@ -248,7 +248,14 @@ async function runSession(args) {
       await handle(command);
     };
     void run().catch((error) => {
-      void send({ type: 'error', request_id: command?.id || '', message: compactError(error) });
+      const runId = command?.type === 'prompt' ? String(command.id || '') : '';
+      void send({
+        type: 'error',
+        request_id: command?.id || '',
+        run_id: runId,
+        message: compactError(error),
+      });
+      if (runId) void send({ type: 'settled', run_id: runId, aborted: true });
     });
   });
 

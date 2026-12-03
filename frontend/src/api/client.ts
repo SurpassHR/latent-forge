@@ -26,6 +26,7 @@ import type {
   CropSaveResult,
   DatasetDetail,
   DatasetDuplicateResult,
+  DatasetSyncResult,
   DatasetConfigInput,
   DatasetConfigResult,
   DatasetSummary,
@@ -433,6 +434,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   async rebuildDataset(name: string) {
     await json(`/api/datasets/${pathPart(name)}/rebuild`, 'POST', {});
+  }
+  syncPending(name: string) {
+    return json<DatasetSyncResult>(`/api/datasets/${pathPart(name)}/sync-pending`, 'POST', {});
   }
   recoverDataset(name: string, trigger: string) {
     return json<StageStartResponse>(

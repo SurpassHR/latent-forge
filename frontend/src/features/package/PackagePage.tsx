@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import type { DatasetItem, PackResponse } from '../../api/types';
+import type { DatasetDetail, DatasetItem, PackResponse } from '../../api/types';
 import { useDataset, usePresets, useSettings } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
@@ -54,6 +54,7 @@ export function PackagePage() {
   const dataset = datasetQuery.data;
   const items = dataset?.items ?? [];
   const captioned = items.filter((item) => item.captioned).length;
+  const pendingCount = dataset?.pending_sync?.count ?? 0;
   const staleItems = items.filter((item) => item.stale);
   const needsRebuild = staleItems.length > 0;
   const built = Boolean(dataset) && dataset?.built !== false;
@@ -108,6 +109,23 @@ export function PackagePage() {
       pushToast({ message: '数据集已重建', tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '重建失败', tone: 'danger' });
+    } finally { setBusy(null); }
+  };
+
+  const syncPending = async (closeExport = false) => {
+    setBusy('sync');
+    try {
+      const result = await source.syncPending(name);
+      await refresh();
+      if (closeExport) setExportOpen(false);
+      pushToast({
+        message: result.appended_count
+          ? `已增量并入 ${result.appended_count} 张，现有 ${result.counts.images} 个条目`
+          : '没有待同步的原图',
+        tone: result.appended_count ? 'success' : 'default',
+      });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '增量并入失败', tone: 'danger' });
     } finally { setBusy(null); }
   };
 
@@ -260,8 +278,9 @@ export function PackagePage() {
                 <div><span>名称</span><strong>{name}</strong></div>
                 <div><span>图片</span><strong>{items.length}</strong></div>
                 <div><span>已打标</span><strong>{captioned}</strong></div>
+                <div><span>待同步</span><strong>{pendingCount}</strong></div>
                 <div><span>触发词</span><strong>{dataset?.trigger || '—'}</strong></div>
-                <div><span>更新</span><strong>{dataset ? formatDate(dataset.mtime || Date.now() / 1000) : '—'}</strong></div>
+                <div><span>最近同步</span><strong>{formatSyncTime(dataset)}</strong></div>
                 <div><span>原始采集</span><strong>{dataset?.has_raw ? '保留' : '无'}</strong></div>
               </div>
             </InspectorSection>
@@ -316,7 +335,13 @@ export function PackagePage() {
             description="确认标注覆盖和训练桶结果，把成对图片与描述打包带走。危险操作只出现在这一页。"
             actions={
               <div className={styles.headerMeta}>
-              <Badge tone={built && !needsRebuild ? 'accent' : 'warn'} dot>{built ? needsRebuild ? '待重建' : '训练包可用' : '尚未组装'}</Badge>
+              <Badge tone={built && !needsRebuild && pendingCount === 0 ? 'accent' : 'warn'} dot>
+                {built
+                  ? pendingCount > 0
+                    ? `${pendingCount} 张待同步`
+                    : needsRebuild ? '待重建' : '训练包可用'
+                  : '尚未组装'}
+              </Badge>
               <span>{dataset?.trigger || '无触发词'}</span>
               </div>
             }
@@ -351,6 +376,18 @@ export function PackagePage() {
                 </div>
               )}
 
+              {pendingCount > 0 && (
+                <div className={`${styles.staleNotice} ${styles.pendingNotice}`}>
+                  <div>
+                    <strong>{pendingCount} 张原图未同步</strong>
+                    <span>这些图片仍在原始采集目录，导出 zip 不会包含；增量并入只追加新条目，保留现有编号、caption 和手工修改。</span>
+                  </div>
+                  <Button size="sm" variant="accent" icon="plus" onClick={() => void syncPending()} disabled={Boolean(busy)}>
+                    {busy === 'sync' ? '并入中…' : '增量并入'}
+                  </Button>
+                </div>
+              )}
+
               {report && (
                 <div className={styles.reportBox}>
                   <div className={styles.reportHead}>
@@ -364,7 +401,7 @@ export function PackagePage() {
               <div className={styles.datasetToolbar}>
                 <div>
                   <span className={styles.inspectorLabel}>数据集内容</span>
-                  <strong>{items.length} 张图片</strong>
+                  <strong>{items.length} 张图片{pendingCount > 0 ? ` · ${pendingCount} 张待同步` : ''}</strong>
                 </div>
                 <div className={styles.toolbarActions}>
                   <Button icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/curate`)} disabled={!dataset?.has_raw}>继续裁剪</Button>
@@ -441,9 +478,15 @@ export function PackagePage() {
         <Checkbox label="同时删除原始采集目录（不可恢复）" checked={deleteRaw} onChange={(event) => setDeleteRaw(event.target.checked)} />
       </ConfirmDialog>
 
-      <Modal open={exportOpen} title="导出训练数据" onClose={() => setExportOpen(false)} footer={<><Button onClick={() => setExportOpen(false)}>取消</Button><Button variant="primary" icon="download" onClick={exportZip}>下载 .zip</Button></>}>
+      <Modal open={exportOpen} title="导出训练数据" onClose={() => setExportOpen(false)} footer={<><Button onClick={() => setExportOpen(false)}>取消</Button>{pendingCount > 0 && <Button icon="plus" onClick={() => void syncPending(true)} disabled={Boolean(busy)}>{busy === 'sync' ? '并入中…' : '先增量并入'}</Button>}<Button variant="primary" icon="download" onClick={exportZip}>{pendingCount > 0 ? '仍然下载 .zip' : '下载 .zip'}</Button></>}>
         <div className={styles.exportForm}>
           <p>默认按当前 caption 导出。可临时前置一个触发词；只修改 zip 内的副本，不动磁盘上的数据集。</p>
+          {pendingCount > 0 && (
+            <div className={styles.exportWarning}>
+              <strong>{pendingCount} 张原图尚未同步</strong>
+              <span>现在导出会缺少这些图片。建议先「增量并入」，只会追加新条目，不会重新编号。</span>
+            </div>
+          )}
           <Field label="导出触发词" hint="可留空">
             <Input value={exportTrigger} onChange={(event) => setExportTrigger(event.target.value)} placeholder={dataset?.trigger || '例如 miku'} />
           </Field>
@@ -463,6 +506,15 @@ export function PackagePage() {
       </Modal>
     </>
   );
+}
+
+function formatSyncTime(dataset: DatasetDetail | undefined) {
+  if (!dataset) return '—';
+  if (dataset.last_sync) {
+    const parsed = Date.parse(dataset.last_sync);
+    if (Number.isFinite(parsed)) return formatDate(parsed / 1000);
+  }
+  return formatDate(dataset.mtime || 0);
 }
 
 interface NormReport { preset: string; long_edge_cap: number; normalized: number; unchanged: number; cached: number; failed: number; total: number; note?: string }

@@ -29,6 +29,7 @@ import type {
   CropSaveResult,
   DatasetDetail,
   DatasetDuplicateResult,
+  DatasetSyncResult,
   I2iImportResult,
   I2iFromCollectionsInput,
   DatasetConfigInput,
@@ -189,6 +190,7 @@ export interface StudioDataSource {
   normalizeDataset(name: string, preset: string): Promise<NormalizeResponse>;
   createPack(name: string, preset: string): Promise<PackResponse>;
   rebuildDataset(name: string): Promise<void>;
+  syncPending(name: string): Promise<DatasetSyncResult>;
   recoverDataset(name: string, trigger: string): Promise<StageStartResponse>;
   deleteDataset(name: string, raw: boolean): Promise<void>;
   bulkDeleteDatasets(names: string[], raw: boolean): Promise<BulkDeleteDatasetsResult>;

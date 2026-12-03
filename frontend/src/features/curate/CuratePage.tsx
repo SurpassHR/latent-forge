@@ -267,7 +267,11 @@ export function CuratePage() {
       const skipped = skippedText(result.skipped);
       if (result.imported) {
         pushToast({
-          message: `已导入 ${result.imported} 张${skipped ? `，跳过 ${skipped}` : ''}${datasetQuery.data?.built ? '；数据集需重新组装' : ''}`,
+          message: `已导入 ${result.imported} 张${skipped ? `，跳过 ${skipped}` : ''}${datasetQuery.data?.built
+            ? job
+              ? '；本批次确认后会增量并入数据集'
+              : '；数据集已组装，可到「组装与导出」页增量并入（无需全量重建）'
+            : ''}`,
           tone: 'success',
         });
       } else {

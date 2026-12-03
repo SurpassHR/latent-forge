@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 数据集增量并入未同步原图
+
+- `GET /api/datasets/{name}` 新增 `pending_sync: {count, files[]}` 与 `last_sync`：只对比顶层 raw 图片和 `items.json.src` 集合，不打开图片；`_rejected`、`_original`、`_hr`、`_hr_src`、`_norm` 等衍生/回收目录不计入。
+- 新增 `POST /api/datasets/{name}/sync-pending`：在数据集写锁内复用 `append_to_dataset`，只追加未登记 `src` 的新 `NNNN.<ext> + .txt`，保留现有编号、caption 和手工编辑；重复/并发调用幂等，返回 `appended`、最新 `counts` 与 `pending_sync`。未打标原图以 `captioned=false` 进入，不编造 caption。
+- 「组装与导出」页新增「N 张原图未同步」徽章/警告与「增量并入」按钮；导出弹窗明确提示缺图并保留「仍然下载」，同时展示条目数与最近同步时间。审核页导入提示改为引导增量并入，topup 完成仍自动 append。
+- 新增后端 pending/增量/幂等/并发/未打标/衍生目录排除/导出包含新图/全量重建回归测试，以及前端待同步、增量并入和导出警告测试。
+
 ### 审核页虚拟文件夹
 
 - 审核页左侧新增虚拟文件夹列表：支持新建、重命名、删除、拖拽分组、多选批量移动、条目计数和按文件夹筛选；默认「未分组 (Unfiled)」桶始终存在。

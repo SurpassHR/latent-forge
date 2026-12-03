@@ -15,7 +15,9 @@ and auditable agent-driven workflows. Captioning can run fully locally with JoyC
 - **Human review gates:** capture, crop, caption, and training approval are separate stages. Dangerous
   actions are intentionally explicit instead of being hidden behind one-click automation.
 - **Dataset library:** search, stage status, caption coverage, import of existing kohya-style folders
-  or ZIP files, merge, rename, rebuild, export, and deletion controls.
+  or ZIP files, merge, rename, rebuild, export, and deletion controls. New raw images are reported as
+  `pending_sync` and can be appended without renumbering existing items; exports warn when they still
+  have unsynced source images.
 - **Review / upscale / crop separation:** Curate only keeps or rejects material. Upscale creates
   `_hr_src/`; Crop writes `_hr/` and never overwrites source images.
 - **Virtual review folders:** create, rename, delete, drag into, multi-select move, count, and filter

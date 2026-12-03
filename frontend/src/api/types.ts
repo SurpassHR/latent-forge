@@ -106,12 +106,31 @@ export interface DatasetItem {
   stale?: boolean;
 }
 
+export interface PendingSync {
+  count: number;
+  files: string[];
+}
+
+export interface DatasetSyncResult {
+  ok: boolean;
+  appended: DatasetItem[];
+  appended_count: number;
+  counts: { images: number; captioned: number; uncaptioned: number };
+  images: number;
+  captioned: number;
+  uncaptioned: number;
+  pending_sync: PendingSync;
+  last_sync?: string;
+}
+
 export interface DatasetDetail {
   name: string;
   type?: 't2i' | 'i2i';
   scheme?: string;
   items: DatasetItem[];
   trigger: string;
+  pending_sync?: PendingSync;
+  last_sync?: string;
   built?: boolean;
   has_raw: boolean;
   recoverable?: boolean;

@@ -51,7 +51,8 @@
 - **放大**：显示门控数量、已有 `_hr_src/` 产物、失败项和 Modal ComfyUI 连接状态；
   支持代理令牌、冷启动提示、T4 1280 短边上限和内置 SeedVR2 工作流。产物不覆盖原图。
 - **组装与导出**：集中几何整理、kohya `train_network.toml`、`preflight.md`、重建、上传、
-  补抓、删除和 `.zip` 导出。导出可临时前置触发词，只修改 zip 副本。
+  补抓、删除和 `.zip` 导出。新增原图会显示「待同步」，可**增量并入**而不重编号；
+  导出可临时前置触发词，只修改 zip 副本。
 - **训练（Fizgig / Modal）**：可选阶段。工作台设置拆成「Fizgig 训练」和「Modal 启动」：
   Fizgig 面板保存连接、代理令牌和本机/SSH 进程启动器；Modal 面板保存 `modal-fizgig`
   项目、CLI、profile 和 GPU，供 Agent 唤醒托管在 Modal 上的 Fizgig。
@@ -460,7 +461,9 @@ latent-forge/
   不进入任何数据集导出 zip。
 - `WS /ws/jobs/{id}` 实时事件
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
-  · `GET /api/datasets/{name}` 明细（已组装返回 `built: true`、`mtime`；未组装时返回原始抓取视图，
+  · `GET /api/datasets/{name}` 明细（已组装返回 `built: true`、`mtime`、`last_sync` 和
+  `pending_sync: {count, files[]}`；`pending_sync` 只列顶层 raw 图片与 `items.json.src` 的差集，
+  不打开图片，也不包含 `_rejected` / `_original` / `_hr` / `_hr_src` / `_norm`；未组装时返回原始抓取视图，
   `has_raw` = 是否还有原始采集目录）
 - `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图 ·
   `POST .../items/{file}/duplicate` 复制为下一个空闲 `NNNN.<ext>`（流式 `.part` 写入，
@@ -480,6 +483,9 @@ latent-forge/
   `POST/DELETE /api/datasets/{name}/{file}/crop` 裁剪/恢复放大图 ·
   `POST /api/datasets/{name}/crop-done` 完成本轮裁剪
 - `POST /api/datasets/{name}/stages/fetch` 补抓（`{count}`，走审核后增量并入）
+  · `POST /api/datasets/{name}/sync-pending` 把 `pending_sync` 中的原图增量并入已组装数据集
+  （复用 `append_to_dataset`，只追加 `src` 不存在的新条目并保留现有编号/caption；重复调用幂等，
+  返回 `appended`、`counts` 与最新 `pending_sync`）
   · `POST /api/datasets/{name}/stages/caption` 重跑打标（`{mode?, force?}`）
   · `POST .../stages/normalize` 几何整理（`{preset, no_trim?, force?}`）
   · `POST .../stages/pack` 生成训练包（`{preset, repeats?, batch_size?, tag_dropout?}`）

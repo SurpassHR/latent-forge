@@ -5,13 +5,18 @@ from __future__ import annotations
 import json
 import re
 import shutil
-
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
 
 from .normalize import variant_counts, variant_for
 from . import schemes as scheme_mod
+
+
+def _sync_stamp() -> str:
+    """Local ISO-8601 timestamp for the dataset manifest."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def _pixel_size(path: Path) -> tuple[int, int]:
@@ -131,6 +136,7 @@ def build_dataset(
         "uncaptioned": n - used_caption,
         "from": str(raw_dir),
         "variants": variant_counts(raw_dir),
+        "last_sync": _sync_stamp(),
     }
     if scheme_id:
         info["scheme"] = scheme_id
@@ -238,7 +244,9 @@ def append_to_dataset(
     if info_path.exists():
         info = json.loads(info_path.read_text())
         used = sum(1 for i in items if i.get("captioned"))
-        info.update({"images": len(items), "captioned": used, "uncaptioned": len(items) - used})
+        info.update({"images": len(items), "captioned": used,
+                     "uncaptioned": len(items) - used,
+                     "last_sync": _sync_stamp()})
         if scheme_id:
             info["scheme"] = scheme_id
             info["trigger"] = trigger

@@ -1097,21 +1097,23 @@ class JobManager:
             self.release_server()
         if out_dir.is_dir():
             # append only the newcomers: manual edits in items.json survive
-            info = json.loads((out_dir / "dataset_info.json").read_text()) \
-                if (out_dir / "dataset_info.json").exists() else {}
-            progress = self._progress_fn(job, raw_dir)
-            progress({"type": "build_start", "out": str(out_dir)})
-            append_to_dataset(raw_dir, out_dir, new_files,
-                              trigger=info.get("trigger", "") or cfg.trigger,
-                              scheme=cfg.scheme)
-            progress({"type": "build_done", "images": len(new_files), "out": str(out_dir)})
-            if info.get("cfg") is not None:
-                # the review gate can change the preset: keep the recorded
-                # fetch config in sync for the normalize/pack stages
-                info = json.loads((out_dir / "dataset_info.json").read_text())
-                info["cfg"]["preset"] = cfg.preset
-                (out_dir / "dataset_info.json").write_text(
-                    json.dumps(info, ensure_ascii=False, indent=2))
+            with _DATASET_WRITE_LOCK:
+                info = json.loads((out_dir / "dataset_info.json").read_text()) \
+                    if (out_dir / "dataset_info.json").exists() else {}
+                progress = self._progress_fn(job, raw_dir)
+                progress({"type": "build_start", "out": str(out_dir)})
+                append_to_dataset(raw_dir, out_dir, new_files,
+                                  trigger=info.get("trigger", "") or cfg.trigger,
+                                  scheme=cfg.scheme)
+                progress({"type": "build_done", "images": len(new_files),
+                          "out": str(out_dir)})
+                if info.get("cfg") is not None:
+                    # the review gate can change the preset: keep the recorded
+                    # fetch config in sync for the normalize/pack stages
+                    info = json.loads((out_dir / "dataset_info.json").read_text())
+                    info["cfg"]["preset"] = cfg.preset
+                    (out_dir / "dataset_info.json").write_text(
+                        json.dumps(info, ensure_ascii=False, indent=2))
             message = f"补抓完成：新增 {len(new_files)} 张已并入数据集 data/dataset/{cfg.name}"
         else:
             build_dataset(raw_dir, out_dir, trigger=cfg.trigger, scheme=cfg.scheme,
@@ -2813,6 +2815,36 @@ def _load_items(d: Path) -> list[dict]:
         items.append({"file": img.name, "src": None, "tags": [],
                       "caption": caption, "captioned": bool(caption)})
     return items
+
+
+def _pending_raw_files(raw_dir: Path, items: list[dict]) -> list[str]:
+    """Top-level raw images that have no ``src`` entry in items.json.
+
+    Deliberately cheap: one directory listing plus the manifest's ``src`` set.
+    No image is opened and no derivative is inspected. Reclaim/derivative
+    folders (``_rejected``, ``_original``, ``_hr``, ``_hr_src``, ``_norm`` …)
+    are subdirectories, so iterating only direct children excludes them.
+    """
+    if not raw_dir.is_dir():
+        return []
+    known_src = {str(item.get("src")) for item in items if item.get("src")}
+    return sorted(
+        path.name for path in raw_dir.iterdir()
+        if path.is_file()
+        and path.suffix.lower() in _DATASET_EXTS
+        and path.name not in known_src
+    )
+
+
+def _pending_sync(raw_dir: Path, items: list[dict]) -> dict:
+    files = _pending_raw_files(raw_dir, items)
+    return {"count": len(files), "files": files}
+
+
+def _dataset_counts(items: list[dict]) -> dict:
+    captioned = sum(1 for item in items if item.get("captioned"))
+    return {"images": len(items), "captioned": captioned,
+            "uncaptioned": len(items) - captioned}
 
 
 def _dataset_trigger(name: str) -> str:
@@ -5608,6 +5640,7 @@ def _i2i_detail(name: str, raw_dir: Path) -> dict:
         "edit_instruction": state.get("edit_instruction", ""),
         "caption_mode": state.get("caption_mode", "long"),
         "items": [], "i2i": state, "info": info,
+        "pending_sync": {"count": 0, "files": []},
     }
 
 
@@ -5626,7 +5659,7 @@ def _t2i_detail(name: str, raw_dir: Path) -> dict:
         "trigger": str(data.get("trigger") or ""),
         "scheme": scheme_mod.normalize(str(data.get("scheme") or "")),
         "caption_mode": str(data.get("caption_mode") or "long"),
-        "items": [],
+        "items": [], "pending_sync": {"count": 0, "files": []},
     }
 
 
@@ -5649,6 +5682,7 @@ def dataset_detail(name: str):
             info = json.loads(info_path.read_text())
         items = _load_items(d)
         raw_dir = DATA_DIR / "raw" / name
+        pending_sync = _pending_sync(raw_dir, items)
         for item in items:
             item["url"] = f"/data/dataset/{name}/{item['file']}"
             item["built"] = True
@@ -5689,6 +5723,8 @@ def dataset_detail(name: str):
             "has_raw": (DATA_DIR / "raw" / name).is_dir(),
             "mtime": d.stat().st_mtime,
             "items": items,
+            "last_sync": info.get("last_sync", ""),
+            "pending_sync": pending_sync,
             "i2i": i2i_store.state(raw_dir) if is_i2i else None,
             "edit_instruction": (i2i_store.read_marker(raw_dir).get("edit_instruction", "")
                                  if is_i2i else ""),
@@ -5720,6 +5756,7 @@ def dataset_detail(name: str):
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
             "recoverable": job is None,
+            "pending_sync": {"count": 0, "files": []},
             **counts, **_upscale_progress(name, raw_dir, counts),
             "items": items, **live}
 
@@ -6529,6 +6566,65 @@ class RebuildBody(BaseModel):
     trigger: str = ""
 
 
+@app.post("/api/datasets/{name}/sync-pending")
+def sync_pending_dataset(name: str):
+    """Append raw images that are missing from an already assembled dataset.
+
+    Existing ``NNNN`` numbering, captions and manual edits in items.json are
+    left alone: only newcomers get the next free indexes. ``append_to_dataset``
+    also dedupes by ``src``, so a repeated or concurrent call is a no-op once
+    the first one has published the new entries.
+    """
+    if not _NAME_RE.fullmatch(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    with _DATASET_WRITE_LOCK:
+        d = _dataset_dir(name)
+        if d is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        raw_dir = DATA_DIR / "raw" / name
+        if i2i_store.is_i2i(raw_dir):
+            return JSONResponse(
+                {"error": "i2i 数据集按 start/end 配对管理，暂不支持增量并入；"
+                          "请重新组装配对集合"}, status_code=409)
+        items = _load_items(d)
+        pending = _pending_raw_files(raw_dir, items)
+        info_path = d / "dataset_info.json"
+        try:
+            info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        except (OSError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        try:
+            appended = append_to_dataset(
+                raw_dir, d, pending,
+                trigger=str(info.get("trigger") or _dataset_trigger(name) or ""),
+                scheme=_dataset_scheme(name),
+            )
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"error": f"增量并入失败：{exc}"}, status_code=400)
+        items = _load_items(d)
+        counts = _dataset_counts(items)
+        appended_items = [
+            {**item, "url": f"/data/dataset/{name}/{item['file']}", "built": True}
+            for item in appended
+        ]
+        try:
+            info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        except (OSError, ValueError):
+            info = {}
+        return {
+            "ok": True,
+            "appended": appended_items,
+            "appended_count": len(appended),
+            "counts": counts,
+            **counts,
+            "pending_sync": _pending_sync(raw_dir, items),
+            "last_sync": (info.get("last_sync", "")
+                          if isinstance(info, dict) else ""),
+        }
+
+
 @app.post("/api/datasets/{name}/rebuild")
 def rebuild_dataset(name: str, body: RebuildBody):
     with _DATASET_WRITE_LOCK:
@@ -7172,8 +7268,10 @@ async def import_raw_images(name: str, files: list[UploadFile] = File(...),
 
     The upload is staged first so ``import_dir`` keeps its md5/dhash dedupe,
     collision-safe names and ``meta.jsonl`` rows identical to every other
-    import path. The assembled dataset is intentionally left alone: new raw
-    images still go through the normal review / caption / build gates.
+    import path. The assembled dataset is intentionally left alone until the
+    user confirms: ``GET /api/datasets/{name}`` reports the newcomers as
+    ``pending_sync`` and ``POST .../sync-pending`` appends them without a full
+    rebuild. A top-up job still appends its reviewed batch automatically.
     """
     raw = DATA_DIR / "raw" / name
     if not _NAME_RE.match(name or "") or not raw.is_dir():

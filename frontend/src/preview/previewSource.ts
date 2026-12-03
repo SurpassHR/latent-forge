@@ -28,6 +28,7 @@ import type {
   CropSaveResult,
   DatasetDetail,
   DatasetItem,
+  DatasetSyncResult,
   DatasetSummary,
   FizgigConnectionInput,
   FizgigInstance,
@@ -730,6 +731,7 @@ class PreviewDataSource implements StudioDataSource {
       built: summary.built,
       has_raw: summary.has_raw,
       recoverable: Boolean(summary.orphan),
+      pending_sync: { count: 0, files: [] },
       preset: name === 'moonlit_anime' ? 'krea2' : name === 'ayaka_portrait' ? 'sdxl' : '',
       cfg: { mode: 'long', preset: name === 'moonlit_anime' ? 'krea2' : 'sdxl' },
       live: summary.live,
@@ -1269,6 +1271,20 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async rebuildDataset() {}
+  async syncPending(name: string): Promise<DatasetSyncResult> {
+    const items = this.itemsByProject[name] ?? [];
+    const captioned = items.filter((item) => item.captioned).length;
+    const counts = { images: items.length, captioned, uncaptioned: items.length - captioned };
+    return {
+      ok: true,
+      appended: [],
+      appended_count: 0,
+      counts,
+      ...counts,
+      pending_sync: { count: 0, files: [] },
+      last_sync: new Date().toISOString(),
+    };
+  }
   async recoverDataset(name: string, _trigger: string): Promise<StageStartResponse> {
     const id = `preview-recover-${Date.now()}`;
     const items = makeReviewItems(9).map((item, index) => ({

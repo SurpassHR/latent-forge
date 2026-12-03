@@ -3,17 +3,18 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useModelSettings } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
-import { Badge, Button, Checkbox, EmptyState, Field, Input, Textarea } from '@xmsthc/studio-ui';
+import { Badge, Button, Checkbox, EmptyState, Field, Input, Select, Textarea } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal, Icon, useToast } from '@xmsthc/studio-ui';
 import type { ModelProvider, ModelProviderInput } from '../../api/types';
 import styles from './SettingsPage.module.css';
 
-type ProviderDraft = Required<Pick<ModelProviderInput, 'name' | 'base_url' | 'manual_models' | 'allow_unverified'>> & {
+type ProviderDraft = Required<Pick<ModelProviderInput, 'name' | 'base_url' | 'wire_api' | 'manual_models' | 'allow_unverified'>> & {
   api_key: string;
 };
 
 const EMPTY_DRAFT: ProviderDraft = {
-  name: '', base_url: '', api_key: '', manual_models: [], allow_unverified: false,
+  name: '', base_url: '', wire_api: 'chat-completions', api_key: '',
+  manual_models: [], allow_unverified: false,
 };
 
 export function ProviderModelsPanel() {
@@ -104,7 +105,8 @@ export function ProviderModelsPanel() {
   const openEdit = (provider: ModelProvider) => {
     setEditingProvider(provider);
     setDraft({
-      name: provider.name, base_url: provider.base_url, api_key: '',
+      name: provider.name, base_url: provider.base_url, wire_api: provider.wire_api,
+      api_key: '',
       manual_models: provider.manual_models, allow_unverified: provider.allow_unverified,
     });
     setError('');
@@ -118,6 +120,7 @@ export function ProviderModelsPanel() {
       const input: ModelProviderInput = {
         name: draft.name,
         base_url: draft.base_url,
+        wire_api: draft.wire_api,
         manual_models: draft.manual_models,
         allow_unverified: draft.allow_unverified,
         ...(draft.api_key ? { api_key: draft.api_key } : {}),
@@ -246,7 +249,13 @@ export function ProviderModelsPanel() {
       >
         <div className={styles.form}>
           <Field label="名称"><Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Local Responses" /></Field>
-          <Field label="Base URL" hint="支持 /v1/models 和 /chat/completions 的 OpenAI-compatible 端点"><Input value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="http://127.0.0.1:1234/v1" /></Field>
+          <Field label="Base URL" hint="支持 /models 的 OpenAI-compatible 端点"><Input value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="http://127.0.0.1:1234/v1" /></Field>
+          <Field label="API 协议" hint="模型元数据优先；没有元数据时用这个协议">
+            <Select value={draft.wire_api} onChange={(event) => setDraft({ ...draft, wire_api: event.target.value === 'responses' ? 'responses' : 'chat-completions' })}>
+              <option value="chat-completions">Chat Completions</option>
+              <option value="responses">Responses</option>
+            </Select>
+          </Field>
           <Field label="API Key" hint={editingProvider?.has_token ? '已保存；留空保持不变' : '保存在本机 data/model_providers.json（0600）'}><Input type="password" value={draft.api_key} onChange={(event) => setDraft({ ...draft, api_key: event.target.value })} placeholder={editingProvider?.has_token ? '已保存' : 'sk-…'} /></Field>
           <Field label="手工模型" hint="每行或逗号分隔；发现接口不完整时使用"><Textarea value={draft.manual_models.join('\n')} onChange={(event) => setDraft({ ...draft, manual_models: event.target.value.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean) })} /></Field>
           <Checkbox label="允许使用未在 Provider 模型列表中出现的模型" checked={draft.allow_unverified} onChange={(event) => setDraft({ ...draft, allow_unverified: event.target.checked })} />

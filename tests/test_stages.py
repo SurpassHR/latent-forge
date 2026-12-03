@@ -774,7 +774,7 @@ class TestCaptionStageRerun:
         (dataset / "dataset_info.json").write_text(json.dumps(info))
 
         class FakeClient:
-            def __init__(self, url, mode="long"):
+            def __init__(self, url, mode="long", **kwargs):
                 self.mode = mode
 
             def check_server(self):
@@ -944,7 +944,8 @@ class TestCaptionProgressEvents:
             Image.new("RGB", (64, 64), (12, 30, 48)).save(raw / name)
 
         class FakeClient:
-            def __init__(self, url, model="", mode="long", max_tokens=512, max_edge=768):
+            def __init__(self, url, model="", mode="long", max_tokens=512, max_edge=768,
+                         **kwargs):
                 self.mode = mode
 
             def check_server(self):

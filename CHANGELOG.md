@@ -8,6 +8,7 @@
 - 新增 `POST /api/caption/models`；支持 Provider、已保存实例和临时 Base URL/API Key，未知模型仍保留当前值作为下拉项，密钥不返回浏览器。
 - `CaptionBackendPanel` 增加模型刷新按钮和发现失败提示，底层使用已有的 OpenAI-compatible 模型发现逻辑。
 - 修复选择 Provider 后运行打标仍提示「还没有填写 Base URL」：`CaptionService` 现在在探测/调用模型前解析 Provider 的 `base_url` 与密钥，Agent、MCP、CLI 和 Web 打标共用同一解析结果；Provider 地址不会写回 `caption.json`。
+- 打标按模型元数据选择原生 API 和 endpoint：支持 Chat Completions / Responses，自动补 OpenCode Go 的 `x-opencode-session`，并对明确不支持图片的模型提前拒绝并给出视觉模型建议；Provider 设置增加 API 协议字段。推理模型使用低思考强度并预留至少 2048 tokens，避免 reasoning 吃光预算、只返回空 caption。
 
 ### Studio 可选择 Pi Agent 模型
 

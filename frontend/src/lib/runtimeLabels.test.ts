@@ -6,6 +6,7 @@ const PROVIDER: ModelProvider = {
   id: 'custom',
   name: 'Custom Responses',
   base_url: 'http://127.0.0.1:1234/v1',
+  wire_api: 'responses',
   source: 'studio',
   editable: true,
   has_token: false,

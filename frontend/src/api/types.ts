@@ -1168,6 +1168,7 @@ export interface ModelProvider {
   id: string;
   name: string;
   base_url: string;
+  wire_api: 'chat-completions' | 'responses';
   source: 'studio';
   editable: boolean;
   has_token: boolean;
@@ -1186,6 +1187,12 @@ export interface ModelInfo {
   verification: 'valid' | 'unverified';
   owned_by?: string;
   description?: string;
+  input_modalities?: string[];
+  supports_images?: boolean | null;
+  recommended_api?: string;
+  api_endpoints?: Record<string, string>;
+  supports_reasoning?: boolean;
+  reasoning_efforts?: string[];
 }
 
 export interface ModelValidation {
@@ -1210,6 +1217,7 @@ export interface ModelProviderSettings {
 export interface ModelProviderInput {
   name?: string;
   base_url?: string;
+  wire_api?: 'chat-completions' | 'responses';
   api_key?: string | null;
   manual_models?: string[];
   allow_unverified?: boolean;

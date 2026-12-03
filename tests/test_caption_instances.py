@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server as server_mod
+import ldp.caption_backend as caption_backend_mod
 from ldp.caption_backend import load_config, resolve_openai, save_config
 
 
@@ -102,6 +103,73 @@ def test_openai_instance_can_borrow_a_studio_provider(tmp_path):
     assert resolved["model"] == "vision-8b"
 
 
+def test_provider_model_metadata_selects_native_api_and_session(monkeypatch, tmp_path):
+    class Registry:
+        def provider_connection(self, provider_id):
+            assert provider_id == "vision"
+            return {
+                "id": provider_id,
+                "base_url": "https://opencode.ai/inference/go/v1",
+                "token": "sk-provider",
+                "wire_api": "responses",
+            }
+
+        def list_models(self, provider_id):
+            assert provider_id == "vision"
+            return {"models": [{
+                "id": "deepseek-v4.1-flash",
+                "supports_images": True,
+                "recommended_api": "chat-completions",
+                "api_endpoints": {
+                    "chat-completions": "https://opencode.ai/inference/go/openai/v1",
+                },
+                "supports_reasoning": True,
+                "reasoning_efforts": ["low", "high", "max"],
+            }]}
+
+    monkeypatch.setattr(caption_backend_mod, "_registry", lambda _data_dir: Registry())
+    save_config(tmp_path, {
+        "backend": "openai",
+        "openai": {"provider_id": "vision", "model": "deepseek-v4.1-flash"},
+    })
+
+    resolved = resolve_openai(tmp_path, load_config(tmp_path))
+    assert resolved["base_url"] == "https://opencode.ai/inference/go/openai/v1"
+    assert resolved["wire_api"] == "chat-completions"
+    assert resolved["supports_images"] is True
+    assert resolved["reasoning_effort"] == "low"
+    assert resolved["request_headers"]["x-opencode-session"].startswith("ses_")
+
+
+def test_provider_metadata_can_select_responses(monkeypatch, tmp_path):
+    class Registry:
+        def provider_connection(self, provider_id):
+            return {
+                "id": provider_id,
+                "base_url": "https://example.test/v1",
+                "token": "sk-provider",
+                "wire_api": "chat-completions",
+            }
+
+        def list_models(self, provider_id):
+            return {"models": [{
+                "id": "responses-vision",
+                "supports_images": True,
+                "recommended_api": "responses",
+                "api_endpoints": {"responses": "https://example.test/openai/v1"},
+            }]}
+
+    monkeypatch.setattr(caption_backend_mod, "_registry", lambda _data_dir: Registry())
+    save_config(tmp_path, {
+        "backend": "openai",
+        "openai": {"provider_id": "vision", "model": "responses-vision"},
+    })
+
+    resolved = resolve_openai(tmp_path, load_config(tmp_path))
+    assert resolved["base_url"] == "https://example.test/openai/v1"
+    assert resolved["wire_api"] == "responses"
+
+
 def test_server_caption_service_resolves_provider_before_probing(
         client, tmp_path, caption_stub):
     (tmp_path / "model_providers.json").write_text(json.dumps({"providers": [{
@@ -117,6 +185,9 @@ def test_server_caption_service_resolves_provider_before_probing(
         "model": "vision-8b",
         "api_key": "sk-provider",
         "backend": "openai",
+        "wire_api": "chat-completions",
+        "request_headers": {},
+        "reasoning_effort": "",
     }
 
 

@@ -197,6 +197,9 @@ def main(argv=None):
         target = service.ensure_target(args.base_url)
         caption_dir(Path(args.in_dir), str(target["url"]), model=args.model or str(target.get("model") or ""),
                     api_key=str(target.get("api_key") or ""),
+                    wire_api=str(target.get("wire_api") or "chat-completions"),
+                    request_headers=target.get("request_headers") or {},
+                    reasoning_effort=str(target.get("reasoning_effort") or ""),
                     mode=args.mode, max_tokens=args.max_tokens, overwrite=args.overwrite,
                     scheme=args.scheme)
         return 0

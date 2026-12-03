@@ -140,11 +140,35 @@ def test_provider_endpoint_is_resolved_before_an_openai_probe(caption_stub, tmp_
         "model": "vision-8b",
         "api_key": "sk-provider",
         "backend": "openai",
+        "wire_api": "chat-completions",
+        "request_headers": {},
+        "reasoning_effort": "",
     }
-    assert caption_stub.requests == ["/v1/models"]
+    # status() resolves model metadata, then ensure_target() probes the endpoint.
+    assert caption_stub.requests == ["/v1/models", "/v1/models"]
     stored = load_config(tmp_path)["openai"]
     assert stored["base_url"] == ""
     assert stored["api_key"] == ""
+
+
+def test_a_text_only_model_is_rejected_before_captioning():
+    config = local_config()
+    config["backend"] = "openai"
+    config["openai"].update({"model": "text-only"})
+    svc = CaptionService(
+        config_loader=lambda: config,
+        openai_resolver=lambda cfg: {
+            **cfg["openai"],
+            "base_url": "https://example.test/v1",
+            "supports_images": False,
+            "vision_models": ["vision-1", "vision-2"],
+        },
+    )
+    with pytest.raises(CaptionServiceError) as exc:
+        svc.ensure_target()
+    message = str(exc.value)
+    assert "不支持图片输入" in message
+    assert "vision-1" in message
 
 
 def test_the_builtin_service_starts_once_and_is_reused(caption_stub, monkeypatch):

@@ -203,6 +203,7 @@ function makeWorkflow(
 const PREVIEW_PROVIDERS: ModelProvider[] = [
   {
     id: 'studio_local', name: 'Local Vision', base_url: 'http://127.0.0.1:1234/v1',
+    wire_api: 'chat-completions',
     source: 'studio', editable: true, has_token: true,
     auth_kind: 'studio', manual_models: ['local/manual-model'], allow_unverified: true,
     compatible: true,
@@ -214,12 +215,21 @@ const PREVIEW_MODELS: Record<string, ModelInfo[]> = {
     {
       id: 'local/vision-agent', display_name: 'Local Vision Agent', provider_id: 'studio_local',
       source: 'discovered', available: true, verification: 'valid',
-      description: 'Preview vision model',
+      description: 'Preview vision model', supports_images: true,
+      input_modalities: ['text', 'image/png'], recommended_api: 'chat-completions',
+      api_endpoints: { 'chat-completions': 'http://127.0.0.1:1234/v1' },
     },
     {
       id: 'local/manual-model', display_name: 'Local Manual Model', provider_id: 'studio_local',
       source: 'manual', available: true, verification: 'unverified',
-      description: '手工添加，未通过 Provider 模型发现验证',
+      description: '手工添加，未通过 Provider 模型发现验证', supports_images: null,
+    },
+    {
+      id: 'local/text-only', display_name: 'Text Only', provider_id: 'studio_local',
+      source: 'discovered', available: true, verification: 'valid',
+      description: 'Text-only model', supports_images: false,
+      input_modalities: ['text'], recommended_api: 'chat-completions',
+      api_endpoints: { 'chat-completions': 'http://127.0.0.1:1234/v1' },
     },
   ],
 };
@@ -1214,6 +1224,7 @@ class PreviewDataSource implements StudioDataSource {
       id: `studio_preview_${Date.now()}`,
       name: input.name || 'Studio Provider',
       base_url: input.base_url || '',
+      wire_api: input.wire_api || 'chat-completions',
       source: 'studio', editable: true,
       has_token: Boolean(input.api_key), auth_kind: 'studio',
       manual_models: input.manual_models || [],
@@ -1234,6 +1245,7 @@ class PreviewDataSource implements StudioDataSource {
     Object.assign(provider, {
       name: input.name || provider.name,
       base_url: input.base_url || provider.base_url,
+      wire_api: input.wire_api || provider.wire_api,
       has_token: input.api_key ? true : provider.has_token,
       manual_models: input.manual_models || provider.manual_models,
       allow_unverified: input.allow_unverified ?? provider.allow_unverified,

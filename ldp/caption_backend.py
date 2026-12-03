@@ -7,12 +7,17 @@ stage itself.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import threading
 import time
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse, urlunparse
+
+from .model_providers import ModelProviderRegistry, WIRE_APIS
 
 from . import backend_instances
 
@@ -20,6 +25,8 @@ from . import backend_instances
 CONFIG_FILE = "caption.json"
 DEFAULT_PORT = 8765
 INSTANCE_PREFIX = "cap"
+_REGISTRIES: dict[str, ModelProviderRegistry] = {}
+_REGISTRY_LOCK = threading.Lock()
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "backend": "local",
@@ -204,8 +211,41 @@ def _fallback_name(values: dict[str, Any]) -> str:
 
 def provider_connection(data_dir: Path, provider_id: str) -> dict[str, Any]:
     """Resolve one auxiliary model-provider entry (endpoint + token), on demand."""
-    from .model_providers import ModelProviderRegistry
-    return ModelProviderRegistry(lambda: Path(data_dir)).provider_connection(provider_id)
+    return _registry(data_dir).provider_connection(provider_id)
+
+
+def _registry(data_dir: Path) -> ModelProviderRegistry:
+    """Keep model discovery caches warm across status / caption calls."""
+    key = str(Path(data_dir).expanduser().resolve())
+    with _REGISTRY_LOCK:
+        registry = _REGISTRIES.get(key)
+        if registry is None:
+            registry = ModelProviderRegistry(lambda: Path(data_dir))
+            _REGISTRIES[key] = registry
+        return registry
+
+
+def _opencode_api_base(base_url: str) -> str:
+    """Map the OpenCode gateway root to its OpenAI-compatible base URL."""
+    parsed = urlparse(str(base_url or "").rstrip("/"))
+    if "opencode.ai" not in parsed.netloc.lower():
+        return str(base_url or "").rstrip("/")
+    path = parsed.path.rstrip("/")
+    if path.endswith("/openai/v1"):
+        return urlunparse(parsed._replace(path=path))
+    if path.endswith("/v1"):
+        path = path[:-3]
+    return urlunparse(parsed._replace(path=path.rstrip("/") + "/openai/v1"))
+
+
+def _request_headers(base_url: str, provider_id: str, model_id: str) -> dict[str, str]:
+    """OpenCode Go requires a stable routing session for inference calls."""
+    parsed = urlparse(str(base_url or ""))
+    if "opencode.ai" not in parsed.netloc.lower():
+        return {}
+    digest = hashlib.sha256(
+        f"{provider_id}\0{model_id}".encode()).hexdigest()[:24]
+    return {"x-opencode-session": f"ses_{digest}"}
 
 
 def resolve_openai(data_dir: Path, config: dict[str, Any]) -> dict[str, Any]:
@@ -219,15 +259,52 @@ def resolve_openai(data_dir: Path, config: dict[str, Any]) -> dict[str, Any]:
     provider_id = str(openai.get("provider_id") or "").strip()
     if not provider_id:
         return openai
+    model_id = str(openai.get("model") or "").strip()
     try:
-        connection = provider_connection(data_dir, provider_id)
+        registry = _registry(data_dir)
+        connection = registry.provider_connection(provider_id)
     except Exception:  # noqa: BLE001 - unknown provider falls back to manual fields
         return openai
+    model_info = None
+    vision_models: list[str] = []
+    try:
+        listing = registry.list_models(provider_id)
+        models = listing.get("models") or []
+        model_info = next((item for item in models if item.get("id") == model_id), None)
+        vision_models = [
+            str(item["id"]) for item in models
+            if item.get("supports_images") is True
+        ][:8]
+    except Exception:  # noqa: BLE001 - model metadata is optional
+        pass
+
+    provider_base = str(connection.get("base_url") or
+                        openai.get("base_url") or "").rstrip("/")
+    provider_wire = str(connection.get("wire_api") or "chat-completions")
+    recommended = str((model_info or {}).get("recommended_api") or "")
+    wire_api = recommended if recommended in WIRE_APIS else provider_wire
+    if wire_api not in WIRE_APIS:
+        wire_api = "chat-completions"
+    endpoints = (model_info or {}).get("api_endpoints") or {}
+    base_url = str(endpoints.get(wire_api) or "").rstrip("/")
+    if not base_url:
+        base_url = _opencode_api_base(provider_base)
+    efforts = (model_info or {}).get("reasoning_efforts") or []
+    reasoning_effort = ""
+    if (model_info or {}).get("supports_reasoning"):
+        reasoning_effort = "low" if "low" in efforts else (efforts[0] if efforts else "low")
     return {
         **openai,
-        "base_url": str(connection.get("base_url") or openai.get("base_url") or "").rstrip("/"),
+        "base_url": base_url,
         "api_key": str(connection.get("token") or ""),
+        "wire_api": wire_api,
+        "request_headers": _request_headers(base_url, provider_id, model_id),
+        "supports_images": (model_info or {}).get("supports_images"),
+        "vision_models": vision_models,
+        "reasoning_effort": reasoning_effort,
     }
+
+
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
     """A browser-safe view: never include the API key itself."""
     return {
@@ -235,7 +312,7 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
         "local": {key: value for key, value in config["local"].items()},
         "openai": {
             key: value for key, value in config["openai"].items()
-            if key != "api_key"
+            if key not in {"api_key", "request_headers", "vision_models", "model_info"}
         } | {"has_api_key": bool(config["openai"].get("api_key"))},
     }
 

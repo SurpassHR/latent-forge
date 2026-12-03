@@ -1,8 +1,7 @@
 """Caption stage: local VLM captioning through an OpenAI-compatible server.
 
-Works with `ldp serve` (llama.cpp llama-server) and with LM Studio's local
-server — anything exposing POST /v1/chat/completions with image_url support.
-No cloud APIs, no multimodal LLM services: everything runs on this machine.
+Works with `ldp serve` (llama.cpp llama-server), LM Studio, and OpenAI-compatible
+providers exposing Chat Completions or Responses with image input support.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ import sys
 import time
 
 from pathlib import Path
+from typing import Any
 
 import requests
 
@@ -28,6 +28,9 @@ from .schemes import caption_prompt_for, short_style_caption
 # temperature 0.6, top_p 0.9 (fancyfeast/llama-joycaption-beta-one-hf-llava model card).
 SYSTEM_PROMPT = "You are a helpful image captioner."
 DEFAULT_MAX_EDGE = max(256, int(os.environ.get("LDS_CAPTION_MAX_EDGE", "768")))
+# Reasoning tokens share the completion budget with the final caption.  A
+# 512-token setting can otherwise finish with reasoning only and no text.
+REASONING_MIN_TOKENS = 2048
 
 CAPTION_MODES = {
     "long": "Write a long descriptive caption for this image in a formal tone.",
@@ -51,6 +54,9 @@ class CaptionClient:
         max_edge: int = DEFAULT_MAX_EDGE,
         scheme: str = "",
         api_key: str = "",
+        wire_api: str = "chat-completions",
+        request_headers: dict[str, str] | None = None,
+        reasoning_effort: str = "",
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -58,15 +64,25 @@ class CaptionClient:
         self.prompt = (custom_prompt
                        or caption_prompt_for(scheme, mode)
                        or CAPTION_MODES.get(mode, CAPTION_MODES["long"]))
-        self.max_tokens = max_tokens
+        self.reasoning_effort = str(reasoning_effort or "").strip()
+        self.max_tokens = max(int(max_tokens), REASONING_MIN_TOKENS) \
+            if self.reasoning_effort else int(max_tokens)
         self.temperature = temperature
         self.top_p = top_p
         self.timeout = timeout
         self.max_edge = max(0, int(max_edge))
         self.api_key = str(api_key or "").strip()
+        self.wire_api = "responses" if str(wire_api or "").lower() == "responses" \
+            else "chat-completions"
+        self.request_headers = {
+            str(key): str(value) for key, value in (request_headers or {}).items()
+            if str(key).strip() and str(value).strip()
+        }
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        headers.update(self.request_headers)
+        return headers
 
     def check_server(self) -> str:
         """Verify the server is up; resolve model id if not given."""
@@ -92,38 +108,95 @@ class CaptionClient:
             image.save(buffer, format="JPEG", quality=92, subsampling=0)
         return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
+    @staticmethod
+    def _response_text(payload: Any) -> str:
+        """Read both Chat Completions and Responses API result shapes."""
+        if not isinstance(payload, dict):
+            return ""
+        direct = payload.get("output_text")
+        if isinstance(direct, str) and direct.strip():
+            return direct
+        choices = payload.get("choices")
+        if isinstance(choices, list) and choices:
+            message = choices[0].get("message") if isinstance(choices[0], dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "\n".join(
+                    str(item.get("text") or "") for item in content
+                    if isinstance(item, dict) and item.get("text")
+                )
+        output = payload.get("output")
+        if not isinstance(output, list):
+            return ""
+        parts: list[str] = []
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in {"output_text", "text"} and part.get("text"):
+                    parts.append(str(part["text"]))
+        return "\n".join(parts)
+
     def caption_image(self, image_path: Path) -> str:
         try:
             data_uri = self._data_uri(image_path)
         except Exception as exc:  # noqa: BLE001 - a broken file must not kill the batch
             raise RuntimeError(
                 f"cannot read image {image_path.name}: {exc}") from exc
-        payload = {
-            "model": self.model,
-            "max_tokens": self.max_tokens,
-            "temperature": self.temperature,
-            "top_p": self.top_p,
-            "stream": False,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
+        if self.wire_api == "responses":
+            endpoint = f"{self.base_url}/responses"
+            payload = {
+                "model": self.model,
+                "instructions": SYSTEM_PROMPT,
+                "input": [{
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": data_uri}},
-                        {"type": "text", "text": self.prompt},
+                        {"type": "input_text", "text": self.prompt},
+                        {"type": "input_image", "image_url": data_uri},
                     ],
-                },
-            ],
-        }
+                }],
+                "max_output_tokens": self.max_tokens,
+                "stream": False,
+            }
+            if self.reasoning_effort:
+                payload["reasoning"] = {"effort": self.reasoning_effort}
+        else:
+            endpoint = f"{self.base_url}/chat/completions"
+            payload = {
+                "model": self.model,
+                "max_tokens": self.max_tokens,
+                "temperature": self.temperature,
+                "top_p": self.top_p,
+                "stream": False,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": data_uri}},
+                            {"type": "text", "text": self.prompt},
+                        ],
+                    },
+                ],
+            }
+            if self.reasoning_effort:
+                payload["reasoning_effort"] = self.reasoning_effort
         last_exc: Exception | None = None
         for attempt in range(3):
             try:
                 resp = requests.post(
-                    f"{self.base_url}/chat/completions", json=payload, timeout=self.timeout,
+                    endpoint, json=payload, timeout=self.timeout,
                     headers=self._headers(),
                 )
                 resp.raise_for_status()
-                text = resp.json()["choices"][0]["message"]["content"]
+                text = self._response_text(resp.json())
                 text = " ".join(text.split())  # collapse newlines/extra spaces
                 if self.scheme == "style":
                     # content only: the shared look must live in the adapter,
@@ -177,6 +250,9 @@ def caption_dir(
     max_edge: int = DEFAULT_MAX_EDGE,
     scheme: str = "",
     api_key: str = "",
+    wire_api: str = "chat-completions",
+    request_headers: dict[str, str] | None = None,
+    reasoning_effort: str = "",
     progress=None,
 ) -> Path:
     """Caption every image in raw_dir, writing captions.json incrementally.
@@ -196,6 +272,11 @@ def caption_dir(
     options["max_edge"] = max_edge
     if api_key:
         options["api_key"] = api_key
+    options["wire_api"] = wire_api
+    if request_headers:
+        options["request_headers"] = request_headers
+    if reasoning_effort:
+        options["reasoning_effort"] = reasoning_effort
     if scheme:
         options["scheme"] = scheme
     client = CaptionClient(base_url, **options)

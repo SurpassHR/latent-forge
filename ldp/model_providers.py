@@ -31,6 +31,7 @@ CACHE_TTL = 60.0
 DEFAULT_TIMEOUT = 8.0
 PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 MODEL_ID_RE = re.compile(r"^[^\s\"'<>]{1,240}$")
+WIRE_APIS = {"chat-completions", "responses"}
 
 
 class ModelProviderError(RuntimeError):
@@ -92,6 +93,18 @@ def _clean_model(value: Any) -> str:
     if not MODEL_ID_RE.fullmatch(text):
         raise ModelProviderError("模型 ID 含有非法字符")
     return text
+
+
+def _wire_api(value: Any, default: str = "chat-completions") -> str:
+    text = str(value or "").strip().lower().replace("_", "-")
+    aliases = {
+        "chat": "chat-completions",
+        "chatcompletions": "chat-completions",
+        "chat-completion": "chat-completions",
+        "response": "responses",
+    }
+    text = aliases.get(text, text)
+    return text if text in WIRE_APIS else default
 
 
 def migrate_legacy_config(data_dir: Path, *, dry_run: bool = False) -> dict:
@@ -198,6 +211,7 @@ class ModelProviderRegistry:
                 "auth_kind": "studio",
                 "manual_models": [str(item) for item in (raw.get("manual_models") or [])],
                 "allow_unverified": bool(raw.get("allow_unverified")),
+                "wire_api": _wire_api(raw.get("wire_api")),
                 "compatible": True,
             })
         return providers
@@ -213,6 +227,7 @@ class ModelProviderRegistry:
                     "token": str(item.get("api_key") or "").strip(),
                     "manual_models": [str(m) for m in (item.get("manual_models") or [])],
                     "allow_unverified": bool(item.get("allow_unverified")),
+                    "wire_api": _wire_api(item.get("wire_api")),
                 }
         raise ModelProviderError(f"未知 Provider：{provider_id}")
 
@@ -277,6 +292,31 @@ class ModelProviderRegistry:
             if not model_id or model_id in seen:
                 continue
             seen.add(model_id)
+            modalities = row.get("modalities")
+            inputs = []
+            if isinstance(modalities, dict) and isinstance(modalities.get("input"), list):
+                inputs = [str(item) for item in modalities["input"]]
+            api = row.get("api") if isinstance(row.get("api"), dict) else {}
+            api_endpoints = {}
+            for api_name, api_config in api.items():
+                if not isinstance(api_config, dict):
+                    continue
+                base_url = str(api_config.get("base_url") or "").strip().rstrip("/")
+                if base_url:
+                    api_endpoints[str(api_name)] = base_url
+            declared = row.get("supports_images")
+            supports_images = None
+            if inputs:
+                supports_images = any(item.lower().startswith("image/") for item in inputs)
+            elif isinstance(declared, bool):
+                supports_images = declared
+            capabilities = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
+            reasoning = capabilities.get("reasoning") \
+                if isinstance(capabilities.get("reasoning"), dict) else {}
+            reasoning_efforts = [
+                str(item) for item in (reasoning.get("effort") or [])
+                if str(item).strip()
+            ]
             models.append({
                 "id": model_id,
                 "display_name": str(row.get("display_name") or row.get("name") or model_id),
@@ -286,6 +326,12 @@ class ModelProviderRegistry:
                 "verification": "valid",
                 "owned_by": str(row.get("owned_by") or ""),
                 "description": str(row.get("description") or ""),
+                "input_modalities": inputs,
+                "supports_images": supports_images,
+                "recommended_api": _wire_api(row.get("recommended_api"), default=""),
+                "api_endpoints": api_endpoints,
+                "supports_reasoning": bool(reasoning.get("supported")) or bool(reasoning_efforts),
+                "reasoning_efforts": reasoning_efforts,
             })
         return models, seen
 
@@ -327,6 +373,12 @@ class ModelProviderRegistry:
                 "verification": "unverified",
                 "owned_by": "manual",
                 "description": "手工添加，未通过 Provider 模型发现验证",
+                "input_modalities": [],
+                "supports_images": None,
+                "recommended_api": "",
+                "api_endpoints": {},
+                "supports_reasoning": False,
+                "reasoning_efforts": [],
             })
         payload = {
             "provider_id": provider_id,
@@ -341,6 +393,14 @@ class ModelProviderRegistry:
                 "signature": signature, "fetched_at": now, "payload": payload,
             }
         return payload
+
+    def model_info(self, provider_id: str, model_id: str, *,
+                   refresh: bool = False) -> dict | None:
+        """Metadata for one model, including its native wire API and image support."""
+        listing = self.list_models(provider_id, refresh=refresh)
+        wanted = str(model_id or "").strip()
+        return next((item for item in listing.get("models") or []
+                     if item.get("id") == wanted), None)
 
     def discover_models(self, base_url: str, token: str = "") -> dict:
         """Discover models for a one-off Base URL without saving a provider."""
@@ -457,12 +517,14 @@ class ModelProviderRegistry:
         api_key = body.get("api_key")
         if api_key is None:
             api_key = existing.get("api_key") or ""
+        wire_api = _wire_api(body.get("wire_api", existing.get("wire_api")))
         return {
             "name": name,
             "base_url": base_url,
             "api_key": str(api_key).strip(),
             "manual_models": list(dict.fromkeys(manual_models)),
             "allow_unverified": bool(body.get("allow_unverified", existing.get("allow_unverified", False))),
+            "wire_api": wire_api,
         }
 
     def create_provider(self, body: dict) -> dict:

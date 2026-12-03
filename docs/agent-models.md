@@ -50,6 +50,11 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
   `/models` 并显示模型下拉，不再需要手动输入模型 ID；API Key 不进入响应或日志。
 - 运行时与探测都会先把 `provider_id` 解析成 Provider 的 `base_url` 和 token；
   `caption.json` 只保存 `provider_id`，不会复制 Provider 地址或密钥。
+- 打标会优先使用模型元数据里的 `recommended_api` 与对应 endpoint：支持 Chat Completions
+  和 Responses；OpenCode Go 还会自动补 `x-opencode-session`。模型明确不支持图片时会在
+  发起请求前拒绝，并列出同一 Provider 下可用的视觉模型。
+- 推理模型的 reasoning token 与最终 caption 共用 completion 预算；打标时会使用
+  `reasoning_effort=low` 并至少预留 2048 tokens，避免只返回思考过程、没有正文。
 - 首次读取时会把旧 `data/codex_providers.json` 和
   `data/agent_settings.json` 复制到新文件；旧文件原样保留，不读取 `~/.codex`。
 - 密钥不会出现在前端响应、日志或 MCP 工具参数中。

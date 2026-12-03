@@ -122,7 +122,8 @@ export function CaptionBackendPanel() {
     retry: 0,
   });
   const captionModels = (captionModelsQuery.data?.models ?? []).filter((model) =>
-    !/(^|[/_-])(embed|embedding|rerank)/i.test(model.id));
+    model.supports_images !== false
+    && !/(^|[/_-])(embed|embedding|rerank)/i.test(model.id));
   const captionModelDetail = captionModelsQuery.data?.detail
     || (captionModelsQuery.error instanceof Error ? captionModelsQuery.error.message : '');
 
@@ -424,7 +425,7 @@ export function CaptionBackendPanel() {
                       <Field label="top_p"><Input type="number" step="0.05" min={0} max={1} value={draft.openai.top_p} onChange={(event) => patchOpenAi({ top_p: Math.max(0, Math.min(1, Number(event.target.value) || 0)) })} /></Field>
                     </div>
                     <p className={backend.hint}>
-                      请求会发送到 <code>/v1/chat/completions</code>，图片以 image_url 传入；
+                      请求按模型原生协议发送到 <code>chat/completions</code> 或 <code>responses</code>，图片以 image 输入传入；
                       {draft.openai.provider_id
                         ? ' 地址与密钥在运行时从 Provider 解析，不会写进 caption.json。'
                         : ' 留空 API Key 表示沿用已保存的令牌。'}

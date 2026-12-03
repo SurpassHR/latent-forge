@@ -165,12 +165,21 @@ class CaptionService:
             url = str(openai.get("base_url") or "").strip()
             if not url:
                 raise CaptionServiceError("打标后端设为 OpenAI 兼容 LLM，但还没有填写 Base URL")
+            if openai.get("supports_images") is False:
+                suggestions = [str(item) for item in openai.get("vision_models") or []]
+                hint = f"；可用视觉模型：{', '.join(suggestions)}" if suggestions else ""
+                raise CaptionServiceError(
+                    f"模型 {openai.get('model') or '(未选择)'} 不支持图片输入，"
+                    f"打标需要视觉语言模型{hint}")
             key = str(openai.get("api_key") or "")
             ok, detail = service_up(url, api_key=key)
             if not ok:
                 raise CaptionServiceError(f"指定的打标服务不可达（{url}）：{detail}")
             return {"url": url, "model": str(openai.get("model") or ""),
-                    "api_key": key, "backend": "openai"}
+                    "api_key": key, "backend": "openai",
+                    "wire_api": str(openai.get("wire_api") or "chat-completions"),
+                    "request_headers": dict(openai.get("request_headers") or {}),
+                    "reasoning_effort": str(openai.get("reasoning_effort") or "")}
 
         ok, _ = service_up(self.default_url)
         if ok:

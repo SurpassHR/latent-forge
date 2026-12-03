@@ -383,6 +383,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     scheme=scheme,
                     model=str(target.get("model") or ""),
                     api_key=str(target.get("api_key") or ""),
+                    wire_api=str(target.get("wire_api") or "chat-completions"),
+                    request_headers=target.get("request_headers") or {},
+                    reasoning_effort=str(target.get("reasoning_effort") or ""),
                     progress=_log)
         return {"ok": True, "name": name, "raw_dir": str(raw), "captions_file": str(raw / "captions.json"),
                 "scheme": scheme, "dataset": card(name)}

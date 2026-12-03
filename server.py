@@ -522,7 +522,10 @@ class JobManager:
         if config["backend"] == "openai":
             endpoint = resolve_caption_openai(DATA_DIR, config)
             return {"model": str(endpoint.get("model") or ""),
-                    "api_key": str(endpoint.get("api_key") or "")}
+                    "api_key": str(endpoint.get("api_key") or ""),
+                    "wire_api": str(endpoint.get("wire_api") or "chat-completions"),
+                    "request_headers": dict(endpoint.get("request_headers") or {}),
+                    "reasoning_effort": str(endpoint.get("reasoning_effort") or "")}
         return {}
 
     # ---- the stages ----
@@ -2703,6 +2706,7 @@ class AgentModelBody(BaseModel):
 class ModelProviderBody(BaseModel):
     name: str = Field(default="", max_length=120)
     base_url: str = Field(default="", max_length=400)
+    wire_api: str | None = None
     api_key: str | None = None
     manual_models: list[str] = Field(default_factory=list)
     allow_unverified: bool = False

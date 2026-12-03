@@ -41,6 +41,7 @@ describe('CaptionBackendPanel', () => {
     });
     const model = screen.getByLabelText('模型');
     expect(model).toHaveValue('');
+    expect(screen.queryByRole('option', { name: /Text Only/ })).not.toBeInTheDocument();
     await user.selectOptions(model, 'local/vision-agent');
     expect(model).toHaveValue('local/vision-agent');
   });

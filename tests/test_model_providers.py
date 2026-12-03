@@ -13,8 +13,19 @@ from ldp.model_providers import (ModelProviderRegistry, ModelUnavailableError,
 
 def fetch_models(_provider):
     return [
-        {"id": "model-b", "name": "Model B"},
-        {"id": "model-a", "name": "Model A"},
+        {
+            "id": "model-b", "name": "Model B",
+            "modalities": {"input": ["text"]},
+            "recommended_api": "chat-completions",
+            "api": {"chat-completions": {"base_url": "http://example.test/v1"}},
+        },
+        {
+            "id": "model-a", "name": "Model A",
+            "modalities": {"input": ["text", "image/png"]},
+            "capabilities": {"reasoning": {"supported": True, "effort": ["low", "high"]}},
+            "recommended_api": "responses",
+            "api": {"responses": {"base_url": "http://example.test/openai/v1"}},
+        },
     ]
 
 
@@ -27,6 +38,7 @@ def write_provider(data_dir, *, provider_id="studio_test", model="model-a"):
             "id": provider_id,
             "name": "Stub",
             "base_url": "http://127.0.0.1:12345/v1",
+            "wire_api": "responses",
             "api_key": "secret-key",
             "manual_models": [],
             "allow_unverified": False,
@@ -45,15 +57,26 @@ def test_custom_provider_crud_and_secret_is_not_public(tmp_path):
     created = registry.create_provider({
         "name": "Stub",
         "base_url": "http://127.0.0.1:12345/v1",
+        "wire_api": "responses",
         "api_key": "secret-key",
     })
     assert created["has_token"] is True
+    assert created["wire_api"] == "responses"
     assert "secret-key" not in json.dumps(registry.provider_public_list())
     listing = registry.list_models(created["id"], refresh=True)
     assert [item["id"] for item in listing["models"]] == ["model-b", "model-a"]
+    assert listing["models"][0]["supports_images"] is False
+    assert listing["models"][1]["supports_images"] is True
+    assert listing["models"][1]["recommended_api"] == "responses"
+    assert listing["models"][1]["api_endpoints"]["responses"] == "http://example.test/openai/v1"
+    assert listing["models"][1]["supports_reasoning"] is True
+    assert listing["models"][1]["reasoning_efforts"] == ["low", "high"]
     selection = registry.save_default(created["id"], "model-a")
     assert selection["model_id"] == "model-a"
     assert registry.default_selection()["provider_id"] == created["id"]
+    updated = registry.update_provider(created["id"], {"name": "Stub renamed"})
+    assert updated["name"] == "Stub renamed"
+    assert updated["wire_api"] == "responses"
     with pytest.raises(ModelUnavailableError):
         registry.require_available(created["id"], "missing-model")
     registry.delete_provider(created["id"])
@@ -65,6 +88,7 @@ def test_legacy_provider_and_settings_are_copied_without_deleting(tmp_path):
     (data / "codex_providers.json").write_text(json.dumps({
         "providers": [{
             "id": "studio_old", "name": "Old", "base_url": "http://127.0.0.1:1/v1",
+            "wire_api": "responses",
             "api_key": "old-key", "manual_models": [], "allow_unverified": False,
         }],
     }))
@@ -79,6 +103,7 @@ def test_legacy_provider_and_settings_are_copied_without_deleting(tmp_path):
     assert (data / "codex_providers.json").exists()
     migrated = json.loads((data / "model_providers.json").read_text())
     assert migrated["providers"][0]["id"] == "studio_old"
+    assert migrated["providers"][0]["wire_api"] == "responses"
     assert (data / "model_provider_settings.json").is_file()
 
 
@@ -95,6 +120,7 @@ def test_model_settings_api_shape(tmp_path, monkeypatch):
     assert "config_path" in body
     providers = client.get("/api/model-providers").json()
     assert providers[0]["id"] == "studio_test"
+    assert providers[0]["wire_api"] == "responses"
     models = client.get("/api/model-providers/studio_test/models?refresh=true").json()
     assert [item["id"] for item in models["models"]] == ["model-b", "model-a"]
 

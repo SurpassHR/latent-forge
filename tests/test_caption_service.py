@@ -4,10 +4,13 @@ server.py 的 JobManager 对任务做的就是这件事；这里把它做成一�
 好让 MCP / CLI 也能用同一套行为。测试里用替身工厂，不真的加载 6GB 模型。
 """
 
+import json
+
 from pathlib import Path
 
 import pytest
 
+from ldp.caption_backend import load_config, resolve_openai, save_config
 from ldp.caption_service import CaptionService, CaptionServiceError, service_up
 from ldp.serve import models_dir
 
@@ -109,6 +112,39 @@ def test_an_external_service_that_is_down_fails_loudly(caption_stub):
         svc.ensure(url)
     assert url in str(exc.value)
     assert FakeLlama.started == []
+
+
+def test_provider_endpoint_is_resolved_before_an_openai_probe(caption_stub, tmp_path):
+    """A caption instance borrowing a Provider must not look like an empty URL."""
+    (tmp_path / "model_providers.json").write_text(json.dumps({"providers": [{
+        "id": "studio_vision", "name": "Vision",
+        "base_url": caption_stub.url, "api_key": "sk-provider",
+    }]}))
+    save_config(tmp_path, {
+        "backend": "openai",
+        "openai": {"provider_id": "studio_vision", "model": "vision-8b"},
+    })
+    svc = CaptionService(
+        config_loader=lambda: load_config(tmp_path),
+        openai_resolver=lambda config: resolve_openai(tmp_path, config),
+    )
+
+    status = svc.status()
+    assert status["url"] == caption_stub.url
+    assert status["openai"]["base_url"] == caption_stub.url
+    assert status["openai"]["has_api_key"] is True
+
+    target = svc.ensure_target()
+    assert target == {
+        "url": caption_stub.url,
+        "model": "vision-8b",
+        "api_key": "sk-provider",
+        "backend": "openai",
+    }
+    assert caption_stub.requests == ["/v1/models"]
+    stored = load_config(tmp_path)["openai"]
+    assert stored["base_url"] == ""
+    assert stored["api_key"] == ""
 
 
 def test_the_builtin_service_starts_once_and_is_reused(caption_stub, monkeypatch):

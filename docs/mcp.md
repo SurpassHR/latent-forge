@@ -17,6 +17,8 @@ agent（Claude Code / Codex / Cursor 等）可以自己完成「采集 → 打�
 Web 界面顶栏的 `Agent`（`⌘J`）已经内置这个桥接：后端在本机启动 Pi Agent sidecar，显式注入本项目的
 `latent-forge` MCP server，并把工具调用/命令/消息流式显示在对话面板里。会话记录保存在
 `data/agent/`；详细安全边界见 README 的「Agent 任务助手」。
+在悬浮输入框键入 `/?` 会调用 `GET /api/agent/mcp` 展示当前实际注册的工具（Studio 不可用时只有
+`ldp_*`），继续输入可筛选；这个面板是本地查询，不会发送给模型。
 Pi Agent 的 Provider / Model 继承 `~/.pi/agent`；MCP server 不接收模型凭据。打标与采样
 prompt 的辅助 Provider 在 Studio `#/settings` 管理，详见 [agent-models.md](agent-models.md)。
 
@@ -158,6 +160,9 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_rerun_stage` | 对已有数据集重跑单个阶段：`fetch` / `caption` / `normalize` / `pack` / `upscale` |
 | `studio_i2i_from_collections` | 从两个已有采集创建 i2i：按同名文件配对；`source=raw/hr`，`reuse_captions` 复用源 caption，可选 `finalize` / `build` |
 | `studio_i2i_add_collections` | 把两个已有采集追加到已有 i2i 数据集；同样支持 raw/hr 与 caption 复用 |
+| `studio_i2i_add_pair` | 手动添加一对 inbox 文件；start/end 可不同名，适合裁剪后变成 `0018_1.png` 的修复 |
+| `studio_i2i_remove_inbox` | 删除一个未配对的 inbox 文件，清理旧尺寸图 |
+| `studio_i2i_remove_pair` | 解除一个已有配对，之后可重新配对 |
 | `studio_i2i_state` | 读取 i2i 配对、finalize、end caption 状态与 warnings |
 | `studio_i2i_finalize` | 把配对写入 `start/` 与 `end/` |
 | `studio_i2i_caption` | 启动 i2i 打标任务；通常 `side=end`，返回 `job_id` |
@@ -244,6 +249,11 @@ end="example_end", source="raw", reuse_captions=True, finalize=True, build=True)
 如果源采集没有 end caption，先调用 `studio_i2i_caption(name="example_pair", side="end")`，
 用 `studio_job_status` 等它完成，再调用 `studio_i2i_build`。不要用 shell 复制、重命名或手写
 `pairs.json` 绕过这套工具。
+
+如果裁剪后的 start 文件因为 inbox 已有同名文件而变成 `0018_1.png`，先
+`studio_i2i_state` 查看两侧的 available 列表，再调用
+`studio_i2i_add_pair(name="example_pair", start="0018_1.png", end="0018.png")`；
+旧尺寸图可用 `studio_i2i_remove_inbox` 清理，配对后重新 `finalize` / `caption` / `build`。
 
 **5) Modal Fizgig 训练**
 

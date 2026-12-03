@@ -566,6 +566,7 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
             "studio_dataset_rebuild", "studio_dataset_export",
             "studio_train_download_outputs",
             "studio_i2i_from_collections", "studio_i2i_add_collections",
+            "studio_i2i_add_pair", "studio_i2i_remove_inbox", "studio_i2i_remove_pair",
             "studio_i2i_state", "studio_i2i_finalize", "studio_i2i_caption",
             "studio_i2i_build"} <= names
     # The human gate is not an agent-callable tool: the agent can inspect and
@@ -635,6 +636,24 @@ def test_studio_i2i_tools_hit_collection_finalize_and_build_endpoints(
            if c["path"] == "/api/datasets/paired/i2i/from-collections"][0]
     assert add["body"]["source"] == "raw"
     assert add["body"]["reuse_captions"] is False
+
+    studio_server.call_ok("studio_i2i_add_pair", {
+        "name": "paired", "start": "demo_start/0018_1.png", "end": "demo_end/0018.png",
+        "finalize": True,
+    })
+    pair = [c for c in studio.calls if c["path"] == "/api/datasets/paired/i2i/pairs"][0]
+    assert pair["body"] == {"start": "demo_start/0018_1.png", "end": "demo_end/0018.png"}
+    assert "/api/datasets/paired/i2i/finalize" in studio.paths()
+
+    studio_server.call_ok("studio_i2i_remove_inbox", {
+        "name": "paired", "side": "start", "file": "0018.png",
+    })
+    assert "/api/datasets/paired/i2i/inbox/start/0018.png" in studio.paths()
+
+    studio_server.call_ok("studio_i2i_remove_pair", {
+        "name": "paired", "pair_id": "0001",
+    })
+    assert "/api/datasets/paired/i2i/pairs/0001" in studio.paths()
 
 
 def test_studio_fizgig_tools_hit_the_training_endpoints(studio_server, studio):

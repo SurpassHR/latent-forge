@@ -187,8 +187,13 @@ def main(argv=None):
     if args.cmd == "caption":
         from .caption import caption_dir
         from .caption_backend import load_config as load_caption_config
+        from .caption_backend import resolve_openai as resolve_caption_openai
         from .caption_service import CaptionService
-        service = CaptionService(config_loader=lambda: load_caption_config(Path("data")))
+        data_dir = Path("data")
+        service = CaptionService(
+            config_loader=lambda: load_caption_config(data_dir),
+            openai_resolver=lambda config: resolve_caption_openai(data_dir, config),
+        )
         target = service.ensure_target(args.base_url)
         caption_dir(Path(args.in_dir), str(target["url"]), model=args.model or str(target.get("model") or ""),
                     api_key=str(target.get("api_key") or ""),

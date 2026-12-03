@@ -83,7 +83,8 @@ INSTRUCTIONS = (
     "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
     "1e) i2i 配对：从两个已有采集建 i2i 用 studio_i2i_from_collections（source=raw|hr，"
     "reuse_captions=True），再按需 studio_i2i_finalize、studio_i2i_caption(side=end)、"
-    "studio_i2i_build；不要手工复制 start/end 或绕过 MCP。\n"
+    "studio_i2i_build；如果裁剪后文件名冲突变成 0018_1.png，可用 studio_i2i_state 查看 "
+    "available，再 studio_i2i_add_pair 手动配对；不要手工复制 start/end 或绕过 MCP。\n"
     "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：用户说采集/抓取/收集/补图时，"
     "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
     "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
@@ -226,7 +227,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             raise ValueError(f"没有数据集目录 {path}（先用 ldp_build 组装）")
         return path
 
-    captions = CaptionService(config_loader=lambda: load_caption_config(data_root))
+    captions = CaptionService(
+        config_loader=lambda: load_caption_config(data_root),
+        openai_resolver=lambda config: resolve_caption_openai(data_root, config),
+    )
 
     def preset_of(name: str, preset: str):
         """Preset argument, else whatever the dataset recorded, else the default."""
@@ -686,7 +690,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             }
 
         @tool("把两个已有采集追加到已有 i2i 数据集（按同名文件配对）。"
-                         "source=raw|hr；reuse_captions=True 复用源 caption。")
+                         "source=raw|hr；reuse_captions=True 复用源 caption。"
+                         "如果裁剪后的文件因重名被导入为 0018_1.png，先看 studio_i2i_state，"
+                         "再用 studio_i2i_add_pair 手动配对，不要重建数据集。")
         def studio_i2i_add_collections(
             name: str, start: str, end: str, source: str = "raw",
             reuse_captions: bool = True, finalize: bool = False,
@@ -704,6 +710,31 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 result = {**initial, **client.finalize_i2i(name)}
             return {**result, "name": name, "warnings": warnings,
                     "created_pairs": created_pairs, "finalized": bool(finalize)}
+
+        @tool("手动添加一对 i2i：start/end 是 inbox 里的文件名，可以不同名（例如裁剪后"
+                         "的 0018_1.png 与 end/0018.png），但长宽比必须一致。"
+                         "finalize=True 会立即写入 start/end；否则之后再调用 studio_i2i_finalize。")
+        def studio_i2i_add_pair(name: str, start: str, end: str,
+                                finalize: bool = False) -> dict:
+            if not start.strip() or not end.strip():
+                raise ValueError("start/end 不能为空")
+            result = client.add_i2i_pair(name, start.strip(), end.strip())
+            if finalize:
+                result = {**result, **client.finalize_i2i(name)}
+            return {**result, "name": name, "finalized": bool(finalize),
+                    "next": "已写入 start/end；补齐 end caption 后 studio_i2i_build"
+                    if finalize else "检查配对后再 studio_i2i_finalize"}
+
+        @tool("从 i2i 的 start/end inbox 删除一个未配对文件；用于清理裁剪前的旧图"
+                         "（例如换掉尺寸错误的 0018.png）。已配对的文件用 studio_i2i_remove_pair。")
+        def studio_i2i_remove_inbox(name: str, side: str, file: str) -> dict:
+            if side not in {"start", "end"}:
+                raise ValueError("side 只能是 start 或 end")
+            return client.remove_i2i_inbox(name, side, file)
+
+        @tool("解除一个 i2i 配对（pair_id 形如 0001），随后可重新 import 或 add_pair。")
+        def studio_i2i_remove_pair(name: str, pair_id: str) -> dict:
+            return client.remove_i2i_pair(name, pair_id)
 
         @tool("读取 i2i 配对状态：start/end 可用数、已配对数、finalize 与 caption 状态、warnings。")
         def studio_i2i_state(name: str) -> dict:

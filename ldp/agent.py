@@ -131,6 +131,7 @@ class AgentManager:
         self._threads: dict[str, threading.Thread] = {}
         self._tokens: dict[str, int] = {}
         self._runs: dict[str, str] = {}
+        self._turn_seq: dict[str, int] = {}
         self._run_failed: set[str] = set()
         self._delta_broadcast_at: dict[str, float] = {}
         self._probe_cache: tuple[float, dict] | None = None
@@ -520,6 +521,7 @@ class AgentManager:
             runtime = self._runtimes.pop(session_id, None)
             self._tokens.pop(session_id, None)
             self._runs.pop(session_id, None)
+            self._turn_seq.pop(session_id, None)
             self._run_failed.discard(session_id)
             self._threads.pop(session_id, None)
             self._delta_broadcast_at.pop(session_id, None)
@@ -635,6 +637,7 @@ class AgentManager:
             self._tokens[session_id] = token
             run_id = f"r{token}_{uuid.uuid4().hex[:10]}"
             self._runs[session_id] = run_id
+            self._turn_seq[session_id] = 0
             self._run_failed.discard(session_id)
             self._save_locked(session)
             snapshot = copy.deepcopy(session)
@@ -765,6 +768,22 @@ class AgentManager:
             model = event.get("model") if isinstance(event.get("model"), dict) else None
             if model:
                 session["runtime_model"] = copy.deepcopy(model)
+            mcp = event.get("mcp") if isinstance(event.get("mcp"), dict) else None
+            if mcp:
+                session["mcp"] = copy.deepcopy(mcp)
+                if not mcp.get("connected"):
+                    mcp_error = redact(str(mcp.get("error") or "MCP 连接失败")).strip()
+                    notice = f"MCP 未连接：{mcp_error}；当前只能使用 bash。"
+                    if not any(
+                        message.get("role") == "notice" and message.get("text") == notice
+                        for message in session["messages"]
+                    ):
+                        session["messages"].append({
+                            "id": f"notice_{uuid.uuid4().hex[:16]}",
+                            "role": "notice",
+                            "text": notice,
+                            "ts": _now(),
+                        })
             has_history = any(
                 message.get("role") in {"assistant", "thinking", "tool", "command"}
                 for message in session.get("messages", [])
@@ -810,14 +829,21 @@ class AgentManager:
                 session["status"] = "error"
             self._save_locked(session)
 
+    def _segment(self, session_id: str) -> int:
+        return self._turn_seq.get(session_id, 0)
+
     @staticmethod
-    def _assistant_message_id(run_id: str) -> str:
-        return f"a_{run_id}"
+    def _assistant_message_id(run_id: str, seq: int) -> str:
+        return f"a_{run_id}_{seq}"
+
+    @staticmethod
+    def _thinking_message_id(run_id: str, seq: int) -> str:
+        return f"th_{run_id}_{seq}"
 
     def _assistant_delta(self, session: dict, run_id: str, delta: str) -> bool:
         if not delta:
             return False
-        message_id = self._assistant_message_id(run_id)
+        message_id = self._assistant_message_id(run_id, self._segment(session["id"]))
         for message in session["messages"]:
             if message.get("id") == message_id:
                 message["text"] = str(message.get("text") or "") + delta
@@ -834,7 +860,7 @@ class AgentManager:
     def _thinking_delta(self, session: dict, run_id: str, delta: str) -> bool:
         if not delta:
             return False
-        message_id = f"th_{run_id}"
+        message_id = self._thinking_message_id(run_id, self._segment(session["id"]))
         for message in session["messages"]:
             if message.get("id") == message_id:
                 message["text"] = str(message.get("text") or "") + delta
@@ -852,7 +878,7 @@ class AgentManager:
 
     def _thinking_message(self, session: dict, run_id: str, text: str,
                           status: str = "completed") -> bool:
-        message_id = f"th_{run_id}"
+        message_id = self._thinking_message_id(run_id, self._segment(session["id"]))
         for message in session["messages"]:
             if message.get("id") != message_id:
                 continue
@@ -878,17 +904,22 @@ class AgentManager:
         return True
 
     def _finish_thinking(self, session: dict, run_id: str, status: str) -> bool:
-        message_id = f"th_{run_id}"
+        prefix = f"th_{run_id}"
+        changed = False
         for message in session["messages"]:
-            if message.get("id") == message_id and message.get("status") == "in_progress":
+            message_id = str(message.get("id") or "")
+            if (message_id == prefix or message_id.startswith(f"{prefix}_")) \
+                    and message.get("status") == "in_progress":
                 message["status"] = status
                 message["ts"] = _now()
-                return True
-        return False
+                changed = True
+        return changed
 
     def _assistant_message(self, session: dict, run_id: str, event: dict) -> bool:
         text = str(event.get("text") or "")
-        message_id = self._assistant_message_id(run_id)
+        session_id = session["id"]
+        seq = self._segment(session_id)
+        message_id = self._assistant_message_id(run_id, seq)
         changed = False
         for message in session["messages"]:
             if message.get("id") == message_id:
@@ -912,6 +943,7 @@ class AgentManager:
             status="failed" if error_text else "completed",
         )
         changed = changed or thinking_changed
+        self._turn_seq[session_id] = seq + 1
         if error_text:
             self._run_failed.add(session["id"])
             if _is_context_error(error_text):
@@ -1007,6 +1039,7 @@ class AgentManager:
         if self._runs.get(session_id) != run_id:
             return False
         self._runs.pop(session_id, None)
+        self._turn_seq.pop(session_id, None)
         self._delta_broadcast_at.pop(session_id, None)
         failed = session_id in self._run_failed
         self._run_failed.discard(session_id)
@@ -1044,6 +1077,7 @@ class AgentManager:
             })
             session["status"] = "error"
             self._runs.pop(session_id, None)
+            self._turn_seq.pop(session_id, None)
             self._run_failed.discard(session_id)
             self._delta_broadcast_at.pop(session_id, None)
             return True
@@ -1058,6 +1092,7 @@ class AgentManager:
             run_id = str(self._runs.get(session_id) or "")
             self._tokens[session_id] = self._tokens.get(session_id, 0) + 1
             self._runs.pop(session_id, None)
+            self._turn_seq.pop(session_id, None)
             self._delta_broadcast_at.pop(session_id, None)
             self._run_failed.discard(session_id)
             runtime = self._runtimes.get(session_id)
@@ -1146,6 +1181,7 @@ class AgentManager:
                 return
             if self._runs.get(session_id):
                 self._runs.pop(session_id, None)
+                self._turn_seq.pop(session_id, None)
                 self._run_failed.discard(session_id)
                 session["messages"].append({
                     "id": f"err_{uuid.uuid4().hex[:16]}",

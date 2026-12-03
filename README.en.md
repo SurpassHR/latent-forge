@@ -65,7 +65,8 @@ export LDS_MODELS_DIR=~/Models/joycaption
 ```
 
 The Settings → Caption backend panel can also switch to an OpenAI-compatible vision endpoint.
-Captioning can be started manually with `./start.sh caption`; jobs normally start it on demand.
+Its model list is discovered from the selected auxiliary Provider or Base URL (`/models`) instead
+of being typed by hand. Captioning can be started manually with `./start.sh caption`; jobs normally start it on demand.
 
 ## Data Sources
 
@@ -102,6 +103,8 @@ The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
   `0600`) restore model context after a Studio restart or an idle sidecar exit;
 - On `#/agent` the shared floating composer stays expanded as the only input; the page itself has
   no second textarea, and sending from the blank route creates and opens a new conversation;
+- Typing `/?` in the floating composer opens a searchable local MCP capability panel; it is not
+  sent to the model;
 - MCP tools are exposed as `mcp__latent_forge__<tool>`;
 - i2i pairing from two existing collections is available through `studio_i2i_from_collections`,
   followed by `studio_i2i_finalize`, `studio_i2i_caption`, and `studio_i2i_build`;
@@ -175,6 +178,7 @@ queues, workflows, settings, and the Pi Agent. A few important groups:
 - `GET /api/datasets`, `GET /api/datasets/{name}` — dataset inventory and detail
 - `POST /api/jobs`, `GET /api/jobs/{id}/review` — capture and review gates
 - `GET /api/agent/status`, `GET /api/agent/models`, `PUT/DELETE /api/agent/model`,
+  `GET /api/agent/mcp`,
   `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,
   `POST /api/agent/sessions/.../messages` — Pi Agent
 - `GET /api/model-settings`, `GET /api/model-providers` — auxiliary models

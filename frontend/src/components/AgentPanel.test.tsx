@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
-import { AgentCommandGroup, AgentPanel } from './AgentPanel';
+import { AgentCommandGroup, AgentMessageView, AgentPanel } from './AgentPanel';
 import type { AgentCommandMessage } from '../api/types';
 import { DataSourceProvider } from '../app/DataSourceContext';
 import { PreviewProvider } from '../app/PreviewContext';
@@ -89,5 +89,17 @@ describe('AgentPanel', () => {
     expect(group).toHaveAttribute('open');
     expect(screen.getByText('$ pwd')).toBeInTheDocument();
     expect(screen.getByText('$ find . -maxdepth 2')).toBeInTheDocument();
+  });
+
+  it('omits the avatar on follow-up assistant segments', () => {
+    const message = { id: 'a1', role: 'assistant' as const, text: 'done', ts: 1 };
+    const { rerender } = render(
+      <AgentMessageView message={message} onOpenSettings={() => undefined} />,
+    );
+    expect(screen.getByTestId('agent-avatar')).toBeInTheDocument();
+    rerender(
+      <AgentMessageView message={message} onOpenSettings={() => undefined} showAvatar={false} />,
+    );
+    expect(screen.queryByTestId('agent-avatar')).not.toBeInTheDocument();
   });
 });

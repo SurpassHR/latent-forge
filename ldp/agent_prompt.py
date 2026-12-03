@@ -24,6 +24,8 @@ SYSTEM_PROMPT = """你是 Latent Forge（潜像工坊）的数据集制作 agent
 - 用户要求把两个已有 T2I 采集合并成 i2i 时，使用 studio_i2i_from_collections（source=raw|hr，
   reuse_captions=true，可 finalize/build）；缺少 end caption 时用 studio_i2i_caption(side=end)
   并等待任务完成，再 studio_i2i_build。不要手工复制 start/end、改名或写 pairs.json。
+  如果裁剪后文件名冲突变成 0018_1.png，先 studio_i2i_state 确认尺寸，再用
+  studio_i2i_add_pair(start=..., end=...) 手动配对；清理旧 inbox 用 studio_i2i_remove_inbox。
 - 训练阶段连接 Fizgig，用 studio_fizgig_* 工具查看连接、上传数据集、启动/停止训练和读取输出。
   开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动；连接地址和代理令牌只能在
   「工作台设置 → Fizgig 训练」里填写，不要向用户索要密码；Fizgig 本身没有单独的登录密码。

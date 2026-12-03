@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 打标模型列表从 Base URL 自动获取
+
+- 打标后端实例的「模型」从手动输入改为自动发现：选择辅助 Provider 或填写 Base URL 后，Studio 调用 `/models` 获取可用模型并显示为下拉框。
+- 新增 `POST /api/caption/models`；支持 Provider、已保存实例和临时 Base URL/API Key，未知模型仍保留当前值作为下拉项，密钥不返回浏览器。
+- `CaptionBackendPanel` 增加模型刷新按钮和发现失败提示，底层使用已有的 OpenAI-compatible 模型发现逻辑。
+- 修复选择 Provider 后运行打标仍提示「还没有填写 Base URL」：`CaptionService` 现在在探测/调用模型前解析 Provider 的 `base_url` 与密钥，Agent、MCP、CLI 和 Web 打标共用同一解析结果；Provider 地址不会写回 `caption.json`。
+
 ### Studio 可选择 Pi Agent 模型
 
 - 「设置 → Pi Agent」新增 Studio Agent 模型选择，列出当前 Pi 凭据可用的模型；选择写入 `data/agent_model.json`（`0600`），只影响新建对话，已有对话保持创建时模型。
@@ -9,11 +16,26 @@
 - 新增 `GET /api/agent/models`、`PUT/DELETE /api/agent/model`；Node sidecar 增加 `--models --json` 模型目录探测。
 - 修复 Pi Agent 设置页选中 tab 在 hover 时文字与背景同色的问题。
 
+### Agent 悬浮输入框支持 /? 查看 MCP 能力
+
+- 在 Agent 悬浮输入框键入 `/?` 打开本地 MCP 能力面板，列出当前实际注册的 `ldp_*` / `studio_*` 工具、说明和数量；继续输入可筛选，Enter 不会发送给模型。
+- 新增 `GET /api/agent/mcp`：按当前 Studio 可达性构建 MCP server 并返回工具目录，结果缓存 30 秒；Studio 不可用时标记仅离线工具。
+- 修复 Pi sidecar 把 venv Python 解析成基础解释器、导致 MCP 子进程缺依赖而只加载 `bash` 的问题；MCP 连接失败现在会写入会话 notice。
+- 增加后端目录接口、前端面板和 `/?` 不触发模型 turn 的测试。
+
+### i2i 修复工具
+
+- 新增 MCP `studio_i2i_add_pair`：对文件名不同但尺寸匹配的 inbox 文件手动配对，解决裁剪后 `0018_1.png` 无法与 end `0018.png` 配对的问题。
+- 新增 `studio_i2i_remove_inbox` 与 `studio_i2i_remove_pair`；旧尺寸图或错误配对可以清理后重配，不必删除整个数据集。
+- 更新 Agent 提示与 MCP 说明：遇到重名/裁剪后重配时先查 `studio_i2i_state`，再用显式配对工具，不手写 `pairs.json`。
+
 ### Agent 临时会话升级为持久对话
 
 - 侧栏新增 `#/agent`「Agent 对话」与 `#/agent/<id>` 会话详情；页面把底部胶囊产生的快速对话固定为持久对话，支持搜索、重命名、删除、查看历史并继续。
 - Agent 对话页不再渲染独立 textarea；同一个悬浮输入框在页面上常驻展开（仅输入模式，隐藏重复的总结/执行过程）。空白路由首次发送自动创建会话并跳转，历史-only 会话禁用输入。
 - Agent transcript 将连续命令折叠为一条默认收起的「命令执行 · N 步」摘要，展开后可查看每条命令、状态和退出码。
+- Agent transcript 按模型响应分段记录：思考块与工具/命令按发生顺序穿插，每个响应结束后的最终 assistant 文本追加在工具之后，不再把整轮思考合并到开头或被早期流式文本抢占位置。
+- 同一轮对话只在该轮第一个活动块（思考 / 工具 / 命令 / assistant）显示 Agent 头像；后续分段保留缩进但不再重复头像。
 - 修复 sidecar 没有读取 init 命令里的 `state_file`、导致新对话被误判为「仅历史」的问题；新增会话现在会立即写入 Pi 快照，且无快照的历史会话无法绕过前端继续发送。
 - 新增 `PATCH/DELETE /api/agent/sessions/{id}`；运行中的会话不能删除，返回 `409`。
 - Pi sidecar 把模型上下文快照写入 `data/agent/pi_sessions/<id>.json`（`0600`），重启 Studio、sidecar 空闲退出或下一轮消息时恢复；恢复时丢弃快照里的旧 system message，改用当前系统提示与工具集。

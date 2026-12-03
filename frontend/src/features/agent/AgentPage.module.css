@@ -162,6 +162,30 @@
   padding: 18px 24px 148px;
 }
 
+/*
+ * The transcript is intentionally indented for activity rows
+ * (thinking/tool/command). Anchor the one avatar for a turn to the
+ * unindented rail so it sits before the first activity, not beside the
+ * assistant text that may follow it.
+ */
+.turnActivity {
+  position: relative;
+}
+
+.turnAvatar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border: 1px solid color-mix(in srgb, var(--studio-accent) 25%, transparent);
+  border-radius: 50%;
+  background: var(--studio-accent-soft);
+  color: var(--studio-accent);
+}
+
 .transcriptEmpty,
 .centerState {
   display: grid;

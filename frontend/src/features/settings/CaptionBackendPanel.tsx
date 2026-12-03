@@ -73,6 +73,8 @@ export function CaptionBackendPanel() {
   const [createOpen, setCreateOpen] = useState(false);
   const [createDraft, setCreateDraft] = useState<Draft>(EMPTY_DRAFT);
   const [deleteTarget, setDeleteTarget] = useState<CaptionInstance | null>(null);
+  const [modelRefresh, setModelRefresh] = useState(0);
+  const [modelBaseUrl, setModelBaseUrl] = useState('');
 
   useEffect(() => {
     if (!data) return;
@@ -91,6 +93,39 @@ export function CaptionBackendPanel() {
     setDraft((previous) => ({ ...toDraft(target), apiKey: previous.id === target.id ? previous.apiKey : '' }));
   }, [data, selectedId]);
 
+  useEffect(() => {
+    setModelBaseUrl('');
+    setModelRefresh(0);
+  }, [selectedId, draft.backend, draft.openai.provider_id]);
+
+  useEffect(() => {
+    if (draft.backend !== 'openai' || draft.openai.provider_id) return;
+    const value = draft.openai.base_url.trim();
+    const timer = window.setTimeout(() => setModelBaseUrl(value), 450);
+    return () => window.clearTimeout(timer);
+  }, [draft.backend, draft.openai.base_url, draft.openai.provider_id]);
+
+  const modelBaseReady = !draft.openai.provider_id
+    && modelBaseUrl === draft.openai.base_url.trim() ? modelBaseUrl : '';
+  const captionModelsQuery = useQuery({
+    queryKey: ['caption-models', selected?.id || '', draft.openai.provider_id, modelBaseReady, modelRefresh],
+    queryFn: () => source.discoverCaptionModels({
+      instance_id: selected?.id || '',
+      provider_id: draft.openai.provider_id,
+      base_url: draft.openai.provider_id ? '' : modelBaseReady,
+      api_key: draft.apiKey,
+      refresh: modelRefresh > 0,
+    }),
+    enabled: Boolean(selected && draft.backend === 'openai'
+      && (draft.openai.provider_id || modelBaseReady)),
+    staleTime: 30_000,
+    retry: 0,
+  });
+  const captionModels = (captionModelsQuery.data?.models ?? []).filter((model) =>
+    !/(^|[/_-])(embed|embedding|rerank)/i.test(model.id));
+  const captionModelDetail = captionModelsQuery.data?.detail
+    || (captionModelsQuery.error instanceof Error ? captionModelsQuery.error.message : '');
+
   const fail = (reason: unknown, fallback: string) => {
     const message = reason instanceof Error ? reason.message : fallback;
     setError(message);
@@ -104,6 +139,11 @@ export function CaptionBackendPanel() {
 
   const patchLocal = (patch: Partial<CaptionLocalConfig>) => setDraft({ ...draft, local: { ...draft.local, ...patch } });
   const patchOpenAi = (patch: Partial<CaptionOpenAIConfig>) => setDraft({ ...draft, openai: { ...draft.openai, ...patch } });
+
+  const refreshModels = () => {
+    if (!draft.openai.provider_id) setModelBaseUrl(draft.openai.base_url.trim());
+    setModelRefresh((value) => value + 1);
+  };
 
   const pendingPatch = (): CaptionInstanceInput => {
     const input: CaptionInstanceInput = {};
@@ -121,6 +161,11 @@ export function CaptionBackendPanel() {
 
   const save = async () => {
     if (!selected) return;
+    if (draft.backend === 'openai' && !draft.openai.model.trim()) {
+      setError('请选择 OpenAI 兼容模型');
+      pushToast({ message: '请选择 OpenAI 兼容模型', tone: 'danger' });
+      return;
+    }
     const input = pendingPatch();
     if (!input.name && !input.backend && !input.local && !input.openai) {
       pushToast({ message: '没有需要保存的改动', tone: 'default' });
@@ -191,6 +236,11 @@ export function CaptionBackendPanel() {
   };
 
   const create = async () => {
+    if (createDraft.backend === 'openai' && !createDraft.openai.model.trim()) {
+      setError('请选择 OpenAI 兼容模型');
+      pushToast({ message: '请选择 OpenAI 兼容模型', tone: 'danger' });
+      return;
+    }
     setBusy('create'); setError('');
     try {
       const input: CaptionInstanceInput = { name: createDraft.name.trim(), backend: createDraft.backend };
@@ -323,7 +373,44 @@ export function CaptionBackendPanel() {
                       {!draft.openai.provider_id && (
                         <Field label="Base URL" hint="例如 https://api.openai.com/v1"><Input value={draft.openai.base_url} onChange={(event) => patchOpenAi({ base_url: event.target.value })} placeholder="https://…/v1" /></Field>
                       )}
-                      <Field label="模型" hint={draft.openai.provider_id ? '填 Provider 上的模型 ID；地址与密钥由 Provider 提供' : '可手填；检测会用 /models 校验'}><Input value={draft.openai.model} onChange={(event) => patchOpenAi({ model: event.target.value })} placeholder="gpt-4o-mini / qwen-vl …" /></Field>
+                      <Field
+                        label="模型"
+                        hint={draft.openai.provider_id
+                          ? '从 Provider 的 /models 自动获取；地址与密钥由 Provider 提供'
+                          : '填写 Base URL 后自动获取；也可以手动输入'}
+                      >
+                        {captionModelsQuery.isLoading && !captionModels.length ? (
+                          <Select disabled><option>正在获取模型…</option></Select>
+                        ) : captionModels.length ? (
+                          <Select value={draft.openai.model} onChange={(event) => patchOpenAi({ model: event.target.value })}>
+                            <option value="">选择模型…</option>
+                            {draft.openai.model && !captionModels.some((model) => model.id === draft.openai.model) && (
+                              <option value={draft.openai.model}>{draft.openai.model}（当前值）</option>
+                            )}
+                            {captionModels.map((model) => (
+                              <option key={model.id} value={model.id}>
+                                {model.id}{model.display_name && model.display_name !== model.id ? ` · ${model.display_name}` : ''}
+                              </option>
+                            ))}
+                          </Select>
+                        ) : (
+                          <Input value={draft.openai.model} onChange={(event) => patchOpenAi({ model: event.target.value })} placeholder="gpt-4o-mini / qwen-vl …" />
+                        )}
+                      </Field>
+                    </div>
+                    <div className={backend.actions}>
+                      <Button
+                        size="sm"
+                        icon="refresh"
+                        onClick={refreshModels}
+                        loading={captionModelsQuery.isFetching}
+                        disabled={!draft.openai.provider_id && !draft.openai.base_url.trim()}
+                      >获取模型列表</Button>
+                      {captionModelDetail && (
+                        <span className={captionModelsQuery.data?.status === 'error' ? styles.error : backend.hint}>
+                          {captionModelDetail}
+                        </span>
+                      )}
                     </div>
                     <div className={backend.fields3}>
                       {!draft.openai.provider_id && (

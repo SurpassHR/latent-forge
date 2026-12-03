@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import server as server_mod
 from ldp.caption_backend import load_config, public_config, save_config
+from ldp.model_providers import ModelProviderRegistry
 from ldp.caption_service import CaptionService, service_up
 
 
@@ -105,6 +106,30 @@ def test_caption_api_round_trip(monkeypatch, tmp_path):
     assert body["backend"] == "openai"
     assert body["openai"]["has_api_key"] is True
     assert "api_key" not in body["openai"]
+
+
+def test_caption_models_discovers_from_a_base_url(monkeypatch, tmp_path):
+    seen = {}
+
+    def fetch_models(provider):
+        seen.update(provider)
+        return [{"id": "vision-1", "name": "Vision One"}, {"id": "vision-2"}]
+
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(server_mod, "model_provider_registry",
+                        ModelProviderRegistry(lambda: tmp_path, fetch_models=fetch_models))
+    client = TestClient(server_mod.app)
+    response = client.post("/api/caption/models", json={
+        "base_url": "https://api.example/v1", "api_key": "sk-secret",
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["source"] == "manual"
+    assert [model["id"] for model in body["models"]] == ["vision-1", "vision-2"]
+    assert seen["base_url"] == "https://api.example/v1"
+    assert seen["token"] == "sk-secret"
+    assert "sk-secret" not in response.text
 
 
 def test_fizgig_process_api_round_trip(monkeypatch, tmp_path):

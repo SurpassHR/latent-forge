@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { StudioProvider } from '@xmsthc/studio-ui';
-import { AgentPage, groupAgentTranscript } from './AgentPage';
+import { AgentPage, firstActivityKeys, groupAgentTranscript } from './AgentPage';
 import type { AgentMessage } from '../../api/types';
 import { ApiLayout } from '../../app/ApiLayout';
 import { DataSourceProvider } from '../../app/DataSourceContext';
@@ -80,6 +80,22 @@ describe('AgentPage', () => {
     expect(within(transcript).getByText('检查这个项目下一步该做什么')).toBeInTheDocument();
   });
 
+  it('shows MCP capabilities for /? without sending a model turn', async () => {
+    const user = userEvent.setup();
+    render(withProviders(<AgentPage />));
+
+    const input = await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 });
+    await user.type(input, '/?');
+    const panel = await screen.findByRole('region', { name: 'MCP 能力' });
+    expect(within(panel).getByText('ldp_list_datasets')).toBeInTheDocument();
+    expect(within(panel).getByText('studio_create_job')).toBeInTheDocument();
+    expect(input).toHaveValue('/?');
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/agent$/);
+    expect(screen.getByRole('region', { name: 'MCP 能力' })).toBeInTheDocument();
+  });
+
   it('resets an open conversation back to the blank route', async () => {
     const user = userEvent.setup();
     render(withProviders(<AgentPage />, '/agent/preview-agent-saved'));
@@ -139,5 +155,18 @@ describe('AgentPage', () => {
     if (grouped.kind === 'commands') {
       expect(grouped.messages.map((message) => message.command)).toEqual(['pwd', 'ls']);
     }
+  });
+
+  it('marks the first activity after each user message for an avatar', () => {
+    const messages: AgentMessage[] = [
+      { id: 'u1', role: 'user', text: 'one', ts: 1 },
+      { id: 'th1', role: 'thinking', text: 'plan', status: 'completed', ts: 2 },
+      { id: 'a1', role: 'assistant', text: 'first', ts: 3 },
+      { id: 't1', role: 'tool', item_id: 't1', server: 'latent-forge', tool: 'x', arguments: {}, status: 'completed', ts: 4 },
+      { id: 'a2', role: 'assistant', text: 'second', ts: 5 },
+      { id: 'u2', role: 'user', text: 'two', ts: 6 },
+      { id: 'a3', role: 'assistant', text: 'third', ts: 7 },
+    ];
+    expect([...firstActivityKeys(groupAgentTranscript(messages))]).toEqual(['th1', 'a3']);
   });
 });

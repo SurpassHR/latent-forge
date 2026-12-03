@@ -58,6 +58,31 @@ export function groupAgentTranscript(messages: AgentMessage[]): TranscriptItem[]
   return items;
 }
 
+function activityKey(item: TranscriptItem): string | null {
+  if (item.kind === 'commands') return item.id;
+  return item.message.role === 'assistant' || item.message.role === 'thinking'
+    || item.message.role === 'tool' || item.message.role === 'command'
+    ? item.message.id
+    : null;
+}
+
+export function firstActivityKeys(items: TranscriptItem[]): Set<string> {
+  const ids = new Set<string>();
+  let seenAssistant = false;
+  for (const item of items) {
+    if (item.kind === 'message' && item.message.role === 'user') {
+      seenAssistant = false;
+      continue;
+    }
+    const key = activityKey(item);
+    if (key) {
+      if (!seenAssistant) ids.add(key);
+      seenAssistant = true;
+    }
+  }
+  return ids;
+}
+
 export function AgentPage() {
   const { sessionId = '' } = useParams();
   const navigate = useWorkspaceNavigate();
@@ -73,6 +98,7 @@ export function AgentPage() {
     () => groupAgentTranscript(session?.messages ?? []),
     [session?.messages],
   );
+  const firstActivities = useMemo(() => firstActivityKeys(transcriptItems), [transcriptItems]);
   const [query, setQuery] = useState('');
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
@@ -266,17 +292,27 @@ export function AgentPage() {
               <div className={styles.transcript} ref={transcriptRef}>
                 {session.messages.length === 0 ? (
                   <div className={styles.transcriptEmpty}>在下方悬浮输入框发送第一条消息。</div>
-                ) : transcriptItems.map((item) => (
-                  item.kind === 'commands' ? (
-                    <AgentCommandGroup key={item.id} messages={item.messages} />
+                ) : transcriptItems.map((item) => {
+                  const key = item.kind === 'commands' ? item.id : item.message.id;
+                  const content = item.kind === 'commands' ? (
+                    <AgentCommandGroup key={key} messages={item.messages} />
                   ) : (
                     <AgentMessageView
-                      key={item.message.id}
+                      key={key}
                       message={item.message}
+                      showAvatar={false}
                       onOpenSettings={() => openWorkspaceSettings('agent')}
                     />
-                  )
-                ))}
+                  );
+                  return firstActivities.has(key) ? (
+                    <div className={styles.turnActivity} key={key}>
+                      <span className={styles.turnAvatar} data-testid="agent-turn-avatar">
+                        <Icon name="sparkles" size={13} />
+                      </span>
+                      {content}
+                    </div>
+                  ) : content;
+                })}
               </div>
 
             </>

@@ -585,6 +585,24 @@ export interface CaptionBackendState extends CaptionBackendConfig {
   status: CaptionStatus;
 }
 
+export interface CaptionModelsInput {
+  provider_id?: string;
+  instance_id?: string;
+  base_url?: string;
+  api_key?: string;
+  refresh?: boolean;
+}
+
+export interface CaptionModelCatalog {
+  provider_id: string;
+  models: ModelInfo[];
+  status: 'ok' | 'error' | 'stale';
+  detail: string;
+  source: 'provider' | 'manual';
+  fetched_at?: number | null;
+  cached?: boolean;
+}
+
 export interface CaptionBackendInput {
   backend?: 'local' | 'openai';
   local?: Partial<CaptionLocalConfig>;
@@ -1119,6 +1137,21 @@ export interface AgentModelCatalog {
   warnings: string[];
 }
 
+export interface AgentMcpTool {
+  name: string;
+  description: string;
+  group: 'ldp' | 'studio' | 'other' | string;
+}
+
+export interface AgentMcpCatalog {
+  ok: boolean;
+  server: string;
+  studio_available: boolean;
+  count: number;
+  tools: AgentMcpTool[];
+  warnings: string[];
+}
+
 export interface AgentRuntimeModel {
   provider_id: string;
   model_id: string;
@@ -1256,6 +1289,7 @@ export interface AgentSession {
   status: 'idle' | 'running' | 'error';
   context: AgentContext | null;
   runtime_model?: AgentRuntimeModel | null;
+  mcp?: { connected: boolean; tools: number; error?: string };
   context_available: boolean;
   messages: AgentMessage[];
 }

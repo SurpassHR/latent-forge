@@ -1,5 +1,6 @@
 import type {
   AgentContext,
+  AgentMcpCatalog,
   AgentModelCatalog,
   AgentModelInfo,
   AgentMessage,
@@ -10,6 +11,8 @@ import type {
   AgentStreamEvent,
   BulkDeleteDatasetsResult,
   CaptionBackendInput,
+  CaptionModelCatalog,
+  CaptionModelsInput,
   CaptionBackendState,
   CaptionStatus,
   CaptionInstance,
@@ -1124,6 +1127,24 @@ class PreviewDataSource implements StudioDataSource {
     };
   }
 
+  async listAgentMcp(): Promise<AgentMcpCatalog> {
+    const tools = [
+      { name: 'ldp_list_datasets', group: 'ldp', description: '列出 data/ 下的采集与数据集：阶段、张数、打标覆盖和训练底座。' },
+      { name: 'ldp_contact_sheet', group: 'ldp', description: '生成联系表；inline=True 时把图片一起返回，供视觉判断。' },
+      { name: 'ldp_fetch', group: 'ldp', description: '从 danbooru / bing / google 等来源采集图片到 data/raw。' },
+      { name: 'ldp_caption', group: 'ldp', description: '用本地 JoyCaption 给采集图片补打标。' },
+      { name: 'ldp_build', group: 'ldp', description: '把采集图片按 _hr > _norm > 原图组装成 kohya 数据集。' },
+      { name: 'studio_create_job', group: 'studio', description: '创建带人工审核门的 Studio 采集任务。' },
+      { name: 'studio_i2i_from_collections', group: 'studio', description: '把两个已有采集按同名文件配对成 i2i 数据集。' },
+      { name: 'studio_workflow_start', group: 'studio', description: '启动从采集/数据集到测试、确认、正式训练的持久工作流。' },
+      { name: 'studio_status', group: 'studio', description: '检查 Studio 是否可达，以及 studio_* 工具是否已注册。' },
+    ];
+    return {
+      ok: true, server: 'latent-forge', studio_available: true,
+      count: tools.length, tools, warnings: [],
+    };
+  }
+
   async listAgentModels(): Promise<AgentModelCatalog> {
     return this.agentModelCatalog();
   }
@@ -1770,6 +1791,26 @@ class PreviewDataSource implements StudioDataSource {
 
   async getCaptionInstances(): Promise<CaptionInstances> {
     return this.captionInstancePayload();
+  }
+
+  async discoverCaptionModels(input: CaptionModelsInput): Promise<CaptionModelCatalog> {
+    if (!input.provider_id && !input.base_url && !input.instance_id) {
+      return {
+        provider_id: '', models: [], status: 'error', source: 'manual',
+        detail: '填写 Provider 或 Base URL 后再获取模型',
+      };
+    }
+    const known = input.provider_id ? PREVIEW_MODELS[input.provider_id] : undefined;
+    const models = known ? structuredClone(known) : [
+      'gpt-4o-mini', 'qwen-vl-max', 'gemini-4-argon',
+    ].map((id) => ({
+      id, display_name: id, provider_id: input.provider_id || '', source: 'discovered' as const,
+      available: true, verification: 'valid' as const, owned_by: 'preview',
+    }));
+    return {
+      provider_id: input.provider_id || '', models, status: 'ok', detail: '',
+      source: input.provider_id ? 'provider' : 'manual', fetched_at: nowSeconds(), cached: false,
+    };
   }
 
   async createCaptionInstance(input: CaptionInstanceInput): Promise<CaptionInstances> {

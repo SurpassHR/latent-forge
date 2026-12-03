@@ -42,6 +42,7 @@
   描述和「已打标」标记随事件即时回填，不用等整批跑完。运行日志折叠在底部，不占用主视觉。
   打标只把最终 `_hr` 像素缩小到 768px 再交给 JoyCaption（`LDS_CAPTION_MAX_EDGE` 可调），
   训练图本身保持原始放大尺寸，避免大图拖慢本地 8B 模型。
+  OpenAI 兼容实例的模型从 Provider 或 Base URL 的 `/models` 自动获取，不再需要手填模型 ID。
 - **放大**：显示门控数量、已有 `_hr_src/` 产物、失败项和 Modal ComfyUI 连接状态；
   支持代理令牌、冷启动提示、T4 1280 短边上限和内置 SeedVR2 工作流。产物不覆盖原图。
 - **组装与导出**：集中几何整理、kohya `train_network.toml`、`preflight.md`、重建、上传、
@@ -154,6 +155,7 @@ npm --prefix frontend run test:ui:visual
 `data/agent/pi_sessions/` 保存 Pi 模型上下文快照（`0600`），`#/agent` 页面据此恢复并继续
 任意一条持久对话。Agent 页面复用同一个悬浮输入框：在空白路由输入首条消息会自动创建会话并
 跳转到 `#/agent/<id>`，页面只负责列表、transcript 和标题操作。
+在悬浮输入框键入 `/?` 会显示当前 MCP 工具清单并支持继续输入筛选；这是本地能力面板，不会发送给模型。
 
 - 需要 Node.js 22.19+ 和可用的 Pi 全局配置；`./start.sh setup` 会安装锁定版本的
   `pi_runtime/` 依赖。运行时读取 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）的
@@ -324,6 +326,8 @@ i2i 与 t2i 是两套独立流水线。数据集创建时选择 i2i，之后类�
 
 i2i 的 start caption 只存档；Fizgig 训练使用 end caption，Edit 指令只用于预览。
 本期 i2i 不做裁剪/几何整理/放大，要求配对图已同裁剪、同比例。
+如果裁剪后的 start 图因 inbox 已有同名文件而变成 `0018_1.png`，在配对页手动选择 `0018_1.png`
+与 end `0018.png`；MCP 对应 `studio_i2i_add_pair`，旧尺寸图可用 `studio_i2i_remove_inbox` 清理。
 
 ## 目录结构
 
@@ -416,6 +420,7 @@ latent-forge/
   网格专用，原图仍走 `/data/...`）
 - **Agent**：`GET /api/agent/status` · `GET/POST /api/agent/sessions` ·
   `GET/PATCH/DELETE /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
+  `GET /api/agent/mcp` ·
   `GET /api/agent/models` · `PUT/DELETE /api/agent/model` ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
   · **辅助模型**：`GET/PUT /api/model-settings` · `GET/POST /api/model-providers` ·
@@ -465,6 +470,7 @@ latent-forge/
 - `GET/PUT /api/comfyui` ComfyUI URL/代理令牌（令牌不回传）· `POST /api/comfyui/test` 测试/唤醒 ·
   `GET /api/comfyui/status` 兼容旧客户端
 - **打标后端**：`GET/PUT /api/caption` 选择内置 JoyCaption 或 OpenAI 兼容 LLM（API Key 不回传）
+  · `POST /api/caption/models` 按 Provider / Base URL 发现模型
   · `POST /api/caption/test` 检测 · `POST /api/caption/start|stop` 启停本地服务
 - **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`
   本机/SSH 命令、健康检查、日志与超时

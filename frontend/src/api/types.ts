@@ -904,11 +904,12 @@ export interface ModalInstanceCheck {
 export type WorkflowMode = 'existing' | 'collect';
 export type WorkflowStatus =
   | 'running' | 'waiting_review' | 'waiting_spend' | 'waiting_test_approval'
-  | 'waiting_release' | 'completed' | 'failed' | 'canceled';
-export type WorkflowStepKey =
-  | 'collect' | 'review' | 'dataset' | 'modal' | 'test_train'
-  | 'test_approval' | 'formal_train' | 'artifacts' | 'release';
+  | 'waiting_release' | 'waiting_human' | 'completed' | 'failed' | 'canceled';
+export type WorkflowStepKey = string;
 export type WorkflowStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'skipped' | 'failed';
+export type WorkflowNodeStatus =
+  | 'pending' | 'ready' | 'running' | 'waiting' | 'done' | 'failed'
+  | 'skipped' | 'canceled';
 
 export interface WorkflowStep {
   key: WorkflowStepKey;
@@ -918,6 +919,42 @@ export interface WorkflowStep {
   action: string;
   started?: number | null;
   ended?: number | null;
+}
+
+export interface WorkflowNodeAgentMessage {
+  ts: number;
+  role: 'assistant' | 'thinking' | 'tool' | 'error';
+  text?: string;
+  tool?: string;
+  status?: string;
+  arguments?: Record<string, unknown>;
+  preview?: string;
+}
+
+export interface WorkflowNode {
+  id: string;
+  key: string;
+  role: string;
+  title: string;
+  kind: string;
+  status: WorkflowNodeStatus;
+  depends_on: string[];
+  gate: string;
+  gate_approved: string;
+  input: Record<string, unknown>;
+  output: Array<Record<string, unknown>>;
+  result: Record<string, unknown>;
+  error: string;
+  detail?: string;
+  attempts: number;
+  agent: {
+    status: string;
+    started?: number | null;
+    ended?: number | null;
+    session_id?: string;
+  };
+  policy: Record<string, unknown>;
+  agent_messages: WorkflowNodeAgentMessage[];
 }
 
 export interface WorkflowEvent {
@@ -937,9 +974,12 @@ export interface WorkflowArtifact {
 export interface Workflow {
   id: string;
   name: string;
+  goal?: string;
   mode: WorkflowMode;
   status: WorkflowStatus;
-  current_step: WorkflowStepKey | 'done';
+  current_step: string;
+  current_nodes?: string[];
+  nodes?: WorkflowNode[];
   steps: WorkflowStep[];
   config: Record<string, unknown>;
   created: number;

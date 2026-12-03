@@ -29,11 +29,18 @@ function toolParameters(tool) {
   }
 }
 
+export function filterMcpTools(tools, allowedTools) {
+  if (!Array.isArray(allowedTools)) return tools;
+  const allow = new Set(allowedTools.map(String));
+  return tools.filter((tool) => allow.has(String(tool.name)));
+}
+
 export async function connectMcpTools({
   python,
   projectRoot,
   dataDir,
   studioUrl,
+  allowedTools = null,
   timeoutMs = 1_800_000,
   onStderr,
 }) {
@@ -61,7 +68,8 @@ export async function connectMcpTools({
     },
   });
   await client.connect(transport);
-  const rawTools = await client.listTools();
+  const listedTools = await client.listTools();
+  const rawTools = filterMcpTools(listedTools, allowedTools);
   const used = new Set(['bash']);
   const tools = rawTools.map((tool) => {
     const name = createMcpToolName('latent-forge', tool.name, (candidate) => used.has(candidate));
@@ -87,7 +95,7 @@ export async function connectMcpTools({
       },
     };
   });
-  logStderr(`MCP connected: ${rawTools.length} tools`);
+  logStderr(`MCP connected: ${rawTools.length}/${listedTools.length} tools`);
   return {
     client,
     tools,

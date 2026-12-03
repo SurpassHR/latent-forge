@@ -252,6 +252,8 @@ export interface StudioDataSource {
   approveWorkflowTest(workflowId: string, input?: { epochs?: number; megapixels?: string }): Promise<Workflow>;
   cancelWorkflow(workflowId: string): Promise<Workflow>;
   retryWorkflow(workflowId: string): Promise<Workflow>;
+  releaseWorkflowGate(workflowId: string, nodeId: string, decision?: 'approve' | 'reject'): Promise<Workflow>;
+  retryWorkflowNode(workflowId: string, nodeId: string): Promise<Workflow>;
 
   getAgentStatus(): Promise<AgentStatus>;
   listAgentMcp(): Promise<AgentMcpCatalog>;

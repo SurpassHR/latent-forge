@@ -21,12 +21,162 @@
 .selected { box-shadow: 0 0 0 2px color-mix(in srgb, var(--studio-accent) 22%, transparent); }
 @keyframes workflow-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--studio-accent) 12%, transparent); } }
 
+.dagViewport {
+  overflow: auto;
+  padding: 8px 2px 14px;
+  scrollbar-width: thin;
+}
+
+.dagCanvas {
+  position: relative;
+  min-width: max-content;
+}
+
+.dagEdges {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.dagEdge {
+  fill: none;
+  stroke: var(--studio-line-strong);
+  stroke-width: 1.5;
+}
+
+.dagEdgeDone {
+  stroke: color-mix(in srgb, var(--studio-accent) 62%, var(--studio-line-strong));
+}
+
+.dagDot {
+  fill: var(--studio-line-strong);
+}
+
+.dagNode {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  overflow: hidden;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  background: var(--studio-surface);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
+  color: var(--studio-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.dagNode:hover {
+  border-color: var(--studio-line-strong);
+  background: var(--studio-surface-raised);
+}
+
+.dagNodeHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dagStatusIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 19px;
+  height: 19px;
+  border: 1px solid var(--studio-line-strong);
+  border-radius: 50%;
+  color: var(--studio-muted);
+  font-family: var(--studio-font-mono);
+  font-size: var(--studio-font-size-micro);
+  line-height: 1;
+}
+
+.dagNodeTitle {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--studio-font-size-meta);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dagDuration {
+  flex: none;
+  margin-left: auto;
+  color: var(--studio-faint);
+  font-family: var(--studio-font-mono);
+  font-size: var(--studio-font-size-micro);
+}
+
+.dagNodeMeta {
+  overflow: hidden;
+  color: var(--studio-faint);
+  font-family: var(--studio-font-mono);
+  font-size: var(--studio-font-size-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dagNodeDetail {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--studio-muted);
+  font-size: var(--studio-font-size-micro);
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.dagLink {
+  overflow: hidden;
+  color: var(--studio-accent);
+  font-size: var(--studio-font-size-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dagDone { border-color: color-mix(in srgb, var(--studio-accent) 35%, var(--studio-line)); }
+.dagDone .dagStatusIcon {
+  border-color: var(--studio-accent);
+  background: var(--studio-accent);
+  color: var(--studio-accent-ink);
+}
+.dagRunning {
+  border-color: color-mix(in srgb, var(--studio-accent) 55%, var(--studio-line));
+  background: linear-gradient(120deg, color-mix(in srgb, var(--studio-accent) 8%, transparent), transparent 65%), var(--studio-surface);
+}
+.dagRunning .dagStatusIcon {
+  border-color: var(--studio-accent);
+  color: var(--studio-accent);
+  animation: workflow-pulse 1.6s ease-in-out infinite;
+}
+.dagWaiting {
+  border-color: color-mix(in srgb, var(--studio-crop) 52%, var(--studio-line));
+  background: linear-gradient(120deg, color-mix(in srgb, var(--studio-crop) 8%, transparent), transparent 65%), var(--studio-surface);
+}
+.dagWaiting .dagStatusIcon { border-color: var(--studio-crop); color: var(--studio-crop); }
+.dagFailed {
+  border-color: color-mix(in srgb, var(--studio-danger) 55%, var(--studio-line));
+  background: var(--studio-danger-soft);
+}
+.dagFailed .dagStatusIcon { border-color: var(--studio-danger); color: var(--studio-danger); }
+.dagSkipped { opacity: .55; }
+.dagPending .dagStatusIcon,
+.dagReady .dagStatusIcon { color: var(--studio-muted); }
+
 @media (max-width: 760px) {
   .viewport { overflow: visible; }
   .track { display: grid; min-width: 0; gap: 6px; }
   .segment { display: grid; grid-template-columns: 1fr; gap: 6px; }
   .node { width: 100%; min-height: 58px; }
   .connector { width: 1px; height: 8px; margin-left: 20px; }
+  .dagViewport { overflow-x: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

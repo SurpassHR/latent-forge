@@ -7,7 +7,8 @@
 #   ./start.sh status       看现在什么在跑
 #   ./start.sh help         全部命令
 #
-# 环境变量：PORT=8001（换端口）、HOST=0.0.0.0（换监听地址）
+# 环境变量：PORT=8001（换端口）、HOST=0.0.0.0（换监听地址）、
+# LDS_WORKFLOW_AGENTS=1（实验性节点工作流）
 
 set -euo pipefail
 
@@ -73,6 +74,8 @@ usage() {
 环境变量:
   PORT=8001     换 Web 端口
   HOST=0.0.0.0  换监听地址（默认只监听本机）
+  LDS_WORKFLOW_AGENTS=1  启用实验性节点工作流与节点子代理（默认关闭）
+  LDS_WORKFLOW_CONCURRENCY=2  节点子代理并发上限
 
 改过 server.py 要重启 web；前端开发用 ./start.sh dev。
 EOF

@@ -76,6 +76,7 @@ import type {
   UiSettings,
   UpscaleStatus,
   Workflow,
+  WorkflowNode,
   WorkflowStartInput,
   WorkflowStatus,
   WorkflowStep,
@@ -196,6 +197,81 @@ function makeWorkflow(
       review: `#/preview/project/${encodeURIComponent(name)}/curate`,
       train: `#/preview/project/${encodeURIComponent(name)}/train`,
       queue: '#/preview/train', workflow: `#/preview/workflows/${id}`,
+    },
+  };
+}
+
+function makeNodeWorkflow(
+  id: string, name: string, status: WorkflowStatus, created: number,
+): Workflow {
+  const nodes: WorkflowNode[] = [
+    {
+      id: 'n_inspect', key: 'inspect', role: 'inspect', title: '检查现状',
+      kind: 'agent', status: 'done', depends_on: [], gate: '', gate_approved: '',
+      input: {}, output: [], result: { summary: '已确认 18 张图与 caption 状态' },
+      error: '', detail: '已确认 18 张图与 caption 状态', attempts: 1,
+      agent: { status: 'done', started: created, ended: created + 12 },
+      policy: {}, agent_messages: [],
+    },
+    {
+      id: 'n_collect', key: 'collect', role: 'collect', title: '采集与审核',
+      kind: 'agent', status: 'done', depends_on: ['inspect'], gate: 'review',
+      gate_approved: 'review', input: {}, output: [],
+      result: { summary: '审核通过 · 18 张候选' }, error: '',
+      detail: '审核通过 · 18 张候选', attempts: 2,
+      agent: { status: 'done', started: created + 20, ended: created + 89 },
+      policy: {}, agent_messages: [],
+    },
+    {
+      id: 'n_caption', key: 'caption', role: 'caption', title: '打标',
+      kind: 'agent', status: 'done', depends_on: ['collect'], gate: '',
+      gate_approved: '', input: {}, output: [], result: { summary: 'caption 18/18' },
+      error: '', detail: 'caption 18/18', attempts: 1,
+      agent: { status: 'done', started: created + 100, ended: created + 146 },
+      policy: {}, agent_messages: [],
+    },
+    {
+      id: 'n_build', key: 'build', role: 'build', title: '组装数据集',
+      kind: 'agent', status: 'running', depends_on: ['caption'], gate: '',
+      gate_approved: '', input: {}, output: [], result: {},
+      error: '', detail: '正在生成 kohya 目录与训练配置', attempts: 1,
+      agent: { status: 'running', started: created + 160, ended: null },
+      policy: {}, agent_messages: [
+        { ts: created + 170, role: 'thinking', text: '检查 _hr 与 caption 配对。' },
+        { ts: created + 172, role: 'tool', tool: 'ldp_build', status: 'in_progress' },
+      ],
+    },
+    {
+      id: 'n_verify', key: 'verify', role: 'verify', title: '视觉验证',
+      kind: 'agent', status: 'done', depends_on: ['caption'], gate: '',
+      gate_approved: '', input: {}, output: [], result: { summary: '联系表检查通过' },
+      error: '', detail: '联系表检查通过', attempts: 1,
+      agent: { status: 'done', started: created + 160, ended: created + 201 },
+      policy: {}, agent_messages: [],
+    },
+    {
+      id: 'n_archive', key: 'archive', role: 'verify', title: '归档产物',
+      kind: 'agent', status: 'pending', depends_on: ['build', 'verify'], gate: '',
+      gate_approved: '', input: {}, output: [], result: {},
+      error: '', detail: '等待组装与视觉验证完成', attempts: 0,
+      agent: { status: 'idle', started: null, ended: null },
+      policy: {}, agent_messages: [],
+    },
+  ];
+  const steps: WorkflowStep[] = nodes.map((node) => ({
+    key: node.key, label: node.title, status: node.status === 'canceled'
+      ? 'failed' : node.status as WorkflowStep['status'],
+    detail: node.detail || '', action: node.gate || '',
+  }));
+  return {
+    id, name, goal: '准备并组装一版可训练的数据集',
+    mode: 'existing', status, current_step: 'build', current_nodes: ['build'],
+    nodes, steps,
+    config: { family: 'krea2', formal_epochs: 12, formal_megapixels: '1.0' },
+    created, updated: created + 202, error: '', queue: {}, artifacts: [], events: [],
+    links: {
+      workflow: `#/preview/workflows/${id}`,
+      project: `#/preview/project/${encodeURIComponent(name)}/curate`,
     },
   };
 }
@@ -489,6 +565,7 @@ class PreviewDataSource implements StudioDataSource {
       review: ['skipped', '已审核'],
       dataset: ['failed', 'caption 仍缺 2 张', 'retry'],
     }, nowSeconds() - 1200, [], 'caption 仍缺 2 张'),
+    makeNodeWorkflow('wf_preview_dag', 'moonlit_dag', 'running', nowSeconds() - 360),
   ];
   private modelProviders: ModelProvider[] = structuredClone(PREVIEW_PROVIDERS);
   private modelSelection: ModelSelection = {
@@ -1969,6 +2046,36 @@ class PreviewDataSource implements StudioDataSource {
     if (failed) { failed.status = 'running'; failed.detail = '正在重试'; failed.action = ''; }
     workflow.status = 'running';
     workflow.error = '';
+    return structuredClone(workflow);
+  }
+
+  async releaseWorkflowGate(workflowId: string, nodeId: string,
+                            decision: 'approve' | 'reject' = 'approve'): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    const node = workflow.nodes?.find((item) => item.id === nodeId);
+    if (!node) throw new Error('预览节点不存在');
+    if (decision === 'reject') {
+      node.status = 'failed';
+      node.error = '用户拒绝了节点门禁';
+      workflow.status = 'failed';
+    } else {
+      node.gate_approved = node.gate;
+      node.gate = '';
+      node.status = 'pending';
+      workflow.status = 'running';
+    }
+    return structuredClone(workflow);
+  }
+
+  async retryWorkflowNode(workflowId: string, nodeId: string): Promise<Workflow> {
+    const workflow = this.workflows.find((item) => item.id === workflowId);
+    if (!workflow) throw new Error('预览工作流不存在');
+    const node = workflow.nodes?.find((item) => item.id === nodeId);
+    if (!node) throw new Error('预览节点不存在');
+    node.status = 'pending';
+    node.error = '';
+    workflow.status = 'running';
     return structuredClone(workflow);
   }
 

@@ -6,6 +6,7 @@ export const WORKFLOW_STATUS_LABEL: Record<WorkflowStatus, string> = {
   waiting_spend: '等待 GPU 授权',
   waiting_test_approval: '等待测试确认',
   waiting_release: '等待资源释放',
+  waiting_human: '等待人工处理',
   completed: '已完成',
   failed: '失败',
   canceled: '已取消',

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 实验性节点工作流与子代理
+
+- 新增 `LDS_WORKFLOW_AGENTS=1` 实验开关：主 Agent 可用 `studio_workflow_plan` 创建节点 DAG，每个工作节点启动独立 Pi 子会话并由 `workflow_node_result` 返回结构化结果。
+- 节点按角色获得工具白名单，支持依赖、并发上限、人工门禁、单节点重试/取消和重启中断标记；子代理不能创建流程、审批门禁、启动未授权 GPU 或递归创建子代理。
+- 新增 v2 状态文件 `data/workflows_agents.json`，旧 `data/workflows.json` 流水线继续保留；工作流详情页可查看节点、子代理记录和门禁操作。
+- 工作流详情页为 v2 节点按依赖自动分层，使用分支/汇聚曲线、状态图标和耗时展示，视觉结构对齐 GitHub Actions 的 DAG 图；旧 v1 流水线继续使用线性步骤图。
+
 ### 打标模型列表从 Base URL 自动获取
 
 - 打标后端实例的「模型」从手动输入改为自动发现：选择辅助 Provider 或填写 Base URL 后，Studio 调用 `/models` 获取可用模型并显示为下拉框。

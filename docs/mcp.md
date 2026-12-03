@@ -184,12 +184,15 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_modal_start` | 启动 Modal 并唤醒 Fizgig；必须传 `confirm_spend=true` |
 | `studio_modal_stop` | 停止 Modal 应用并释放 GPU，Volume 内容保留 |
 | `studio_workflow_list` | 列出所有 Agent 工作流及当前步骤 |
+| `studio_workflow_plan` | 创建 v2 节点 DAG；多步任务由每个节点的独立子代理执行，可选 `dataset_pipeline` 模板 |
 | `studio_workflow_start` | 从新采集或已有数据集创建持久工作流 |
 | `studio_workflow_status` | 读取工作流步骤、事件、队列关联和产物 |
 | `studio_workflow_resume` | 立即推进/恢复工作流，可确认 GPU 花费 |
 | `studio_workflow_approve_test` | 用户确认样例后通过工作流测试；需传 `confirm_user_approval=true` |
 | `studio_workflow_cancel` | 停止工作流活动训练、hold 与流程启动的 Modal |
 | `studio_workflow_retry` | 重试工作流失败步骤，不重复入队 |
+| `studio_workflow_node_gate` | 用户明确批准/拒绝 v2 节点人工门禁 |
+| `studio_workflow_node_retry` | 重试 v2 工作流中的失败或取消节点 |
 | `studio_train_download_outputs` | 把完成的正式训练 safetensors 拉回本机 |
 | `studio_dataset_rebuild` | 从记录的 raw 目录重建已组装数据集 |
 | `studio_dataset_export` | 把已组装数据集导出 zip 到 `data/exports/` |

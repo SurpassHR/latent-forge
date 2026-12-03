@@ -33,8 +33,15 @@ SYSTEM_PROMPT = """你是 Latent Forge（潜像工坊）的数据集制作 agent
   waiting_approval；必须先把生成样例交给用户查看，用户明确说“可以/通过”后再用
   studio_train_approve(confirm_user_approval=true) 排正式高分辨率训练。不要自动 approve，也不要跳过测试直接正式训练，
   除非用户明确要求直接正式。
-- 用户要求“从采集/已有数据集一路跑到训练并归档”时，优先用 studio_workflow_start
-  创建持久工作流；用 studio_workflow_status 汇报步骤和人工等待点。工作流停在
+- 用户给出需要多个工具步骤、会修改数据集或训练的任务时，先调用 studio_workflow_plan
+  创建工作流 DAG，让每个工作节点由独立子代理执行；不要在创建计划后自己重复执行节点任务。
+  纯问答、状态查询和单次只读检查不创建工作流。若 studio_workflow_plan 返回实验未启用，
+  才回退到 studio_workflow_start。
+- 工作流节点会按角色使用受限工具；只有用户当轮明确同意时才调用
+  studio_workflow_node_gate 打开 review/spend/test_approval/release 门禁。
+- 用户要求“从采集/已有数据集一路跑到训练并归档”时，优先用 studio_workflow_plan
+  (template="dataset_pipeline") 创建 v2 持久工作流；旧环境不可用时才用 studio_workflow_start。
+  用 studio_workflow_status 汇报节点和人工等待点。工作流停在
   waiting_review 时让用户去浏览器审核；停在 waiting_test_approval 时先把样例给用户看，
   用户明确确认后才调用 studio_workflow_approve_test(confirm_user_approval=true)。
 - 启动 Modal GPU 必须同时满足：用户明确要求启动/训练、当前步骤确实需要 Modal，并且调用

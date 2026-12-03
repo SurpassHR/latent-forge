@@ -14,7 +14,6 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
-import { LightboxImage } from '../../components/LightboxImage';
 import { useStudioStore } from '../../store/studio';
 import {
   aspectOfBox,
@@ -1132,17 +1131,26 @@ function ReviewTile({
       onDragEnd={onDragEnd}
     >
       {item.media === 'video' ? (
-        <button type="button" className={styles.tileImage} aria-label={`预览 ${item.file}`} onClick={onPreview}>
+        <button
+          type="button"
+          className={styles.tileImage}
+          aria-label={selected ? `取消选中 ${item.file}` : `选中 ${item.file}`}
+          aria-pressed={selected}
+          onClick={onToggle}
+        >
           <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
           <span className={styles.videoFallback}><Icon name="play" size={24} /></span>
         </button>
       ) : (
-        <LightboxImage
-          src={item.url}
-          thumb={source.thumbUrl(item.url)}
-          alt={item.file}
+        <button
+          type="button"
           className={styles.tileImage}
-        />
+          aria-label={selected ? `取消选中 ${item.file}` : `选中 ${item.file}`}
+          aria-pressed={selected}
+          onClick={onToggle}
+        >
+          <img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" />
+        </button>
       )}
       <span className={styles.tileTop}>
         <button

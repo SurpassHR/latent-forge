@@ -462,6 +462,7 @@ function CaptionTile({ item, index, active, processing, revealing, thumb, onClic
         alt={item.file}
         caption={item.caption}
         onClick={onClick}
+        openOnClick={false}
       >
         {(processing || revealing) && (
           <ProcessingOverlay veil={processing} fadeOutAt={revealing?.startedAt} />

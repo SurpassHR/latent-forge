@@ -157,8 +157,9 @@ export function ProjectWorkspace({
           {datasetQuery.error instanceof Error ? datasetQuery.error.message : '项目不存在或服务已离线。'}
         </EmptyState>
       ) : (
-        <>
-          <div className={styles.stepSlot}>
+        <div className={styles.stepLayout}>
+          <div className={styles.stepMain}>{children}</div>
+          <aside className={styles.stepRail}>
             <StepSettings
               eyebrow={inspectorEyebrow}
               title={inspectorTitle}
@@ -166,9 +167,8 @@ export function ProjectWorkspace({
             >
               {inspector}
             </StepSettings>
-          </div>
-          {children}
-        </>
+          </aside>
+        </div>
       )}
     </AppShell>
     <DatasetConfigModal

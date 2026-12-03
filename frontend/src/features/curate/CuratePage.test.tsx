@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -58,6 +58,19 @@ describe('CuratePage duplicate', () => {
     const second = await source.duplicateReviewItem('preview-review', 'preview_002.jpg');
 
     expect(second.item.file).toBe('0001.jpg');
+  });
+});
+
+describe('CuratePage selection', () => {
+  it('selects an image on click instead of opening the preview', async () => {
+    const user = userEvent.setup();
+    renderCurate();
+
+    const tile = await screen.findByTestId('review-tile-preview_001.jpg');
+    await user.click(within(tile).getByRole('button', { name: '选中 preview_001.jpg' }));
+
+    expect(within(tile).getByRole('button', { name: '取消选中 preview_001.jpg' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
 

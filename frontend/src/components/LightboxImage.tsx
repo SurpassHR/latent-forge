@@ -10,6 +10,7 @@ export function LightboxImage({
   className = '',
   imageClassName = '',
   onClick,
+  openOnClick = true,
   children,
 }: {
   src: string;
@@ -19,6 +20,7 @@ export function LightboxImage({
   className?: string;
   imageClassName?: string;
   onClick?: () => void;
+  openOnClick?: boolean;
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -28,10 +30,10 @@ export function LightboxImage({
       <button
         type="button"
         className={`${styles.thumb} ${className}`}
-        aria-label={`查看大图 ${alt}`}
+        aria-label={openOnClick ? `查看大图 ${alt}` : `选中 ${alt}`}
         onClick={() => {
           onClick?.();
-          setOpen(true);
+          if (openOnClick) setOpen(true);
         }}
       >
         <img className={imageClassName} src={thumb || src} alt={alt} loading="lazy" decoding="async" />

@@ -198,7 +198,9 @@ class PiRuntimeProcess:
                 "system_prompt": self.system_prompt,
                 "studio_url": self.studio_url,
                 "data_dir": str(self.data_dir),
-                "python": str(Path(sys.executable).resolve()),
+                # Keep the venv launcher path; resolving the symlink points at
+                # the base interpreter, which does not have the venv's MCP deps.
+                "python": str(Path(sys.executable).absolute()),
                 "state_file": str(self.state_file) if self.state_file else "",
                 "model": self.model or None,
             })

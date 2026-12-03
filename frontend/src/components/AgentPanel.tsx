@@ -8,13 +8,14 @@ import type {
   AgentCommandMessage,
   AgentContext,
   AgentErrorMessage,
+  AgentMcpTool,
   AgentMessage,
   AgentNoticeMessage,
   AgentSession,
   AgentThinkingMessage,
   AgentToolMessage,
 } from '../api/types';
-import { useAgentSession, useAgentStatus, useAgentStream } from '../api/hooks';
+import { useAgentMcp, useAgentSession, useAgentStatus, useAgentStream } from '../api/hooks';
 import { StudioApiError } from '../api/client';
 import { useStudioSource } from '../app/DataSourceContext';
 import { queryKeys } from '../app/query';
@@ -27,7 +28,7 @@ import {
   isAgentPagePath,
 } from '../app/workspaceRoutes';
 import { useAgentStore } from '../store/agent';
-import { Icon } from '@xmsthc/studio-ui';
+import { Badge, Icon } from '@xmsthc/studio-ui';
 import styles from './AgentPanel.module.css';
 
 interface AgentPanelError {
@@ -35,6 +36,12 @@ interface AgentPanelError {
   code?: string;
   suggestions?: string[];
 }
+
+const MCP_GROUPS = [
+  ['ldp', '数据流水线（ldp_*）'],
+  ['studio', 'Studio 编排（studio_*）'],
+  ['other', '其他工具'],
+] as const;
 
 function panelErrorFrom(error: unknown, fallback: string): AgentPanelError {
   if (error instanceof StudioApiError) {
@@ -173,13 +180,30 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     agentPage && routeSessionId && !sessionQuery.isLoading && !session,
   );
   const inputUnavailable = !available || historyOnly || sessionLoading || sessionMissing;
+  const mcpQuery = input.trimStart().startsWith('/?')
+    ? input.trimStart().slice(2).trim()
+    : null;
+  const mcpHelpOpen = mcpQuery !== null;
+  const mcpQueryResult = useAgentMcp(expanded && mcpHelpOpen);
+  const mcpTools = useMemo(() => {
+    const tools = mcpQueryResult.data?.tools ?? [];
+    const needle = (mcpQuery || '').toLowerCase();
+    return needle
+      ? tools.filter((tool) => `${tool.name} ${tool.description}`.toLowerCase().includes(needle))
+      : tools;
+  }, [mcpQuery, mcpQueryResult.data]);
+  const mcpGroups = useMemo(() => MCP_GROUPS.map(([id, label]) => ({
+    id,
+    label,
+    tools: mcpTools.filter((tool) => tool.group === id),
+  })).filter((group) => group.tools.length > 0), [mcpTools]);
 
   const turn = useMemo(() => turnMessages(session), [session]);
   const summary = lastAssistant(turn);
   const summaryError = lastError(turn);
   const activity = activityMessages(turn);
   const summaryId = summary?.id ?? summaryError?.id ?? '';
-  const showSummary = !agentPage && !running && !closing && Boolean(summary || summaryError)
+  const showSummary = !agentPage && !mcpHelpOpen && !running && !closing && Boolean(summary || summaryError)
     && dismissedSummary !== summaryId;
   const activityLabel = activityLabelFor(turn, running);
 
@@ -357,7 +381,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
 
   const send = async (textOverride?: string) => {
     const message = (textOverride ?? input).trim();
-    if (!message || sending || running || inputUnavailable) return;
+    if (!message || sending || running || inputUnavailable || mcpHelpOpen) return;
     setSending(true);
     setPanelError(null);
     setDismissedSummary(null);
@@ -488,6 +512,62 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
         </section>
       )}
 
+      {expanded && mcpHelpOpen && (
+        <section className={styles.mcpHelp} aria-label="MCP 能力" aria-live="polite">
+          <div className={styles.mcpHead}>
+            <span className={styles.summaryMark}><Icon name="server" size={14} /></span>
+            <div className={styles.mcpHeading}>
+              <span>MCP CAPABILITIES</span>
+              <strong>当前 MCP 能力</strong>
+            </div>
+            <Badge tone="accent">{mcpTools.length}</Badge>
+            <button
+              type="button"
+              className={styles.ghostButton}
+              onClick={() => setInput('')}
+              aria-label="关闭 MCP 能力"
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+          <div className={styles.mcpBody}>
+            {mcpQueryResult.isLoading ? (
+              <p className={styles.mcpHint}>正在读取 MCP 工具列表…</p>
+            ) : mcpQueryResult.isError ? (
+              <p className={styles.mcpHint}>
+                无法读取 MCP 能力：{mcpQueryResult.error instanceof Error ? mcpQueryResult.error.message : '请稍后重试'}
+              </p>
+            ) : (
+              <>
+                {mcpQueryResult.data?.studio_available === false && (
+                  <p className={styles.mcpHint}>
+                    Studio 未运行：当前只暴露 ldp_* 工具；启动 Studio 后可加载 studio_* 工具。
+                  </p>
+                )}
+                {mcpGroups.map((group) => (
+                  <section className={styles.mcpGroup} key={group.id}>
+                    <span className={styles.mcpGroupLabel}>{group.label}</span>
+                    {group.tools.map((tool: AgentMcpTool) => (
+                      <div className={styles.mcpTool} key={tool.name} title={tool.description}>
+                        <code>{tool.name}</code>
+                        <p>{tool.description}</p>
+                      </div>
+                    ))}
+                  </section>
+                ))}
+                {mcpTools.length === 0 && (
+                  <p className={styles.mcpHint}>没有匹配的 MCP 工具。</p>
+                )}
+              </>
+            )}
+          </div>
+          <div className={styles.mcpFoot}>
+            <span>输入 /? 查看 · 继续输入筛选 · Enter 不发送</span>
+            <span>{mcpQuery ? `筛选：${mcpQuery}` : `${mcpTools.length} 个工具`}</span>
+          </div>
+        </section>
+      )}
+
       <div
         data-testid="agent-dock"
         data-state={expanded && !closing ? 'open' : closing ? 'closing' : 'closed'}
@@ -559,6 +639,17 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                     value={input}
                     onChange={(event) => setInput(event.target.value)}
                     onKeyDown={(event) => {
+                      if (mcpHelpOpen) {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          return;
+                        }
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          setInput('');
+                          return;
+                        }
+                      }
                       if (event.key === 'Enter' && !event.shiftKey) {
                         event.preventDefault();
                         void send();
@@ -597,7 +688,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                   type="button"
                   className={styles.sendButton}
                   onClick={() => void send()}
-                  disabled={!input.trim() || inputUnavailable}
+                  disabled={!input.trim() || inputUnavailable || mcpHelpOpen}
                   aria-label="发送 Agent 请求"
                 >
                   <Icon name="arrow-up" size={17} />
@@ -761,14 +852,20 @@ function ActivityDetails({ messages }: { messages: Array<
   );
 }
 
-export function AgentMessageView({ message, onOpenSettings }: { message: AgentMessage; onOpenSettings: () => void }) {
+export function AgentMessageView({ message, onOpenSettings, showAvatar = true }: {
+  message: AgentMessage;
+  onOpenSettings: () => void;
+  showAvatar?: boolean;
+}) {
   if (message.role === 'user') {
     return <div className={styles.userMessage}><div>{message.text}</div><small>{formatTime(message.ts)}</small></div>;
   }
   if (message.role === 'assistant') {
     return (
-      <div className={styles.assistantMessage}>
-        <span className={styles.messageMark}><Icon name="sparkles" size={13} /></span>
+      <div className={`${styles.assistantMessage} ${showAvatar ? '' : styles.assistantMessageNoAvatar}`}>
+        {showAvatar && (
+          <span className={styles.messageMark} data-testid="agent-avatar"><Icon name="sparkles" size={13} /></span>
+        )}
         <div>
           <MarkdownText text={message.text} />
           <small>{formatTime(message.ts)}</small>

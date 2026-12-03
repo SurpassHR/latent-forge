@@ -268,6 +268,27 @@ class ModelProviderRegistry:
             return [row for row in rows if isinstance(row, dict)]
         raise ModelProviderError("无法读取模型列表：" + "; ".join(errors[:2]))
 
+    @staticmethod
+    def _model_rows(provider_id: str, rows: list[dict]) -> tuple[list[dict], set[str]]:
+        models: list[dict] = []
+        seen: set[str] = set()
+        for row in rows:
+            model_id = str(row.get("id") or row.get("slug") or "").strip()
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            models.append({
+                "id": model_id,
+                "display_name": str(row.get("display_name") or row.get("name") or model_id),
+                "provider_id": provider_id,
+                "source": "discovered",
+                "available": True,
+                "verification": "valid",
+                "owned_by": str(row.get("owned_by") or ""),
+                "description": str(row.get("description") or ""),
+            })
+        return models, seen
+
     def _signature(self, provider: dict) -> str:
         raw = f"{provider.get('base_url')}\0{provider.get('token')}"
         return hashlib.sha256(raw.encode()).hexdigest()
@@ -291,23 +312,7 @@ class ModelProviderRegistry:
             if cached and cached.get("signature") == signature:
                 payload = cached["payload"]
                 return {**payload, "status": "stale", "detail": detail, "cached": True}
-        models: list[dict] = []
-        seen: set[str] = set()
-        for row in rows:
-            model_id = str(row.get("id") or row.get("slug") or "").strip()
-            if not model_id or model_id in seen:
-                continue
-            seen.add(model_id)
-            models.append({
-                "id": model_id,
-                "display_name": str(row.get("display_name") or row.get("name") or model_id),
-                "provider_id": provider_id,
-                "source": "discovered",
-                "available": True,
-                "verification": "valid",
-                "owned_by": str(row.get("owned_by") or ""),
-                "description": str(row.get("description") or ""),
-            })
+        models, seen = self._model_rows(provider_id, rows)
         for model_id in provider.get("manual_models") or []:
             model_id = str(model_id)
             if not model_id or model_id in seen:
@@ -336,6 +341,25 @@ class ModelProviderRegistry:
                 "signature": signature, "fetched_at": now, "payload": payload,
             }
         return payload
+
+    def discover_models(self, base_url: str, token: str = "") -> dict:
+        """Discover models for a one-off Base URL without saving a provider."""
+        base = str(base_url or "").strip().rstrip("/")
+        if not base:
+            raise ModelProviderError("Base URL 不能为空")
+        now = self._clock()
+        try:
+            rows = self._fetch_models({"base_url": base, "token": str(token or "")})
+        except Exception as exc:  # noqa: BLE001 - shown in the caption form
+            return {
+                "provider_id": "", "models": [], "status": "error",
+                "detail": str(exc), "fetched_at": None, "cached": False,
+            }
+        models, _ = self._model_rows("", rows)
+        return {
+            "provider_id": "", "models": models, "status": "ok",
+            "detail": "", "fetched_at": now, "cached": False,
+        }
 
     def _validate_listing(self, provider_id: str, model_id: str, listing: dict) -> dict:
         model_id = _clean_model(model_id)

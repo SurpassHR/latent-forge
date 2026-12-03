@@ -1,5 +1,6 @@
 import type {
   AgentContext,
+  AgentMcpCatalog,
   AgentModelCatalog,
   AgentSession,
   AgentSessionSummary,
@@ -11,6 +12,8 @@ import type {
   AgentStreamEvent,
   BulkDeleteDatasetsResult,
   CaptionBackendInput,
+  CaptionModelCatalog,
+  CaptionModelsInput,
   CaptionBackendState,
   CaptionInstanceInput,
   CaptionInstances,
@@ -224,6 +227,7 @@ export interface StudioDataSource {
   startCaptionBackend(): Promise<CaptionBackendState>;
   stopCaptionBackend(): Promise<CaptionStatus>;
   getCaptionInstances(): Promise<CaptionInstances>;
+  discoverCaptionModels(input: CaptionModelsInput): Promise<CaptionModelCatalog>;
   createCaptionInstance(input: CaptionInstanceInput): Promise<CaptionInstances>;
   updateCaptionInstance(instanceId: string, input: CaptionInstanceInput): Promise<CaptionInstances>;
   deleteCaptionInstance(instanceId: string): Promise<CaptionInstances>;
@@ -250,6 +254,7 @@ export interface StudioDataSource {
   retryWorkflow(workflowId: string): Promise<Workflow>;
 
   getAgentStatus(): Promise<AgentStatus>;
+  listAgentMcp(): Promise<AgentMcpCatalog>;
   listAgentModels(): Promise<AgentModelCatalog>;
   saveAgentModel(selection: ModelSelection): Promise<AgentModelCatalog>;
   clearAgentModel(): Promise<AgentModelCatalog>;

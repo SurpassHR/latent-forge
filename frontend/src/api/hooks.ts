@@ -201,6 +201,17 @@ export function useAgentModels(enabled = true) {
   });
 }
 
+export function useAgentMcp(enabled = true) {
+  const source = useStudioSource();
+  return useQuery({
+    queryKey: queryKeys.agentMcp,
+    queryFn: () => source.listAgentMcp(),
+    enabled,
+    staleTime: 60_000,
+    retry: 0,
+  });
+}
+
 export function useModelSettings(providerId = '', enabled = true, refetchInterval = 0) {
   const source = useStudioSource();
   return useQuery({

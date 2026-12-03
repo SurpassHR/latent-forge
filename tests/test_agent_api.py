@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 import server as server_mod
 from ldp.agent import AgentManager
+import ldp.mcp_server as mcp_server
 
 
 def probe(*_args, **_kwargs):
@@ -126,6 +127,36 @@ def test_agent_model_selection_rejects_unknown_model(tmp_path, monkeypatch):
     })
     assert response.status_code == 400
     assert "不在 Pi 可用列表" in response.json()["error"]
+
+
+def test_agent_mcp_catalog_lists_current_tools(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+
+    class Tool:
+        def __init__(self, name: str, description: str):
+            self.name = name
+            self.description = description
+
+    class FakeMcp:
+        async def list_tools(self):
+            return [
+                Tool("ldp_list_datasets", "list datasets"),
+                Tool("studio_create_job", "create job"),
+            ]
+
+    monkeypatch.setattr(mcp_server, "build_server", lambda **_kwargs: FakeMcp())
+    server_mod._mcp_catalog_cache = None
+    try:
+        payload = client.get("/api/agent/mcp?refresh=true").json()
+    finally:
+        server_mod._mcp_catalog_cache = None
+    assert payload["ok"] is True
+    assert payload["studio_available"] is True
+    assert payload["count"] == 2
+    assert [(item["name"], item["group"]) for item in payload["tools"]] == [
+        ("ldp_list_datasets", "ldp"),
+        ("studio_create_job", "studio"),
+    ]
 
 
 def test_agent_message_endpoint_and_socket_snapshot(tmp_path, monkeypatch):

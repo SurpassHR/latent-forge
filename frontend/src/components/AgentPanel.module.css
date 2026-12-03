@@ -220,6 +220,33 @@
 
 .revealBody { flex: 1; min-height: 0; overflow: auto; padding: 11px 16px 13px; }
 
+.mcpHelp {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(52vh, 480px);
+  margin-bottom: 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--studio-line-strong) 88%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--studio-surface) 96%, transparent);
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  backdrop-filter: blur(22px);
+  animation: reveal-up 0.2s var(--studio-ease) both;
+}
+.mcpHead { display: flex; align-items: center; gap: 9px; flex: none; padding: 11px 10px 9px 13px; border-bottom: 1px solid color-mix(in srgb, var(--studio-line) 80%, transparent); }
+.mcpHeading { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.mcpHeading > span { color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: 0.09em; }
+.mcpHeading strong { color: var(--studio-text); font-size: var(--studio-font-size-body); font-weight: 600; }
+.mcpBody { display: grid; gap: 10px; flex: 1; min-height: 0; overflow: auto; padding: 9px 12px 11px; }
+.mcpGroup { display: grid; gap: 4px; }
+.mcpGroupLabel { padding: 3px 2px 1px; color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: 0.08em; }
+.mcpTool { display: grid; gap: 3px; padding: 7px 9px; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-surface-raised); }
+.mcpTool code { color: var(--studio-accent); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+.mcpTool p { display: -webkit-box; margin: 0; overflow: hidden; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.mcpHint { margin: 0; padding: 8px 2px; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.55; }
+.mcpFoot { display: flex; justify-content: space-between; gap: 10px; flex: none; padding: 7px 12px; border-top: 1px solid var(--studio-line); background: color-mix(in srgb, var(--studio-surface-raised) 50%, transparent); color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
+
 .revealFooter {
   display: flex;
   align-items: center;
@@ -449,6 +476,7 @@
 .userMessage > div { padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--studio-accent) 18%, transparent); border-radius: 10px 10px 3px 10px; background: color-mix(in srgb, var(--studio-accent) 8%, transparent); color: var(--studio-text); font-size: var(--studio-font-size-meta); line-height: 1.65; white-space: pre-wrap; }
 .userMessage small, .assistantMessage small { color: var(--studio-faint); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .assistantMessage { display: grid; grid-template-columns: 25px minmax(0, 1fr); gap: 8px; align-items: flex-start; margin-bottom: 16px; }
+.assistantMessageNoAvatar { grid-template-columns: minmax(0, 1fr); padding-left: 33px; }
 .messageMark { display: grid; place-items: center; flex: none; width: 25px; height: 25px; border: 1px solid color-mix(in srgb, var(--studio-accent) 25%, transparent); border-radius: 50%; background: var(--studio-accent-soft); color: var(--studio-accent); }
 .assistantMessage > div { min-width: 0; }
 .toolMessage { margin: 0 0 8px 33px; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-surface-raised); }
@@ -457,8 +485,8 @@
 .toolMessage code { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .toolMessage summary > span:nth-of-type(2) { margin-left: auto; }
 .toolDot { width: 6px; height: 6px; border-radius: 50%; background: var(--studio-crop); }
-.commandGroupBody { display: grid; gap: 2px; max-height: 260px; overflow: auto; padding: 6px 8px; border-top: 1px solid var(--studio-line); background: var(--studio-panel-sunken); }
-.commandRow { display: flex; align-items: center; gap: 8px; min-height: 22px; color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
+.commandGroupBody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 260px; overflow: auto; padding: 6px 8px; border-top: 1px solid var(--studio-line); background: var(--studio-panel-sunken); }
+.commandRow { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 22px; color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
 .commandRow code { flex: 1; min-width: 0; overflow: hidden; color: var(--studio-text-secondary); font-family: var(--studio-font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .commandRow span { flex: none; font-family: var(--studio-font-mono); }
 .commandMessage { display: flex; align-items: center; gap: 8px; margin: 0 0 8px 33px; padding: 6px 8px; border-left: 2px solid var(--studio-line-strong); color: var(--studio-muted); font-size: var(--studio-font-size-micro); }

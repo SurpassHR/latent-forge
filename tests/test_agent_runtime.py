@@ -26,6 +26,7 @@ def send(value):
     sys.stdout.flush()
 
 state_path = ""
+init_log = os.environ.get("FAKE_PI_INIT_LOG")
 
 def persist_state():
     if not state_path:
@@ -49,6 +50,9 @@ for raw in sys.stdin:
         continue
     kind = command.get("type")
     if kind == "init":
+        if init_log:
+            with open(init_log, "w", encoding="utf-8") as handle:
+                json.dump(command, handle)
         state_path = command.get("state_file") or ""
         persist_state()
         send({
@@ -63,6 +67,23 @@ for raw in sys.stdin:
         run_id = command.get("id") or "run"
         text = command.get("message") or ""
         send({"type": "accepted", "run_id": run_id})
+        if "multi" in text:
+            send({"type": "thinking_delta", "run_id": run_id, "text": "first thought"})
+            send({"type": "assistant_delta", "run_id": run_id, "text": "checking"})
+            send({"type": "assistant_message", "run_id": run_id, "text": "checking",
+                  "thinking": "first thought", "stop_reason": "stop", "error": ""})
+            send({"type": "tool_start", "run_id": run_id, "call_id": "multi-1",
+                  "tool": "mcp__latent_forge__ldp_list_datasets", "arguments": {}})
+            send({"type": "tool_end", "run_id": run_id, "call_id": "multi-1",
+                  "tool": "mcp__latent_forge__ldp_list_datasets",
+                  "preview": '{"datasets": 1}', "is_error": False, "details": {}})
+            send({"type": "thinking_delta", "run_id": run_id, "text": "second thought"})
+            send({"type": "assistant_delta", "run_id": run_id, "text": "final answer"})
+            send({"type": "assistant_message", "run_id": run_id, "text": "final answer",
+                  "thinking": "second thought", "stop_reason": "stop", "error": ""})
+            send({"type": "settled", "run_id": run_id, "aborted": False})
+            persist_state()
+            continue
         send({"type": "thinking_delta", "run_id": run_id, "text": "先分析"})
         if "slow" in text:
             time.sleep(2.0)
@@ -177,6 +198,29 @@ def test_send_maps_events_and_reuses_one_runtime(tmp_path, monkeypatch):
         manager.send_message(session["id"], "再看一次", {}, "http://127.0.0.1:8000")
         wait_for(lambda: manager.get_session(session["id"])["status"] == "idle")
         assert (tmp_path / "starts.log").read_text().count("start") == 1
+    finally:
+        manager.close_all()
+
+
+def test_interleaves_thinking_tools_and_assistant_segments(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    node, entry = make_runtime(tmp_path, monkeypatch)
+    manager = AgentManager(tmp_path, lambda: data, probe=probe, node=str(node),
+                           runtime_entry=entry)
+    try:
+        session = manager.create_session({}, "多段")
+        manager.send_message(session["id"], "multi step", {}, "http://127.0.0.1:8000")
+        final = wait_for(lambda: (lambda s: s if s["status"] == "idle" else None)(
+            manager.get_session(session["id"])))
+        messages = final["messages"]
+        roles = [message["role"] for message in messages]
+        assert roles == ["user", "thinking", "assistant", "tool", "thinking", "assistant"]
+        assert messages[1]["text"] == "first thought"
+        assert messages[2]["text"] == "checking"
+        assert messages[3]["tool"] == "ldp_list_datasets"
+        assert messages[4]["text"] == "second thought"
+        assert messages[5]["text"] == "final answer"
+        assert len({message["id"] for message in messages if message["role"] == "assistant"}) == 2
     finally:
         manager.close_all()
 
@@ -332,6 +376,7 @@ def test_ready_surfaces_a_model_fallback_notice_once(tmp_path):
         "available": True,
         "model": {"provider_id": "fallback", "model_id": "default", "model_name": "Default"},
         "model_warning": "保存的会话模型 old/model 不可用，已回退到 fallback/default",
+        "mcp": {"connected": False, "tools": 0, "error": "boom"},
     }
     manager._on_ready(session["id"], event)
     manager._on_ready(session["id"], event)
@@ -341,6 +386,12 @@ def test_ready_surfaces_a_model_fallback_notice_once(tmp_path):
     ]
     assert len(notices) == 1
     assert manager.get_session(session["id"])["runtime_model"]["model_id"] == "default"
+    mcp_notices = [
+        message for message in manager.get_session(session["id"])["messages"]
+        if message.get("role") == "notice" and message.get("text", "").startswith("MCP 未连接")
+    ]
+    assert len(mcp_notices) == 1
+    assert manager.get_session(session["id"])["mcp"]["connected"] is False
 
 
 def test_send_rejects_a_history_only_session(tmp_path):
@@ -363,6 +414,23 @@ def test_send_rejects_a_history_only_session(tmp_path):
 
     with pytest.raises(ValueError, match="只能查看历史"):
         manager.send_message(session_id, "继续", {}, "http://127.0.0.1:8000")
+
+
+def test_runtime_passes_the_venv_python_to_the_mcp_child(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    node, entry = make_runtime(tmp_path, monkeypatch)
+    init_log = tmp_path / "init.json"
+    monkeypatch.setenv("FAKE_PI_INIT_LOG", str(init_log))
+    manager = AgentManager(tmp_path, lambda: data, probe=probe, node=str(node),
+                           runtime_entry=entry)
+    try:
+        session = manager.create_session({}, "MCP python")
+        manager.send_message(session["id"], "hello", {}, "http://127.0.0.1:8000")
+        wait_for(lambda: init_log.is_file())
+        command = json.loads(init_log.read_text())
+        assert command["python"] == str(Path(sys.executable).absolute())
+    finally:
+        manager.close_all()
 
 
 def test_ready_marks_an_empty_restore_as_lost_until_messages_return(tmp_path):

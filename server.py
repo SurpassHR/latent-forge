@@ -105,6 +105,47 @@ DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 model_provider_registry = ModelProviderRegistry(lambda: DATA_DIR)
 agent_manager = AgentManager(ROOT, lambda: DATA_DIR)
+_mcp_catalog_cache: tuple[float, dict] | None = None
+
+
+async def _agent_mcp_catalog(studio_url: str, refresh: bool = False) -> dict:
+    """List the tools the in-process MCP server would expose right now."""
+    global _mcp_catalog_cache
+    now = time.monotonic()
+    if not refresh and _mcp_catalog_cache and now - _mcp_catalog_cache[0] < 30.0:
+        return _mcp_catalog_cache[1]
+    from ldp.mcp_server import build_server
+
+    # build_server probes Studio synchronously; keep the web event loop free
+    # to answer that probe when this endpoint is used from the same server.
+    mcp = await asyncio.to_thread(build_server, data=DATA_DIR, studio=studio_url)
+    raw_tools = await mcp.list_tools()
+    tools = []
+    for tool in raw_tools:
+        name = str(getattr(tool, "name", "") or "")
+        group = "ldp" if name.startswith("ldp_") else "studio" if name.startswith("studio_") else "other"
+        tools.append({
+            "name": name,
+            "description": str(getattr(tool, "description", "") or ""),
+            "group": group,
+        })
+    order = {"ldp": 0, "studio": 1, "other": 2}
+    tools.sort(key=lambda item: (order.get(item["group"], 9), item["name"]))
+    studio_available = any(
+        item["group"] == "studio" and item["name"] != "studio_status" for item in tools
+    )
+    result = {
+        "ok": True,
+        "server": "latent-forge",
+        "studio_available": studio_available,
+        "count": len(tools),
+        "tools": tools,
+        "warnings": [] if studio_available else [
+            "Studio 未运行：当前只暴露 ldp_* 工具；启动 Studio 后重新查看可加载 studio_* 工具。"
+        ],
+    }
+    _mcp_catalog_cache = (now, result)
+    return result
 def _training_preflight(job: dict) -> tuple[bool, str]:
     """Pick the cheapest allowed Modal GPU that fits this job.
 
@@ -162,7 +203,10 @@ training_queue = TrainingQueue(
 )
 DEFAULT_SERVER_URL = "http://127.0.0.1:8765/v1"
 
-caption_service = CaptionService(config_loader=lambda: load_caption_config(DATA_DIR))
+caption_service = CaptionService(
+    config_loader=lambda: load_caption_config(DATA_DIR),
+    openai_resolver=lambda config: resolve_caption_openai(DATA_DIR, config),
+)
 
 
 class SourceSpec(BaseModel):
@@ -2700,6 +2744,17 @@ def agent_status():
     return agent_manager.status()
 
 
+@app.get("/api/agent/mcp")
+async def agent_mcp(request: Request, refresh: bool = False):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return await _agent_mcp_catalog(str(request.base_url).rstrip("/"), refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
 @app.get("/api/agent/models")
 def agent_models(request: Request, refresh: bool = False):
     forbidden = _agent_forbidden(request)
@@ -3663,9 +3718,46 @@ class CaptionInstancePatch(CaptionInstanceBody):
     pass
 
 
+class CaptionModelsBody(BaseModel):
+    provider_id: str = ""
+    instance_id: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    refresh: bool = False
+
+
 @app.get("/api/caption/instances")
 def caption_instances():
     return caption_public_instances(DATA_DIR)
+
+
+@app.post("/api/caption/models")
+def caption_models(body: CaptionModelsBody):
+    """Discover models for the caption form without persisting its draft URL/key."""
+    provider_id = body.provider_id.strip()
+    try:
+        if provider_id:
+            return {**model_provider_registry.list_models(
+                provider_id, refresh=body.refresh), "source": "provider"}
+        base_url = body.base_url.strip()
+        api_key = body.api_key
+        if body.instance_id:
+            try:
+                config = load_caption_instance(DATA_DIR, body.instance_id)
+            except instance_store.InstanceError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=404)
+            if config.get("backend") == "openai":
+                provider_id = str(config["openai"].get("provider_id") or "").strip()
+                if provider_id:
+                    return {**model_provider_registry.list_models(
+                        provider_id, refresh=body.refresh), "source": "provider"}
+                endpoint = resolve_caption_openai(DATA_DIR, config)
+                base_url = base_url or str(endpoint.get("base_url") or "")
+                api_key = api_key or str(endpoint.get("api_key") or "")
+        return {**model_provider_registry.discover_models(base_url, api_key),
+                "source": "manual"}
+    except Exception as exc:  # noqa: BLE001
+        return _model_provider_error(exc)
 
 
 @app.post("/api/caption/instances")

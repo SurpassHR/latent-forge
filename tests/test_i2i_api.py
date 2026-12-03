@@ -107,6 +107,31 @@ def test_unpaired_image_can_be_removed(client):
     assert state["sides"]["end"]["available"] == []
 
 
+def test_manual_pair_can_use_a_renamed_cropped_start(client):
+    create_dataset(client)
+    # The old start is the wrong aspect ratio; the cropped replacement gets
+    # the _1 suffix because the inbox already contains 0018.png.
+    import_side(client, "pairs", "start", [
+        ("0018.png", blob(800, 1000)),
+        ("0018.png", blob(1000, 1200, color=(10, 20, 30))),
+    ])
+    import_side(client, "pairs", "end", [
+        ("0018.png", blob(1000, 1200, color=(30, 20, 10))),
+    ])
+    state = client.get("/api/datasets/pairs/i2i").json()["i2i"]
+    starts = {row["file"]: row for row in state["sides"]["start"]["available"]}
+    assert "0018.png" in starts and "0018_1.png" in starts
+
+    r = client.post("/api/datasets/pairs/i2i/pairs", json={
+        "start": "0018_1.png", "end": "0018.png",
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["pair"]["start"] == "0018_1.png"
+    finalized = client.post("/api/datasets/pairs/i2i/finalize")
+    assert finalized.status_code == 200, finalized.text
+    assert finalized.json()["pairs"] == 1
+
+
 def test_create_is_immutable_and_duplicate_is_rejected(client):
     create_dataset(client)
     r = client.post("/api/datasets", json={"name": "pairs", "type": "i2i"})

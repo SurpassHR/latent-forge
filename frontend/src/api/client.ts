@@ -1,5 +1,6 @@
 import type {
   AgentContext,
+  AgentMcpCatalog,
   AgentModelCatalog,
   AgentSession,
   AgentSessionSummary,
@@ -11,6 +12,8 @@ import type {
   ModelProviderSettings,
   ModelSelection,
   CaptionBackendInput,
+  CaptionModelCatalog,
+  CaptionModelsInput,
   CaptionBackendState,
   CaptionInstanceInput,
   CaptionInstances,
@@ -533,6 +536,9 @@ class ApiStudioDataSource implements StudioDataSource {
   getCaptionInstances() {
     return request<CaptionInstances>('/api/caption/instances');
   }
+  discoverCaptionModels(input: CaptionModelsInput) {
+    return json<CaptionModelCatalog>('/api/caption/models', 'POST', input);
+  }
   createCaptionInstance(input: CaptionInstanceInput) {
     return json<CaptionInstances>('/api/caption/instances', 'POST', input);
   }
@@ -619,6 +625,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getAgentStatus() {
     return request<AgentStatus>('/api/agent/status');
+  }
+  listAgentMcp() {
+    return request<AgentMcpCatalog>('/api/agent/mcp');
   }
   listAgentModels() {
     return request<AgentModelCatalog>('/api/agent/models');

@@ -63,13 +63,18 @@ class CaptionService:
 
     def __init__(self, *, models_dir_path: Path | None = None, port: int | None = None,
                  finder=find_models, factory=LlamaServer,
-                 config_loader: Callable[[], dict[str, Any]] | None = None):
+                 config_loader: Callable[[], dict[str, Any]] | None = None,
+                 openai_resolver: Callable[[dict[str, Any]], dict[str, Any]] | None = None):
         self._models_dir_override = Path(models_dir_path) if models_dir_path else None
         self._port_override = port
         self.finder = finder
         self.factory = factory
         self.config_loader = config_loader or (lambda: load_caption_config(
             Path(__file__).resolve().parent.parent / "data"))
+        # A caption instance may borrow a Studio Provider instead of storing
+        # its own URL/key. Resolve that at call time so the credential never
+        # has to be copied into caption.json.
+        self.openai_resolver = openai_resolver
         self.server = None
         self._lock = threading.Lock()
         self._refcount = 0
@@ -77,6 +82,19 @@ class CaptionService:
 
     def _config(self) -> dict[str, Any]:
         return self.config_loader()
+
+    def _openai_endpoint(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Effective OpenAI endpoint for this config, including a Provider."""
+        endpoint = dict(config.get("openai") or {})
+        if config.get("backend") != "openai" or self.openai_resolver is None:
+            return endpoint
+        try:
+            resolved = self.openai_resolver(config)
+        except Exception:  # noqa: BLE001 - keep the stored fields as fallback
+            return endpoint
+        if not isinstance(resolved, dict):
+            return endpoint
+        return {**endpoint, **resolved}
 
     @property
     def models_dir(self) -> Path:
@@ -101,8 +119,10 @@ class CaptionService:
         """What a user (or an agent) needs to know before captioning."""
         config = self._config()
         running = self.server is not None and self.server.proc.poll() is None
+        endpoint = self._openai_endpoint(config) if config["backend"] == "openai" else {}
         url = self.server.url if running else (
-            config["openai"]["base_url"] if config["backend"] == "openai" else self.default_url)
+            str(endpoint.get("base_url") or "") if config["backend"] == "openai"
+            else self.default_url)
         ggufs = sorted(self.models_dir.glob("*.gguf")) if self.models_dir.is_dir() else []
         return {
             "backend": config["backend"],
@@ -115,7 +135,8 @@ class CaptionService:
             "llama_server": str(config["local"].get("llama_server") or "") or (_llama_binary() or ""),
             "refcount": self._refcount,
             "manual": self._manual,
-            "openai": public_caption_config(config)["openai"],
+            "openai": public_caption_config(
+                {**config, "openai": endpoint} if endpoint else config)["openai"],
         }
 
     def ensure(self, base_url: str = "") -> str:
@@ -125,10 +146,11 @@ class CaptionService:
     def ensure_target(self, base_url: str = "") -> dict[str, Any]:
         """Resolve URL + model + key for the configured caption backend."""
         config = self._config()
+        openai = self._openai_endpoint(config)
         explicit = (base_url or os.environ.get("LDP_CAPTION_URL") or "").strip()
         if explicit:
-            openai = config["openai"]
-            key = str(openai.get("api_key") or "") if explicit.rstrip("/") == openai["base_url"] else ""
+            key = str(openai.get("api_key") or "") \
+                if explicit.rstrip("/") == str(openai.get("base_url") or "").rstrip("/") else ""
             ok, detail = service_up(explicit, api_key=key)
             if not ok:
                 raise CaptionServiceError(
@@ -140,7 +162,6 @@ class CaptionService:
                     "backend": "openai" if key else "external"}
 
         if config["backend"] == "openai":
-            openai = config["openai"]
             url = str(openai.get("base_url") or "").strip()
             if not url:
                 raise CaptionServiceError("打标后端设为 OpenAI 兼容 LLM，但还没有填写 Base URL")

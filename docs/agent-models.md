@@ -46,6 +46,10 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
   `data/model_provider_settings.json`。
 - 支持 `/v1/models` 发现、手工模型和未验证模型开关；调用使用
   `/v1/chat/completions`。
+- 打标后端实例选择 Provider 或填写 Base URL 后，会通过 `POST /api/caption/models` 自动读取
+  `/models` 并显示模型下拉，不再需要手动输入模型 ID；API Key 不进入响应或日志。
+- 运行时与探测都会先把 `provider_id` 解析成 Provider 的 `base_url` 和 token；
+  `caption.json` 只保存 `provider_id`，不会复制 Provider 地址或密钥。
 - 首次读取时会把旧 `data/codex_providers.json` 和
   `data/agent_settings.json` 复制到新文件；旧文件原样保留，不读取 `~/.codex`。
 - 密钥不会出现在前端响应、日志或 MCP 工具参数中。

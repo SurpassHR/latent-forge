@@ -30,6 +30,7 @@ export const queryKeys = {
   comfy: (url: string) => ['comfy', url] as const,
   raw: (name: string) => ['raw', name] as const,
   agentStatus: ['agent-status'] as const,
+  agentMcp: ['agent-mcp'] as const,
   agentModels: ['agent-models'] as const,
   agentSessions: ['agent-sessions'] as const,
   agentSession: (id: string) => ['agent-session', id] as const,

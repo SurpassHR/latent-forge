@@ -102,6 +102,24 @@ def test_openai_instance_can_borrow_a_studio_provider(tmp_path):
     assert resolved["model"] == "vision-8b"
 
 
+def test_server_caption_service_resolves_provider_before_probing(
+        client, tmp_path, caption_stub):
+    (tmp_path / "model_providers.json").write_text(json.dumps({"providers": [{
+        "id": "vision", "name": "Vision", "base_url": caption_stub.url,
+        "api_key": "sk-provider",
+    }]}))
+    save_config(tmp_path, {"backend": "openai",
+                           "openai": {"provider_id": "vision", "model": "vision-8b"}})
+
+    target = server_mod.caption_service.ensure_target()
+    assert target == {
+        "url": caption_stub.url,
+        "model": "vision-8b",
+        "api_key": "sk-provider",
+        "backend": "openai",
+    }
+
+
 def test_manual_openai_fields_stay_in_charge_without_a_provider(tmp_path):
     save_config(tmp_path, {"backend": "openai",
                            "openai": {"base_url": "https://manual/v1",

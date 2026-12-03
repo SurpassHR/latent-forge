@@ -101,6 +101,17 @@ class StudioClient:
     def finalize_i2i(self, name: str) -> dict:
         return self.request("POST", f"/api/datasets/{name}/i2i/finalize")
 
+    def add_i2i_pair(self, name: str, start: str, end: str) -> dict:
+        return self.request("POST", f"/api/datasets/{name}/i2i/pairs",
+                            json_body={"start": start, "end": end})
+
+    def remove_i2i_pair(self, name: str, pair_id: str) -> dict:
+        return self.request("DELETE", f"/api/datasets/{name}/i2i/pairs/{pair_id}")
+
+    def remove_i2i_inbox(self, name: str, side: str, filename: str) -> dict:
+        return self.request("DELETE",
+                            f"/api/datasets/{name}/i2i/inbox/{side}/{filename}")
+
     def caption_i2i(self, name: str, body: dict) -> dict:
         return self.request("POST", f"/api/datasets/{name}/i2i/caption",
                             json_body=body)

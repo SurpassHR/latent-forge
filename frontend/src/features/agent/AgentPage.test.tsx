@@ -140,6 +140,57 @@ describe('AgentPage', () => {
     expect(within(transcript).getByText('当前有 1 个项目待审核，建议先处理审核批次。')).toBeInTheDocument();
   });
 
+  it('shows a readable plain-text preview for Markdown session summaries', async () => {
+    const source = createPreviewDataSource();
+    source.listAgentSessions = async () => [{
+      id: 'markdown-preview',
+      title: 'Markdown 摘要',
+      created: 1,
+      updated: 2,
+      status: 'idle',
+      message_count: 2,
+      context_available: true,
+      preview: [
+        '## 已发生的情况',
+        '',
+        '**补齐完成！**',
+        '',
+        '| job | 状态 | 结果 |',
+        '| --- | :-: | ---: |',
+        '| forge | 完成 | 18/18 |',
+        '',
+        '```bash',
+        'npm test',
+        '```',
+        '',
+        '查看[构建日志](https://example.com/build)和 `npm run build`。',
+        '',
+        '![状态图](https://example.com/status.png)',
+      ].join('\n'),
+    }];
+
+    render(withProviders(<AgentPage />, '/agent', source));
+
+    const item = await screen.findByRole('button', { name: /Markdown 摘要/ });
+    const preview = item.querySelector('p');
+    expect(preview).not.toBeNull();
+    expect(preview).toHaveTextContent('已发生的情况');
+    expect(preview).toHaveTextContent('补齐完成！');
+    expect(preview).toHaveTextContent('job');
+    expect(preview).toHaveTextContent('状态');
+    expect(preview).toHaveTextContent('结果');
+    expect(preview).toHaveTextContent('npm test');
+    expect(preview).toHaveTextContent('构建日志');
+    expect(preview).toHaveTextContent('npm run build');
+    expect(preview).toHaveTextContent('状态图');
+    expect(item.querySelector('img')).toBeNull();
+    expect(preview).not.toHaveTextContent('##');
+    expect(preview).not.toHaveTextContent('**');
+    expect(preview).not.toHaveTextContent('---');
+    expect(preview).not.toHaveTextContent('```');
+    expect(preview).not.toHaveTextContent('https://example.com');
+  });
+
   it('groups runs of commands while leaving a single command inline', () => {
     const messages: AgentMessage[] = [
       { id: 'u1', role: 'user', text: 'run', ts: 1 },

@@ -14,6 +14,7 @@ import { FOCUS_AGENT_INPUT_EVENT, workspaceStagePath } from '../../app/workspace
 import { queryKeys } from '../../app/query';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { nextProjectStage } from '../../lib/project';
+import { markdownPreview } from '../../lib/markdownPreview';
 import { AppShell } from '../../components/AppShell';
 import { AgentCommandGroup, AgentMessageView } from '../../components/AgentPanel';
 import styles from './AgentPage.module.css';
@@ -232,7 +233,7 @@ export function AgentPage() {
                   <strong>{item.title || '新对话'}</strong>
                   <span>{formatWhen(item.updated)}</span>
                 </div>
-                <p>{item.preview || '尚无消息'}</p>
+                <p>{markdownPreview(item.preview) || '尚无消息'}</p>
                 <div className={styles.sessionMeta}>
                   <span>{item.message_count} 条消息</span>
                   <Badge tone={statusTone(item.status)}>{item.status === 'running' ? '运行中' : item.status === 'error' ? '出错' : '已保存'}</Badge>

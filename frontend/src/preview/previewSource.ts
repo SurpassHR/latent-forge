@@ -63,6 +63,9 @@ import type {
   RawImportResult,
   RawListing,
   ReviewItem,
+  ReviewFolder,
+  ReviewFolderMoveResult,
+  ReviewFoldersState,
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
@@ -366,6 +369,8 @@ class PreviewDataSource implements StudioDataSource {
   private triggerOverrides = new Map<string, string>();
   private schemeOverrides = new Map<string, string>();
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
+  private reviewFolders = new Map<string, ReviewFoldersState>();
+  private reviewFolderSeq = 0;
   private agentSessions = new Map<string, AgentSession>([[`preview-agent-saved`, {
     id: 'preview-agent-saved',
     title: '检查工作区状态',
@@ -680,6 +685,11 @@ class PreviewDataSource implements StudioDataSource {
       this.jobs = this.jobs.map((job) => job.name === old ? { ...job, name: next } : job);
       this.trainingQueue = this.trainingQueue.map((job) => job.name === old ? { ...job, name: next } : job);
       this.workflows = this.workflows.map((flow) => flow.name === old ? { ...flow, name: next } : flow);
+      const folders = this.reviewFolders.get(old);
+      if (folders) {
+        this.reviewFolders.set(next, { ...folders, dataset: next });
+        this.reviewFolders.delete(old);
+      }
       if (this.triggerOverrides.has(old)) {
         this.triggerOverrides.set(next, this.triggerOverrides.get(old) || '');
         this.triggerOverrides.delete(old);
@@ -873,7 +883,96 @@ class PreviewDataSource implements StudioDataSource {
     };
     this.review.items = [...this.review.items, duplicate]
       .sort((a, b) => a.file.localeCompare(b.file));
+    const dataset = this.jobs.find((job) => job.id === jobId)?.name;
+    if (dataset) this.copyPreviewFolderAssignment(dataset, file, duplicate.file);
     return { ok: true, source: file, item: duplicate };
+  }
+
+  private folderState(name: string): ReviewFoldersState {
+    let state = this.reviewFolders.get(name);
+    if (!state) {
+      state = {
+        schema: 1, dataset: name, revision: 0, updated_at: '',
+        unfiled_id: 'unfiled', folders: [], assignments: {}, degraded: false,
+      };
+      this.reviewFolders.set(name, state);
+    }
+    return state;
+  }
+
+  private folderSnapshot(name: string): ReviewFoldersState {
+    return structuredClone(this.folderState(name));
+  }
+
+  private commitPreviewFolders(name: string, state: ReviewFoldersState) {
+    state.revision += 1;
+    state.updated_at = new Date().toISOString();
+    this.reviewFolders.set(name, state);
+  }
+
+  private copyPreviewFolderAssignment(name: string, source: string, destination: string) {
+    const state = this.folderState(name);
+    const folderId = state.assignments[source];
+    if (!folderId || source === destination) return;
+    state.assignments[destination] = folderId;
+    this.commitPreviewFolders(name, state);
+  }
+
+  async getReviewFolders(name: string) {
+    return this.folderSnapshot(name);
+  }
+
+  async createReviewFolder(name: string, folderName: string) {
+    const state = this.folderState(name);
+    const value = folderName.trim();
+    if (!value) throw new Error('文件夹名不能为空');
+    if (state.folders.some((folder) => folder.name.toLocaleLowerCase()
+      === value.toLocaleLowerCase())) {
+      throw new Error(`已存在文件夹「${value}」`);
+    }
+    const now = new Date().toISOString();
+    const folder: ReviewFolder = {
+      id: `vf_${(++this.reviewFolderSeq).toString(16).padStart(10, '0')}`,
+      name: value, created_at: now, updated_at: now,
+    };
+    state.folders = [...state.folders, folder];
+    this.commitPreviewFolders(name, state);
+    return this.folderSnapshot(name);
+  }
+
+  async renameReviewFolder(name: string, folderId: string, folderName: string) {
+    const state = this.folderState(name);
+    const folder = state.folders.find((entry) => entry.id === folderId);
+    const value = folderName.trim();
+    if (!folder) throw new Error('文件夹不存在');
+    if (!value) throw new Error('文件夹名不能为空');
+    folder.name = value;
+    folder.updated_at = new Date().toISOString();
+    this.commitPreviewFolders(name, state);
+    return this.folderSnapshot(name);
+  }
+
+  async deleteReviewFolder(name: string, folderId: string) {
+    const state = this.folderState(name);
+    state.folders = state.folders.filter((entry) => entry.id !== folderId);
+    state.assignments = Object.fromEntries(Object.entries(state.assignments)
+      .filter(([, assigned]) => assigned !== folderId));
+    this.commitPreviewFolders(name, state);
+    return this.folderSnapshot(name);
+  }
+
+  async moveReviewItems(name: string, files: string[], folderId: string | null): Promise<ReviewFolderMoveResult> {
+    const state = this.folderState(name);
+    const target = !folderId || folderId === 'unfiled' ? '' : folderId;
+    if (target && !state.folders.some((folder) => folder.id === target)) {
+      throw new Error('文件夹不存在');
+    }
+    files.forEach((file) => {
+      if (target) state.assignments[file] = target;
+      else delete state.assignments[file];
+    });
+    this.commitPreviewFolders(name, state);
+    return { ...this.folderSnapshot(name), moved: files };
   }
 
   async cropReviewItem(jobId: string, file: string, box: { x: number; y: number; w: number; h: number }) {
@@ -976,6 +1075,11 @@ class PreviewDataSource implements StudioDataSource {
 
   async deleteItem(name: string, file: string) {
     this.itemsByProject[name] = (this.itemsByProject[name] ?? []).filter((item) => item.file !== file);
+    const folders = this.reviewFolders.get(name);
+    if (folders) {
+      delete folders.assignments[file];
+      this.commitPreviewFolders(name, folders);
+    }
   }
 
   async duplicateDatasetItem(name: string, file: string) {
@@ -991,6 +1095,7 @@ class PreviewDataSource implements StudioDataSource {
     const ext = (/\.([^.]+)$/.exec(file)?.[1] || 'jpg').toLowerCase();
     const duplicate: DatasetItem = { ...item, file: `${String(index).padStart(4, '0')}.${ext}` };
     this.itemsByProject[name] = [...items, duplicate];
+    this.copyPreviewFolderAssignment(name, file, duplicate.file);
     return { ok: true, source: file, item: duplicate };
   }
 

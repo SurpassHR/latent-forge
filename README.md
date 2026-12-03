@@ -38,6 +38,10 @@
   按下一个 `NNNN` 分配，已排除项需先恢复）；Upscale 调用 Modal T4 上的 headless
   SeedVR2；Crop 只裁剪 `_hr_src` 放大图并写 `_hr`，raw 原图永远保留。裁剪遍完成前服务端
   拒绝开始打标。每张可显式「跳过裁剪」（原样复制到 `_hr`）；完成裁剪遍时未裁项也按跳过处理。
+  审核页支持**虚拟文件夹**：可新建/重命名/删除、拖拽或多选移动、按文件夹筛选；默认
+  「未分组 (Unfiled)」桶，删除文件夹只解除分组。分组只写入
+  `data/review/<dataset>/folders.json`，不会创建真实目录，所有导出 zip 仍是扁平
+  `0000.<ext> + 0000.txt`。
 - **打标**：联系表里选中的图就是检查器正在编辑的对象（标题带 `001 · 文件名`），切换图片会先把
   未保存的编辑落盘。批量运行时正在推理的那张图会出现放大步骤同款绿色极光，完成后渐隐露出原图，
   描述和「已打标」标记随事件即时回填，不用等整批跑完。运行日志折叠在底部，不占用主视觉。
@@ -351,7 +355,7 @@ latent-forge/
 ├── data/
 │   ├── raw/<任务名>/     # 原图 + meta.jsonl + captions.json（可换参数重新 build）
 │   ├── dataset/<任务名>/ # kohya 格式：0000.<ext> + 0000.txt（保留 png/webp 原扩展名）
-│   ├── review/<任务名>/  # 联系表/审核记录（可再生产物）
+│   ├── review/<任务名>/  # 联系表/审核记录；folders.json 是纯审核侧虚拟分组
 │   ├── raw/<任务名>/_hr_src/  # SeedVR2 未裁放大图
 │   ├── raw/<任务名>/_hr/      # 最终裁剪放大图（训练使用）
 │   ├── raw/<任务名>/crop_state.json  # 裁剪记录与批次完成状态
@@ -448,6 +452,12 @@ latent-forge/
   `DELETE /api/jobs/{id}/review/{file}/crop` 恢复原图 ·
   `POST /api/jobs/{id}/preset` 审核阶段改训练底座（`{preset}`，`""` = 不启用）·
   `POST /api/jobs/{id}/cancel` 取消（仅审核阶段）
+- `GET/POST /api/review/{name}/folders` 读取/新建虚拟文件夹；
+  `PATCH/DELETE /api/review/{name}/folders/{folder_id}` 重命名/删除（删除只解除分组）·
+  `POST /api/review/{name}/folders/move` 批量移动 `{files: string[], folder_id}`；
+  `folder_id: null` 或 `"unfiled"` 表示移出文件夹。元数据原子写入
+  `data/review/<name>/folders.json`，损坏时降级为空分组并保留坏文件供诊断；这些内容
+  不进入任何数据集导出 zip。
 - `WS /ws/jobs/{id}` 实时事件
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
   · `GET /api/datasets/{name}` 明细（已组装返回 `built: true`、`mtime`；未组装时返回原始抓取视图，

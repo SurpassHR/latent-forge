@@ -18,6 +18,10 @@ and auditable agent-driven workflows. Captioning can run fully locally with JoyC
   or ZIP files, merge, rename, rebuild, export, and deletion controls.
 - **Review / upscale / crop separation:** Curate only keeps or rejects material. Upscale creates
   `_hr_src/`; Crop writes `_hr/` and never overwrites source images.
+- **Virtual review folders:** create, rename, delete, drag into, multi-select move, count, and filter
+  review images; the default Unfiled bucket is always present. Grouping lives only in
+  `data/review/<dataset>/folders.json`, never as real directories. Deleting a folder only ungroups
+  images, and every dataset export stays flat (`0000.<ext> + 0000.txt`).
 - **Local captioning:** JoyCaption runs through `llama-server`; the default path uses a 768 px copy of
   `_hr` images while the training images keep their original resolution.
 - **Training orchestration:** test-first Fizgig / Modal queues, per-epoch previews, loss/LR/ETA logs,
@@ -180,6 +184,9 @@ queues, workflows, settings, and the Pi Agent. A few important groups:
 - `POST /api/jobs/{id}/review/{file}/duplicate`, `POST /api/datasets/{name}/items/{file}/duplicate`
   — copy an active image and its caption into the next numbered item; rejected review files must
   be restored first, and i2i datasets require duplicating the whole pair
+- `GET/POST /api/review/{name}/folders`, `PATCH/DELETE /api/review/{name}/folders/{id}`,
+  `POST /api/review/{name}/folders/move` — metadata-only virtual folders with atomic writes and
+  degraded empty state on corrupt JSON; folder paths never enter exports
 - `GET /api/agent/status`, `GET /api/agent/models`, `PUT/DELETE /api/agent/model`,
   `GET /api/agent/mcp`,
   `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,

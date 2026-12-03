@@ -62,6 +62,38 @@ test('multi-selects review items from the tile checkbox', async ({ page }) => {
   await expect(page.getByText('当前 3 / 12')).toBeVisible();
 });
 
+test('organizes review images into virtual folders with batch move, drag, and filtering', async ({ page }, testInfo) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '立即审核' }).click();
+  await expect(page.getByText('12 张待审核')).toBeVisible();
+
+  await page.getByRole('button', { name: '新建虚拟文件夹' }).click();
+  await page.getByLabel('文件夹名称').fill('角色近景');
+  await page.getByRole('button', { name: '创建' }).click();
+  await expect(page.getByRole('button', { name: '角色近景，0 张' })).toBeVisible();
+
+  await page.getByRole('button', { name: '选择 preview_001.jpg', exact: true }).click();
+  await page.getByRole('button', { name: '选择 preview_003.jpg', exact: true }).click();
+  await page.getByLabel('批量移动到文件夹').selectOption({ label: '角色近景' });
+  await expect(page.getByRole('button', { name: '角色近景，2 张' })).toBeVisible();
+
+  const folderRow = page.getByRole('button', { name: '角色近景，2 张' }).locator('..');
+  await page.getByTestId('review-tile-preview_002.jpg').dragTo(folderRow);
+  await expect(page.getByRole('button', { name: '角色近景，3 张' })).toBeVisible();
+
+  await page.getByRole('button', { name: '角色近景，3 张' }).click();
+  await expect(page.getByTestId('review-tile-preview_001.jpg')).toBeVisible();
+  await expect(page.getByTestId('review-tile-preview_002.jpg')).toBeVisible();
+  await expect(page.getByTestId('review-tile-preview_003.jpg')).toBeVisible();
+  await expect(page.getByTestId('review-tile-preview_004.jpg')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '未分组 (Unfiled)，9 张' })).toBeVisible();
+
+  await page.screenshot({
+    path: testInfo.outputPath('review-virtual-folders.png'),
+    fullPage: true,
+  });
+});
+
 test('duplicates a review image and keeps it in the current gallery', async ({ page }, testInfo) => {
   await page.goto('/#/preview/library');
   await page.getByRole('button', { name: '立即审核' }).click();

@@ -19,6 +19,7 @@ export const queryKeys = {
   jobs: ['jobs'] as const,
   job: (id: string) => ['job', id] as const,
   review: (id: string) => ['review', id] as const,
+  reviewFolders: (name: string) => ['review-folders', name] as const,
   settings: ['settings'] as const,
   presets: ['presets'] as const,
   schemes: ['schemes'] as const,

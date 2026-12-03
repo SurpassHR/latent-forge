@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -9,8 +9,7 @@ import { DataSourceProvider } from '../../app/DataSourceContext';
 import { appLabels } from '../../app/uiLabels';
 import { createPreviewDataSource } from '../../preview/previewSource';
 
-function renderCurate() {
-  const source = createPreviewDataSource();
+function renderCurate(source = createPreviewDataSource()) {
   render(
     <DataSourceProvider source={source}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
@@ -59,5 +58,101 @@ describe('CuratePage duplicate', () => {
     const second = await source.duplicateReviewItem('preview-review', 'preview_002.jpg');
 
     expect(second.item.file).toBe('0001.jpg');
+  });
+});
+
+describe('CuratePage virtual folders', () => {
+  it('creates a folder, batch-moves selected items, and filters the review grid', async () => {
+    const user = userEvent.setup();
+    renderCurate();
+
+    await user.click(await screen.findByRole('button', { name: '新建虚拟文件夹' }));
+    await user.type(screen.getByLabelText('文件夹名称'), '角色近景');
+    await user.click(screen.getByRole('button', { name: '创建' }));
+
+    expect(await screen.findByRole('button', { name: '角色近景，0 张' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '选择 preview_001.jpg' }));
+    await user.click(screen.getByRole('button', { name: '选择 preview_002.jpg' }));
+    await user.selectOptions(
+      screen.getByLabelText('批量移动到文件夹'),
+      screen.getByRole('option', { name: '角色近景' }),
+    );
+
+    expect(await screen.findByRole('button', { name: '角色近景，2 张' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '角色近景，2 张' }));
+
+    expect(screen.getByTestId('review-tile-preview_001.jpg')).toBeInTheDocument();
+    expect(screen.getByTestId('review-tile-preview_002.jpg')).toBeInTheDocument();
+    expect(screen.queryByTestId('review-tile-preview_003.jpg')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '未分组 (Unfiled)，10 张' })).toBeInTheDocument();
+  });
+
+  it('moves a dragged review item into a folder', async () => {
+    const source = createPreviewDataSource();
+    const state = await source.createReviewFolder('miku_stage_02', '拖拽目标');
+    const folder = state.folders[0];
+    renderCurate(source);
+
+    const values = new Map<string, string>();
+    const types: string[] = [];
+    const dataTransfer = {
+      types,
+      effectAllowed: 'none',
+      dropEffect: 'none',
+      setData(type: string, value: string) {
+        values.set(type, value);
+        if (!types.includes(type)) types.push(type);
+      },
+      getData(type: string) { return values.get(type) ?? ''; },
+    } as unknown as DataTransfer;
+
+    fireEvent.dragStart(await screen.findByTestId('review-tile-preview_001.jpg'), { dataTransfer });
+    const target = screen.getByTestId(`review-folder-${folder.id}`);
+    fireEvent.dragOver(target, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '拖拽目标，1 张' })).toBeInTheDocument();
+    });
+    const refreshed = await source.getReviewFolders('miku_stage_02');
+    expect(refreshed.assignments['preview_001.jpg']).toBe(folder.id);
+  });
+
+  it('renames and deletes a folder without removing review images', async () => {
+    const user = userEvent.setup();
+    renderCurate();
+
+    await user.click(await screen.findByRole('button', { name: '新建虚拟文件夹' }));
+    await user.type(screen.getByLabelText('文件夹名称'), '临时分组');
+    await user.click(screen.getByRole('button', { name: '创建' }));
+    await user.click(screen.getByRole('button', { name: '重命名文件夹 临时分组' }));
+    const nameInput = screen.getByLabelText('文件夹名称');
+    await user.clear(nameInput);
+    await user.type(nameInput, '最终分组');
+    await user.click(screen.getByRole('button', { name: '保存名称' }));
+
+    await user.click(screen.getByRole('button', { name: '删除文件夹 最终分组' }));
+    await user.click(screen.getByRole('button', { name: '删除文件夹' }));
+
+    expect(await screen.findByText('还没有虚拟文件夹')).toBeInTheDocument();
+    expect(screen.getByTestId('review-tile-preview_001.jpg')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '未分组 (Unfiled)，12 张' })).toBeInTheDocument();
+  });
+
+  it('keeps preview folder assignments when the review API is re-read', async () => {
+    const source = createPreviewDataSource();
+    const state = await source.createReviewFolder('miku_stage_02', '中文 文件夹');
+    const folder = state.folders[0];
+    await source.moveReviewItems('miku_stage_02', ['preview_001.jpg', 'preview_002.jpg'], folder.id);
+
+    const roundTrip = await source.getReviewFolders('miku_stage_02');
+
+    expect(roundTrip.folders).toEqual(state.folders);
+    expect(roundTrip.assignments).toEqual({
+      'preview_001.jpg': folder.id,
+      'preview_002.jpg': folder.id,
+    });
+    const unfiled = await source.moveReviewItems('miku_stage_02', ['preview_001.jpg'], null);
+    expect(unfiled.assignments).toEqual({ 'preview_002.jpg': folder.id });
   });
 });

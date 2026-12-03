@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 审核页虚拟文件夹
+
+- 审核页左侧新增虚拟文件夹列表：支持新建、重命名、删除、拖拽分组、多选批量移动、条目计数和按文件夹筛选；默认「未分组 (Unfiled)」桶始终存在。
+- 分组只写入 `data/review/<dataset>/folders.json`（`schema`、数据集名、条目文件名、文件夹 id、revision），使用 `.part + fsync + rename` 原子写入和进程内写锁；并发新建/移动不会互相覆盖。文件夹中文名只作为显示字段，不创建同名目录。
+- 删除文件夹只移除分组和 assignments，绝不删除图片；损坏/缺失 JSON 降级为空分组且不阻塞审核，损坏文件会以 `folders.corrupt-<timestamp>.json` 保留诊断。读取时自动清理指向已删除/重命名条目的悬空引用。
+- 数据集重命名会同步迁移分组元数据；图片 Duplicate（审核项和数据集条目）复制原分组；单图删除移除对应引用；数据集/采集彻底删除时清理审核分组元数据。
+- 所有数据集导出（dataset / sources / captions 等现有 zip 路径）保持扁平 `<NNNN>.<ext> + <NNNN>.txt`，不包含 `folders.json` 或虚拟目录层级。
+- 新增后端 CRUD、并发、持久化 round-trip、损坏降级、悬空清理、rename/duplicate/delete 同步和 zip 扁平结构测试；前端增加建夹、批量移动、拖拽、筛选与预览 round-trip 测试，以及 Playwright 截图流程。
+
 ### 审核页复制图片
 
 - 审核联系表、单图检查器和预览弹窗新增 **Duplicate**（快捷键 `D`）：把当前图片复制成新的 `NNNN.<ext>` 条目，caption 一并保留，副本立即出现在当前审核视图并选中。

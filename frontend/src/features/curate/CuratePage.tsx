@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReviewItem, ReviewSession } from '../../api/types';
+import type { ReviewFolder, ReviewFoldersState, ReviewItem, ReviewSession } from '../../api/types';
 import { useDataset, useJobs, usePresets } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
@@ -41,6 +41,7 @@ const ASPECTS = [
 ];
 
 const RAW_IMAGE_FILE = /\.(jpe?g|png|webp)$/i;
+const REVIEW_DRAG_MIME = 'application/x-latent-forge-review-files';
 const SKIP_LABEL: Record<string, string> = {
   'md5 duplicate': '重复',
   md5_duplicate: '重复',
@@ -48,6 +49,11 @@ const SKIP_LABEL: Record<string, string> = {
   unreadable: '无法读取',
   not_image: '不是图片',
 };
+
+type FolderDialogState =
+  | { mode: 'create' }
+  | { mode: 'rename'; folder: ReviewFolder }
+  | null;
 
 function rawImageFiles(files?: FileList | File[] | null): File[] {
   return (files ? Array.from(files) : []).filter((file) => RAW_IMAGE_FILE.test(file.name));
@@ -90,6 +96,13 @@ export function CuratePage() {
   const [reopening, setReopening] = useState(false);
   const [importing, setImporting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [folderFilter, setFolderFilter] = useState('all');
+  const [folderDialog, setFolderDialog] = useState<FolderDialogState>(null);
+  const [folderName, setFolderName] = useState('');
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [folderToDelete, setFolderToDelete] = useState<ReviewFolder | null>(null);
+  const [folderDropTarget, setFolderDropTarget] = useState<string | null>(null);
+  const [movingItems, setMovingItems] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
@@ -110,6 +123,12 @@ export function CuratePage() {
     enabled: Boolean(job),
     refetchInterval: job ? 5_000 : false,
   });
+  const foldersQuery = useQuery({
+    queryKey: queryKeys.reviewFolders(name),
+    queryFn: () => source.getReviewFolders(name),
+    enabled: Boolean(name),
+    retry: 0,
+  });
   const review = reviewQuery.data;
   const rawItems: ReviewItem[] = (rawQuery.data?.items ?? []).filter((item) => item.media === 'image').map((item) => ({
     file: item.file,
@@ -123,18 +142,63 @@ export function CuratePage() {
     rating: '',
     tags: [],
   }));
-  const items = review?.items ?? rawItems;
+  const allItems = review?.items ?? rawItems;
+  const folderState = foldersQuery.data;
+  const folderIds = useMemo(
+    () => new Set((folderState?.folders ?? []).map((folder) => folder.id)),
+    [folderState?.folders],
+  );
+  const folderById = useMemo(
+    () => new Map((folderState?.folders ?? []).map((folder) => [folder.id, folder])),
+    [folderState?.folders],
+  );
+  const itemFolderId = (file: string): string | null => {
+    const folderId = folderState?.assignments[file] || '';
+    return folderId && folderIds.has(folderId) ? folderId : null;
+  };
+  const items = useMemo(() => allItems.filter((item) => {
+    if (folderFilter === 'all') return true;
+    const assigned = itemFolderId(item.file);
+    return folderFilter === 'unfiled' ? assigned === null : assigned === folderFilter;
+  }), [allItems, folderFilter, folderState?.assignments, folderIds]);
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
   const activeIndex = activeItem ? items.findIndex((item) => item.file === activeItem.file) : -1;
   const rawPreset = rawQuery.data?.preset || '';
   const preset = presetsQuery.data?.presets.find((entry) => entry.id === (review?.preset || rawPreset));
   const rejected = review?.rejected ?? [];
+  const folderCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let unfiled = 0;
+    for (const item of allItems) {
+      const assigned = itemFolderId(item.file);
+      if (assigned) counts.set(assigned, (counts.get(assigned) ?? 0) + 1);
+      else unfiled += 1;
+    }
+    return { counts, unfiled, total: allItems.length };
+  }, [allItems, folderState?.assignments, folderIds]);
 
   useEffect(() => {
     if (!review && !rawMode) return;
     clearSelection();
-    setActiveFile(review?.items[0]?.file ?? rawItems[0]?.file ?? null);
+    setActiveFile(allItems[0]?.file ?? null);
   }, [clearSelection, job?.id, rawMode, review?.round]);
+
+  useEffect(() => {
+    clearSelection();
+  }, [clearSelection, folderFilter]);
+
+  useEffect(() => {
+    setFolderFilter('all');
+    setFolderDialog(null);
+    setFolderToDelete(null);
+  }, [name]);
+
+  useEffect(() => {
+    if (folderState && folderFilter !== 'all' && folderFilter !== 'unfiled'
+      && !folderIds.has(folderFilter)) {
+      setFolderFilter('all');
+    }
+  }, [folderFilter, folderIds, folderState]);
 
   useEffect(() => {
     if (items.length && !items.some((item) => item.file === activeFile)) {
@@ -238,6 +302,136 @@ export function CuratePage() {
     client.setQueryData<ReviewSession>(queryKeys.review(job.id), (current) => current ? updater(current) : current);
   };
 
+  const applyFolderState = (next: ReviewFoldersState) => {
+    client.setQueryData(queryKeys.reviewFolders(name), next);
+  };
+
+  const openCreateFolder = () => {
+    setFolderName('');
+    setFolderDialog({ mode: 'create' });
+  };
+
+  const openRenameFolder = (folder: ReviewFolder) => {
+    setFolderName(folder.name);
+    setFolderDialog({ mode: 'rename', folder });
+  };
+
+  const saveFolder = async () => {
+    if (!folderDialog || folderBusy) return;
+    const value = folderName.trim();
+    if (!value) return;
+    setFolderBusy(true);
+    try {
+      const next = folderDialog.mode === 'create'
+        ? await source.createReviewFolder(name, value)
+        : await source.renameReviewFolder(name, folderDialog.folder.id, value);
+      applyFolderState(next);
+      setFolderDialog(null);
+      setFolderName('');
+      pushToast({
+        message: folderDialog.mode === 'create'
+          ? `已新建虚拟文件夹「${value}」` : `已重命名为「${value}」`,
+        tone: 'success',
+      });
+    } catch (error) {
+      pushToast({
+        message: error instanceof Error ? error.message : '无法保存文件夹',
+        tone: 'danger',
+      });
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const deleteFolder = async () => {
+    if (!folderToDelete || folderBusy) return;
+    const target = folderToDelete;
+    setFolderBusy(true);
+    try {
+      const next = await source.deleteReviewFolder(name, target.id);
+      applyFolderState(next);
+      setFolderToDelete(null);
+      if (folderFilter === target.id) setFolderFilter('all');
+      clearSelection();
+      pushToast({
+        message: `已删除文件夹「${target.name}」，图片仍在原处并回到未分组`,
+        tone: 'success',
+      });
+    } catch (error) {
+      pushToast({
+        message: error instanceof Error ? error.message : '无法删除文件夹',
+        tone: 'danger',
+      });
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const moveItemsToFolder = async (files: string[], folderId: string | null) => {
+    if (!files.length || movingItems) return;
+    const unique = [...new Set(files)];
+    setMovingItems(true);
+    try {
+      const next = await source.moveReviewItems(name, unique, folderId);
+      applyFolderState(next);
+      clearSelection();
+      const label = folderId && folderId !== 'unfiled'
+        ? folderById.get(folderId)?.name
+        : null;
+      pushToast({
+        message: label ? `已将 ${unique.length} 张移入「${label}」`
+          : `已将 ${unique.length} 张移出文件夹`,
+        tone: 'success',
+      });
+    } catch (error) {
+      pushToast({
+        message: error instanceof Error ? error.message : '移动失败',
+        tone: 'danger',
+      });
+    } finally {
+      setMovingItems(false);
+      setFolderDropTarget(null);
+    }
+  };
+
+  const batchMove = (folderId: string) => {
+    if (!selection.length) return;
+    void moveItemsToFolder(selection, folderId === 'unfiled' ? null : folderId);
+  };
+
+  const beginItemDrag = (file: string, event: React.DragEvent<HTMLElement>) => {
+    const files = selection.includes(file) ? selection : [file];
+    event.dataTransfer.setData(REVIEW_DRAG_MIME, JSON.stringify(files));
+    event.dataTransfer.effectAllowed = 'move';
+  };
+
+  const hasReviewDrag = (event: React.DragEvent<HTMLElement>) => (
+    Array.from(event.dataTransfer.types).includes(REVIEW_DRAG_MIME)
+  );
+
+  const onFolderDragOver = (folderId: string | null, event: React.DragEvent<HTMLElement>) => {
+    if (!hasReviewDrag(event) || movingItems) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    setFolderDropTarget(folderId ?? 'unfiled');
+  };
+
+  const onFolderDrop = (folderId: string | null, event: React.DragEvent<HTMLElement>) => {
+    if (!hasReviewDrag(event) || movingItems) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setFolderDropTarget(null);
+    try {
+      const files = JSON.parse(event.dataTransfer.getData(REVIEW_DRAG_MIME));
+      if (Array.isArray(files) && files.every((file) => typeof file === 'string')) {
+        void moveItemsToFolder(files, folderId);
+      }
+    } catch {
+      // Ignore malformed drag payloads from outside the app.
+    }
+  };
+
   const duplicateItem = async (item: ReviewItem) => {
     if (!job || duplicating) return;
     setDuplicating(item.file);
@@ -249,6 +443,7 @@ export function CuratePage() {
       }));
       clearSelection();
       setActiveFile(result.item.file);
+      void client.invalidateQueries({ queryKey: queryKeys.reviewFolders(name) });
       if (result.dataset_item) {
         void Promise.all([
           client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
@@ -661,6 +856,35 @@ export function CuratePage() {
             </div>
           )}
 
+          <div className={styles.reviewLayout}>
+            <ReviewFolderRail
+              folders={folderState?.folders ?? []}
+              counts={folderCounts.counts}
+              total={folderCounts.total}
+              unfiled={folderCounts.unfiled}
+              filter={folderFilter}
+              selectionCount={selection.length}
+              dropTarget={folderDropTarget}
+              moving={movingItems}
+              loading={foldersQuery.isLoading}
+              degraded={Boolean(folderState?.degraded)}
+              error={foldersQuery.isError
+                ? '分组元数据暂不可用；图片仍会按未分组显示，审核与导出不受影响。'
+                : null}
+              onFilter={(folderId) => {
+                setFolderFilter(folderId);
+                setMode('grid');
+              }}
+              onCreate={openCreateFolder}
+              onRename={openRenameFolder}
+              onDelete={setFolderToDelete}
+              onBatchMove={batchMove}
+              onDragOverFolder={onFolderDragOver}
+              onDropFolder={onFolderDrop}
+              onDragLeaveFolder={() => setFolderDropTarget(null)}
+            />
+
+            <div className={styles.reviewMain}>
           {reviewQuery.isLoading && job ? (
             <Loading label="正在加载审核批次…" />
           ) : reviewQuery.isError ? (
@@ -720,6 +944,8 @@ export function CuratePage() {
                     onCrop={() => openCrop(item)}
                     onReject={() => void exclude([item.file])}
                     onDuplicate={() => void duplicateItem(item)}
+                    onDragStart={(event) => beginItemDrag(item.file, event)}
+                    onDragEnd={() => setFolderDropTarget(null)}
                     duplicating={duplicating === item.file}
                     canReject={Boolean(job)}
                     canDuplicate={Boolean(job) && item.media === 'image'}
@@ -727,10 +953,14 @@ export function CuratePage() {
                 ))}
               </div>
               {items.length === 0 && (
-                <EmptyState icon="curate" title="本批素材已清空" />
+                <EmptyState icon="folder" title={folderFilter === 'all' ? '本批素材已清空' : '这个文件夹里没有图片'}>
+                  {folderFilter !== 'all' && '可以把选中的图片拖到左侧文件夹，或切换回「全部图片」。'}
+                </EmptyState>
               )}
             </div>
           )}
+            </div>
+          </div>
         </Page>
       </ProjectWorkspace>
 
@@ -783,6 +1013,51 @@ export function CuratePage() {
         )}
       </Modal>
 
+      <Modal
+        open={Boolean(folderDialog)}
+        title={folderDialog?.mode === 'rename' ? '重命名虚拟文件夹' : '新建虚拟文件夹'}
+        onClose={() => { if (!folderBusy) setFolderDialog(null); }}
+        footer={(
+          <>
+            <Button onClick={() => setFolderDialog(null)} disabled={folderBusy}>取消</Button>
+            <Button
+              variant="primary"
+              icon="check"
+              onClick={() => void saveFolder()}
+              disabled={folderBusy || !folderName.trim()}
+            >
+              {folderBusy ? '保存中…' : folderDialog?.mode === 'rename' ? '保存名称' : '创建'}
+            </Button>
+          </>
+        )}
+      >
+        <Field
+          label="文件夹名称"
+          hint="允许中文和空格；只显示在审核侧，绝不会写入归档路径。"
+        >
+          <Input
+            autoFocus
+            maxLength={160}
+            value={folderName}
+            placeholder="例如：角色近景 / 待复核"
+            onChange={(event) => setFolderName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && folderName.trim()) void saveFolder();
+            }}
+          />
+        </Field>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(folderToDelete)}
+        title={folderToDelete ? `删除文件夹「${folderToDelete.name}」？` : '删除文件夹？'}
+        message="只会解除分组，不会删除任何图片或 caption。图片会回到「未分组」。"
+        confirmLabel="删除文件夹"
+        dangerous
+        onClose={() => setFolderToDelete(null)}
+        onConfirm={() => void deleteFolder()}
+      />
+
       <ConfirmDialog
         open={refetchOpen}
         title="补抓替换？"
@@ -819,6 +1094,8 @@ function ReviewTile({
   onCrop,
   onReject,
   onDuplicate,
+  onDragStart,
+  onDragEnd,
   duplicating = false,
   canReject = true,
   canDuplicate = true,
@@ -832,6 +1109,8 @@ function ReviewTile({
   onCrop: () => void;
   onReject: () => void;
   onDuplicate: () => void;
+  onDragStart: (event: React.DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
   duplicating?: boolean;
   canReject?: boolean;
   canDuplicate?: boolean;
@@ -841,7 +1120,13 @@ function ReviewTile({
     ? `/api/jobs/${encodeURIComponent(jobId || '')}/review/${encodeURIComponent(item.file)}/thumb`
     : item.url;
   return (
-    <article className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}>
+    <article
+      className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}
+      data-testid={`review-tile-${item.file}`}
+      draggable
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+    >
       {item.media === 'video' ? (
         <button type="button" className={styles.tileImage} aria-label={`预览 ${item.file}`} onClick={onPreview}>
           <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
@@ -879,6 +1164,166 @@ function ReviewTile({
         <span>{item.source}</span>
       </div>
     </article>
+  );
+}
+
+function ReviewFolderRail({
+  folders,
+  counts,
+  total,
+  unfiled,
+  filter,
+  selectionCount,
+  dropTarget,
+  moving = false,
+  loading = false,
+  degraded = false,
+  error = null,
+  onFilter,
+  onCreate,
+  onRename,
+  onDelete,
+  onBatchMove,
+  onDragOverFolder,
+  onDropFolder,
+  onDragLeaveFolder,
+}: {
+  folders: ReviewFolder[];
+  counts: Map<string, number>;
+  total: number;
+  unfiled: number;
+  filter: string;
+  selectionCount: number;
+  dropTarget: string | null;
+  moving?: boolean;
+  loading?: boolean;
+  degraded?: boolean;
+  error?: string | null;
+  onFilter: (folderId: string) => void;
+  onCreate: () => void;
+  onRename: (folder: ReviewFolder) => void;
+  onDelete: (folder: ReviewFolder) => void;
+  onBatchMove: (folderId: string) => void;
+  onDragOverFolder: (folderId: string | null, event: React.DragEvent<HTMLElement>) => void;
+  onDropFolder: (folderId: string | null, event: React.DragEvent<HTMLElement>) => void;
+  onDragLeaveFolder: () => void;
+}) {
+  const folderRow = (folder: ReviewFolder) => {
+    const count = counts.get(folder.id) ?? 0;
+    return (
+      <div
+        key={folder.id}
+        className={`${styles.folderRow} ${filter === folder.id ? styles.folderRowActive : ''} ${dropTarget === folder.id ? styles.folderRowDrop : ''}`}
+        data-testid={`review-folder-${folder.id}`}
+        onDragOver={(event) => onDragOverFolder(folder.id, event)}
+        onDragLeave={onDragLeaveFolder}
+        onDrop={(event) => onDropFolder(folder.id, event)}
+      >
+        <button
+          type="button"
+          className={styles.folderFilter}
+          aria-pressed={filter === folder.id}
+          aria-label={`${folder.name}，${count} 张`}
+          onClick={() => onFilter(folder.id)}
+        >
+          <Icon name="folder" size={14} />
+          <span className={styles.folderName}>{folder.name}</span>
+          <span className={styles.folderCount}>{count}</span>
+        </button>
+        <span className={styles.folderActions}>
+          <IconButton
+            size="sm"
+            icon="settings"
+            label={`重命名文件夹 ${folder.name}`}
+            onClick={() => onRename(folder)}
+          />
+          <IconButton
+            size="sm"
+            icon="trash"
+            label={`删除文件夹 ${folder.name}`}
+            onClick={() => onDelete(folder)}
+          />
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <aside className={styles.folderRail} aria-label="虚拟文件夹">
+      <div className={styles.folderRailHead}>
+        <div>
+          <span className={styles.folderEyebrow}>VIRTUAL FOLDERS</span>
+          <strong>审核分组</strong>
+        </div>
+        <IconButton icon="plus" label="新建虚拟文件夹" onClick={onCreate} />
+      </div>
+      <p className={styles.folderHint}>只整理审核视图；导出始终平铺，不创建真实目录。</p>
+
+      <div className={styles.folderList}>
+        <button
+          type="button"
+          className={`${styles.folderAll} ${filter === 'all' ? styles.folderRowActive : ''}`}
+          aria-pressed={filter === 'all'}
+          onClick={() => onFilter('all')}
+        >
+          <Icon name="grid" size={14} />
+          <span>全部图片</span>
+          <span className={styles.folderCount}>{total}</span>
+        </button>
+
+        <div
+          className={`${styles.folderRow} ${styles.unfiledRow} ${filter === 'unfiled' ? styles.folderRowActive : ''} ${dropTarget === 'unfiled' ? styles.folderRowDrop : ''}`}
+          onDragOver={(event) => onDragOverFolder(null, event)}
+          onDragLeave={onDragLeaveFolder}
+          onDrop={(event) => onDropFolder(null, event)}
+        >
+          <button
+            type="button"
+            className={styles.folderFilter}
+            aria-pressed={filter === 'unfiled'}
+            aria-label={`未分组 (Unfiled)，${unfiled} 张`}
+            onClick={() => onFilter('unfiled')}
+          >
+            <Icon name="folder" size={14} />
+            <span className={styles.folderName}>未分组 <small>(Unfiled)</small></span>
+            <span className={styles.folderCount}>{unfiled}</span>
+          </button>
+        </div>
+
+        {loading && <span className={styles.folderLoading}>读取分组…</span>}
+        {folders.map(folderRow)}
+        {!loading && !folders.length && (
+          <span className={styles.folderEmpty}>还没有虚拟文件夹</span>
+        )}
+      </div>
+
+      {selectionCount > 0 && (
+        <label className={styles.batchMove}>
+          <span>已选 {selectionCount} 张</span>
+          <select
+            aria-label="批量移动到文件夹"
+            defaultValue=""
+            disabled={moving}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value) onBatchMove(value);
+              event.currentTarget.value = '';
+            }}
+          >
+            <option value="">移动到…</option>
+            <option value="unfiled">未分组 (Unfiled)</option>
+            {folders.map((folder) => (
+              <option key={folder.id} value={folder.id}>{folder.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {error && <p className={styles.folderWarning}>{error}</p>}
+      {degraded && (
+        <p className={styles.folderWarning}>分组元数据损坏，已临时按未分组显示；图片审核不受影响。</p>
+      )}
+    </aside>
   );
 }
 

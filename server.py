@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -1433,6 +1434,387 @@ class BatchFilesBody(BaseModel):
     files: list[str]
 
 
+class ReviewFolderBody(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class ReviewFolderMoveBody(BaseModel):
+    files: list[str] = Field(min_length=1, max_length=1000)
+    folder_id: str | None = None
+
+
+_REVIEW_FOLDER_SCHEMA = 1
+_REVIEW_UNFILED_ID = "unfiled"
+_REVIEW_FOLDER_ID_RE = re.compile(r"^vf_[0-9a-f]{10}$")
+_REVIEW_FOLDERS_LOCK = threading.RLock()
+
+
+def _review_folder_now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _review_folder_path(name: str) -> Path:
+    return DATA_DIR / "review" / name / "folders.json"
+
+
+def _review_dataset_exists(name: str) -> bool:
+    if not name or not _NAME_RE.fullmatch(name):
+        return False
+    return ((DATA_DIR / "raw" / name).is_dir()
+            or (DATA_DIR / "dataset" / name).is_dir())
+
+
+def _review_existing_items(name: str) -> set[str]:
+    """Current item names for dangling-reference cleanup.
+
+    Review items are normally raw media names, but the same metadata can be
+    addressed with an assembled dataset item name. Include both sides and the
+    rejected bucket so moving a review image aside does not immediately lose
+    its folder membership.
+    """
+    found: set[str] = set()
+    raw = DATA_DIR / "raw" / name
+    for folder in (raw, raw / "_rejected"):
+        if not folder.is_dir():
+            continue
+        found.update(
+            path.name for path in folder.iterdir()
+            if path.is_file() and path.suffix.lower() in fetch.MEDIA_EXTS
+        )
+    dataset = DATA_DIR / "dataset" / name
+    if dataset.is_dir():
+        found.update(
+            path.name for path in dataset.iterdir()
+            if path.is_file() and path.suffix.lower() in _DATASET_EXTS
+        )
+    return found
+
+
+def _review_folder_state(name: str) -> dict:
+    return {
+        "schema": _REVIEW_FOLDER_SCHEMA,
+        "dataset": name,
+        "revision": 0,
+        "updated_at": "",
+        "folders": [],
+        "assignments": {},
+        "degraded": False,
+    }
+
+
+def _review_folder_response(state: dict, **extra) -> dict:
+    return {
+        **state,
+        "unfiled_id": _REVIEW_UNFILED_ID,
+        **extra,
+    }
+
+
+def _review_quarantine_metadata(path: Path) -> None:
+    """Keep a damaged metadata file readable for diagnosis, never overwrite it."""
+    if not path.exists():
+        return
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"folders.corrupt-{stamp}.json")
+    if target.exists():
+        target = path.with_name(f"folders.corrupt-{stamp}-{uuid.uuid4().hex[:6]}.json")
+    try:
+        os.replace(path, target)
+    except OSError:
+        pass
+
+
+def _save_review_folder_state_unlocked(name: str, state: dict) -> None:
+    path = _review_folder_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": _REVIEW_FOLDER_SCHEMA,
+        "dataset": name,
+        "revision": int(state.get("revision") or 0),
+        "updated_at": state.get("updated_at") or _review_folder_now(),
+        "folders": state.get("folders") or [],
+        "assignments": state.get("assignments") or {},
+    }
+    _write_text_atomic(
+        path, json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
+
+
+def _load_review_folder_state_unlocked(
+    name: str, *, existing_items: set[str] | None = None,
+) -> dict:
+    """Read, validate and prune folder metadata; malformed input degrades empty."""
+    state = _review_folder_state(name)
+    path = _review_folder_path(name)
+    if not path.is_file():
+        return state
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _review_quarantine_metadata(path)
+        state["degraded"] = True
+        return state
+    if not isinstance(payload, dict):
+        _review_quarantine_metadata(path)
+        state["degraded"] = True
+        return state
+
+    raw_folders = payload.get("folders")
+    raw_assignments = payload.get("assignments")
+    if not isinstance(raw_folders, list) or not isinstance(raw_assignments, dict):
+        _review_quarantine_metadata(path)
+        state["degraded"] = True
+        return state
+
+    changed = False
+    folders: list[dict] = []
+    ids: set[str] = set()
+    names: set[str] = set()
+    for entry in raw_folders:
+        if not isinstance(entry, dict):
+            changed = True
+            continue
+        folder_id = str(entry.get("id") or "")
+        folder_name = str(entry.get("name") or "").strip()
+        if (not _REVIEW_FOLDER_ID_RE.fullmatch(folder_id)
+                or folder_id in ids or not folder_name
+                or len(folder_name) > 160
+                or any(ord(char) < 32 for char in folder_name)
+                or folder_name.casefold() in names):
+            changed = True
+            continue
+        created = str(entry.get("created_at") or "")
+        updated = str(entry.get("updated_at") or created or "")
+        if not created:
+            created = _review_folder_now()
+            changed = True
+        if not updated:
+            updated = created
+            changed = True
+        ids.add(folder_id)
+        names.add(folder_name.casefold())
+        folders.append({
+            "id": folder_id, "name": folder_name,
+            "created_at": created, "updated_at": updated,
+        })
+
+    existing = (_review_existing_items(name)
+                if existing_items is None else existing_items)
+    assignments: dict[str, str] = {}
+    for file, folder_id in raw_assignments.items():
+        if (not isinstance(file, str) or not file
+                or Path(file).name != file
+                or file not in existing
+                or folder_id not in ids):
+            changed = True
+            continue
+        assignments[file] = str(folder_id)
+
+    try:
+        revision = max(0, int(payload.get("revision") or 0))
+    except (TypeError, ValueError):
+        revision = 0
+        changed = True
+    state.update({
+        "revision": revision,
+        "updated_at": str(payload.get("updated_at") or ""),
+        "folders": folders,
+        "assignments": assignments,
+    })
+    if changed:
+        state["revision"] += 1
+        state["updated_at"] = _review_folder_now()
+        _save_review_folder_state_unlocked(name, state)
+    return state
+
+
+def _load_review_folder_state(name: str) -> dict:
+    with _REVIEW_FOLDERS_LOCK:
+        return _load_review_folder_state_unlocked(name)
+
+
+def _commit_review_folder_state_unlocked(name: str, state: dict) -> dict:
+    state["revision"] = int(state.get("revision") or 0) + 1
+    state["updated_at"] = _review_folder_now()
+    _save_review_folder_state_unlocked(name, state)
+    return state
+
+
+def _copy_review_folder_assignment(name: str, source: str, destination: str) -> None:
+    """Carry membership from a copied item to its new stable filename."""
+    if not source or not destination or source == destination:
+        return
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+        folder_id = state["assignments"].get(source)
+        if not folder_id:
+            return
+        state["assignments"][destination] = folder_id
+        _commit_review_folder_state_unlocked(name, state)
+
+
+def _remove_review_folder_assignments(name: str, *files: str) -> None:
+    targets = {file for file in files if file}
+    if not targets:
+        return
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+        changed = [file for file in targets if file in state["assignments"]]
+        if not changed:
+            return
+        for file in changed:
+            state["assignments"].pop(file, None)
+        _commit_review_folder_state_unlocked(name, state)
+
+
+def _rename_review_folder_dataset(old_name: str, new_name: str) -> None:
+    """Move the metadata after a dataset rename; names never become directories."""
+    if old_name == new_name:
+        return
+    with _REVIEW_FOLDERS_LOCK:
+        old_path = _review_folder_path(old_name)
+        if not old_path.is_file():
+            return
+        # The raw/dataset directories may already carry the new name, so prune
+        # against the destination's current items rather than the vanished old path.
+        state = _load_review_folder_state_unlocked(
+            old_name, existing_items=_review_existing_items(new_name))
+        new_path = _review_folder_path(new_name)
+        new_path.parent.mkdir(parents=True, exist_ok=True)
+        if new_path.exists():
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = new_path.with_name(
+                f"folders.superseded-{stamp}-{uuid.uuid4().hex[:6]}.json")
+            os.replace(new_path, backup)
+        state["dataset"] = new_name
+        _commit_review_folder_state_unlocked(new_name, state)
+        old_path.unlink(missing_ok=True)
+
+
+def _drop_review_folder_metadata(name: str) -> None:
+    with _REVIEW_FOLDERS_LOCK:
+        _review_folder_path(name).unlink(missing_ok=True)
+
+
+def _folder_name_or_error(raw: str, existing: list[dict], current_id: str = "") -> tuple[str, JSONResponse | None]:
+    name = str(raw or "").strip()
+    if not name or len(name) > 160 or any(ord(char) < 32 for char in name):
+        return "", JSONResponse(
+            {"error": "文件夹名需要 1–160 个可见字符"}, status_code=400)
+    if any(entry["name"].casefold() == name.casefold()
+           and entry["id"] != current_id for entry in existing):
+        return "", JSONResponse(
+            {"error": f"已存在文件夹「{name}」"}, status_code=409)
+    return name, None
+
+
+@app.get("/api/review/{name}/folders")
+def get_review_folders(name: str):
+    if not _review_dataset_exists(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+    return _review_folder_response(state)
+
+
+@app.post("/api/review/{name}/folders")
+def create_review_folder(name: str, body: ReviewFolderBody):
+    if not _review_dataset_exists(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+        folder_name, error = _folder_name_or_error(body.name, state["folders"])
+        if error:
+            return error
+        folder_id = f"vf_{uuid.uuid4().hex[:10]}"
+        while any(entry["id"] == folder_id for entry in state["folders"]):
+            folder_id = f"vf_{uuid.uuid4().hex[:10]}"
+        now = _review_folder_now()
+        state["folders"].append({
+            "id": folder_id, "name": folder_name,
+            "created_at": now, "updated_at": now,
+        })
+        _commit_review_folder_state_unlocked(name, state)
+    return _review_folder_response(state)
+
+
+@app.patch("/api/review/{name}/folders/{folder_id}")
+def rename_review_folder(name: str, folder_id: str, body: ReviewFolderBody):
+    if not _review_dataset_exists(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not _REVIEW_FOLDER_ID_RE.fullmatch(folder_id or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+        folder = next((entry for entry in state["folders"]
+                       if entry["id"] == folder_id), None)
+        if folder is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        folder_name, error = _folder_name_or_error(
+            body.name, state["folders"], current_id=folder_id)
+        if error:
+            return error
+        folder["name"] = folder_name
+        folder["updated_at"] = _review_folder_now()
+        _commit_review_folder_state_unlocked(name, state)
+    return _review_folder_response(state)
+
+
+@app.delete("/api/review/{name}/folders/{folder_id}")
+def delete_review_folder(name: str, folder_id: str):
+    """Delete only the grouping; media files are never touched."""
+    if not _review_dataset_exists(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not _REVIEW_FOLDER_ID_RE.fullmatch(folder_id or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+        if not any(entry["id"] == folder_id for entry in state["folders"]):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        removed_files = sorted(
+            file for file, assigned in state["assignments"].items()
+            if assigned == folder_id)
+        state["folders"] = [entry for entry in state["folders"]
+                            if entry["id"] != folder_id]
+        state["assignments"] = {
+            file: assigned for file, assigned in state["assignments"].items()
+            if assigned != folder_id}
+        _commit_review_folder_state_unlocked(name, state)
+    return _review_folder_response(state, removed_files=removed_files)
+
+
+@app.post("/api/review/{name}/folders/move")
+def move_review_folder_items(name: str, body: ReviewFolderMoveBody):
+    """Move a batch of items into a folder, or to Unfiled with null/unfiled."""
+    if not _review_dataset_exists(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    files = list(dict.fromkeys(body.files))
+    existing = _review_existing_items(name)
+    unknown = [file for file in files
+               if not file or Path(file).name != file or file not in existing]
+    if unknown:
+        return JSONResponse(
+            {"error": f"找不到审核条目: {unknown[0]}"}, status_code=404)
+    target = (body.folder_id or "").strip()
+    if target in {"", _REVIEW_UNFILED_ID}:
+        target = ""
+    with _REVIEW_FOLDERS_LOCK:
+        state = _load_review_folder_state_unlocked(name)
+        if target and not any(entry["id"] == target for entry in state["folders"]):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        changed = False
+        for file in files:
+            if target:
+                if state["assignments"].get(file) != target:
+                    state["assignments"][file] = target
+                    changed = True
+            elif file in state["assignments"]:
+                state["assignments"].pop(file)
+                changed = True
+        if changed:
+            _commit_review_folder_state_unlocked(name, state)
+    return _review_folder_response(state, moved=files)
+
+
 def _unique_batch_files(files: list[str]) -> list[str]:
     """Keep request order while making each batch entry act exactly once."""
     return list(dict.fromkeys(files))
@@ -1917,6 +2299,11 @@ def _duplicate_review_image(job: Job, file: str) -> tuple[dict, dict | None]:
         job.emit({"type": "log",
                   "message": f"已复制 {file} → {dest.name}（caption 随副本保留）"})
         job.save()
+        # Virtual folder membership follows the copy, using the new stable filename.
+        try:
+            _copy_review_folder_assignment(job.name, file, dest.name)
+        except OSError:
+            pass
         crop = crop_entry or {}
         width, height = new_row.get("width", 0), new_row.get("height", 0)
         if crop.get("size"):
@@ -2694,6 +3081,10 @@ def _duplicate_dataset_item(d: Path, file: str) -> dict:
                 items_part.unlink(missing_ok=True)
             if info_part is not None:
                 info_part.unlink(missing_ok=True)
+        try:
+            _copy_review_folder_assignment(d.name, file, dest.name)
+        except OSError:
+            pass
         return new_item
 
 
@@ -5066,6 +5457,12 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
     workflow_manager.rename_dataset(
         old, new_name, old_trigger=old_trigger, new_trigger=new_trigger,
     )
+    if renamed:
+        try:
+            _rename_review_folder_dataset(old, new_name)
+        except OSError:
+            # Review metadata is advisory: a failure must not undo the rename.
+            pass
     if raw_dir.is_dir() and i2i_store.is_i2i(raw_dir):
         patch = {"trigger": new_trigger}
         if body.edit_instruction is not None:
@@ -5367,6 +5764,10 @@ def delete_item(name: str, file: str):
             txt.unlink()
         items = _load_items(d)
         _save_items(d, [i for i in items if i["file"] != file])
+        try:
+            _remove_review_folder_assignments(name, file)
+        except OSError:
+            pass
         return {"ok": True}
 
 
@@ -5873,6 +6274,9 @@ def export_dataset(name: str, trigger: str = ""):
                 {"error": "该采集尚未组装数据集，无法导出（先在画廊「重建」组装）"},
                 status_code=400)
         return JSONResponse({"error": "not found"}, status_code=404)
+    # Virtual review folders live under data/review and are UI-only. Never
+    # resolve assignments here: every export kind stays a flat archive of
+    # direct dataset children (and on-disk layout never has review folders).
     images = sorted(p for p in d.iterdir()
                     if p.is_file() and p.suffix.lower() in _DATASET_EXTS)
     if not images:
@@ -5929,6 +6333,7 @@ def _delete_dataset_unlocked(name: str, raw: bool = False):
                     {"error": f"该 i2i 数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
                     status_code=400)
             shutil.rmtree(raw_dir)
+            _drop_review_folder_metadata(name)
             return {"ok": True, "raw_removed": True, "raw_dir": str(raw_dir)}
         if (DATA_DIR / "raw" / name).is_dir():
             return JSONResponse(
@@ -5946,7 +6351,10 @@ def _delete_dataset_unlocked(name: str, raw: bool = False):
         # in dataset_info.json ("from" can point anywhere)
         shutil.rmtree(raw_dir)
         raw_removed = True
+        _drop_review_folder_metadata(name)
     shutil.rmtree(d)
+    if not raw_dir.is_dir():
+        _drop_review_folder_metadata(name)
     return {"ok": True, "raw_removed": raw_removed,
             "raw_dir": str(raw_dir) if raw_removed else ""}
 
@@ -6853,6 +7261,7 @@ def delete_raw_collection(name: str):
     if not raw.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
     shutil.rmtree(raw)
+    _drop_review_folder_metadata(name)
     return {"ok": True}
 
 

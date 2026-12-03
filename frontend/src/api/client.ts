@@ -57,6 +57,8 @@ import type {
   RawImportResult,
   RawListing,
   ReviewDuplicateResult,
+  ReviewFolderMoveResult,
+  ReviewFoldersState,
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
@@ -215,6 +217,28 @@ class ApiStudioDataSource implements StudioDataSource {
       'POST',
       {},
     );
+  }
+  getReviewFolders(name: string) {
+    return request<ReviewFoldersState>(`/api/review/${pathPart(name)}/folders`);
+  }
+  createReviewFolder(name: string, folderName: string) {
+    return json<ReviewFoldersState>(
+      `/api/review/${pathPart(name)}/folders`, 'POST', { name: folderName });
+  }
+  renameReviewFolder(name: string, folderId: string, folderName: string) {
+    return json<ReviewFoldersState>(
+      `/api/review/${pathPart(name)}/folders/${pathPart(folderId)}`,
+      'PATCH', { name: folderName });
+  }
+  deleteReviewFolder(name: string, folderId: string) {
+    return request<ReviewFoldersState>(
+      `/api/review/${pathPart(name)}/folders/${pathPart(folderId)}`,
+      { method: 'DELETE' });
+  }
+  moveReviewItems(name: string, files: string[], folderId: string | null) {
+    return json<ReviewFolderMoveResult>(
+      `/api/review/${pathPart(name)}/folders/move`, 'POST',
+      { files, folder_id: folderId });
   }
   async findReviewJob(name: string) {
     const jobs = await this.listJobs();

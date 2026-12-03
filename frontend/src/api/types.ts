@@ -238,6 +238,29 @@ export interface ReviewSession {
   rejected: string[];
 }
 
+export interface ReviewFolder {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReviewFoldersState {
+  schema: number;
+  dataset: string;
+  revision: number;
+  updated_at: string;
+  /** Synthetic bucket; it is never stored as a folder id. */
+  unfiled_id: 'unfiled';
+  folders: ReviewFolder[];
+  assignments: Record<string, string>;
+  degraded: boolean;
+}
+
+export interface ReviewFolderMoveResult extends ReviewFoldersState {
+  moved: string[];
+}
+
 export interface ReviewDuplicateResult {
   ok: boolean;
   source: string;

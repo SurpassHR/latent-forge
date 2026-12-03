@@ -57,6 +57,8 @@ import type {
   RawImportResult,
   RawListing,
   ReviewDuplicateResult,
+  ReviewFolderMoveResult,
+  ReviewFoldersState,
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
@@ -120,6 +122,11 @@ export interface StudioDataSource {
   getJob(jobId: string): Promise<JobSnapshot>;
   getReview(jobId: string): Promise<ReviewSession>;
   duplicateReviewItem(jobId: string, file: string): Promise<ReviewDuplicateResult>;
+  getReviewFolders(name: string): Promise<ReviewFoldersState>;
+  createReviewFolder(name: string, folderName: string): Promise<ReviewFoldersState>;
+  renameReviewFolder(name: string, folderId: string, folderName: string): Promise<ReviewFoldersState>;
+  deleteReviewFolder(name: string, folderId: string): Promise<ReviewFoldersState>;
+  moveReviewItems(name: string, files: string[], folderId: string | null): Promise<ReviewFolderMoveResult>;
   findReviewJob(name: string): Promise<JobSummary | null>;
   getSettings(): Promise<UiSettings>;
   saveSettings(settings: UiSettings): Promise<void>;

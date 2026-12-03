@@ -650,7 +650,10 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
                           return;
                         }
                       }
-                      if (event.key === 'Enter' && !event.shiftKey) {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === 'Enter'
+                          && (event.ctrlKey || event.metaKey)
+                          && !event.altKey) {
                         event.preventDefault();
                         void send();
                       }
@@ -739,8 +742,8 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
               <span>{!available
                 ? 'Pi Agent 不可用'
                 : statusQuery.data?.shell_available
-                  ? 'Pi Agent 可执行沙箱命令 · Enter 发送'
-                  : 'Pi Agent · MCP 工具可用 · Enter 发送'}</span>
+                  ? 'Pi Agent 可执行沙箱命令 · Ctrl/⌘+Enter 发送'
+                  : 'Pi Agent · MCP 工具可用 · Ctrl/⌘+Enter 发送'}</span>
             </div>
           </section>
         )}

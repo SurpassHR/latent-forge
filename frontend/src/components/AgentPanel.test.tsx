@@ -41,7 +41,8 @@ describe('AgentPanel', () => {
     await user.hover(launch);
 
     const input = await screen.findByLabelText('Agent 指令');
-    await user.type(input, '检查这个项目下一步该做什么{enter}');
+    await user.type(input, '检查这个项目下一步该做什么');
+    await user.keyboard('{Control>}{Enter}{/Control}');
 
     expect(await screen.findByText(/正在调用|Agent 正在思考/)).toBeInTheDocument();
     const summary = await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 4_000 });
@@ -61,7 +62,9 @@ describe('AgentPanel', () => {
     const user = userEvent.setup();
     renderPanel();
     await user.hover(screen.getByRole('button', { name: '打开 Agent 助手' }));
-    await user.type(await screen.findByLabelText('Agent 指令'), '检查这个项目下一步该做什么{enter}');
+    const input = await screen.findByLabelText('Agent 指令');
+    await user.type(input, '检查这个项目下一步该做什么');
+    await user.keyboard('{Control>}{Enter}{/Control}');
     await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 4_000 });
 
     await user.click(screen.getByRole('button', { name: '开始新的快速对话' }));
@@ -69,6 +72,21 @@ describe('AgentPanel', () => {
       expect(screen.queryByRole('region', { name: 'Agent 输出' })).not.toBeInTheDocument();
     });
     expect(screen.getByLabelText('Agent 指令')).toHaveValue('');
+  });
+
+  it('requires Ctrl+Enter to send instead of sending on Enter alone', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.hover(screen.getByRole('button', { name: '打开 Agent 助手' }));
+    const input = await screen.findByLabelText('Agent 指令');
+
+    await user.type(input, 'draft');
+    await user.keyboard('{Enter}');
+    expect(input).toHaveValue('draft\n');
+    expect(screen.queryByText(/正在调用|Agent 正在思考/)).not.toBeInTheDocument();
+
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(await screen.findByText(/正在调用|Agent 正在思考/)).toBeInTheDocument();
   });
 
   it('folds consecutive command rows behind one expandable summary', async () => {

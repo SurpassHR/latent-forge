@@ -35,7 +35,9 @@ describe('ApiLayout', () => {
 
     const launch = await screen.findByRole('button', { name: '打开 Agent 助手' }, { timeout: 5_000 });
     await user.hover(launch);
-    await user.type(await screen.findByLabelText('Agent 指令'), '检查这个项目下一步该做什么{enter}');
+    const input = await screen.findByLabelText('Agent 指令');
+    await user.type(input, '检查这个项目下一步该做什么');
+    await user.keyboard('{Control>}{Enter}{/Control}');
     await screen.findByRole('region', { name: 'Agent 输出' }, { timeout: 8_000 });
 
     await user.click(screen.getByRole('link', { name: '前往第二页' }));

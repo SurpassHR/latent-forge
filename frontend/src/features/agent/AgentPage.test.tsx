@@ -71,7 +71,8 @@ describe('AgentPage', () => {
     render(withProviders(<AgentPage />));
 
     const input = await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 });
-    await user.type(input, '检查这个项目下一步该做什么{enter}');
+    await user.type(input, '检查这个项目下一步该做什么');
+    await user.keyboard('{Control>}{Enter}{/Control}');
 
     await waitFor(() => {
       expect(screen.getByTestId('location')).toHaveTextContent(/^\/agent\/preview-agent-/);

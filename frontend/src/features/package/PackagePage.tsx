@@ -38,6 +38,7 @@ export function PackagePage() {
   );
   const [caption, setCaption] = useState('');
   const [savingCaption, setSavingCaption] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
   const [deleteItemOpen, setDeleteItemOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteRaw, setDeleteRaw] = useState(false);
@@ -201,6 +202,25 @@ export function PackagePage() {
       pushToast({ message: '图片已从数据集删除', tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '删除失败', tone: 'danger' });
+    }
+  };
+
+  const duplicateItem = async () => {
+    if (!editorItem || duplicating) return;
+    setDuplicating(true);
+    try {
+      const result = await source.duplicateDatasetItem(name, editorItem.file);
+      await refresh();
+      setEditorItem(result.item);
+      setCaption(result.item.caption || '');
+      pushToast({
+        message: `已复制 ${editorItem.file} → ${result.item.file}（caption 已保留）`,
+        tone: 'success',
+      });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '复制失败', tone: 'danger' });
+    } finally {
+      setDuplicating(false);
     }
   };
 
@@ -386,7 +406,7 @@ export function PackagePage() {
         wide
         title={editorItem?.file || '图片标注'}
         onClose={() => setEditorItem(null)}
-        footer={<><Button variant="danger" icon="trash" onClick={() => setDeleteItemOpen(true)}>删除图片</Button><Button onClick={() => setEditorItem(null)}>取消</Button><Button variant="primary" onClick={saveItemCaption} disabled={savingCaption}>保存修改</Button></>}
+        footer={<><Button variant="danger" icon="trash" onClick={() => setDeleteItemOpen(true)}>删除图片</Button><Button icon="plus" onClick={duplicateItem} disabled={duplicating}>{duplicating ? '复制中…' : 'Duplicate'}</Button><Button onClick={() => setEditorItem(null)}>取消</Button><Button variant="primary" onClick={saveItemCaption} disabled={savingCaption}>保存修改</Button></>}
       >
         {editorItem && (
           <div className={styles.itemEditor}>

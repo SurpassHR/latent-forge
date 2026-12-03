@@ -177,6 +177,9 @@ queues, workflows, settings, and the Pi Agent. A few important groups:
 - `GET /api/server`, `GET /api/version` — service status
 - `GET /api/datasets`, `GET /api/datasets/{name}` — dataset inventory and detail
 - `POST /api/jobs`, `GET /api/jobs/{id}/review` — capture and review gates
+- `POST /api/jobs/{id}/review/{file}/duplicate`, `POST /api/datasets/{name}/items/{file}/duplicate`
+  — copy an active image and its caption into the next numbered item; rejected review files must
+  be restored first, and i2i datasets require duplicating the whole pair
 - `GET /api/agent/status`, `GET /api/agent/models`, `PUT/DELETE /api/agent/model`,
   `GET /api/agent/mcp`,
   `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,

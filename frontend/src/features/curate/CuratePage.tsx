@@ -82,6 +82,7 @@ export function CuratePage() {
   const previewSize = useImageSize(previewItem?.url || '', previewItem?.width, previewItem?.height);
   const [frameCount, setFrameCount] = useState(6);
   const [extracting, setExtracting] = useState(false);
+  const [duplicating, setDuplicating] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [refetchOpen, setRefetchOpen] = useState(false);
@@ -169,6 +170,9 @@ export function CuratePage() {
         event.preventDefault();
         setActiveFile(activeItem.file);
         setMode('crop');
+      } else if (event.key.toLowerCase() === 'd' && job && activeItem && activeItem.media === 'image') {
+        event.preventDefault();
+        void duplicateItem(activeItem);
       } else if (event.key === ' ' && activeItem) {
         event.preventDefault();
         setPreviewItem(activeItem);
@@ -232,6 +236,34 @@ export function CuratePage() {
   const updateReviewCache = (updater: (current: ReviewSession) => ReviewSession) => {
     if (!job) return;
     client.setQueryData<ReviewSession>(queryKeys.review(job.id), (current) => current ? updater(current) : current);
+  };
+
+  const duplicateItem = async (item: ReviewItem) => {
+    if (!job || duplicating) return;
+    setDuplicating(item.file);
+    try {
+      const result = await source.duplicateReviewItem(job.id, item.file);
+      updateReviewCache((current) => ({
+        ...current,
+        items: [...current.items, result.item].sort((a, b) => a.file.localeCompare(b.file)),
+      }));
+      clearSelection();
+      setActiveFile(result.item.file);
+      if (result.dataset_item) {
+        void Promise.all([
+          client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+          client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        ]);
+      }
+      pushToast({
+        message: `已复制 ${item.file} → ${result.item.file}（caption 已保留）`,
+        tone: 'success',
+      });
+    } catch (error) {
+      pushToast({ message: error instanceof Error ? error.message : '复制失败', tone: 'danger' });
+    } finally {
+      setDuplicating(null);
+    }
   };
 
   const exclude = async (files: string[]) => {
@@ -508,6 +540,8 @@ export function CuratePage() {
       onCrop={() => activeItem && openCrop(activeItem)}
       onPreview={() => activeItem && setPreviewItem(activeItem)}
       onReject={() => activeItem && void exclude([activeItem.file])}
+      onDuplicate={() => activeItem && void duplicateItem(activeItem)}
+      duplicating={Boolean(activeItem && duplicating === activeItem.file)}
       onRefetch={() => setRefetchOpen(true)}
       onPark={() => setParkOpen(true)}
       onCancel={() => setCancelOpen(true)}
@@ -685,7 +719,10 @@ export function CuratePage() {
                     onPreview={() => setPreviewItem(item)}
                     onCrop={() => openCrop(item)}
                     onReject={() => void exclude([item.file])}
+                    onDuplicate={() => void duplicateItem(item)}
+                    duplicating={duplicating === item.file}
                     canReject={Boolean(job)}
+                    canDuplicate={Boolean(job) && item.media === 'image'}
                   />
                 ))}
               </div>
@@ -701,6 +738,19 @@ export function CuratePage() {
         open={Boolean(previewItem)}
         wide
         title={previewItem ? `${previewItem.source} · ${previewItem.file}` : '预览'}
+        footer={previewItem && job && previewItem.media === 'image' ? (
+          <>
+            <Button onClick={() => setPreviewItem(null)}>关闭</Button>
+            <Button
+              variant="primary"
+              icon="plus"
+              onClick={() => void duplicateItem(previewItem)}
+              disabled={duplicating === previewItem.file}
+            >
+              {duplicating === previewItem.file ? '复制中…' : 'Duplicate 图片'}
+            </Button>
+          </>
+        ) : undefined}
         onClose={() => setPreviewItem(null)}
       >
         {previewItem && (
@@ -768,7 +818,10 @@ function ReviewTile({
   onPreview,
   onCrop,
   onReject,
+  onDuplicate,
+  duplicating = false,
   canReject = true,
+  canDuplicate = true,
 }: {
   jobId?: string;
   item: ReviewItem;
@@ -778,7 +831,10 @@ function ReviewTile({
   onPreview: () => void;
   onCrop: () => void;
   onReject: () => void;
+  onDuplicate: () => void;
+  duplicating?: boolean;
   canReject?: boolean;
+  canDuplicate?: boolean;
 }) {
   const source = useStudioSource();
   const thumb = item.media === 'video'
@@ -813,6 +869,7 @@ function ReviewTile({
         {item.media === 'video' && <Badge>视频</Badge>}
       </span>
       <span className={styles.tileActions}>
+        {canDuplicate && <IconButton icon="plus" label={duplicating ? '复制中' : 'Duplicate'} onClick={onDuplicate} disabled={duplicating} />}
         <IconButton icon="zoom" label="预览" onClick={onPreview} />
         {item.media === 'image' && <IconButton icon="crop" label="裁剪" onClick={onCrop} />}
         {canReject && <IconButton icon="reject" label="排除" onClick={onReject} />}
@@ -837,6 +894,8 @@ function CurateInspector({
   onCrop,
   onPreview,
   onReject,
+  onDuplicate,
+  duplicating = false,
   onRefetch,
   onPark,
   onCancel,
@@ -853,6 +912,8 @@ function CurateInspector({
   onCrop: () => void;
   onPreview: () => void;
   onReject: () => void;
+  onDuplicate: () => void;
+  duplicating?: boolean;
   onRefetch: () => void;
   onPark: () => void;
   onCancel: () => void;
@@ -878,6 +939,11 @@ function CurateInspector({
             </div>
           </div>
           <div className={styles.inspectorActions}>
+            {!rawMode && activeItem.media === 'image' && (
+              <Button size="sm" icon="plus" onClick={onDuplicate} disabled={duplicating}>
+                {duplicating ? '复制中…' : 'Duplicate'}
+              </Button>
+            )}
             <Button size="sm" icon="zoom" onClick={onPreview}>预览</Button>
             {activeItem.media === 'image' && <Button size="sm" icon="crop" onClick={onCrop}>裁剪</Button>}
             {!rawMode && <Button size="sm" variant="danger" icon="reject" onClick={onReject}>排除</Button>}
@@ -934,6 +1000,7 @@ function CurateInspector({
       <div className={styles.shortcuts}>
         <span><kbd>J</kbd><kbd>K</kbd> 移动</span>
         <span><kbd>X</kbd> 排除</span>
+        {!rawMode && <span><kbd>D</kbd> Duplicate</span>}
         <span><kbd>C</kbd> 裁剪</span>
         <span><kbd>Space</kbd> 预览</span>
         <span><kbd>Shift</kbd><kbd>⌘</kbd> 连选</span>

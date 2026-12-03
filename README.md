@@ -34,7 +34,8 @@
 - **采集**：按“采集什么 / 质量与数量 / 产出方式”组织表单，支持多源独立关键词、跨源去重、
   本地打标模式、触发词和自动放大。开始后同页切换为实时工作台，显示阶段轨道、进度和日志；
   素材到位时只提示，不会未经点击强行换页。
-- **审核 / 放大 / 裁剪分离**：Curate 只做保留与排除；Upscale 调用 Modal T4 上的 headless
+- **审核 / 放大 / 裁剪分离**：Curate 做保留、排除与手动 Duplicate（复制图片和 caption，
+  按下一个 `NNNN` 分配，已排除项需先恢复）；Upscale 调用 Modal T4 上的 headless
   SeedVR2；Crop 只裁剪 `_hr_src` 放大图并写 `_hr`，raw 原图永远保留。裁剪遍完成前服务端
   拒绝开始打标。每张可显式「跳过裁剪」（原样复制到 `_hr`）；完成裁剪遍时未裁项也按跳过处理。
 - **打标**：联系表里选中的图就是检查器正在编辑的对象（标题带 `001 · 文件名`），切换图片会先把
@@ -437,6 +438,9 @@ latent-forge/
   「确认，开始打标」在界面上同样是禁用的）；响应含 `rejected` 当前批次已排除文件名 ·
   `POST /api/jobs/{id}/review/reject` 批量排除 `{files: string[]}` ·
   `POST /api/jobs/{id}/review/restore` 批量恢复已排除文件名 ·
+  `POST /api/jobs/{id}/review/{file}/duplicate` 复制本轮图片为新的 `NNNN.<ext>` 条目
+  （caption 一并复制，副本立即加入当前审核视图；若数据集已组装，也会同步追加
+  `items.json` / `dataset_info.json`。已排除项不可复制，需先恢复）·
   `POST /api/jobs/{id}/crop-done` 标记本轮裁剪完成（仅审核阶段；补抓的新一批会重置）·
   `DELETE /api/jobs/{id}/review/{file}` 删除单个媒体（立刻移入 `_rejected/`）·
   `POST /api/jobs/{id}/review/{file}/crop` 桶裁剪（`{x,y,w,h}` 取当前图的比例框，
@@ -448,7 +452,10 @@ latent-forge/
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
   · `GET /api/datasets/{name}` 明细（已组装返回 `built: true`、`mtime`；未组装时返回原始抓取视图，
   `has_raw` = 是否还有原始采集目录）
-- `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图
+- `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图 ·
+  `POST .../items/{file}/duplicate` 复制为下一个空闲 `NNNN.<ext>`（流式 `.part` 写入，
+  同步更新 `items.json` / `dataset_info.json`，不覆盖已有文件；裁剪状态与 `_original/` 一并复制，
+  i2i 单张会返回 409，需复制整个 start/end 配对）
 - `POST /api/datasets/{name}/items` 上传 · `POST .../items/{file}/recaption` 重打标
 - `POST /api/datasets/import` 导入 kohya 成对目录（`{source_dir, name?, trigger?}`；
   复制进 `data/raw/<名>` 并立刻组装，返回导入/跳过/近重复统计；同名已有 409，目录不存在 400）

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### 审核页复制图片
+
+- 审核联系表、单图检查器和预览弹窗新增 **Duplicate**（快捷键 `D`）：把当前图片复制成新的 `NNNN.<ext>` 条目，caption 一并保留，副本立即出现在当前审核视图并选中。
+- 新增 `POST /api/jobs/{id}/review/{file}/duplicate` 与 `POST /api/datasets/{name}/items/{file}/duplicate`；文件走 `.part` 流式复制后原子发布，序号分配与数据集写操作共用锁，连续或并发复制不会撞名/覆盖。
+- 数据集副本同步写入 `items.json` 与 `dataset_info.json`（图片/已打标/未打标计数），并事务式回滚元数据与半文件；手工 Duplicate 不做内容去重。
+- 审核轮次若对应已经组装的数据集，副本会立即以 `src=<新 raw 文件>` 追加到 `items.json` / `dataset_info.json`；之后补抓的增量组装会识别该来源，不会重复追加。
+- 审核图已裁剪时，副本会同时复制 `crops.json` 记录与 `_original/` 原图，尺寸/恢复原图行为保持一致；i2i 数据集不支持单张复制（返回 409，避免破坏 start/end 配对），caption 文本符号链接也不会被跟随读取。
+- 已排除（rejected）条目明确不可复制：前端不提供入口，后端返回 `409` 并提示先恢复；active / pending / accepted 条目均可复制。
+- 新增后端序号、caption、双清单同步、并发、拒绝覆盖、非法路径和 rejected 用例，以及审核页按钮/快捷键和 Playwright 流程测试。
+
 ### 实验性节点工作流与子代理
 
 - 新增 `LDS_WORKFLOW_AGENTS=1` 实验开关：主 Agent 可用 `studio_workflow_plan` 创建节点 DAG，每个工作节点启动独立 Pi 子会话并由 `workflow_node_result` 返回结构化结果。

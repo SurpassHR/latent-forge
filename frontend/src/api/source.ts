@@ -28,6 +28,7 @@ import type {
   CropStatus,
   CropSaveResult,
   DatasetDetail,
+  DatasetDuplicateResult,
   I2iImportResult,
   I2iFromCollectionsInput,
   DatasetConfigInput,
@@ -55,6 +56,7 @@ import type {
   PresetResponse,
   RawImportResult,
   RawListing,
+  ReviewDuplicateResult,
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
@@ -117,6 +119,7 @@ export interface StudioDataSource {
   listJobs(): Promise<JobSummary[]>;
   getJob(jobId: string): Promise<JobSnapshot>;
   getReview(jobId: string): Promise<ReviewSession>;
+  duplicateReviewItem(jobId: string, file: string): Promise<ReviewDuplicateResult>;
   findReviewJob(name: string): Promise<JobSummary | null>;
   getSettings(): Promise<UiSettings>;
   saveSettings(settings: UiSettings): Promise<void>;
@@ -142,6 +145,7 @@ export interface StudioDataSource {
   extractEvenFrames(jobId: string, file: string, count: number): Promise<string[]>;
 
   getRawListing(name: string): Promise<RawListing>;
+  duplicateDatasetItem(name: string, file: string): Promise<DatasetDuplicateResult>;
   importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste'): Promise<RawImportResult>;
   cropRawItem(
     name: string,

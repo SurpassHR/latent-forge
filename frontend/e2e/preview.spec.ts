@@ -62,6 +62,24 @@ test('multi-selects review items from the tile checkbox', async ({ page }) => {
   await expect(page.getByText('当前 3 / 12')).toBeVisible();
 });
 
+test('duplicates a review image and keeps it in the current gallery', async ({ page }, testInfo) => {
+  await page.goto('/#/preview/library');
+  await page.getByRole('button', { name: '立即审核' }).click();
+  await expect(page.getByText('12 张待审核')).toBeVisible();
+
+  const tile = page.locator('article').first();
+  await tile.hover();
+  await tile.getByRole('button', { name: 'Duplicate' }).click();
+
+  await expect(page.getByText(/已复制 preview_001\.jpg → 0000\.jpg/)).toBeVisible();
+  await expect(page.getByText('13 张待审核')).toBeVisible();
+  await expect(page.getByText('0000.jpg', { exact: true })).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath('review-duplicate.png'),
+    fullPage: true,
+  });
+});
+
 test('shows the image resolution below a review preview', async ({ page }) => {
   await page.goto('/#/preview/library');
   await page.getByRole('button', { name: '立即审核' }).click();

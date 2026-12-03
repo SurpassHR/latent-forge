@@ -1532,25 +1532,32 @@ def submit_review(job_id: str, body: ReviewBody):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"}, status_code=400)
     if body.action not in {"approve", "refetch"}:
         return JSONResponse({"error": "action 必须是 approve 或 refetch"}, status_code=400)
-    if job.dormant:
-        # parked (or restart-recovered): no thread is waiting on the gate, so
-        # setting the event alone would leave a stale decision that the next
-        # resume consumes straight away. Re-arm it and let the live gate read
-        # the decision instead.
-        job.dormant = False
-        job.parked = False
-        manager._start(job, skip_fetch=True)
-    job.review_decisions = {"rejected": body.rejected, "action": body.action}
-    job.review_event.set()
-    return {"ok": True}
+    with _DATASET_WRITE_LOCK:
+        if job.status != "review":
+            return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                                status_code=400)
+        if job.dormant:
+            # parked (or restart-recovered): no thread is waiting on the gate, so
+            # setting the event alone would leave a stale decision that the next
+            # resume consumes straight away. Re-arm it and let the live gate read
+            # the decision instead.
+            job.dormant = False
+            job.parked = False
+            manager._start(job, skip_fetch=True)
+        job.review_decisions = {"rejected": body.rejected, "action": body.action}
+        job.review_event.set()
+        return {"ok": True}
 
 
 @app.delete("/api/jobs/{job_id}/review/{file}")
 def delete_review_item(job_id: str, file: str):
+    with _DATASET_WRITE_LOCK:
+        return _delete_review_item_unlocked(job_id, file)
+
+
+def _delete_review_item_unlocked(job_id: str, file: str):
     """Throw one media item out of the review set, right away (the ✕ button).
 
     The file is parked in <raw>/_rejected/ — exactly what the batch exclusion
@@ -1587,6 +1594,11 @@ def delete_review_item(job_id: str, file: str):
 
 @app.post("/api/jobs/{job_id}/review/reject")
 def reject_review_items(job_id: str, body: BatchFilesBody):
+    with _DATASET_WRITE_LOCK:
+        return _reject_review_items_unlocked(job_id, body)
+
+
+def _reject_review_items_unlocked(job_id: str, body: BatchFilesBody):
     """Exclude several review items at once, without partial moves.
 
     The whole batch is checked before anything is touched: every entry must be
@@ -1651,6 +1663,11 @@ def reject_review_items(job_id: str, body: BatchFilesBody):
 
 @app.post("/api/jobs/{job_id}/review/restore")
 def restore_review_items(job_id: str, body: BatchFilesBody):
+    with _DATASET_WRITE_LOCK:
+        return _restore_review_items_unlocked(job_id, body)
+
+
+def _restore_review_items_unlocked(job_id: str, body: BatchFilesBody):
     """Bring this job's excluded media back into the current review round.
 
     Only names this job parked are moved. Already-restored active files are an
@@ -1711,6 +1728,41 @@ def restore_review_items(job_id: str, body: BatchFilesBody):
             "rejected_count": len(rejected)}
 
 
+@app.post("/api/jobs/{job_id}/review/{file}/duplicate")
+def duplicate_review_item(job_id: str, file: str):
+    """Duplicate one active, non-rejected review image into this round."""
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    if job.status != "review":
+        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                            status_code=400)
+    if not file or Path(file).name != file:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if Path(file).suffix.lower() not in fetch.IMAGE_EXTS:
+        return JSONResponse({"error": "只支持复制图片"}, status_code=400)
+    try:
+        item, dataset_item = _duplicate_review_image(job, file)
+    except PermissionError:
+        return JSONResponse(
+            {"error": "已排除的图片不能复制；请先恢复它再试"},
+            status_code=409)
+    except FileNotFoundError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    except FileExistsError:
+        return JSONResponse({"error": "目标序号已被占用，拒绝覆盖"}, status_code=409)
+    except ReviewDuplicateConflict:
+        return JSONResponse({"error": "审核状态已变化，请刷新后再试"}, status_code=409)
+    except (OSError, ValueError) as exc:
+        return JSONResponse({"error": f"复制失败：{exc}"}, status_code=400)
+    if dataset_item is not None:
+        dataset_item = {**dataset_item,
+                        "url": f"/data/dataset/{job.name}/{dataset_item['file']}",
+                        "built": True}
+    return {"ok": True, "source": file, "item": item,
+            "dataset_item": dataset_item}
+
+
 class CropBody(BaseModel):
     # crop rectangle as fractions (0..1) of the current image
     x: float = Field(ge=0.0, le=1.0)
@@ -1733,6 +1785,156 @@ def _review_image(job: Job, file: str):
     return img, None
 
 
+class ReviewDuplicateConflict(RuntimeError):
+    """The job left review while a duplicate was waiting for the write lock."""
+
+
+def _duplicate_review_image(job: Job, file: str) -> tuple[dict, dict | None]:
+    """Clone an active review image plus its caption into a fresh numbered raw item.
+
+    Rejected media is intentionally not duplicable: it is no longer part of the
+    current review view and its source lives in ``_rejected/``. The API says so
+    explicitly instead of silently resurrecting a discarded item.
+    """
+    raw_dir = DATA_DIR / "raw" / job.name
+    with _DATASET_WRITE_LOCK:
+        if job.status != "review" or job.review_event.is_set():
+            raise ReviewDuplicateConflict()
+        source = raw_dir / file
+        if file in job.deleted or (raw_dir / "_rejected" / file).is_file():
+            raise PermissionError(file)
+        if not _is_direct_child_file(source, raw_dir) \
+                or source.suffix.lower() not in fetch.IMAGE_EXTS:
+            raise FileNotFoundError(file)
+        if job.review_files is not None and file not in job.review_files:
+            raise FileNotFoundError(file)
+
+        index = _next_numbered_index(raw_dir, extra_dirs=tuple(
+            raw_dir / folder for folder in
+            ("_rejected", "_original", "_norm", "_hr", "_hr_src")
+        ))
+        dest = raw_dir / f"{index:04d}{source.suffix.lower()}"
+        while dest.exists():
+            index += 1
+            dest = raw_dir / f"{index:04d}{source.suffix.lower()}"
+        meta_path = raw_dir / "meta.jsonl"
+        old_meta = meta_path.read_text() if meta_path.is_file() else None
+        caps_path = raw_dir / "captions.json"
+        old_caps = caps_path.read_text() if caps_path.is_file() else None
+        crops_path = raw_dir / "crops.json"
+        old_crops = crops_path.read_text() if crops_path.is_file() else None
+        row = next((entry for entry in _meta_rows(raw_dir)
+                    if entry.get("file") == file), {})
+        crops = read_crops(raw_dir)
+        source_crop = crops.get(file) or {}
+        new_row = {**row, "file": dest.name}
+        if new_row.get("post_id"):
+            new_row["post_id"] = f"{new_row['post_id']}:duplicate"
+
+        meta_text = old_meta or ""
+        if meta_text and not meta_text.endswith("\n"):
+            meta_text += "\n"
+        meta_text += json.dumps(new_row, ensure_ascii=False) + "\n"
+
+        caps_text = None
+        caption_row = None
+        if old_caps is not None:
+            try:
+                captions = json.loads(old_caps)
+            except ValueError:
+                captions = {}
+            if isinstance(captions, dict) and file in captions:
+                source_caption = captions[file]
+                caption_row = source_caption if isinstance(source_caption, dict) else {}
+                captions[dest.name] = source_caption.copy() \
+                    if isinstance(source_caption, dict) else source_caption
+                caps_text = json.dumps(captions, ensure_ascii=False, indent=1)
+
+        crop_entry = None
+        crops_text = None
+        original_source = None
+        original_dest = None
+        if source_crop:
+            crop_entry = {**source_crop, "file": dest.name, "dropped_variants": []}
+            crops[dest.name] = crop_entry
+            crops_text = json.dumps(crops, ensure_ascii=False, indent=1)
+            source_backup = raw_dir / "_original" / file
+            if _is_direct_child_file(source_backup, raw_dir / "_original"):
+                original_source = source_backup
+                original_dest = raw_dir / "_original" / dest.name
+
+        parts: list[Path] = []
+        dataset_item = None
+        image_published = original_published = False
+        meta_published = caps_published = crops_published = False
+        try:
+            meta_part = _stage_text(meta_path, meta_text)
+            parts.append(meta_part)
+            caps_part = _stage_text(caps_path, caps_text) if caps_text is not None else None
+            if caps_part is not None:
+                parts.append(caps_part)
+            crops_part = _stage_text(crops_path, crops_text) if crops_text is not None else None
+            if crops_part is not None:
+                parts.append(crops_part)
+            _copy_new_file(source, dest)
+            image_published = True
+            if original_source is not None and original_dest is not None:
+                original_dest.parent.mkdir(parents=True, exist_ok=True)
+                _copy_new_file(original_source, original_dest)
+                original_published = True
+            os.replace(meta_part, meta_path)
+            meta_published = True
+            if caps_part is not None:
+                os.replace(caps_part, caps_path)
+                caps_published = True
+            if crops_part is not None:
+                os.replace(crops_part, crops_path)
+                crops_published = True
+            out_dir = DATA_DIR / "dataset" / job.name
+            if out_dir.is_dir():
+                dataset_item = _clone_review_into_dataset(
+                    out_dir, raw_dir, dest.name, new_row,
+                    str((caption_row or {}).get("caption") or ""),
+                )
+        except Exception:
+            if meta_published:
+                _restore_text(meta_path, old_meta)
+            if caps_published:
+                _restore_text(caps_path, old_caps)
+            if crops_published:
+                _restore_text(crops_path, old_crops)
+            if original_published and original_dest is not None:
+                original_dest.unlink(missing_ok=True)
+            if image_published:
+                dest.unlink(missing_ok=True)
+            raise
+        finally:
+            for part in parts:
+                part.unlink(missing_ok=True)
+
+        if job.review_files is not None:
+            job.review_files.append(dest.name)
+        job.emit({"type": "log",
+                  "message": f"已复制 {file} → {dest.name}（caption 随副本保留）"})
+        job.save()
+        crop = crop_entry or {}
+        width, height = new_row.get("width", 0), new_row.get("height", 0)
+        if crop.get("size"):
+            width, height = crop["size"]
+        return {
+            "file": dest.name,
+            "url": f"/data/raw/{job.name}/{dest.name}",
+            "media": "image",
+            "source": new_row.get("source", ""),
+            "width": width,
+            "height": height,
+            "cropped": bool(crop),
+            "src_size": crop.get("orig_size") or None,
+            "rating": new_row.get("rating", ""),
+            "tags": new_row.get("tags", [])[:10],
+        }, dataset_item
+
+
 def _job_bucket(job: Job, width: int, height: int) -> dict | None:
     """The kohya bucket a WxH image lands in for the job's preset, if any."""
     preset_id = job.cfg.preset if job.cfg else job.params.get("preset", "")
@@ -1741,6 +1943,11 @@ def _job_bucket(job: Job, width: int, height: int) -> dict | None:
 
 @app.post("/api/jobs/{job_id}/review/{file}/crop")
 def crop_review_item(job_id: str, file: str, body: CropBody):
+    with _DATASET_WRITE_LOCK:
+        return _crop_review_item_unlocked(job_id, file, body)
+
+
+def _crop_review_item_unlocked(job_id: str, file: str, body: CropBody):
     """Crop one reviewed image to the chosen rectangle (the 「✂ 裁剪」 button).
 
     The box comes in as fractions of the current image; the file is cropped in
@@ -1775,6 +1982,11 @@ def crop_review_item(job_id: str, file: str, body: CropBody):
 
 @app.delete("/api/jobs/{job_id}/review/{file}/crop")
 def restore_review_item(job_id: str, file: str):
+    with _DATASET_WRITE_LOCK:
+        return _restore_review_item_unlocked(job_id, file)
+
+
+def _restore_review_item_unlocked(job_id: str, file: str):
     """Undo the crop on one image: copy the pristine original back."""
     job = manager.jobs.get(job_id)
     if not job:
@@ -2187,6 +2399,8 @@ from ldp import __version__
 _NAME_RE = re.compile(r"^[\w\u4e00-\u9fff\-]+$")
 _FILE_RE = re.compile(r"^[\w\-]+\.(jpg|jpeg|png|webp)$", re.I)
 _DATASET_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+_NUMBERED_ITEM_RE = re.compile(r"^(\d{4})\.")
+_DATASET_WRITE_LOCK = threading.RLock()
 
 
 def _dataset_dir(name: str) -> Path | None:
@@ -2299,6 +2513,279 @@ def _with_dataset_trigger(body: dict) -> dict:
 
 def _save_items(d: Path, items: list[dict]):
     (d / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
+
+
+def _stage_text(path: Path, text: str) -> Path:
+    """Write a sibling ``.part`` file and fsync it before it is published."""
+    part = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
+    try:
+        with part.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return part
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+
+
+def _write_text_atomic(path: Path, text: str):
+    part = _stage_text(path, text)
+    try:
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _copy_new_file(src: Path, dest: Path):
+    """Stream a file through ``.part`` and publish it without overwriting."""
+    if dest.exists():
+        raise FileExistsError(dest)
+    part = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.part")
+    try:
+        with src.open("rb") as source, part.open("xb") as target:
+            shutil.copyfileobj(source, target, length=1 << 20)
+            target.flush()
+            os.fsync(target.fileno())
+        if part.stat().st_size != src.stat().st_size:
+            raise OSError(f"复制大小不一致: {src.name}")
+        try:
+            os.link(part, dest)
+        except FileExistsError:
+            raise
+        except OSError:
+            # Some filesystems cannot hardlink. Keep the no-overwrite contract
+            # for the app's concurrent requests; the dataset lock serializes them.
+            if dest.exists():
+                raise FileExistsError(dest)
+            os.replace(part, dest)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _is_direct_child_file(path: Path, directory: Path) -> bool:
+    """A regular file that resolves to a direct child of ``directory``.
+
+    The resolved-parent check keeps a symlink inside the folder from turning
+    a bare file name into a read of somewhere else on disk.
+    """
+    try:
+        return path.is_file() and path.resolve(strict=True).parent == directory.resolve()
+    except OSError:
+        return False
+
+
+def _next_numbered_index(directory: Path, items: list[dict] | None = None,
+                         extra_dirs: tuple[Path, ...] = ()) -> int:
+    """Lowest unused ``NNNN`` across the manifest, media and caption files."""
+    used = set()
+    for item in items or []:
+        match = _NUMBERED_ITEM_RE.match(str(item.get("file") or ""))
+        if match:
+            used.add(int(match.group(1)))
+    for folder in (directory, *extra_dirs):
+        if not folder.is_dir():
+            continue
+        for path in folder.iterdir():
+            match = _NUMBERED_ITEM_RE.match(path.name)
+            if match:
+                used.add(int(match.group(1)))
+    index = 0
+    while index in used:
+        index += 1
+    if index > 9999:
+        raise ValueError("四位编号已用尽")
+    return index
+
+
+def _dataset_item_from_disk(d: Path, file: str) -> dict | None:
+    image = d / file
+    if not image.is_file():
+        return None
+    txt = image.with_suffix(".txt")
+    caption = txt.read_text().strip() if txt.is_file() else ""
+    return {"file": file, "src": None, "tags": [], "caption": caption,
+            "captioned": bool(caption)}
+
+
+def _restore_text(path: Path, original: str | None):
+    if original is None:
+        path.unlink(missing_ok=True)
+    else:
+        _write_text_atomic(path, original)
+
+
+def _duplicate_dataset_item(d: Path, file: str) -> dict:
+    """Clone one assembled dataset entry without re-encoding its pixels.
+
+    Callers must pass a bare file name that already exists in ``items.json``
+    (legacy disk-only entries are accepted). A process-wide lock serializes
+    allocation and manifest publication so concurrent duplicates cannot pick
+    the same ``NNNN``.
+    """
+    if not file or Path(file).name != file or not _FILE_RE.fullmatch(file):
+        raise FileNotFoundError(file)
+    with _DATASET_WRITE_LOCK:
+        source = d / file
+        if not _is_direct_child_file(source, d) \
+                or source.suffix.lower() not in _DATASET_EXTS:
+            raise FileNotFoundError(file)
+        items = _load_items(d)
+        source_item = next((item for item in items if item.get("file") == file), None)
+        if source_item is None:
+            source_item = _dataset_item_from_disk(d, file)
+        if source_item is None:
+            raise FileNotFoundError(file)
+
+        index = _next_numbered_index(d, items)
+        dest = d / f"{index:04d}{source.suffix.lower()}"
+        while dest.exists() or dest.with_suffix(".txt").exists():
+            index += 1
+            dest = d / f"{index:04d}{source.suffix.lower()}"
+        new_item = {**source_item, "file": dest.name}
+        new_items = [*items, new_item]
+
+        info_path = d / "dataset_info.json"
+        old_items_text = (d / "items.json").read_text() \
+            if (d / "items.json").is_file() else None
+        old_info_text = info_path.read_text() if info_path.is_file() else None
+        try:
+            info = json.loads(old_info_text) if old_info_text else {}
+        except (TypeError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        captioned = sum(1 for item in new_items if item.get("captioned"))
+        info.update({"images": len(new_items), "captioned": captioned,
+                     "uncaptioned": len(new_items) - captioned})
+        info_text = json.dumps(info, ensure_ascii=False, indent=2) + "\n"
+        items_text = json.dumps(new_items, ensure_ascii=False, indent=1)
+
+        items_part = info_part = None
+        image_published = caption_published = items_published = info_published = False
+        try:
+            items_part = _stage_text(d / "items.json", items_text)
+            info_part = _stage_text(info_path, info_text)
+            _copy_new_file(source, dest)
+            image_published = True
+            caption = source.with_suffix(".txt")
+            if _is_direct_child_file(caption, d):
+                _copy_new_file(caption, dest.with_suffix(".txt"))
+            else:
+                _write_text_atomic(dest.with_suffix(".txt"),
+                                   _compose_txt(new_item, info.get("trigger", "")) + "\n")
+            caption_published = True
+            os.replace(items_part, d / "items.json")
+            items_published = True
+            os.replace(info_part, info_path)
+            info_published = True
+        except Exception:
+            if items_published:
+                _restore_text(d / "items.json", old_items_text)
+            if info_published:
+                _restore_text(info_path, old_info_text)
+            if caption_published:
+                dest.with_suffix(".txt").unlink(missing_ok=True)
+            if image_published:
+                dest.unlink(missing_ok=True)
+            raise
+        finally:
+            if items_part is not None:
+                items_part.unlink(missing_ok=True)
+            if info_part is not None:
+                info_part.unlink(missing_ok=True)
+        return new_item
+
+
+def _clone_review_into_dataset(d: Path, raw_dir: Path, raw_name: str,
+                               row: dict, caption: str) -> dict | None:
+    """Mirror a review duplicate into an already assembled dataset.
+
+    The new manifest entry points ``src`` at the duplicate raw name, so a later
+    top-up append treats it as already present instead of adding it twice.
+    """
+    with _DATASET_WRITE_LOCK:
+        if i2i_store.is_i2i(raw_dir):
+            return None
+        items = _load_items(d)
+        existing = next((item for item in items if item.get("src") == raw_name), None)
+        if existing is not None:
+            return existing
+        source = raw_dir / raw_name
+        if not _is_direct_child_file(source, raw_dir):
+            return None
+        info_path = d / "dataset_info.json"
+        old_items_text = (d / "items.json").read_text() \
+            if (d / "items.json").is_file() else None
+        old_info_text = info_path.read_text() if info_path.is_file() else None
+        try:
+            info = json.loads(old_info_text) if old_info_text else {}
+        except (TypeError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        index = _next_numbered_index(d, items)
+        dest = d / f"{index:04d}{source.suffix.lower()}"
+        while dest.exists() or dest.with_suffix(".txt").exists():
+            index += 1
+            dest = d / f"{index:04d}{source.suffix.lower()}"
+        try:
+            with Image.open(source) as image:
+                width, height = image.width, image.height
+        except Exception:  # noqa: BLE001 - the source bytes still copy
+            width = int(row.get("width") or 0)
+            height = int(row.get("height") or 0)
+        new_item = {
+            "file": dest.name,
+            "src": raw_name,
+            "variant": "src",
+            "width": width,
+            "height": height,
+            "tags": list(row.get("tags") or []),
+            "caption": caption.strip(),
+            "captioned": bool(caption.strip()),
+        }
+        new_items = [*items, new_item]
+        captioned = sum(1 for item in new_items if item.get("captioned"))
+        info.update({"images": len(new_items), "captioned": captioned,
+                     "uncaptioned": len(new_items) - captioned})
+        items_text = json.dumps(new_items, ensure_ascii=False, indent=1)
+        info_text = json.dumps(info, ensure_ascii=False, indent=2) + "\n"
+        scheme = scheme_mod.normalize(
+            str(info.get("scheme") or (info.get("cfg") or {}).get("scheme") or ""))
+        trigger = scheme_mod.effective_trigger(scheme, info.get("trigger", ""))
+        caption_text = _compose_txt(new_item, trigger) + "\n"
+
+        items_part = info_part = None
+        image_published = caption_published = False
+        items_published = info_published = False
+        try:
+            items_part = _stage_text(d / "items.json", items_text)
+            info_part = _stage_text(info_path, info_text)
+            _copy_new_file(source, dest)
+            image_published = True
+            _write_text_atomic(dest.with_suffix(".txt"), caption_text)
+            caption_published = True
+            os.replace(items_part, d / "items.json")
+            items_published = True
+            os.replace(info_part, info_path)
+            info_published = True
+        except Exception:
+            if items_published:
+                _restore_text(d / "items.json", old_items_text)
+            if info_published:
+                _restore_text(info_path, old_info_text)
+            if caption_published:
+                dest.with_suffix(".txt").unlink(missing_ok=True)
+            if image_published:
+                dest.unlink(missing_ok=True)
+            raise
+        finally:
+            if items_part is not None:
+                items_part.unlink(missing_ok=True)
+            if info_part is not None:
+                info_part.unlink(missing_ok=True)
+        return new_item
 
 
 def _compose_txt(item: dict, trigger: str) -> str:
@@ -4846,65 +5333,102 @@ class CaptionBody(BaseModel):
 
 @app.patch("/api/datasets/{name}/items/{file}")
 def update_caption(name: str, file: str, body: CaptionBody):
-    d = _dataset_dir(name)
-    if not d or not _FILE_RE.match(file or ""):
-        return JSONResponse({"error": "not found"}, status_code=404)
-    if not (d / file).is_file():
-        return JSONResponse({"error": "not found"}, status_code=404)
-    items = _load_items(d)
-    item = next((i for i in items if i["file"] == file), None)
-    if item is None:
-        item = {"file": file, "src": None, "tags": []}
-        items.append(item)
-    item["caption"] = body.caption.strip()
-    item["captioned"] = bool(item["caption"])
-    info = json.loads((d / "dataset_info.json").read_text()) \
-        if (d / "dataset_info.json").exists() else {}
-    _store_item(d, item, items, info.get("trigger", ""))
-    return item
+    with _DATASET_WRITE_LOCK:
+        d = _dataset_dir(name)
+        if not d or not _FILE_RE.match(file or ""):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not _is_direct_child_file(d / file, d):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        items = _load_items(d)
+        item = next((i for i in items if i["file"] == file), None)
+        if item is None:
+            item = {"file": file, "src": None, "tags": []}
+            items.append(item)
+        item["caption"] = body.caption.strip()
+        item["captioned"] = bool(item["caption"])
+        info = json.loads((d / "dataset_info.json").read_text()) \
+            if (d / "dataset_info.json").exists() else {}
+        _store_item(d, item, items, info.get("trigger", ""))
+        return item
 
 
 @app.delete("/api/datasets/{name}/items/{file}")
 def delete_item(name: str, file: str):
+    with _DATASET_WRITE_LOCK:
+        d = _dataset_dir(name)
+        if not d or not _FILE_RE.match(file or ""):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        img = d / file
+        if not _is_direct_child_file(img, d):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        img.unlink()
+        txt = img.with_suffix(".txt")
+        if txt.exists():
+            txt.unlink()
+        items = _load_items(d)
+        _save_items(d, [i for i in items if i["file"] != file])
+        return {"ok": True}
+
+
+@app.post("/api/datasets/{name}/items/{file}/duplicate")
+def duplicate_dataset_item(name: str, file: str):
+    """Copy one displayed dataset item to the next free numbered entry.
+
+    This is an explicit manual duplicate, not content deduplication: copying
+    the same source repeatedly creates independent items. Rejected review
+    entries live outside the dataset manifest and are not accepted here; at
+    the job review gate they return a dedicated conflict instead.
+    """
+    if not _NAME_RE.fullmatch(name or "") or not file or Path(file).name != file \
+            or not _FILE_RE.fullmatch(file):
+        return JSONResponse({"error": "not found"}, status_code=404)
     d = _dataset_dir(name)
-    if not d or not _FILE_RE.match(file or ""):
+    if d is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    img = d / file
-    if not img.is_file():
-        return JSONResponse({"error": "not found"}, status_code=404)
-    img.unlink()
-    txt = img.with_suffix(".txt")
-    if txt.exists():
-        txt.unlink()
-    items = _load_items(d)
-    _save_items(d, [i for i in items if i["file"] != file])
-    return {"ok": True}
+    if i2i_store.is_i2i(DATA_DIR / "raw" / name):
+        return JSONResponse(
+            {"error": "i2i 数据集按 start/end 配对管理，暂不支持单张 Duplicate；"
+                      "请复制整个配对"},
+            status_code=409)
+    with _DATASET_WRITE_LOCK:
+        busy = _dataset_busy_reason(name)
+        if busy:
+            return JSONResponse({"error": busy + "；暂时不能复制图片"}, status_code=409)
+        try:
+            item = _duplicate_dataset_item(d, file)
+        except FileNotFoundError:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        except FileExistsError:
+            return JSONResponse({"error": "目标序号已被占用，拒绝覆盖"}, status_code=409)
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"error": f"复制失败：{exc}"}, status_code=400)
+        return {"ok": True, "source": file,
+                "item": {**item, "url": f"/data/dataset/{name}/{item['file']}",
+                         "built": True}}
 
 
 @app.post("/api/datasets/{name}/items/{file}/recaption")
 def recaption_item(name: str, file: str, mode: str = "long"):
-    d = _dataset_dir(name)
-    if not d or not _FILE_RE.match(file or "") or not (d / file).is_file():
-        return JSONResponse({"error": "not found"}, status_code=404)
-    items = _load_items(d)
-    item = next((i for i in items if i["file"] == file), None)
-    if item is None:
-        item = {"file": file, "src": None, "tags": [], "caption": "", "captioned": False}
-        items.append(item)
-    try:
-        return _recapture_file(d, item, items, mode=mode)
-    except FileNotFoundError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=503)
-    except RuntimeError as exc:
-        return JSONResponse({"error": f"打标失败: {exc}"}, status_code=502)
+    with _DATASET_WRITE_LOCK:
+        d = _dataset_dir(name)
+        if not d or not _FILE_RE.match(file or "") \
+                or not _is_direct_child_file(d / file, d):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        items = _load_items(d)
+        item = next((i for i in items if i["file"] == file), None)
+        if item is None:
+            item = {"file": file, "src": None, "tags": [], "caption": "", "captioned": False}
+            items.append(item)
+        try:
+            return _recapture_file(d, item, items, mode=mode)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=503)
+        except RuntimeError as exc:
+            return JSONResponse({"error": f"打标失败: {exc}"}, status_code=502)
 
 
-@app.post("/api/datasets/{name}/items")
-async def upload_items(name: str, files: list[UploadFile] = File(...),
-                       auto_caption: bool = False, mode: str = "long"):
-    d = _dataset_dir(name)
-    if not d:
-        return JSONResponse({"error": "dataset not found"}, status_code=404)
+def _upload_items_locked(d: Path, uploads: list[tuple[str, bytes]],
+                         auto_caption: bool, mode: str) -> dict:
     items = _load_items(d)
     info = json.loads((d / "dataset_info.json").read_text()) \
         if (d / "dataset_info.json").exists() else {}
@@ -4919,8 +5443,7 @@ async def upload_items(name: str, files: list[UploadFile] = File(...),
     import io as _io
     from PIL import Image as _Image
     created, failed = [], []
-    for upload in files:
-        data = await upload.read()
+    for filename, data in uploads:
         try:
             img = _Image.open(_io.BytesIO(data))
             img.verify()
@@ -4928,10 +5451,10 @@ async def upload_items(name: str, files: list[UploadFile] = File(...),
             img.load()
             ext = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[img.format]
         except Exception:
-            failed.append({"file": upload.filename, "reason": "不是有效图片"})
+            failed.append({"file": filename, "reason": "不是有效图片"})
             continue
         if img.width < 256 or img.height < 256:
-            failed.append({"file": upload.filename, "reason": "分辨率低于 256px"})
+            failed.append({"file": filename, "reason": "分辨率低于 256px"})
             continue
         fname = f"{idx:04d}{ext}"
         idx += 1
@@ -4942,10 +5465,21 @@ async def upload_items(name: str, files: list[UploadFile] = File(...),
             try:
                 item = _recapture_file(d, item, items, mode=mode)
             except Exception as exc:  # noqa: BLE001 - report per-file, keep others
-                failed.append({"file": upload.filename, "reason": f"自动打标失败: {exc}"})
+                failed.append({"file": filename, "reason": f"自动打标失败: {exc}"})
         _store_item(d, item, items, trigger)
         created.append(item)
     return {"created": created, "failed": failed}
+
+
+@app.post("/api/datasets/{name}/items")
+async def upload_items(name: str, files: list[UploadFile] = File(...),
+                       auto_caption: bool = False, mode: str = "long"):
+    uploads = [(upload.filename or "upload", await upload.read()) for upload in files]
+    with _DATASET_WRITE_LOCK:
+        d = _dataset_dir(name)
+        if not d:
+            return JSONResponse({"error": "dataset not found"}, status_code=404)
+        return _upload_items_locked(d, uploads, auto_caption, mode)
 
 
 class ImportBody(BaseModel):
@@ -5369,6 +5903,11 @@ def export_dataset(name: str, trigger: str = ""):
 
 @app.delete("/api/datasets/{name}")
 def delete_dataset(name: str, raw: bool = False):
+    with _DATASET_WRITE_LOCK:
+        return _delete_dataset_unlocked(name, raw=raw)
+
+
+def _delete_dataset_unlocked(name: str, raw: bool = False):
     """Delete an assembled dataset.
 
     The raw fetch directory is a separate record (the gallery shows it as an
@@ -5584,6 +6123,11 @@ class RebuildBody(BaseModel):
 
 @app.post("/api/datasets/{name}/rebuild")
 def rebuild_dataset(name: str, body: RebuildBody):
+    with _DATASET_WRITE_LOCK:
+        return _rebuild_dataset_unlocked(name, body)
+
+
+def _rebuild_dataset_unlocked(name: str, body: RebuildBody):
     d = _dataset_dir(name)
     if not d:
         return JSONResponse({"error": "not found"}, status_code=404)

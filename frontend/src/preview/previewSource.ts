@@ -846,6 +846,36 @@ class PreviewDataSource implements StudioDataSource {
     return { restored };
   }
 
+  async duplicateReviewItem(jobId: string, file: string) {
+    if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
+    if (this.review.rejected.includes(file) || this.rejectedItems.has(file)) {
+      throw new Error('已排除的图片不能复制；请先恢复它再试');
+    }
+    const item = this.review.items.find((entry) => entry.file === file);
+    if (!item) throw new Error('图片不存在');
+    const used = new Set([
+      ...this.review.items.map((entry) => entry.file),
+      ...this.review.rejected,
+      ...this.rejectedItems.keys(),
+    ].map((name) => {
+      const match = /^(\d{4})\./.exec(name);
+      return match ? Number(match[1]) : -1;
+    }));
+    let index = 0;
+    while (used.has(index)) index += 1;
+    const ext = (/\.([^.]+)$/.exec(file)?.[1] || 'jpg').toLowerCase();
+    const duplicate: ReviewItem = {
+      ...item,
+      file: `${String(index).padStart(4, '0')}.${ext}`,
+      url: makeImage(180 + index),
+      cropped: false,
+      src_size: null,
+    };
+    this.review.items = [...this.review.items, duplicate]
+      .sort((a, b) => a.file.localeCompare(b.file));
+    return { ok: true, source: file, item: duplicate };
+  }
+
   async cropReviewItem(jobId: string, file: string, box: { x: number; y: number; w: number; h: number }) {
     if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
     const item = this.review.items.find((entry) => entry.file === file);
@@ -946,6 +976,22 @@ class PreviewDataSource implements StudioDataSource {
 
   async deleteItem(name: string, file: string) {
     this.itemsByProject[name] = (this.itemsByProject[name] ?? []).filter((item) => item.file !== file);
+  }
+
+  async duplicateDatasetItem(name: string, file: string) {
+    const items = this.itemsByProject[name] ?? [];
+    const item = items.find((entry) => entry.file === file);
+    if (!item) throw new Error('图片不存在');
+    const used = new Set(items.map((entry) => {
+      const match = /^(\d{4})\./.exec(entry.file);
+      return match ? Number(match[1]) : -1;
+    }));
+    let index = 0;
+    while (used.has(index)) index += 1;
+    const ext = (/\.([^.]+)$/.exec(file)?.[1] || 'jpg').toLowerCase();
+    const duplicate: DatasetItem = { ...item, file: `${String(index).padStart(4, '0')}.${ext}` };
+    this.itemsByProject[name] = [...items, duplicate];
+    return { ok: true, source: file, item: duplicate };
   }
 
   async uploadItems(name: string, files: File[]) {

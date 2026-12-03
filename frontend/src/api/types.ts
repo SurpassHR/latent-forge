@@ -238,6 +238,19 @@ export interface ReviewSession {
   rejected: string[];
 }
 
+export interface ReviewDuplicateResult {
+  ok: boolean;
+  source: string;
+  item: ReviewItem;
+  dataset_item?: DatasetItem | null;
+}
+
+export interface DatasetDuplicateResult {
+  ok: boolean;
+  source: string;
+  item: DatasetItem;
+}
+
 export interface Preset {
   id: string;
   label: string;

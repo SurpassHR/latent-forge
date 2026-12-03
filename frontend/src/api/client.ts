@@ -25,6 +25,7 @@ import type {
   ComfyInstanceInput,
   CropSaveResult,
   DatasetDetail,
+  DatasetDuplicateResult,
   DatasetConfigInput,
   DatasetConfigResult,
   DatasetSummary,
@@ -55,6 +56,7 @@ import type {
   PresetResponse,
   RawImportResult,
   RawListing,
+  ReviewDuplicateResult,
   ReviewSession,
   SamplePromptResult,
   SamplePromptsInput,
@@ -207,6 +209,13 @@ class ApiStudioDataSource implements StudioDataSource {
   getReview(jobId: string) {
     return request<ReviewSession>(`/api/jobs/${pathPart(jobId)}/review`);
   }
+  duplicateReviewItem(jobId: string, file: string) {
+    return json<ReviewDuplicateResult>(
+      `/api/jobs/${pathPart(jobId)}/review/${pathPart(file)}/duplicate`,
+      'POST',
+      {},
+    );
+  }
   async findReviewJob(name: string) {
     const jobs = await this.listJobs();
     return jobs.find((job) => job.name === name && job.status === 'review')
@@ -275,6 +284,13 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getRawListing(name: string) {
     return request<RawListing>(`/api/raw/${pathPart(name)}`);
+  }
+  duplicateDatasetItem(name: string, file: string) {
+    return json<DatasetDuplicateResult>(
+      `/api/datasets/${pathPart(name)}/items/${pathPart(file)}/duplicate`,
+      'POST',
+      {},
+    );
   }
   async importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste') {
     const form = new FormData();

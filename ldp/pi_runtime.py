@@ -133,6 +133,8 @@ class PiRuntimeProcess:
         data_dir: Path,
         state_file: Path | None = None,
         model: dict | None = None,
+        allowed_tools: list[str] | None = None,
+        workflow_node: dict | None = None,
         on_event: Callable[[dict], None],
         on_exit: Callable[[str], None],
         on_stderr: Callable[[str], None] | None = None,
@@ -147,6 +149,8 @@ class PiRuntimeProcess:
         self.data_dir = Path(data_dir)
         self.state_file = Path(state_file) if state_file else None
         self.model = model
+        self.allowed_tools = list(allowed_tools) if allowed_tools is not None else None
+        self.workflow_node = dict(workflow_node) if workflow_node else None
         self.on_event = on_event
         self.on_exit = on_exit
         self.on_stderr = on_stderr
@@ -203,6 +207,8 @@ class PiRuntimeProcess:
                 "python": str(Path(sys.executable).absolute()),
                 "state_file": str(self.state_file) if self.state_file else "",
                 "model": self.model or None,
+                "allowed_tools": self.allowed_tools,
+                "workflow_node": self.workflow_node,
             })
         except Exception:
             self.terminate()

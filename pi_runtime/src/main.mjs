@@ -12,6 +12,7 @@ import {
 } from './model-config.mjs';
 import { connectMcpTools } from './mcp-tools.mjs';
 import { createBashTool, shellAvailability } from './shell-tool.mjs';
+import { createWorkflowNodeResultTool } from './workflow-node-tool.mjs';
 import {
   loadAgentState,
   restoreMessages,
@@ -112,6 +113,9 @@ async function runSession(args) {
   let abortRequested = false;
   let runCounter = 0;
   let initPromise = null;
+  let currentRunId = '';
+  let allowedTools = null;
+  let workflowNode = null;
 
   async function persistState() {
     if (!stateFile || !piAgent) return;
@@ -150,6 +154,12 @@ async function runSession(args) {
       return;
     }
     stateFile = stateFileFromInit(command);
+    allowedTools = Array.isArray(command.allowed_tools)
+      ? command.allowed_tools.map(String)
+      : null;
+    workflowNode = command.workflow_node && typeof command.workflow_node === 'object'
+      ? command.workflow_node
+      : null;
     const saved = await loadAgentState(stateFile);
     const restoredMessages = restoreMessages(saved.messages);
     const preferred = command.model && typeof command.model === 'object'
@@ -197,8 +207,11 @@ async function runSession(args) {
     }
     const tools = [];
     const shell = shellAvailability();
-    if (shell.available) tools.push(createBashTool({ workspace }));
-    else warnings.push(shell.reason);
+    if (shell.available && (!allowedTools || allowedTools.includes('bash'))) {
+      tools.push(createBashTool({ workspace }));
+    } else if (!shell.available) {
+      warnings.push(shell.reason);
+    }
 
     try {
       mcp = await connectMcpTools({
@@ -206,11 +219,19 @@ async function runSession(args) {
         projectRoot,
         dataDir: String(command.data_dir || ''),
         studioUrl: String(command.studio_url || ''),
+        allowedTools,
         onStderr: (text) => logStderr('mcp', text),
       });
       tools.push(...mcp.tools);
     } catch (error) {
       warnings.push(`MCP 连接失败：${compactError(error)}`);
+    }
+    if (workflowNode) {
+      tools.push(createWorkflowNodeResultTool({
+        workflowNode,
+        send,
+        getRunId: () => currentRunId,
+      }));
     }
 
     piAgent = createPiAgent({
@@ -239,6 +260,8 @@ async function runSession(args) {
         tools: mcp?.rawTools?.length || 0,
         error: mcp ? '' : warnings.find((item) => item.startsWith('MCP 连接失败')) || '',
       },
+      allowed_tools: allowedTools,
+      workflow_node: workflowNode,
       model_warning: preferred && resolvedModel.selectionSource !== 'session'
         ? `保存的会话模型 ${preferred.provider_id}/${preferred.model_id} 不可用，已回退到 ${resolvedModel.providerId}/${resolvedModel.modelId}`
         : '',
@@ -251,6 +274,7 @@ async function runSession(args) {
 
   async function runPrompt(runId, text) {
     abortRequested = false;
+    currentRunId = runId;
     piAgent.setRunId(runId);
     try {
       await piAgent.prompt(text);

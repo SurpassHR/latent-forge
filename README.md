@@ -93,6 +93,9 @@
   Modal/Fizgig、低分辨率测试、人工确认、正式训练、LoRA 归档和资源释放。`#/workflows` 用
   自绘流程图展示所有运行，人工等待节点可直接跳转审核、查看测试样例或授权 GPU；人工门禁不会
   被 Agent 绕过。详见 [docs/workflows.md](docs/workflows.md)。
+- **实验性节点工作流**：设置 `LDS_WORKFLOW_AGENTS=1` 后，Agent 可用 `studio_workflow_plan`
+  创建 DAG 节点；每个工作节点启动独立 Pi 子代理，详情页按依赖绘制 GitHub Actions 风格的分支/汇聚图，
+  节点详情可查看子代理记录与门禁操作。
 - 图像侧数据遵循 `_hr`（裁剪后的放大图）> `_norm` > 原图；`_hr_src` 保存未裁放大图；
   视频保留预览和服务器匀速取帧；所有生成、裁剪、
   打标、放大逻辑继续由原 FastAPI 流水线承担。

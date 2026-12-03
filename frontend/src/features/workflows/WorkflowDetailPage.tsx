@@ -48,6 +48,11 @@ export function WorkflowDetailPage() {
     () => workflow?.steps.find((step) => step.key === selectedKey) ?? current,
     [current, selectedKey, workflow?.steps],
   );
+  const selectedNode = useMemo(
+    () => workflow?.nodes?.find((node) => node.key === selected?.key),
+    [selected?.key, workflow?.nodes],
+  );
+  const currentNode = selectedNode ?? workflow?.nodes?.find((node) => node.key === current?.key);
 
   useEffect(() => {
     setSelectedKey(undefined);
@@ -117,6 +122,14 @@ export function WorkflowDetailPage() {
       return source.resumeWorkflow(workflow.id);
     });
   };
+  const approveGate = async (nodeId: string) => {
+    if (!workflow) return;
+    await act('人工门禁已批准，节点继续执行', () => source.releaseWorkflowGate(workflow.id, nodeId));
+  };
+  const retryNode = async (nodeId: string) => {
+    if (!workflow) return;
+    await act('节点已重新排队', () => source.retryWorkflowNode(workflow.id, nodeId));
+  };
 
   if (workflowQuery.isLoading) {
     return <AppShell activeStage="workflows" serverOnline={Boolean(serverQuery.data?.running)} onNavigate={() => undefined} inspectorTitle="工作流" inspector={<div className={styles.loading}>正在读取工作流…</div>}><div className={styles.loading}>正在读取工作流…</div></AppShell>;
@@ -147,11 +160,47 @@ export function WorkflowDetailPage() {
           {action === 'review' && <Button size="sm" variant="accent" icon="curate" onClick={review}>前往审核</Button>}
           {action === 'spend' && <Button size="sm" variant="accent" icon="play" onClick={() => setSpendOpen(true)}>授权启动 GPU</Button>}
           {action === 'test_approval' && <Button size="sm" variant="accent" icon="zoom" onClick={() => void openSamples()}>查看样例并确认</Button>}
+          {selectedNode?.status === 'waiting' && selectedNode.gate && (
+            <Button size="sm" variant="accent" icon="check" onClick={() => void approveGate(selectedNode.id)}>批准门禁并继续</Button>
+          )}
+          {selectedNode?.status === 'failed' && (
+            <Button size="sm" icon="refresh" onClick={() => void retryNode(selectedNode.id)}>重试节点</Button>
+          )}
           {action === 'retry' && <Button size="sm" icon="refresh" onClick={() => void act('已重试失败步骤', () => source.retryWorkflow(workflow.id))}>重试</Button>}
           {action === 'release' && <Button size="sm" variant="danger" icon="close" onClick={() => void releaseResources()}>停止并释放</Button>}
           {(selected?.key === 'test_train' || selected?.key === 'test_approval' || selected?.key === 'formal_train') && <Button size="sm" icon="list" onClick={training}>训练队列</Button>}
         </div>
       </section>
+      {selectedNode && (
+        <section className={styles.section}>
+          <span className={styles.label}>NODE AGENT</span>
+          <div className={styles.stepInspectorHead}>
+            <div><h3>{selectedNode.title}</h3><code>{selectedNode.role} · {selectedNode.id}</code></div>
+            <Badge tone={STEP_TONE[selectedNode.status] || 'default'}>{selectedNode.agent.status || selectedNode.status}</Badge>
+          </div>
+          <div className={styles.configGrid}>
+            <span>依赖</span><strong>{selectedNode.depends_on.join(', ') || '无'}</strong>
+            <span>尝试</span><strong>{selectedNode.attempts}</strong>
+            <span>门禁</span><strong>{selectedNode.gate || selectedNode.gate_approved || '无'}</strong>
+            <span>结果</span><strong>{String(selectedNode.result?.summary || selectedNode.error || '等待中')}</strong>
+          </div>
+          {selectedNode.agent_messages.length > 0 && (
+            <details>
+              <summary>子代理记录 · {selectedNode.agent_messages.length} 条</summary>
+              <div className={styles.events}>
+                {selectedNode.agent_messages.slice(-24).map((message, index) => (
+                  <div key={`${message.ts}-${index}`} data-level={message.role === 'error' ? 'error' : undefined}>
+                    <span>{message.role}</span>
+                    {message.tool
+                      ? `${message.tool} · ${message.status || ''} ${message.preview || ''}`
+                      : message.text}
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </section>
+      )}
       <section className={styles.section}>
         <span className={styles.label}>流程参数</span>
         <div className={styles.configGrid}>
@@ -209,10 +258,17 @@ export function WorkflowDetailPage() {
               <Button icon="library" onClick={project}>数据集</Button>
               {workflow.status === 'waiting_review' && <Button variant="accent" icon="curate" onClick={review}>去审核</Button>}
               {workflow.status === 'waiting_spend' && <Button variant="accent" icon="play" onClick={() => setSpendOpen(true)}>授权启动 GPU</Button>}
-              {workflow.status === 'waiting_test_approval' && <Button variant="accent" icon="check" onClick={() => void openSamples()}>确认测试</Button>}
+              {workflow.status === 'waiting_test_approval' && (
+                workflow.nodes?.length && currentNode
+                  ? <Button variant="accent" icon="check" onClick={() => void approveGate(currentNode.id)}>批准测试门禁</Button>
+                  : <Button variant="accent" icon="check" onClick={() => void openSamples()}>确认测试</Button>
+              )}
+              {workflow.status === 'waiting_human' && currentNode && (
+                <Button variant="accent" icon="check" onClick={() => void approveGate(currentNode.id)}>批准门禁</Button>
+              )}
               {workflow.status === 'waiting_release' && <Button variant="danger" icon="close" onClick={() => void releaseResources()}>停止并释放</Button>}
               {workflow.status === 'failed' && <Button icon="refresh" onClick={() => void act('已重试失败步骤', () => source.retryWorkflow(workflow.id))}>重试</Button>}
-              {['running', 'waiting_review', 'waiting_spend', 'waiting_test_approval', 'waiting_release'].includes(workflow.status) && <Button variant="quiet" icon="close" onClick={() => setStopOpen(true)}>停止流程</Button>}
+              {['running', 'waiting_review', 'waiting_spend', 'waiting_test_approval', 'waiting_release', 'waiting_human'].includes(workflow.status) && <Button variant="quiet" icon="close" onClick={() => setStopOpen(true)}>停止流程</Button>}
             </>}
           />
         }

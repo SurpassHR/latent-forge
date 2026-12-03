@@ -94,10 +94,12 @@ INSTRUCTIONS = (
     "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
     "开始训练会产生 GPU 费用；连接地址和代理令牌只在「工作台设置 → Fizgig 训练」里填，不要向用户索要密码；"
     "Fizgig 没有单独的登录密码。Modal 启动配置在「Modal 启动」，启停在侧边栏「后端控制」。\n"
-    "4) 全流程：studio_workflow_start 可从新采集或已有数据集创建持久工作流；"
+    "4) 全流程：多步任务优先用 studio_workflow_plan 创建节点 DAG（可选 dataset_pipeline 模板），"
+    "每个节点由独立子代理执行；旧环境才用 studio_workflow_start。"
     "studio_modal_start 和 workflow 的 Modal 启动节点必须传 confirm_spend=true，"
     "因为会启动付费 GPU。人工审核、裁剪仍必须由用户在 Web 完成；测试训练完成后的"
-    "人工确认也不可跳过，只有用户明确同意后才能 studio_workflow_approve_test 或 "
+    "人工确认也不可跳过，只有用户明确同意后才能 studio_workflow_node_gate、"
+    "studio_workflow_approve_test 或 "
     "studio_train_approve。\n"
     "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
 )
@@ -954,6 +956,25 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         def studio_workflow_list() -> list[dict]:
             return client.list_workflows()
 
+        @tool("创建工作流 DAG：把多步任务拆成带依赖的工作节点。template=dataset_pipeline "
+              "可直接生成采集→审核→数据→训练→验证的模板；custom 需要传 nodes。"
+              "每个工作节点会启动独立子代理。role 取 inspect / collect / review / caption / "
+              "upscale / build / dataset / train / verify / custom_readonly；工具由服务端白名单决定。"
+              "多步或会修改数据集的用户任务应先调用本工具，而不是连续手工调用底层工具。")
+        def studio_workflow_plan(
+            goal: str, name: str = "", template: str = "custom",
+            mode: str = "existing", nodes: list[dict] | None = None,
+            config: dict | None = None,
+        ) -> dict:
+            return client.create_workflow_plan({
+                "goal": goal,
+                "name": name,
+                "template": template,
+                "mode": mode,
+                "nodes": nodes or [],
+                "config": config or {},
+            })
+
         @tool("启动端到端工作流。mode=collect 从采集开始并停在人工审核；mode=existing "
               "使用已有数据集。confirm_spend=true 才允许在需要时启动 Modal GPU。")
         def studio_workflow_start(
@@ -1016,6 +1037,15 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("重试工作流失败步骤；训练失败项走队列 retry，不会重复入队。")
         def studio_workflow_retry(workflow_id: str) -> dict:
             return client.retry_workflow(workflow_id)
+
+        @tool("打开或关闭 v2 工作流节点的人工门禁。只有用户在本轮明确批准/拒绝时才调用。")
+        def studio_workflow_node_gate(workflow_id: str, node_id: str,
+                                      decision: str = "approve") -> dict:
+            return client.release_workflow_gate(workflow_id, node_id, decision)
+
+        @tool("重试 v2 工作流中失败或取消的单个节点。")
+        def studio_workflow_node_retry(workflow_id: str, node_id: str) -> dict:
+            return client.retry_workflow_node(workflow_id, node_id)
 
         @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
                                  "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "

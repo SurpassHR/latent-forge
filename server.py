@@ -95,6 +95,7 @@ from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
 from ldp.trainpack import bucket_fit, write_pack
 from ldp.trainqueue import TrainingQueue
 from ldp.workflows import WorkflowManager
+from ldp.node_workflows import NodeWorkflowError, NodeWorkflowManager
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
                          WorkflowTemplate)
 from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
@@ -6682,18 +6683,57 @@ workflow_manager = WorkflowManager(
     download_outputs=_workflow_download_outputs,
 )
 
+WORKFLOW_AGENTS_ENABLED = os.environ.get("LDS_WORKFLOW_AGENTS", "").lower() in {
+    "1", "true", "yes", "on",
+}
+node_workflow_manager = NodeWorkflowManager(
+    lambda: DATA_DIR / "workflows_agents.json",
+    root=ROOT,
+    data_dir=lambda: DATA_DIR,
+    studio_url=os.environ.get("LDS_STUDIO_URL", "http://127.0.0.1:8000"),
+    model_provider=lambda: agent_manager._read_model_selection(),
+    max_concurrency=int(os.environ.get("LDS_WORKFLOW_CONCURRENCY", "2") or 2),
+    autostart=WORKFLOW_AGENTS_ENABLED,
+)
+
 
 def _workflow_error(exc: Exception):
     if isinstance(exc, KeyError):
         return JSONResponse({"error": "工作流不存在"}, status_code=404)
-    if isinstance(exc, ValueError):
+    if isinstance(exc, (ValueError, NodeWorkflowError)):
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"error": str(exc)}, status_code=500)
 
 
 @app.get("/api/workflows")
 def list_workflows():
-    return workflow_manager.list()
+    rows = workflow_manager.list()
+    if WORKFLOW_AGENTS_ENABLED:
+        rows = rows + node_workflow_manager.list()
+    return sorted(rows, key=lambda item: item.get("created", 0), reverse=True)
+
+
+class WorkflowPlanBody(BaseModel):
+    goal: str = Field(min_length=1, max_length=4000)
+    name: str = Field(default="", max_length=64)
+    template: str = "custom"
+    mode: str = "existing"
+    nodes: list[dict] = Field(default_factory=list)
+    config: dict = Field(default_factory=dict)
+    origin_session_id: str = Field(default="", max_length=128)
+
+
+@app.post("/api/workflows/plan")
+def create_workflow_plan(body: WorkflowPlanBody):
+    if not WORKFLOW_AGENTS_ENABLED:
+        return JSONResponse(
+            {"error": "节点工作流实验未启用；请设置 LDS_WORKFLOW_AGENTS=1"},
+            status_code=409,
+        )
+    try:
+        return node_workflow_manager.create_plan(body.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
 
 
 @app.post("/api/workflows")
@@ -6706,6 +6746,11 @@ def create_workflow(body: WorkflowBody):
 
 @app.get("/api/workflows/{workflow_id}")
 def get_workflow(workflow_id: str):
+    if workflow_id.startswith("wfg_"):
+        try:
+            return node_workflow_manager.get(workflow_id)
+        except KeyError:
+            pass
     try:
         return workflow_manager.get(workflow_id)
     except Exception as exc:  # noqa: BLE001
@@ -6714,6 +6759,12 @@ def get_workflow(workflow_id: str):
 
 @app.post("/api/workflows/{workflow_id}/resume")
 def resume_workflow(workflow_id: str, body: WorkflowResumeBody = WorkflowResumeBody()):
+    if workflow_id.startswith("wfg_"):
+        try:
+            return node_workflow_manager.resume(
+                workflow_id, confirm_spend=body.confirm_spend)
+        except Exception as exc:  # noqa: BLE001
+            return _workflow_error(exc)
     try:
         return workflow_manager.resume(workflow_id, confirm_spend=body.confirm_spend)
     except Exception as exc:  # noqa: BLE001
@@ -6722,6 +6773,18 @@ def resume_workflow(workflow_id: str, body: WorkflowResumeBody = WorkflowResumeB
 
 @app.post("/api/workflows/{workflow_id}/approve-test")
 def approve_workflow_test(workflow_id: str, body: WorkflowApproveBody = WorkflowApproveBody()):
+    if workflow_id.startswith("wfg_"):
+        try:
+            flow = node_workflow_manager.get(workflow_id)
+            node = next((item for item in flow.get("nodes", [])
+                         if item.get("status") == "waiting"
+                         and item.get("gate") == "test_approval"), None)
+            if node is None:
+                raise NodeWorkflowError("工作流当前没有测试确认门禁")
+            return node_workflow_manager.release_gate(
+                workflow_id, node["id"], decision="approve")
+        except Exception as exc:  # noqa: BLE001
+            return _workflow_error(exc)
     try:
         return workflow_manager.approve_test(
             workflow_id, epochs=body.epochs, megapixels=body.megapixels.strip())
@@ -6731,6 +6794,11 @@ def approve_workflow_test(workflow_id: str, body: WorkflowApproveBody = Workflow
 
 @app.post("/api/workflows/{workflow_id}/cancel")
 def cancel_workflow(workflow_id: str):
+    if workflow_id.startswith("wfg_"):
+        try:
+            return node_workflow_manager.cancel(workflow_id)
+        except Exception as exc:  # noqa: BLE001
+            return _workflow_error(exc)
     try:
         return workflow_manager.cancel(workflow_id)
     except Exception as exc:  # noqa: BLE001
@@ -6739,8 +6807,35 @@ def cancel_workflow(workflow_id: str):
 
 @app.post("/api/workflows/{workflow_id}/retry")
 def retry_workflow(workflow_id: str):
+    if workflow_id.startswith("wfg_"):
+        try:
+            return node_workflow_manager.retry_failed(workflow_id)
+        except Exception as exc:  # noqa: BLE001
+            return _workflow_error(exc)
     try:
         return workflow_manager.retry(workflow_id)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+class WorkflowGateBody(BaseModel):
+    decision: str = "approve"
+
+
+@app.post("/api/workflows/{workflow_id}/nodes/{node_id}/gate")
+def release_workflow_gate(workflow_id: str, node_id: str,
+                          body: WorkflowGateBody = WorkflowGateBody()):
+    try:
+        return node_workflow_manager.release_gate(
+            workflow_id, node_id, decision=body.decision)
+    except Exception as exc:  # noqa: BLE001
+        return _workflow_error(exc)
+
+
+@app.post("/api/workflows/{workflow_id}/nodes/{node_id}/retry")
+def retry_workflow_node(workflow_id: str, node_id: str):
+    try:
+        return node_workflow_manager.retry_node(workflow_id, node_id)
     except Exception as exc:  # noqa: BLE001
         return _workflow_error(exc)
 
@@ -6757,6 +6852,8 @@ def _load_interrupted_jobs():
         pass
     workflow_manager.restore_holds()
     workflow_manager.ensure_worker()
+    if WORKFLOW_AGENTS_ENABLED:
+        node_workflow_manager.ensure_worker()
     modal_runtime.ensure_monitor()  # release Modal once training work has drained
 
 
@@ -6765,6 +6862,8 @@ def _stop_agent_turns():
     agent_manager.close_all()
     training_queue.stop_worker()
     workflow_manager.stop_worker()
+    node_workflow_manager.close_all()
+    node_workflow_manager.stop_worker()
     modal_runtime.stop_monitor()
     caption_service.stop()
 

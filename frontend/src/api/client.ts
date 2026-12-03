@@ -623,6 +623,18 @@ class ApiStudioDataSource implements StudioDataSource {
   retryWorkflow(workflowId: string) {
     return json<Workflow>(`/api/workflows/${pathPart(workflowId)}/retry`, 'POST', {});
   }
+  releaseWorkflowGate(workflowId: string, nodeId: string, decision: 'approve' | 'reject' = 'approve') {
+    return json<Workflow>(
+      `/api/workflows/${pathPart(workflowId)}/nodes/${pathPart(nodeId)}/gate`,
+      'POST', { decision },
+    );
+  }
+  retryWorkflowNode(workflowId: string, nodeId: string) {
+    return json<Workflow>(
+      `/api/workflows/${pathPart(workflowId)}/nodes/${pathPart(nodeId)}/retry`,
+      'POST', {},
+    );
+  }
   getAgentStatus() {
     return request<AgentStatus>('/api/agent/status');
   }

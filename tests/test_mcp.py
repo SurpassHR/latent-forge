@@ -560,9 +560,11 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
             "studio_train_approve", "studio_train_stop",
             "studio_train_retry", "studio_train_samples",
             "studio_modal_status", "studio_modal_start", "studio_modal_stop",
-            "studio_workflow_list", "studio_workflow_start", "studio_workflow_status",
+            "studio_workflow_list", "studio_workflow_plan", "studio_workflow_start",
+            "studio_workflow_status",
             "studio_workflow_resume", "studio_workflow_approve_test",
             "studio_workflow_cancel", "studio_workflow_retry",
+            "studio_workflow_node_gate", "studio_workflow_node_retry",
             "studio_dataset_rebuild", "studio_dataset_export",
             "studio_train_download_outputs",
             "studio_i2i_from_collections", "studio_i2i_add_collections",
@@ -712,6 +714,18 @@ def test_studio_workflow_and_modal_tools(studio_server, studio):
     assert started["ok"] is True
     create = next(call for call in studio.calls if call["path"] == "/api/workflows")
     assert create["body"]["sources"] == [{"name": "danbooru", "tags": "miku"}]
+    studio_server.call_ok("studio_workflow_plan", {
+        "goal": "检查并验证", "name": "demo", "template": "dataset_pipeline",
+    })
+    assert any(call["path"] == "/api/workflows/plan" for call in studio.calls)
+    studio_server.call_ok("studio_workflow_plan", {
+        "goal": "只读检查", "name": "custom_demo",
+        "nodes": [{"key": "inspect", "role": "inspect"}],
+    })
+    plan_call = next(call for call in studio.calls
+                     if call["path"] == "/api/workflows/plan"
+                     and (call.get("body") or {}).get("name") == "custom_demo")
+    assert plan_call["body"]["nodes"][0]["key"] == "inspect"
     studio_server.call_ok("studio_workflow_list")
     studio_server.call_ok("studio_workflow_status", {"workflow_id": "wf_1"})
     studio_server.call_ok("studio_workflow_resume", {"workflow_id": "wf_1", "confirm_spend": True})
@@ -722,6 +736,12 @@ def test_studio_workflow_and_modal_tools(studio_server, studio):
     })
     studio_server.call_ok("studio_workflow_cancel", {"workflow_id": "wf_1"})
     studio_server.call_ok("studio_workflow_retry", {"workflow_id": "wf_1"})
+    studio_server.call_ok("studio_workflow_node_gate", {
+        "workflow_id": "wfg_1", "node_id": "n_1", "decision": "approve",
+    })
+    studio_server.call_ok("studio_workflow_node_retry", {
+        "workflow_id": "wfg_1", "node_id": "n_1",
+    })
 
     before = len(studio.calls)
     refused = studio_server.call("studio_modal_start", {})

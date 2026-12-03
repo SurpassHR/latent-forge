@@ -206,6 +206,9 @@ class StudioClient:
     def create_workflow(self, body: dict) -> dict:
         return self.request("POST", "/api/workflows", json_body=body)
 
+    def create_workflow_plan(self, body: dict) -> dict:
+        return self.request("POST", "/api/workflows/plan", json_body=body)
+
     def resume_workflow(self, workflow_id: str, *, confirm_spend: bool = False) -> dict:
         return self.request("POST", f"/api/workflows/{workflow_id}/resume",
                             json_body={"confirm_spend": confirm_spend})
@@ -221,6 +224,17 @@ class StudioClient:
     def retry_workflow(self, workflow_id: str) -> dict:
         return self.request("POST", f"/api/workflows/{workflow_id}/retry",
                             json_body={})
+
+    def release_workflow_gate(self, workflow_id: str, node_id: str,
+                              decision: str = "approve") -> dict:
+        return self.request(
+            "POST", f"/api/workflows/{workflow_id}/nodes/{node_id}/gate",
+            json_body={"decision": decision})
+
+    def retry_workflow_node(self, workflow_id: str, node_id: str) -> dict:
+        return self.request(
+            "POST", f"/api/workflows/{workflow_id}/nodes/{node_id}/retry",
+            json_body={})
 
     # -- Modal lifecycle -------------------------------------------------
     def modal_status(self) -> dict:

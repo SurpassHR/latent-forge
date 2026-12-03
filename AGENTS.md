@@ -35,7 +35,7 @@
 | 训练准备 | `data/train_prepared/<dataset>_<run>[_resume].json` | `<dataset>_<run>.json` | 只放规划/请求快照，不放权重；续训加 `_resume` |
 | Hugging Face 归档 | `<hf-owner>/<target>/<dataset>/<lora>/` | `loras/`、`samples/`、`states/` | 长期唯一副本；本机 `train_outputs/` 只是缓存 |
 | 配置 | `data/<name>.json` | `<name>.json` | 含密钥的文件必须 `0600`；API Key 只写不读 |
-| 运行时状态 | `data/train_queue.sqlite3`、`data/workflows.json`、`data/modal_state.json`、`data/fizgig_process_state.json` | 固定名 | 不是归档；备份前先停写，SQLite 用 `.backup`，不要把 `-wal`/`-shm` 单独拷走 |
+| 运行时状态 | `data/train_queue.sqlite3`、`data/workflows.json`、`data/workflows_agents.json`、`data/modal_state.json`、`data/fizgig_process_state.json` | 固定名 | 不是归档；备份前先停写，SQLite 用 `.backup`，不要把 `-wal`/`-shm` 单独拷走；`workflows_agents.json` 是实验性节点工作流状态 |
 | 缩略图缓存 | `data/.thumbs/` | 内容哈希 | 可丢弃，随时重建；不要备份 |
 | 配置备份/迁移 | `data/backups/<name>_<YYYYMMDD-HHMMSS>.json`、`data/migrations/` | `<name>_<timestamp>.json` | 禁止新的 `*.bak`、`*.old`、`*.imported-*` 落在 `data/` 根 |
 | Agent 会话 | `data/agent/sessions/<session_id>.json`、`data/agent/pi_sessions/<session_id>.json`、`data/agent/workspaces/<session_id>/` | 平台生成的 id | `pi_sessions` 是 Pi 模型上下文快照（`0600`，不是归档）；workspace 是 scratch，不是数据集归档 |

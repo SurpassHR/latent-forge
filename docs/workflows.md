@@ -3,6 +3,21 @@
 Agent 工作流把数据集生产串成一条持久、可观察、带人工门禁的流程。它由 Studio 后端执行，
 MCP 和 `#/workflows` 页面读写同一份状态，刷新页面或重启 Studio 都不会丢掉计划。
 
+## 实验性节点工作流
+
+设置 `LDS_WORKFLOW_AGENTS=1` 后启用 v2 节点 DAG：主 Agent 用
+`studio_workflow_plan` 创建节点，每个工作节点由独立 Pi 子会话执行。子代理只得到
+该节点的工具白名单和输入；完成时通过 `workflow_node_result` 返回结构化结果。
+节点依赖、人工门禁、重试和并发由服务端调度器控制，子代理不能审批门禁、启动付费 GPU
+或再创建子代理。
+
+可用角色包括 `inspect` / `collect` / `review` / `caption` / `upscale` /
+`build` / `dataset` / `train` / `verify` / `custom_readonly`。默认状态文件为
+`data/workflows_agents.json`；旧的 `data/workflows.json` 流水线继续可用。
+节点工作流关闭时，Agent 应回退到旧 `studio_workflow_start`。
+详情页按 `depends_on` 自动分层，支持分支/汇聚曲线、节点状态、耗时和子代理检查器，
+结构对齐 GitHub Actions 的 DAG 视图。
+
 ## 流程
 
 `采集 → 人工审核 → 数据准备 → Modal / Fizgig → 测试训练 → 人工确认 → 正式训练 → 产物归档 → 资源释放`
@@ -36,9 +51,12 @@ MCP 和 `#/workflows` 页面读写同一份状态，刷新页面或重启 Studio
 ## API 与存储
 
 - `GET/POST /api/workflows`
+- `POST /api/workflows/plan`（v2 节点 DAG）
 - `GET /api/workflows/{id}`
 - `POST /api/workflows/{id}/resume|approve-test|cancel|retry`
+- `POST /api/workflows/{id}/nodes/{node}/gate|retry`
 - 状态持久化：`data/workflows.json`
+- v2 节点工作流：`data/workflows_agents.json`（实验，0600）
 - LoRA 归档：普通队列手动归档用 `data/train_outputs/<queue-job-id>/`；工作流归档用
   `data/train_outputs/<workflow-id>/`（目标：两种 id 都写进 `manifest.json`，后续统一为队列 id）
 - 数据集导出：`data/exports/`

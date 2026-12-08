@@ -83,7 +83,9 @@ INSTRUCTIONS = (
     "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
     "1e) i2i 配对：从两个已有采集建 i2i 用 studio_i2i_from_collections（source=raw|hr，"
     "reuse_captions=True），再按需 studio_i2i_finalize、studio_i2i_caption(side=end)、"
-    "studio_i2i_build；如果裁剪后文件名冲突变成 0018_1.png，可用 studio_i2i_state 查看 "
+    "studio_i2i_build。编辑训练集用 studio_i2i_caption(mode=instruction) 写逐对指令，"
+    "先 analyze+dry_run 检查退化/超尺寸/拟写文本，再正式写入；不要用内容描述 caption。"
+    "如果裁剪后文件名冲突变成 0018_1.png，可用 studio_i2i_state 查看 "
     "available，再 studio_i2i_add_pair 手动配对；不要手工复制 start/end 或绕过 MCP。\n"
     "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：用户说采集/抓取/收集/补图时，"
     "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
@@ -749,13 +751,44 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         def studio_i2i_finalize(name: str) -> dict:
             return client.finalize_i2i(name)
 
-        @tool("启动 i2i 打标任务；side=both|start|end，通常只用 end。返回 job_id，"
-                         "后续用 studio_job_status 查看进度。")
+        @tool("处理 i2i caption：普通模式启动 JoyCaption 任务（side=both|start|end）；"
+              "mode=instruction 时同步写入逐对编辑指令，不走模型，可 analyze/dry_run。")
         def studio_i2i_caption(name: str, side: str = "end", mode: str = "long",
-                               force: bool = False) -> dict:
+                               force: bool = False,
+                               instructions: dict[str, str] | None = None,
+                               template_pool: list[str] | None = None,
+                               per_template: dict[str, list[str]] | None = None,
+                               assignment: dict[str, str] | None = None,
+                               keep_clause_prob: float = 0.6,
+                               seed: int = 42,
+                               max_words: int = 20,
+                               language: str = "en",
+                               banned_words: list[str] | None = None,
+                               analyze: bool = False,
+                               dry_run: bool = False,
+                               skip_degenerate: bool = False,
+                               preview_pairs: list[str] | None = None) -> dict:
             if side not in {"both", "start", "end"}:
                 raise ValueError("side 只能是 both/start/end")
+            if mode == "instruction":
+                return client.caption_i2i(name, {
+                    "side": side, "mode": mode, "force": force,
+                    "instructions": instructions or {},
+                    "template_pool": template_pool or [],
+                    "per_template": per_template or {},
+                    "assignment": assignment or {},
+                    "keep_clause_prob": keep_clause_prob,
+                    "seed": seed, "max_words": max_words,
+                    "language": language, "banned_words": banned_words or [],
+                    "analyze": analyze, "dry_run": dry_run,
+                    "skip_degenerate": skip_degenerate,
+                    "preview_pairs": preview_pairs or [],
+                })
             return client.caption_i2i(name, {"side": side, "mode": mode, "force": force})
+
+        @tool("回滚最近一次 mode=instruction 写入的 i2i 逐对指令（读取 _i2i/instruction.prev.json）。")
+        def studio_i2i_instruction_rollback(name: str) -> dict:
+            return client.request("POST", f"/api/datasets/{name}/i2i/instruction/rollback")
 
         @tool("组装 i2i 数据集：end 写到 image_dir，start 写到 _control，并生成 txt/清单。")
         def studio_i2i_build(name: str) -> dict:

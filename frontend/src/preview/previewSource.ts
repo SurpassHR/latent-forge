@@ -45,6 +45,7 @@ import type {
   FizgigTrainInput,
   FizgigTrainResult,
   ImportResult,
+  I2iCaptionResponse,
   I2iImportResult,
   JobEvent,
   JobSnapshot,
@@ -773,7 +774,7 @@ class PreviewDataSource implements StudioDataSource {
   async finalizeI2i(): Promise<DatasetDetail> {
     throw new Error('预览模式不支持 i2i 配对');
   }
-  async startI2iCaption(): Promise<StageStartResponse> {
+  async startI2iCaption(): Promise<I2iCaptionResponse> {
     throw new Error('预览模式不支持 i2i 打标');
   }
   async buildI2i(): Promise<DatasetDetail> {

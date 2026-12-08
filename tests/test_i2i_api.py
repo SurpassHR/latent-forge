@@ -85,6 +85,8 @@ def test_create_import_pair_finalize_build(client):
     assert detail["type"] == "i2i"
     assert detail["built"] is True
     assert detail["i2i"]["pairs"][0]["id"] == "0001"
+    assert detail["i2i"]["pairs"][0]["start_caption"] == "anime girl"
+    assert detail["i2i"]["pairs"][0]["end_caption"] == "a girl, portrait"
 
 
 def test_pair_rejects_aspect_mismatch_and_unpair_returns(client):

@@ -165,7 +165,8 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_i2i_remove_pair` | 解除一个已有配对，之后可重新配对 |
 | `studio_i2i_state` | 读取 i2i 配对、finalize、end caption 状态与 warnings |
 | `studio_i2i_finalize` | 把配对写入 `start/` 与 `end/` |
-| `studio_i2i_caption` | 启动 i2i 打标任务；通常 `side=end`，返回 `job_id` |
+| `studio_i2i_caption` | 普通模式启动 i2i 打标；`mode=instruction` 同步写入逐对编辑指令，可 `analyze` / `dry_run` / `skip_degenerate` |
+| `studio_i2i_instruction_rollback` | 回滚最近一次 instruction 写入，恢复 `_i2i/instruction.prev.json` 中的旧值 |
 | `studio_i2i_build` | 组装 i2i：`end` 进 image_dir，`start` 进 `_control/` |
 | `studio_fizgig_status` | 检查 Modal Fizgig 连接、GPU、当前 run、远端训练文件夹与输出 |
 | `studio_fizgig_upload` | 把已组装的 Studio 数据集打包上传到 Fizgig |
@@ -252,6 +253,16 @@ end="example_end", source="raw", reuse_captions=True, finalize=True, build=True)
 如果源采集没有 end caption，先调用 `studio_i2i_caption(name="example_pair", side="end")`，
 用 `studio_job_status` 等它完成，再调用 `studio_i2i_build`。不要用 shell 复制、重命名或手写
 `pairs.json` 绕过这套工具。
+
+编辑数据集不要用内容描述打标，应调用
+`studio_i2i_caption(name=..., mode="instruction", analyze=true, dry_run=true)` 先看 diff、
+退化 pair 和超尺寸提示，再 `dry_run=false` 写入。显式文本可用 `instructions` 按 pair 覆盖，
+`max_words` / `banned_words` / trigger 校验拒绝时不会改盘；返回的 `pairs[]` 每行都有
+`status`（`written` / `would_write` / `rejected` / `skipped` / `error`）、
+`requested_instruction`、`effective_instruction` 与 `skip_reason` / `rejection_reason`，
+被拒绝的 pair 不再显示旧指令为本次写入。`written`、`would_write`、`skipped_pairs`、
+`violations` 等汇总字段保持兼容。写入旧值保存在 `_i2i/instruction.prev.json`，可用
+`studio_i2i_instruction_rollback` 一次性回滚。
 
 如果裁剪后的 start 文件因为 inbox 已有同名文件而变成 `0018_1.png`，先
 `studio_i2i_state` 查看两侧的 available 列表，再调用

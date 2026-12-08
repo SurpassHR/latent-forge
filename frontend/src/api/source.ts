@@ -30,6 +30,7 @@ import type {
   DatasetDetail,
   DatasetDuplicateResult,
   DatasetSyncResult,
+  I2iCaptionResponse,
   I2iImportResult,
   I2iFromCollectionsInput,
   DatasetConfigInput,
@@ -115,7 +116,14 @@ export interface StudioDataSource {
   addI2iPair(name: string, start: string, end: string): Promise<DatasetDetail>;
   removeI2iPair(name: string, pairId: string): Promise<DatasetDetail>;
   finalizeI2i(name: string): Promise<DatasetDetail>;
-  startI2iCaption(name: string, input: { side: 'both' | 'start' | 'end'; mode?: string; force?: boolean }): Promise<StageStartResponse>;
+  startI2iCaption(name: string, input: {
+    side: 'both' | 'start' | 'end'; mode?: string; force?: boolean;
+    analyze?: boolean; dry_run?: boolean; skip_degenerate?: boolean;
+    template_pool?: string[]; instructions?: Record<string, string>;
+    per_template?: Record<string, string[]>; assignment?: Record<string, string>;
+    keep_clause_prob?: number; seed?: number; max_words?: number;
+    language?: string; banned_words?: string[]; preview_pairs?: string[];
+  }): Promise<I2iCaptionResponse>;
   buildI2i(name: string): Promise<DatasetDetail>;
   updateDatasetConfig(name: string, input: DatasetConfigInput): Promise<DatasetConfigResult>;
   thumbUrl(url: string, version?: number | string, width?: number): string;

@@ -630,6 +630,24 @@ def test_studio_i2i_tools_hit_collection_finalize_and_build_endpoints(
                if c["path"] == "/api/datasets/paired/i2i/caption"][0]
     assert caption["body"] == {"side": "end", "mode": "long", "force": True}
 
+    studio_server.call_ok("studio_i2i_caption", {
+        "name": "paired", "mode": "instruction", "analyze": True,
+        "dry_run": True, "skip_degenerate": True,
+        "template_pool": ["Remove the censor."],
+        "assignment": {"0001": "bar"}, "seed": 7,
+    })
+    instruction = [c for c in studio.calls
+                   if c["path"] == "/api/datasets/paired/i2i/caption"][-1]
+    assert instruction["body"]["mode"] == "instruction"
+    assert instruction["body"]["analyze"] is True
+    assert instruction["body"]["dry_run"] is True
+    assert instruction["body"]["skip_degenerate"] is True
+    assert instruction["body"]["template_pool"] == ["Remove the censor."]
+    assert instruction["body"]["assignment"] == {"0001": "bar"}
+
+    studio_server.call_ok("studio_i2i_instruction_rollback", {"name": "paired"})
+    assert "/api/datasets/paired/i2i/instruction/rollback" in studio.paths()
+
     studio_server.call_ok("studio_i2i_add_collections", {
         "name": "paired", "start": "demo_start", "end": "demo_end",
         "source": "raw", "reuse_captions": False,

@@ -59,6 +59,11 @@ def test_pair_finalize_and_build(tmp_path):
     assert summary == {"pairs": 1, "start": 1, "end": 1}
     assert (raw / "start" / "a.png").is_file()
     assert (raw / "end" / "b.png").is_file()
+    state = i2i.state(raw)
+    assert state["pairs"][0]["start_caption"] == "anime girl"
+    assert state["pairs"][0]["end_caption"] == "a girl, portrait"
+    assert state["pairs"][0]["start_captioned"] is True
+    assert state["pairs"][0]["end_captioned"] is True
 
     out = tmp_path / "dataset"
     info = i2i.build_i2i(raw, out)

@@ -335,6 +335,21 @@ def save_captions(raw_dir: Path, side: str, captions: dict) -> None:
     _write_json(Path(raw_dir) / side / "captions.json", captions)
 
 
+def _caption_text(row) -> str:
+    if not isinstance(row, dict):
+        return ""
+    return str(row.get("caption") or "").strip()
+
+
+def instruction_text(raw_dir: Path, side: str, filename: str) -> str:
+    """The pair-level instruction sidecar written beside one finalized image."""
+    path = Path(raw_dir) / side / Path(filename).with_suffix(".txt")
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
 def finalize(raw_dir: Path) -> dict:
     """Copy every pair from the inboxes into ``start/`` and ``end/``."""
     raw_dir = Path(raw_dir)
@@ -380,21 +395,53 @@ def state(raw_dir: Path) -> dict:
                    if p.is_file() and p.suffix.lower() in IMAGE_EXTS} if (raw_dir / "start").is_dir() else set()
     end_files = {p.name for p in (raw_dir / "end").iterdir()
                  if p.is_file() and p.suffix.lower() in IMAGE_EXTS} if (raw_dir / "end").is_dir() else set()
+    start_instructions = {
+        name: instruction_text(raw_dir, "start", name) for name in start_files
+    }
+    end_instructions = {
+        name: instruction_text(raw_dir, "end", name) for name in end_files
+    }
+    for row in pair_rows:
+        start_name = str(row.get("start") or "")
+        end_name = str(row.get("end") or "")
+        start_caption = _caption_text(start_caps.get(start_name))
+        end_caption = _caption_text(end_caps.get(end_name))
+        start_instruction = start_instructions.get(start_name, "")
+        end_instruction = end_instructions.get(end_name, "")
+        row.update({
+            "start_caption": start_caption,
+            "end_caption": end_caption,
+            "start_instruction": start_instruction,
+            "end_instruction": end_instruction,
+            "instruction": end_instruction or start_instruction,
+            "start_captioned": bool(start_caption or start_instruction),
+            "end_captioned": bool(end_caption or end_instruction),
+        })
     return {
         "type": "i2i",
         "trigger": str(marker.get("trigger") or ""),
         "scheme": str(marker.get("scheme") or ""),
         "edit_instruction": str(marker.get("edit_instruction") or ""),
         "caption_mode": str(marker.get("caption_mode") or "long"),
+        "instruction_mode": bool(any(start_instructions.values())
+                                 or any(end_instructions.values())),
         "sides": {
             "start": {"total": len(index["start"]), "available": available(raw_dir, "start"),
                       "paired": len(pairs_data["pairs"]),
                       "finalized": len(start_files),
-                      "captioned": sum(1 for name in start_files if start_caps.get(name, {}).get("caption"))},
+                      "captioned": sum(
+                          1 for name in start_files
+                          if start_caps.get(name, {}).get("caption")
+                          or start_instructions.get(name)
+                      )},
             "end": {"total": len(index["end"]), "available": available(raw_dir, "end"),
                     "paired": len(pairs_data["pairs"]),
                     "finalized": len(end_files),
-                    "captioned": sum(1 for name in end_files if end_caps.get(name, {}).get("caption"))},
+                    "captioned": sum(
+                        1 for name in end_files
+                        if end_caps.get(name, {}).get("caption")
+                        or end_instructions.get(name)
+                    )},
         },
         "pairs": pair_rows,
         "finalized": bool(start_files and end_files and len(pair_rows) == len(start_files) == len(end_files)),
@@ -411,9 +458,13 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
     scheme = str(read_marker(raw_dir).get("scheme") or "")
     caption_trigger = scheme_mod.effective_trigger(scheme, trigger)
     caps = _captions(raw_dir, "end")
-    missing = [p["end"] for p in pairs if not caps.get(p["end"], {}).get("caption")]
+    missing = [p["end"] for p in pairs
+               if not caps.get(p["end"], {}).get("caption")
+               and not instruction_text(raw_dir, "end", p["end"])
+               and not instruction_text(raw_dir, "start", p["start"])]
     if missing:
-        raise ValueError("还有 end 图没有 caption：" + ", ".join(missing[:5]))
+        raise ValueError("还有 end 图没有 caption 或 instruction："
+                         + ", ".join(missing[:5]))
     out_dir.mkdir(parents=True, exist_ok=True)
     control = out_dir / "_control"
     control.mkdir(parents=True, exist_ok=True)
@@ -421,6 +472,7 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
     control_expected = set()
     items: list[dict] = []
     start_caps = _captions(raw_dir, "start")
+    instruction_mode = False
     for index, pair in enumerate(pairs, 1):
         start_src = raw_dir / "start" / pair["start"]
         end_src = raw_dir / "end" / pair["end"]
@@ -431,8 +483,21 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
         start_dest = control / f"{stem}{start_src.suffix.lower()}"
         shutil.copy2(end_src, end_dest)
         shutil.copy2(start_src, start_dest)
-        caption = str(caps[pair["end"]].get("caption") or "").strip()
-        end_dest.with_suffix(".txt").write_text(compose_txt(caption_trigger, caption) + "\n")
+        end_instruction = instruction_text(raw_dir, "end", pair["end"])
+        start_instruction = instruction_text(raw_dir, "start", pair["start"])
+        pair_instruction = end_instruction or start_instruction
+        if pair_instruction:
+            instruction_mode = True
+            caption = pair_instruction
+            shipped = pair_instruction
+        else:
+            caption = str(caps[pair["end"]].get("caption") or "").strip()
+            shipped = compose_txt(caption_trigger, caption)
+        end_dest.with_suffix(".txt").write_text(shipped.rstrip() + "\n")
+        if pair_instruction:
+            control_txt = control / f"{stem}.txt"
+            control_txt.write_text(pair_instruction.rstrip() + "\n")
+            control_expected.add(control_txt.name)
         width, height = _image_size(end_dest)
         expected.update({end_dest.name, end_dest.with_suffix(".txt").name})
         control_expected.add(start_dest.name)
@@ -440,6 +505,7 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
             "file": end_dest.name, "src": pair["end"], "src_start": pair["start"],
             "pair_id": pair["id"], "variant": "src", "width": width, "height": height,
             "tags": [], "caption": caption, "captioned": True,
+            "instruction": bool(pair_instruction),
         })
     for old in out_dir.iterdir():
         if old.is_file() and old.suffix.lower() in IMAGE_EXTS | {".txt"} and old.name not in expected:
@@ -451,8 +517,13 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
         "type": "i2i", "images": len(items), "pairs": len(pairs),
         "trigger": trigger, "captioned": len(items), "uncaptioned": 0,
         "from": str(raw_dir), "variants": {"src": len(items)},
-        "start_captioned": sum(1 for p in pairs if start_caps.get(p["start"], {}).get("caption")),
+        "start_captioned": sum(
+            1 for p in pairs
+            if start_caps.get(p["start"], {}).get("caption")
+            or instruction_text(raw_dir, "start", p["start"])
+        ),
         "edit_instruction": str(read_marker(raw_dir).get("edit_instruction") or ""),
+        "instruction_mode": instruction_mode,
         "control_dir": "_control",
     }
     if scheme:

@@ -49,6 +49,13 @@ export interface I2iPair {
   start_height: number;
   end_width: number;
   end_height: number;
+  start_caption?: string;
+  end_caption?: string;
+  start_instruction?: string;
+  end_instruction?: string;
+  instruction?: string;
+  start_captioned?: boolean;
+  end_captioned?: boolean;
   created?: number;
 }
 
@@ -65,6 +72,7 @@ export interface I2iState {
   trigger: string;
   edit_instruction: string;
   caption_mode: string;
+  instruction_mode?: boolean;
   sides: { start: I2iSideState; end: I2iSideState };
   pairs: I2iPair[];
   finalized: boolean;
@@ -1083,6 +1091,59 @@ export interface StageStartResponse {
   job_id: string;
   [key: string]: unknown;
 }
+
+export type I2iInstructionStatus =
+  | 'written'
+  | 'would_write'
+  | 'rejected'
+  | 'skipped'
+  | 'error';
+
+export interface I2iInstructionPairReport {
+  pair: string;
+  start: string;
+  end: string;
+  censoring_type: string;
+  status: I2iInstructionStatus;
+  instruction: string;
+  requested_instruction: string;
+  effective_instruction: string;
+  template: string;
+  skip_reason: string;
+  reason: string;
+  rejection_reason: string;
+  written: boolean;
+  would_write: boolean;
+  diff_pct?: number;
+  [key: string]: unknown;
+}
+
+export interface I2iInstructionReport {
+  job_id?: null;
+  ok: boolean;
+  mode: 'instruction';
+  dry_run: boolean;
+  analyzed: number;
+  total_pairs: number;
+  would_write: number;
+  written: number;
+  skipped: number;
+  skipped_total: number;
+  skipped_pairs: Array<{ pair?: string; file?: string; reason: string }>;
+  skipped_degenerate: string[];
+  skipped_existing: string[];
+  pairs: I2iInstructionPairReport[];
+  errors: Array<{ pair?: string; file?: string; reason: string }>;
+  violations: Array<{ pair?: string; file?: string; reason: string }>;
+  long_pairs: Array<{ pair: string; file: string; size: string; hint: string }>;
+  exclude_suggested: string[];
+  template_usage: Record<string, number>;
+  template_warnings: string[];
+  rollback_file: string;
+  [key: string]: unknown;
+}
+
+export type I2iCaptionResponse = StageStartResponse | I2iInstructionReport;
 
 export interface PackResponse {
   train_config: string;

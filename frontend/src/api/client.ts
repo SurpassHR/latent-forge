@@ -44,6 +44,7 @@ import type {
   FizgigTrainResult,
   ImportResult,
   ServerInfo,
+  I2iCaptionResponse,
   I2iImportResult,
   I2iFromCollectionsInput,
   JobEvent,
@@ -182,8 +183,15 @@ class ApiStudioDataSource implements StudioDataSource {
   finalizeI2i(name: string) {
     return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/finalize`, 'POST', {});
   }
-  startI2iCaption(name: string, input: { side: 'both' | 'start' | 'end'; mode?: string; force?: boolean }) {
-    return json<StageStartResponse>(`/api/datasets/${pathPart(name)}/i2i/caption`, 'POST', input);
+  startI2iCaption(name: string, input: {
+    side: 'both' | 'start' | 'end'; mode?: string; force?: boolean;
+    analyze?: boolean; dry_run?: boolean; skip_degenerate?: boolean;
+    template_pool?: string[]; instructions?: Record<string, string>;
+    per_template?: Record<string, string[]>; assignment?: Record<string, string>;
+    keep_clause_prob?: number; seed?: number; max_words?: number;
+    language?: string; banned_words?: string[]; preview_pairs?: string[];
+  }) {
+    return json<I2iCaptionResponse>(`/api/datasets/${pathPart(name)}/i2i/caption`, 'POST', input);
   }
   buildI2i(name: string) {
     return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/build`, 'POST', {});

@@ -37,6 +37,7 @@ from PIL import Image, ImageOps
 
 from ldp import fetch
 from ldp import i2i as i2i_store
+from ldp import i2i_instruction
 from ldp import schemes as scheme_mod
 from ldp import gpu_catalog
 from ldp import vram_estimate
@@ -5587,6 +5588,19 @@ class I2iCaptionBody(BaseModel):
     side: str = "both"
     mode: str = "long"
     force: bool = False
+    instructions: dict[str, str] = Field(default_factory=dict)
+    template_pool: list[str] = Field(default_factory=list)
+    per_template: dict[str, list[str]] = Field(default_factory=dict)
+    assignment: dict[str, str] = Field(default_factory=dict)
+    keep_clause_prob: float = Field(default=0.6, ge=0.0, le=1.0)
+    seed: int = 42
+    max_words: int = Field(default=20, ge=1, le=100)
+    language: str = Field(default="en", max_length=8)
+    banned_words: list[str] = Field(default_factory=list)
+    analyze: bool = False
+    dry_run: bool = False
+    skip_degenerate: bool = False
+    preview_pairs: list[str] = Field(default_factory=list)
 
 
 def _i2i_raw(name: str) -> Path | None:
@@ -6270,10 +6284,49 @@ def i2i_caption(name: str, body: I2iCaptionBody):
         return JSONResponse({"error": f"该数据集有进行中的任务（{busy.stage}）"},
                             status_code=409)
     mode = body.mode or state.get("caption_mode") or "long"
+    if mode == "instruction":
+        try:
+            report = i2i_instruction.write_instructions(
+                raw,
+                instructions=body.instructions,
+                template_pool=body.template_pool,
+                per_template=body.per_template,
+                assignment=body.assignment,
+                keep_clause_prob=body.keep_clause_prob,
+                seed=body.seed,
+                max_words=body.max_words,
+                language=body.language,
+                banned_words=body.banned_words,
+                analyze=body.analyze,
+                dry_run=body.dry_run,
+                skip_degenerate=body.skip_degenerate,
+                force=body.force,
+                preview_pairs=body.preview_pairs,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"job_id": None, **report}
+    if mode not in {"long", "casual", "booru", "sd"}:
+        return JSONResponse(
+            {"error": "mode 只能是 long/casual/booru/sd/instruction"},
+            status_code=400,
+        )
     job = manager.create(None, kind="i2i_caption",
                          params={"name": name, "side": body.side,
                                  "mode": mode, "force": body.force})
     return {"job_id": job.id, "side": body.side, "mode": mode, "force": body.force}
+
+
+@app.post("/api/datasets/{name}/i2i/instruction/rollback")
+def i2i_instruction_rollback(name: str):
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        result = i2i_instruction.rollback_instructions(raw)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return result
 
 
 @app.post("/api/datasets/{name}/i2i/build")

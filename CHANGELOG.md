@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### i2i instruction 结果行自解释
+
+- `write_instructions` / `studio_i2i_caption(mode="instruction")` / `POST /api/datasets/{name}/i2i/caption` 返回的 `pairs[]` 每行新增 `status`（`written` / `would_write` / `rejected` / `skipped` / `error`）、`written`、`requested_instruction`、`effective_instruction`、`skip_reason` 与 `rejection_reason`；被拒绝的显式文本会在行内回显清理后的请求值和原始违规原因（例如 `exceeds max_words (20)`），`instruction` 保持为空，不再把旧值误呈现为本次写入。
+- 已有指令、退化 pair、无模板、显式文本违规和写入 `OSError` 都在 `pairs[]` 行内带一致原因；dry-run 与正式写入使用相同的拒绝/跳过原因，只把成功状态区分为 `would_write` / `written`。
+- i2i 打标面板在 instruction 调用后无论是否写入都刷新数据集，并展示逐对拒绝/跳过原因；仍保留 `written`、`would_write`、`skipped_pairs`、`violations` 等汇总字段以兼容既有调用方。
+- 补充显式 `max_words` 拒绝、旧值保留、dry-run/正式写入状态一致性和 API/MCP 返回形状测试。
+
 ### 数据集增量并入未同步原图
 
 - `GET /api/datasets/{name}` 新增 `pending_sync: {count, files[]}` 与 `last_sync`：只对比顶层 raw 图片和 `items.json.src` 集合，不打开图片；`_rejected`、`_original`、`_hr`、`_hr_src`、`_norm` 等衍生/回收目录不计入。

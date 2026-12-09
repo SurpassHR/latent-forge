@@ -219,6 +219,20 @@ def test_client_handshake_schema_and_auth_errors(fake):
         no_proxy.schema()
 
 
+def test_probe_keeps_an_open_page_online_when_stats_times_out(fake, monkeypatch):
+    client = client_for(fake)
+
+    def timeout(method, path, **_kwargs):
+        assert method == "GET" and path == "/api/stats"
+        raise FizgigError("Read timed out (read timeout=5.0)")
+
+    monkeypatch.setattr(client, "json", timeout)
+    result = client.probe()
+    assert result["reachable"] is True
+    assert result["device"] == ""
+    assert "页面可达" in result["detail"]
+
+
 def test_client_lists_runs_and_continues_from_the_newest_checkpoint(fake):
     client = client_for(fake)
     runs = client.runs()["runs"]
@@ -505,6 +519,17 @@ def test_training_queue_sends_multiple_sample_prompts(fake, tmp_path):
                  if method == "POST" and path == "/api/start")
     values = json.loads(start)["values"]
     assert values["SAMPLE_PROMPT"] == "miku, portrait\nmiku, night street"
+
+
+def test_training_queue_preserves_exact_sample_prompt_order(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "sample_prompts_exact": ["same edit", "same edit", ""],
+    })
+    assert job["sample_prompts"] == ["same edit", "same edit", ""]
+    queue.tick()
+    assert fake.plan_values["SAMPLE_PROMPT"] == "same edit\nsame edit\n"
 
 
 def test_training_queue_collects_previews_while_running(fake, tmp_path):
@@ -976,6 +1001,16 @@ def test_training_queue_api_prefixes_the_dataset_trigger(queue_api):
     assert job["sample_prompts"] == ["miku, portrait, soft light"]
 
 
+def test_training_queue_api_keeps_an_explicit_prompt_list_verbatim(queue_api):
+    client, _queue, _fake = queue_api
+    job = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 4,
+        "sample_prompts": ["portrait, soft light"],
+    }).json()["job"]
+    assert job["sample_prompts"] == ["portrait, soft light"]
+    assert job["sample_prompt"] == "portrait, soft light"
+
+
 def test_training_queue_api_resolves_i2i_from_dataset_info(queue_api, dataset):
     client, _queue, _fake = queue_api
     info = json.loads((dataset / "dataset_info.json").read_text())
@@ -1023,6 +1058,125 @@ def test_enqueue_does_not_copy_dataset_captions_into_prompts(queue_api, dataset)
     assert job["sample_prompts"] == ["portrait, soft light"]
     assert job["sample_prompt"] == "portrait, soft light"
 
+
+def test_enqueue_echoes_resolved_i2i_overrides_and_estimate(queue_api, dataset):
+    client, _queue, _fake = queue_api
+    (dataset / "dataset_info.json").write_text(json.dumps({
+        "type": "i2i", "images": 2, "trigger": "", "control_dir": "_control",
+        "control_dataset": "demo_start", "instruction_mode": True,
+    }))
+    created = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo_lora", "epochs": 12, "megapixels": "1.05",
+        "sample_prompts": ["portrait, soft light"],
+        "overrides": {"NETWORK_DIM": 16, "FOO": 1},
+    }).json()
+    assert created["ok"] is True
+    assert created["train_mode"] == "i2i"
+    assert created["control_dataset"] == "demo_start"
+    assert created["resolved_lora_name"] == "demo_lora"
+    assert created["overrides_applied"]["NETWORK_DIM"] == 16
+    assert created["overrides_ignored"] == ["FOO"]
+    assert created["warnings"]
+    assert created["estimate"]["total_steps"] == 24
+    assert created["estimate"]["eta_seconds"] > 0
+    assert created["job"]["sample_prompts"] == ["portrait, soft light"]
+    assert created["job"]["sample_prompt"] == "portrait, soft light"
+
+
+def test_enqueue_resolves_and_caches_sample_reference_dataset(queue_api, tmp_path):
+    client, _queue, fake = queue_api
+    refs = tmp_path / "raw" / "decensor_sample_refs"
+    refs.mkdir(parents=True)
+    for index, text in enumerate(("first edit", "second edit", "third edit"), start=1):
+        (refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (refs / f"{index}.txt").write_text(text)
+    body = {
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "sample_reference_dataset": "decensor_sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+        "overrides": {"SAMPLE_EVERY_N_EPOCHS": 3},
+    }
+    created = client.post("/api/train/queue", json=body).json()
+    assert created["ok"] is True
+    assert created["sample_pairing"] == "one_to_one"
+    assert created["sample_every_n_epochs"] == 3
+    assert created["sample_outputs_per_epoch"] == 3
+    assert created["sample_refs_uploaded"] == 3
+    assert created["cached"] is False
+    assert [item["prompt"] for item in created["resolved_sample_references"]] == [
+        "first edit", "second edit", "third edit",
+    ]
+    assert all(item["remote"].startswith("/uploads/sample_refs/demo/")
+               for item in created["resolved_sample_references"])
+    assert created["job"]["sample_prompts"] == ["first edit", "second edit", "third edit"]
+    assert len([call for call in fake.requests
+                if call[0] == "POST" and call[1].startswith("/api/upload")]) == 1
+
+    cached = client.post("/api/train/queue", json=body).json()
+    assert cached["cached"] is True
+    assert cached["sample_refs_uploaded"] == 0
+    assert len([call for call in fake.requests
+                if call[0] == "POST" and call[1].startswith("/api/upload")]) == 1
+
+
+def test_queue_start_sends_the_sample_reference_values(queue_api, tmp_path):
+    client, queue, fake = queue_api
+    refs = tmp_path / "raw" / "decensor_sample_refs"
+    refs.mkdir(parents=True)
+    for index, text in enumerate(("first edit", "second edit"), start=1):
+        (refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (refs / f"{index}.txt").write_text(text)
+    client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "sample_reference_dataset": "decensor_sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+        "overrides": {"SAMPLE_EVERY_N_EPOCHS": 3},
+    })
+    queue.tick()
+    assert fake.plan_values["SAMPLE_REFERENCE_DIR"] == "/uploads/sample_refs/demo"
+    assert fake.plan_values["SAMPLE_PAIRING"] == "one_to_one"
+    assert fake.plan_values["SAMPLE_MAX_OUTPUTS"] == "12"
+    assert fake.plan_values["SAMPLE_PROMPT"] == "first edit\nsecond edit"
+
+
+def test_enqueue_dry_run_does_not_create_a_job_or_upload(queue_api):
+    client, queue, fake = queue_api
+    before = len(queue.list())
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+        "sample_prompts": ["portrait"],
+        "overrides": {"SAMPLE_EVERY_N_EPOCHS": 3},
+    }).json()
+    assert response["ok"] is True
+    assert response["dry_run"] is True
+    assert response["would_queue"] is True
+    assert response["job"]["status"] == "dry_run"
+    assert response["sample_every_n_epochs"] == 3
+    assert len(queue.list()) == before
+    assert not any(call[0] == "POST" and call[1].startswith("/api/upload")
+                   for call in fake.requests)
+
+
+def test_enqueue_dry_run_resolves_references_without_uploading(queue_api, tmp_path):
+    client, queue, fake = queue_api
+    refs = tmp_path / "raw" / "refs"
+    refs.mkdir(parents=True)
+    (refs / "1.png").write_bytes(make_png(size=(640, 640)))
+    (refs / "1.txt").write_text("edit one")
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "sample_reference_dataset": "refs", "sample_pairing": "one_to_one",
+        "sample_use_ref_captions": True, "dry_run": True,
+    }).json()
+    assert response["dry_run"] is True
+    assert response["resolved_sample_references"][0]["prompt"] == "edit one"
+    assert response["resolved_sample_references"][0]["remote"].startswith(
+        "/mnt/fizgig/datasets/sample_refs/demo/")
+    assert response["sample_refs_uploaded"] == 0
+    assert not any(call[0] == "POST" and call[1].startswith("/api/upload")
+                   for call in fake.requests)
 
 def test_training_queue_rename_updates_names_and_prompts(fake, tmp_path):
     queue = _queue(tmp_path, fake)

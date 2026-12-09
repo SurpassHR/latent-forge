@@ -240,6 +240,9 @@ class StudioClient:
     def modal_status(self) -> dict:
         return self.request("GET", "/api/modal")
 
+    def update_modal_config(self, body: dict) -> dict:
+        return self.request("POST", "/api/modal/config", json_body=body)
+
     def start_modal(self) -> dict:
         return self.request("POST", "/api/modal/start", json_body={})
 
@@ -249,6 +252,22 @@ class StudioClient:
     # -- Modal Fizgig training -------------------------------------------
     def fizgig(self) -> dict:
         return self.request("GET", "/api/fizgig")
+
+    def fizgig_instances(self) -> dict:
+        return self.request("GET", "/api/fizgig/instances")
+
+    def test_fizgig_instance(self, instance_id: str, *, timeout: float = 15.0) -> dict:
+        return self.request(
+            "POST", f"/api/fizgig/instances/{instance_id}/test",
+            params={"timeout": timeout}, json_body={}, timeout=max(30.0, timeout + 15.0))
+
+    def select_fizgig_instance(self, instance_id: str) -> dict:
+        return self.request("POST", f"/api/fizgig/instances/{instance_id}/select",
+                            json_body={})
+
+    def update_fizgig_instance(self, instance_id: str, body: dict) -> dict:
+        return self.request("PATCH", f"/api/fizgig/instances/{instance_id}",
+                            json_body=body)
 
     def save_fizgig(self, body: dict) -> dict:
         return self.request("PUT", "/api/fizgig", json_body=body)

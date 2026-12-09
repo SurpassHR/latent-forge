@@ -40,6 +40,7 @@ from ldp import i2i as i2i_store
 from ldp import i2i_instruction
 from ldp import pi_config
 from ldp import schemes as scheme_mod
+from ldp import sample_refs as sample_refs_mod
 from ldp import train_mode as train_mode_mod
 from ldp import gpu_catalog
 from ldp import vram_estimate
@@ -3167,6 +3168,11 @@ def _dataset_scheme(name: str) -> str:
 
 def _with_dataset_trigger(body: dict) -> dict:
     """Make every training preview prompt start with the dataset trigger."""
+    # An explicit list is the caller's final prompt text.  Do not prepend a
+    # trigger or dataset instruction to it; singular sample_prompt keeps the
+    # legacy convenience behaviour.
+    if body.get("sample_prompts") is not None:
+        return body
     name = str(body.get("name") or body.get("dataset") or "")
     if not scheme_mod.uses_trigger(_dataset_scheme(name)):
         return body
@@ -3196,6 +3202,300 @@ def _resolved_enqueue_body(body: dict) -> dict:
         control_dataset=str(payload.get("control_dataset") or ""),
     )
     return {**payload, "train_mode": mode, "control_dataset": control}
+
+
+KNOWN_OVERRIDE_KEYS = {
+    "FAMILY_PRECISION", "OPTIMIZER_TYPE", "LEARNING_RATE", "NETWORK_DIM",
+    "NETWORK_ALPHA", "SAVE_EVERY_N_EPOCHS", "COMPILE_BLOCKS", "BLOCKS_SWAP",
+    "GRADIENT_ACCUMULATION", "STAGE_MP", "MASKED_TRAINING", "FAMILY_KIND",
+    "FAMILY_EDIT", "FAMILY_EDIT_DIR", "FAMILY_EDIT_CAPTION",
+    "FAMILY_EDIT_PICTURES", "LORA_NAME", "MAX_TRAIN_EPOCHS", "TRAIN_SUBFOLDERS",
+    "DATASET_CAPTION_EXT", "ENABLE_BUCKET", "SAMPLE_ENABLED", "DATASET_MEGAPIXELS",
+    "SAMPLE_PROMPT", "SAMPLE_CFG_SCALE", "SAMPLE_HEIGHT", "SAMPLE_WIDTH",
+    "SAMPLE_STEPS", "SAMPLE_SEED", "FAMILY_TURBO_ON", "FAMILY_TURBO_STRENGTH",
+}
+
+
+def _dataset_image_count(name: str) -> int:
+    directory = _dataset_dir(name)
+    if directory is None:
+        return 0
+    try:
+        info = json.loads((directory / "dataset_info.json").read_text())
+    except (OSError, ValueError):
+        info = {}
+    if isinstance(info, dict):
+        try:
+            images = int(info.get("images") or 0)
+        except (TypeError, ValueError):
+            images = 0
+        if images > 0:
+            return images
+    return len(_load_items(directory))
+
+
+def _override_preview(job: dict) -> tuple[dict, list[str], list[str]]:
+    """Which overrides the Fizgig family actually understands."""
+    overrides = job.get("overrides") if isinstance(job.get("overrides"), dict) else {}
+    if not overrides:
+        return {}, [], []
+    try:
+        cfg = load_config(DATA_DIR)
+        if not cfg.get("url"):
+            raise FizgigError("尚未连接 Fizgig")
+        schema = FizgigClient(cfg["url"], cfg["proxy_token"],
+                              password=cfg.get("password", ""),
+                              timeout=5.0).schema()
+        _family, values = build_train_values(
+            schema, str(job.get("family") or "krea2"),
+            lora_name=str(job.get("lora_name") or job.get("name") or "lora"),
+            epochs=int(job.get("epochs") or 1),
+            megapixels=str(job.get("megapixels") or ""),
+            preset=str(job.get("preset") or ""),
+            sample_prompt=job.get("sample_prompts") or job.get("sample_prompt") or "",
+            train_mode=str(job.get("train_mode") or "t2i"),
+            edit_instruction=str(job.get("edit_instruction") or ""),
+            edit_dir=str(job.get("control_dataset") or "control"),
+            overrides=overrides,
+        )
+        applied = {key: values[key] for key in overrides if key in values}
+        ignored = [key for key in overrides if key not in values]
+        warnings = ([f"未知 overrides 已忽略：{', '.join(ignored)}"] if ignored else [])
+        return applied, ignored, warnings
+    except Exception as exc:  # noqa: BLE001 - enqueue still works offline
+        applied = {key: value for key, value in overrides.items()
+                   if key in KNOWN_OVERRIDE_KEYS}
+        ignored = [key for key in overrides if key not in KNOWN_OVERRIDE_KEYS]
+        warnings = [f"Fizgig 暂不可达，overrides 将在启动时再校验：{exc}"]
+        if ignored:
+            warnings.append(f"未知 overrides 已忽略：{', '.join(ignored)}")
+        return applied, ignored, warnings
+
+
+def _training_estimate(job: dict) -> tuple[dict, dict]:
+    """A cheap pre-queue estimate; the live run replaces it with real progress."""
+    images = _dataset_image_count(str(job.get("name") or ""))
+    try:
+        epochs = max(1, int(job.get("epochs") or 1))
+    except (TypeError, ValueError):
+        epochs = 1
+    try:
+        megapixels = float(job.get("megapixels") or 1.0)
+    except (TypeError, ValueError):
+        megapixels = 1.0
+    total_steps = max(0, images) * epochs
+    plan = vram_estimate.plan_for_job(job)
+    try:
+        config = modal_runtime.launch_config()
+    except Exception:  # noqa: BLE001 - estimate must never block enqueue
+        config = {}
+    current = gpu_catalog.head(str(config.get("gpu") or "")) or gpu_catalog.FALLBACK_GPU
+    allowed = config.get("allowed_gpus") or list(gpu_catalog.DEFAULT_ALLOWED)
+    if config.get("configured") and config.get("auto_gpu", True) and plan.get("known"):
+        gpu_id = gpu_catalog.pick(float(plan["need_gb"]), allowed) or current
+    else:
+        gpu_id = current
+    entry = gpu_catalog.gpu(gpu_id)
+    usd_per_hour = entry.usd_per_hour if entry else 0.0
+    vram_gb = entry.vram_gb if entry else 0.0
+    sec_per_step = (round(7.5 * max(0.25, megapixels) * (0.8 / usd_per_hour), 2)
+                    if usd_per_hour else 0.0)
+    eta_seconds = int(round(total_steps * sec_per_step)) if sec_per_step else 0
+    usd_estimate = round(eta_seconds / 3600 * usd_per_hour, 2) if usd_per_hour else 0.0
+    need_gb = plan.get("need_gb")
+    resource_plan = {
+        **plan,
+        "gpu": gpu_id,
+        "vram_gb": vram_gb,
+        "usd_per_hour": usd_per_hour,
+        "fits": bool(need_gb is not None and vram_gb
+                     and gpu_catalog.usable_gb(gpu_id) >= float(need_gb)),
+    }
+    return ({"total_steps": total_steps, "sec_per_step": sec_per_step,
+             "eta_seconds": eta_seconds, "usd_estimate": usd_estimate},
+            resource_plan)
+
+
+def _enqueue_enrichment(job: dict) -> dict:
+    estimate, resource_plan = _training_estimate(job)
+    applied, ignored, warnings = _override_preview(job)
+    return {
+        "resolved_lora_name": str(job.get("lora_name") or job.get("target_lora") or ""),
+        "overrides_applied": applied,
+        "overrides_ignored": ignored,
+        "estimate": estimate,
+        "resource_plan": resource_plan,
+        "enqueue_warnings": warnings,
+    }
+
+
+def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
+    """Resolve an enqueue body without creating a queue row."""
+    name = str(payload.get("name") or "")
+    strategy = str(payload.get("strategy") or "test")
+    test = strategy == "test"
+    target = str(payload.get("lora_name") or name)
+    lora_name = f"{target}_test" if test else target
+    epochs = int(payload.get("test_epochs") or (2 if test else payload.get("epochs") or 12))
+    megapixels = str(payload.get("test_megapixels") or
+                     ("0.25" if test else payload.get("megapixels") or "1.0"))
+    remote_dir = (f"/mnt/fizgig/datasets/sample_refs/{name}"
+                  if sample.get("explicit") and sample.get("refs") else "")
+    resolved = [dict(item) for item in sample.get("resolved_sample_references") or []]
+    if remote_dir:
+        for item in resolved:
+            item["remote"] = f"{remote_dir}/{item['ref']}" if item.get("ref") else ""
+    prompts = list(sample.get("prompts") or []) if sample.get("explicit") else []
+    preview = {
+        "id": "dry_run",
+        "name": name,
+        "strategy": strategy,
+        "status": "dry_run",
+        "family": str(payload.get("family") or "krea2"),
+        "target_lora": target,
+        "lora_name": lora_name,
+        "epochs": epochs,
+        "megapixels": megapixels,
+        "formal_epochs": int(payload.get("formal_epochs") or payload.get("epochs") or 12),
+        "formal_megapixels": str(payload.get("formal_megapixels") or
+                                 payload.get("megapixels") or "1.0"),
+        "preset": str(payload.get("preset") or ""),
+        "train_mode": str(payload.get("train_mode") or "t2i"),
+        "control_dataset": str(payload.get("control_dataset") or ""),
+        "edit_instruction": str(payload.get("edit_instruction") or ""),
+        "sample_prompts": prompts if prompts else payload.get("sample_prompts") or [],
+        "sample_prompt": "\n".join(prompts) if prompts else str(payload.get("sample_prompt") or ""),
+        "sample_prompts_exact": prompts if prompts else None,
+        "sample_reference_dataset": str(sample.get("sample_reference_dataset") or ""),
+        "sample_reference_dir": str(sample.get("sample_reference_dir") or ""),
+        "sample_references": list(sample.get("sample_references") or []),
+        "sample_pairing": str(sample.get("sample_pairing") or "first_only"),
+        "sample_use_ref_captions": bool(sample.get("sample_use_ref_captions")),
+        "sample_max_outputs": int(sample.get("sample_max_outputs") or 12),
+        "sample_every_n_epochs": int(sample.get("sample_every_n_epochs") or 0),
+        "sample_outputs_per_epoch": int(sample.get("sample_outputs_per_epoch") or 0),
+        "resolved_sample_references": resolved,
+        "sample_warnings": list(sample.get("sample_warnings") or []),
+        "sample_refs_remote_dir": remote_dir,
+        "sample_refs_uploaded": 0,
+        "sample_refs_bytes": 0,
+        "sample_refs_cached": False,
+        "overrides": payload.get("overrides") if isinstance(payload.get("overrides"), dict) else {},
+    }
+    enrichment = _enqueue_enrichment(preview)
+    warnings = list(sample.get("sample_warnings") or []) + list(enrichment["enqueue_warnings"] or [])
+    plan: dict = {}
+    try:
+        cfg = load_config(DATA_DIR)
+        if cfg.get("url"):
+            client = FizgigClient(cfg["url"], cfg["proxy_token"],
+                                  password=cfg.get("password", ""), timeout=10.0)
+            schema = client.schema()
+            family, values = build_train_values(
+                schema, preview["family"], lora_name=preview["lora_name"],
+                epochs=preview["epochs"], megapixels=preview["megapixels"],
+                preset=preview["preset"], sample_prompt=preview["sample_prompts"],
+                train_mode=preview["train_mode"], edit_instruction=preview["edit_instruction"],
+                edit_dir=preview["control_dataset"] or "control",
+                overrides=preview["overrides"],
+            )
+            if remote_dir:
+                values["SAMPLE_REFERENCE_DIR"] = remote_dir
+                values["SAMPLE_PAIRING"] = preview["sample_pairing"]
+                values["SAMPLE_MAX_OUTPUTS"] = str(preview["sample_max_outputs"])
+                if resolved and resolved[0].get("remote"):
+                    values["SAMPLE_REFERENCE"] = resolved[0]["remote"]
+            if preview["sample_prompts_exact"] is not None:
+                values["SAMPLE_PROMPT"] = "\n".join(preview["sample_prompts_exact"])
+            remote = _fizgig_remote_dataset(name)
+            folder = str((remote or {}).get("path") or f"/mnt/fizgig/datasets/{name}")
+            plan = client.plan(preview["family"], values, folder)
+            warnings += list(plan.get("warnings") or [])
+    except Exception as exc:  # noqa: BLE001 - dry_run still reports local facts
+        warnings.append(f"dry_run 未生成 Fizgig plan：{exc}")
+    return {
+        "ok": True,
+        "dry_run": True,
+        "would_queue": True,
+        "job": preview,
+        "train_mode": preview["train_mode"],
+        "control_dataset": preview["control_dataset"],
+        "resolved_lora_name": enrichment["resolved_lora_name"],
+        "overrides_applied": enrichment["overrides_applied"],
+        "overrides_ignored": enrichment["overrides_ignored"],
+        "resource_plan": enrichment["resource_plan"],
+        "estimate": enrichment["estimate"],
+        "resolved_sample_references": resolved,
+        "sample_pairing": preview["sample_pairing"],
+        "sample_every_n_epochs": preview["sample_every_n_epochs"],
+        "sample_outputs_per_epoch": preview["sample_outputs_per_epoch"],
+        "sample_reference_dataset": preview["sample_reference_dataset"],
+        "sample_warnings": preview["sample_warnings"],
+        "sample_refs_uploaded": 0,
+        "sample_refs_bytes": 0,
+        "cached": False,
+        "plan": plan,
+        "problems": plan.get("problems") or [],
+        "conflicts": [],
+        "warnings": warnings,
+    }
+
+
+SAMPLE_REFS_CACHE_FILE = "sample_refs_uploads.json"
+
+
+def _sample_refs_cache() -> dict:
+    path = DATA_DIR / SAMPLE_REFS_CACHE_FILE
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _set_sample_ref_remotes(sample: dict, remote_dir: str) -> None:
+    for item in sample.get("resolved_sample_references") or []:
+        ref = str(item.get("ref") or "")
+        item["remote"] = f"{remote_dir}/{ref}" if ref else ""
+
+
+def _upload_sample_refs(name: str, sample: dict) -> dict:
+    """Upload the resolved references once per content hash."""
+    remote_dir = f"/mnt/fizgig/datasets/sample_refs/{name}"
+    cache = _sample_refs_cache()
+    cached = cache.get(name) if isinstance(cache.get(name), dict) else {}
+    if cached.get("hash") == sample.get("hash"):
+        remote_dir = str(cached.get("remote_dir") or remote_dir)
+        _set_sample_ref_remotes(sample, remote_dir)
+        return {"sample_refs_cached": True, "sample_refs_uploaded": 0,
+                "sample_refs_bytes": 0, "sample_refs_remote_dir": remote_dir}
+    if not sample.get("upload_paths"):
+        return {"sample_refs_cached": False, "sample_refs_uploaded": 0,
+                "sample_refs_bytes": 0, "sample_refs_remote_dir": ""}
+    temp = tempfile.NamedTemporaryFile(prefix="lf-sample-refs-", suffix=".zip",
+                                       delete=False)
+    temp.close()
+    zip_path = Path(temp.name)
+    try:
+        sample_refs_mod.build_zip(list(sample["upload_paths"]), zip_path)
+        uploaded = _fizgig_client().upload_dataset(
+            zip_path, f"sample_refs/{name}", nested=True)
+    finally:
+        zip_path.unlink(missing_ok=True)
+    remote_dir = str(uploaded.get("folder") or remote_dir).rstrip("/")
+    _set_sample_ref_remotes(sample, remote_dir)
+    cache[name] = {
+        "hash": str(sample.get("hash") or ""),
+        "remote_dir": remote_dir,
+        "files": len(sample.get("refs") or []),
+        "bytes": int(sample.get("bytes") or 0),
+    }
+    _write_text_atomic(DATA_DIR / SAMPLE_REFS_CACHE_FILE,
+                       json.dumps(cache, ensure_ascii=False, indent=2) + "\n")
+    return {"sample_refs_cached": False,
+            "sample_refs_uploaded": len(sample.get("refs") or []),
+            "sample_refs_bytes": int(sample.get("bytes") or 0),
+            "sample_refs_remote_dir": remote_dir}
 
 
 def _save_items(d: Path, items: list[dict]):
@@ -4288,8 +4588,31 @@ def _reset_fizgig_client() -> None:
         _fizgig_client_signature = None
 
 
+def _modal_fizgig_instance_id() -> str:
+    """The Fizgig instance a Modal launch owns, never an unrelated active one."""
+    payload = fizgig_public_instances(DATA_DIR)
+    active_id = str(payload.get("active_id") or "")
+    instances = [item for item in payload.get("instances") or []
+                 if isinstance(item, dict)]
+    active = next((item for item in instances if item.get("id") == active_id), None)
+    if active and ".modal.run" in str(active.get("url") or ""):
+        return active_id
+    for item in instances:
+        if ".modal.run" in str(item.get("url") or ""):
+            return str(item.get("id") or "")
+    for item in instances:
+        if str(item.get("name") or "").strip().lower() == "modal":
+            return str(item.get("id") or "")
+    return ""
+
+
 def _save_fizgig_connection(patch: dict) -> None:
-    save_config(DATA_DIR, patch)
+    """Save a Modal-discovered Fizgig connection without touching other instances."""
+    target = _modal_fizgig_instance_id()
+    if target:
+        update_fizgig_instance(DATA_DIR, target, patch)
+    else:
+        create_fizgig_instance(DATA_DIR, values=patch, name="Modal")
     _reset_fizgig_client()
 
 
@@ -4457,9 +4780,19 @@ def update_fizgig_connection(body: FizgigConnectionBody):
 
 
 def _fizgig_url_error(url: str):
-    if url and not url.startswith(("http://", "https://")):
+    if not url:
+        return None
+    if not url.startswith(("http://", "https://")):
         return JSONResponse({"error": "Fizgig 地址必须以 http:// 或 https:// 开头"},
                             status_code=400)
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and (
+            host in {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
+            or host.endswith(".local") or host.endswith(".localhost")):
+        return JSONResponse(
+            {"error": "本地/隧道地址应使用 http://，不要用 https://127.0.0.1"},
+            status_code=400)
     return None
 
 
@@ -4522,7 +4855,7 @@ def select_fizgig_instance_endpoint(instance_id: str):
 
 
 @app.post("/api/fizgig/instances/{instance_id}/test")
-def test_fizgig_instance(instance_id: str):
+def test_fizgig_instance(instance_id: str, timeout: float = 30.0):
     """Probe one instance without switching away from the current one."""
     try:
         connection = fizgig_instance_connection(DATA_DIR, instance_id)
@@ -4530,14 +4863,18 @@ def test_fizgig_instance(instance_id: str):
         return JSONResponse({"error": str(exc)}, status_code=404)
     url = connection["url"]
     if not url:
-        return {"reachable": False, "url": "", "detail": "这个实例还没有填 Fizgig URL"}
-    client = FizgigClient(url, connection["proxy_token"])
+        return {"reachable": False, "url": "", "detail": "这个实例还没有填 Fizgig URL",
+                "device": ""}
+    client = FizgigClient(url, connection["proxy_token"],
+                          password=connection.get("password", ""),
+                          timeout=max(1.0, min(float(timeout), 120.0)))
     try:
-        stats = client.stats()
+        result = client.probe()
     except FizgigError as exc:
-        return {"reachable": False, "url": url, "detail": str(exc)}
+        return {"reachable": False, "url": url, "detail": str(exc), "device": ""}
     return {"reachable": True, "url": url,
-            "detail": f"Fizgig 可达 · {stats.get('device_name') or 'GPU'}"}
+            "detail": str(result.get("detail") or "Fizgig 可达"),
+            "device": str(result.get("device") or "")}
 
 
 @app.post("/api/fizgig/upload")
@@ -4721,6 +5058,13 @@ class ModalRuntimeBody(BaseModel):
     proxy_token: str | None = None
 
 
+class ModalConfigUpdateBody(BaseModel):
+    gpu: str | None = None
+    auto_stop: bool | None = None
+    min_containers: int | None = Field(default=None, ge=0, le=1)
+    scaledown_seconds: int | None = Field(default=None, ge=60, le=3600)
+
+
 class FizgigProcessBody(BaseModel):
     host: str | None = None
     workdir: str | None = None
@@ -4798,6 +5142,49 @@ def update_modal_runtime(body: ModalRuntimeBody):
         return state
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/modal/config")
+def update_modal_config(body: ModalConfigUpdateBody):
+    """Agent-facing Modal launch config with GPU validation and cost notes."""
+    try:
+        current = modal_runtime.status()
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    patch = body.model_dump(exclude_none=True)
+    allowed = current.get("allowed_gpus") or list(gpu_catalog.DEFAULT_ALLOWED)
+    if "gpu" in patch:
+        wanted = gpu_catalog.head(str(patch["gpu"]))
+        if wanted not in allowed:
+            return {"ok": False, "error": "gpu_not_allowed", "allowed": allowed}
+        patch["gpu"] = wanted
+    old_gpu = gpu_catalog.head(str(current.get("gpu") or ""))
+    try:
+        state = modal_runtime.save(patch)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    gpu_id = gpu_catalog.head(str(state.get("gpu") or ""))
+    entry = gpu_catalog.gpu(gpu_id)
+    usd_per_hour = entry.usd_per_hour if entry else 0.0
+    min_containers = int(state.get("min_containers") or 0)
+    auto_stop = bool(state.get("auto_stop"))
+    cost_note = ""
+    if min_containers > 0 and not auto_stop:
+        cost_note = (f"min_containers={min_containers} 且 auto_stop=false："
+                     f"容器常驻计费 ${usd_per_hour:.2f}/hr（即使无任务）")
+    return {
+        "ok": True,
+        "config": {
+            "gpu": gpu_id,
+            "vram_gb": entry.vram_gb if entry else 0,
+            "usd_per_hour": usd_per_hour,
+            "auto_stop": auto_stop,
+            "min_containers": min_containers,
+            "scaledown_seconds": int(state.get("scaledown_seconds") or 0),
+        },
+        "requires_redeploy": bool(old_gpu and gpu_id and old_gpu != gpu_id),
+        "cost_note": cost_note,
+    }
 
 
 @app.post("/api/modal/start")
@@ -5083,8 +5470,8 @@ def test_caption_instance(instance_id: str):
         url = str(endpoint.get("base_url") or "")
         api_key = str(endpoint.get("api_key") or "")
     else:
-        url, api_key = caption_service.default_url, ""
-        url, api_key = caption_service.default_url, ""
+        port = int(config["local"].get("port") or 8765)
+        url, api_key = f"http://127.0.0.1:{port}/v1", ""
     ok, detail = caption_service_up(url, api_key=api_key)
     return {"reachable": ok, "url": url, "detail": detail,
             "instance_id": instance_id, "backend": config["backend"]}
@@ -5105,6 +5492,14 @@ class TrainingQueueBody(BaseModel):
     train_mode: str = "auto"
     control_dataset: str = Field(default="", max_length=160)
     edit_instruction: str = ""
+    sample_reference_dataset: str | None = Field(default=None, max_length=64)
+    sample_reference_dir: str | None = Field(default=None, max_length=500)
+    sample_references: list[str] | None = None
+    sample_pairing: str = "one_to_one"
+    sample_use_ref_captions: bool = False
+    sample_max_outputs: int = Field(default=12, ge=1, le=200)
+    sample_prompts_exact: list[str] | None = None
+    dry_run: bool = False
     force: bool = False
     overrides: dict = Field(default_factory=dict)
 
@@ -5224,12 +5619,80 @@ def set_hf_backup(body: HfBackupBody):
 def enqueue_training(body: TrainingQueueBody):
     try:
         payload = _resolved_enqueue_body(body.model_dump(exclude_none=True))
+        overrides = payload.get("overrides") if isinstance(payload.get("overrides"), dict) else {}
+        try:
+            every = int(overrides.get("SAMPLE_EVERY_N_EPOCHS") or 0)
+        except (TypeError, ValueError):
+            every = 0
+        sample = sample_refs_mod.resolve(
+            DATA_DIR,
+            name=str(payload.get("name") or ""),
+            control_dataset=str(payload.get("control_dataset") or ""),
+            sample_reference_dataset=str(payload.get("sample_reference_dataset") or ""),
+            sample_reference_dir=str(payload.get("sample_reference_dir") or ""),
+            sample_references=(payload.get("sample_references")
+                               if isinstance(payload.get("sample_references"), list) else None),
+            sample_pairing=str(payload.get("sample_pairing") or "one_to_one"),
+            sample_prompts=(payload.get("sample_prompts")
+                            if isinstance(payload.get("sample_prompts"), list)
+                            else ([payload.get("sample_prompt")]
+                                  if payload.get("sample_prompt") else None)),
+            sample_use_ref_captions=bool(payload.get("sample_use_ref_captions")),
+            sample_max_outputs=int(payload.get("sample_max_outputs") or 12),
+            sample_every_n_epochs=every,
+        )
+        if sample["explicit"]:
+            payload["sample_prompts"] = sample["prompts"]
+            payload["sample_prompt"] = "\n".join(sample["prompts"])
+            payload["sample_prompts_exact"] = sample["prompts"]
+        payload.update({
+            "sample_reference_dataset": sample["sample_reference_dataset"],
+            "sample_reference_dir": sample["sample_reference_dir"],
+            "sample_references": sample["sample_references"],
+            "sample_pairing": sample["sample_pairing"],
+            "sample_use_ref_captions": sample["sample_use_ref_captions"],
+            "sample_max_outputs": sample["sample_max_outputs"],
+            "sample_every_n_epochs": sample["sample_every_n_epochs"],
+            "sample_outputs_per_epoch": sample["sample_outputs_per_epoch"],
+            "resolved_sample_references": sample["resolved_sample_references"],
+            "sample_warnings": sample["sample_warnings"],
+            "sample_refs_uploaded": 0,
+            "sample_refs_bytes": 0,
+            "sample_refs_cached": False,
+            "sample_refs_remote_dir": "",
+        })
+        if payload.get("dry_run"):
+            return _dry_run_enqueue(payload, sample)
+        if sample["explicit"] and sample["refs"]:
+            payload.update(_upload_sample_refs(str(payload.get("name") or ""), sample))
+            payload["resolved_sample_references"] = sample["resolved_sample_references"]
         job = training_queue.enqueue(payload)
+        enrichment = _enqueue_enrichment(job)
+        job = training_queue.annotate(job["id"], **enrichment)
         if payload.get("sample_prompts") is not None or payload.get("sample_prompt"):
             save_config(DATA_DIR, {"sample_prompts": (
                 payload.get("sample_prompts") if payload.get("sample_prompts") is not None
                 else payload.get("sample_prompt"))})
-        return {"ok": True, "job": job, **training_queue.summary()}
+        return {
+            "ok": True, "job": job, **training_queue.summary(),
+            "train_mode": job.get("train_mode"),
+            "control_dataset": job.get("control_dataset"),
+            "resolved_lora_name": job.get("resolved_lora_name"),
+            "overrides_applied": job.get("overrides_applied") or {},
+            "overrides_ignored": job.get("overrides_ignored") or [],
+            "estimate": job.get("estimate") or {},
+            "resource_plan": job.get("resource_plan") or {},
+            "warnings": job.get("enqueue_warnings") or [],
+            "resolved_sample_references": job.get("resolved_sample_references") or [],
+            "sample_pairing": job.get("sample_pairing") or "first_only",
+            "sample_every_n_epochs": job.get("sample_every_n_epochs") or 0,
+            "sample_outputs_per_epoch": job.get("sample_outputs_per_epoch") or 0,
+            "sample_reference_dataset": job.get("sample_reference_dataset") or "",
+            "sample_warnings": job.get("sample_warnings") or [],
+            "sample_refs_uploaded": job.get("sample_refs_uploaded") or 0,
+            "sample_refs_bytes": job.get("sample_refs_bytes") or 0,
+            "cached": bool(job.get("sample_refs_cached")),
+        }
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
 
@@ -7300,12 +7763,13 @@ def select_comfyui_instance(instance_id: str):
 
 
 @app.post("/api/comfyui/instances/{instance_id}/test")
-def test_comfyui_instance(instance_id: str):
+def test_comfyui_instance(instance_id: str, timeout: float = 300.0):
     """Probe one instance without switching away from the current one."""
     instance = instance_store.find(_load_comfyui_document(), instance_id)
     if instance is None:
         return JSONResponse({"error": "实例不存在"}, status_code=404)
-    client = ComfyUIClient(instance["url"] or DEFAULT_COMFYUI_URL, timeout=300.0,
+    client = ComfyUIClient(instance["url"] or DEFAULT_COMFYUI_URL,
+                          timeout=max(1.0, min(float(timeout), 300.0)),
                           proxy_token=instance["proxy_token"])
     ok, detail = client.reachable()
     return {"reachable": ok, "url": client.base_url, "detail": detail,

@@ -1252,7 +1252,7 @@ class PreviewDataSource implements StudioDataSource {
     this.comfyActiveId = instanceId;
     return this.comfySnapshot();
   }
-  async testComfyInstance(_instanceId: string): Promise<ComfyStatus> {
+  async testComfyInstance(_instanceId: string, _timeout?: number): Promise<ComfyStatus> {
     return { reachable: true, detail: 'SeedVR2 3B ready · 冷启动 0s（预览）' };
   }
   async getCropStatus(name: string): Promise<CropStatus> {
@@ -1834,7 +1834,7 @@ class PreviewDataSource implements StudioDataSource {
     return this.fizgigInstancePayload();
   }
 
-  async testFizgigInstance(instanceId: string) {
+  async testFizgigInstance(instanceId: string, _timeout?: number) {
     const instance = this.fizgigInstances.find((item) => item.id === instanceId);
     if (!instance) throw new Error('预览 Fizgig 实例不存在');
     return { reachable: true, url: instance.url, detail: 'Fizgig 可达 · NVIDIA L4（预览）' };

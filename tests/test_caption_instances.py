@@ -84,6 +84,26 @@ def test_caption_instance_errors_are_explicit(client):
     assert client.post("/api/caption/instances/nope/test").status_code == 404
 
 
+def test_caption_instance_probe_uses_its_own_local_port(client, monkeypatch):
+    created = client.post("/api/caption/instances", json={
+        "name": "Second local", "backend": "local",
+        "local": {"port": 8766},
+    }).json()
+    instance = next(item for item in created["instances"]
+                    if item["name"] == "Second local")
+    seen: dict = {}
+
+    def fake_service_up(url, *, timeout=2.0, api_key=""):
+        seen.update(url=url, timeout=timeout, api_key=api_key)
+        return True, "joycaption"
+
+    monkeypatch.setattr(server_mod, "caption_service_up", fake_service_up)
+    response = client.post(f"/api/caption/instances/{instance['id']}/test", json={})
+    assert response.status_code == 200
+    assert response.json()["reachable"] is True
+    assert seen == {"url": "http://127.0.0.1:8766/v1", "timeout": 2.0, "api_key": ""}
+
+
 def test_openai_instance_can_borrow_a_studio_provider(tmp_path):
     (tmp_path / "model_providers.json").write_text(json.dumps({"providers": [{
         "id": "vision", "name": "Vision", "base_url": "https://llm.example/v1/",

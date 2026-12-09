@@ -271,7 +271,9 @@ class TrainingQueue:
         run = job.get("run") or {}
         output_dir = str(run.get("output_dir") or "")
         lora = str(run.get("lora") or job.get("lora_name") or "")
-        prompts = normalise_prompts(job.get("sample_prompts") or job.get("sample_prompt"))
+        exact = job.get("sample_prompts_exact")
+        prompts = ([str(prompt) for prompt in exact] if isinstance(exact, list)
+                   else normalise_prompts(job.get("sample_prompts") or job.get("sample_prompt")))
         if not output_dir:
             return []
         try:
@@ -500,6 +502,18 @@ class TrainingQueue:
                 edit_dir=str(control.get("path")) if control else "",
                 overrides=job.get("overrides") or {},
             )
+            if job.get("sample_refs_remote_dir"):
+                values["SAMPLE_REFERENCE_DIR"] = str(job["sample_refs_remote_dir"])
+                values["SAMPLE_PAIRING"] = str(job.get("sample_pairing") or "one_to_one")
+                values["SAMPLE_MAX_OUTPUTS"] = str(job.get("sample_max_outputs") or 12)
+                remote_refs = [str(item.get("remote") or "")
+                               for item in job.get("resolved_sample_references") or []
+                               if item.get("remote")]
+                if remote_refs:
+                    values["SAMPLE_REFERENCE"] = remote_refs[0]
+            if job.get("sample_prompts_exact") is not None:
+                values["SAMPLE_PROMPT"] = "\n".join(
+                    str(prompt) for prompt in job["sample_prompts_exact"])
             plan = client.plan(job["family"], values, str(remote["path"]))
             job["values"] = values
             job["plan"] = plan
@@ -683,7 +697,9 @@ class TrainingQueue:
             job["started"] = _now()
             job["status"] = "running"
             job["error"] = str(result.get("note") or "")
-            prompts = normalise_prompts(job.get("sample_prompts") or job.get("sample_prompt") or "")
+            exact = job.get("sample_prompts_exact")
+            prompts = ([str(prompt) for prompt in exact] if isinstance(exact, list)
+                       else normalise_prompts(job.get("sample_prompts") or job.get("sample_prompt") or ""))
             if prompts:
                 job["pending_sample_override"] = prompts
             try:
@@ -716,7 +732,9 @@ class TrainingQueue:
         raw_prompts = body.get("sample_prompts")
         if raw_prompts is None:
             raw_prompts = body.get("sample_prompt")
-        prompts = normalise_prompts(raw_prompts)
+        exact_prompts = body.get("sample_prompts_exact")
+        prompts = ([str(prompt) for prompt in exact_prompts]
+                   if isinstance(exact_prompts, list) else normalise_prompts(raw_prompts))
         train_mode = str(body.get("train_mode") or "t2i").strip().lower()
         if train_mode == "auto":
             raise ValueError("train_mode=auto 需要先由 HTTP 入队接口解析")
@@ -740,8 +758,23 @@ class TrainingQueue:
             "train_mode": train_mode,
             "edit_instruction": str(body.get("edit_instruction") or ""),
             "control_dataset": control_dataset,
+            "sample_reference_dataset": str(body.get("sample_reference_dataset") or ""),
+            "sample_reference_dir": str(body.get("sample_reference_dir") or ""),
+            "sample_references": list(body.get("sample_references") or []),
+            "sample_pairing": str(body.get("sample_pairing") or "first_only"),
+            "sample_use_ref_captions": bool(body.get("sample_use_ref_captions")),
+            "sample_max_outputs": int(body.get("sample_max_outputs") or 12),
+            "sample_every_n_epochs": int(body.get("sample_every_n_epochs") or 0),
+            "sample_outputs_per_epoch": int(body.get("sample_outputs_per_epoch") or 0),
+            "resolved_sample_references": list(body.get("resolved_sample_references") or []),
+            "sample_warnings": list(body.get("sample_warnings") or []),
+            "sample_refs_uploaded": int(body.get("sample_refs_uploaded") or 0),
+            "sample_refs_bytes": int(body.get("sample_refs_bytes") or 0),
+            "sample_refs_cached": bool(body.get("sample_refs_cached")),
+            "sample_refs_remote_dir": str(body.get("sample_refs_remote_dir") or ""),
             "sample_prompt": "\n".join(prompts),
             "sample_prompts": prompts,
+            "sample_prompts_exact": (prompts if isinstance(exact_prompts, list) else None),
             "force": bool(body.get("force")),
             "overrides": body.get("overrides") if isinstance(body.get("overrides"), dict) else {},
             "created": _now(),
@@ -761,6 +794,22 @@ class TrainingQueue:
             self._jobs.append(job)
             self._save_locked()
             self.ensure_worker()
+            return copy.deepcopy(job)
+
+    def annotate(self, job_id: str, **fields: Any) -> dict:
+        """Persist pre-queue facts (resolved overrides, estimate) on one job."""
+        with self._lock:
+            self._ensure_loaded()
+            job = self._find(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            for key, value in fields.items():
+                # The worker's preflight owns resource_plan once it has run;
+                # the enqueue-time estimate must not overwrite the real GPU.
+                if key == "resource_plan" and job.get(key):
+                    continue
+                job[key] = value
+            self._save_locked()
             return copy.deepcopy(job)
 
     def continue_job(self, job_id: str, *, target_epochs: int,
@@ -832,8 +881,23 @@ class TrainingQueue:
                 "train_mode": parent.get("train_mode") or "t2i",
                 "edit_instruction": parent.get("edit_instruction") or "",
                 "control_dataset": parent.get("control_dataset") or "",
+                "sample_reference_dataset": parent.get("sample_reference_dataset") or "",
+                "sample_reference_dir": parent.get("sample_reference_dir") or "",
+                "sample_references": list(parent.get("sample_references") or []),
+                "sample_pairing": parent.get("sample_pairing") or "first_only",
+                "sample_use_ref_captions": bool(parent.get("sample_use_ref_captions")),
+                "sample_max_outputs": int(parent.get("sample_max_outputs") or 12),
+                "sample_every_n_epochs": int(parent.get("sample_every_n_epochs") or 0),
+                "sample_outputs_per_epoch": int(parent.get("sample_outputs_per_epoch") or 0),
+                "resolved_sample_references": list(parent.get("resolved_sample_references") or []),
+                "sample_warnings": list(parent.get("sample_warnings") or []),
+                "sample_refs_uploaded": int(parent.get("sample_refs_uploaded") or 0),
+                "sample_refs_bytes": int(parent.get("sample_refs_bytes") or 0),
+                "sample_refs_cached": bool(parent.get("sample_refs_cached")),
+                "sample_refs_remote_dir": parent.get("sample_refs_remote_dir") or "",
                 "sample_prompt": parent.get("sample_prompt") or "",
                 "sample_prompts": prompts,
+                "sample_prompts_exact": copy.deepcopy(parent.get("sample_prompts_exact")),
                 "parent_job": parent.get("id"),
                 "parent_test": None,
                 "target_epochs": target,
@@ -872,8 +936,14 @@ class TrainingQueue:
             formal = {
                 **{key: test.get(key) for key in (
                     "name", "family", "target_lora", "preset", "sample_prompt",
-                    "sample_prompts", "train_mode", "edit_instruction",
+                    "sample_prompts", "sample_prompts_exact", "train_mode", "edit_instruction",
                     "control_dataset",
+                    "sample_reference_dataset", "sample_reference_dir",
+                    "sample_references", "sample_pairing", "sample_use_ref_captions",
+                    "sample_max_outputs", "sample_every_n_epochs",
+                    "sample_outputs_per_epoch", "resolved_sample_references",
+                    "sample_warnings", "sample_refs_uploaded", "sample_refs_bytes",
+                    "sample_refs_cached", "sample_refs_remote_dir",
                     "force", "overrides")},
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "strategy": "formal",
@@ -1012,13 +1082,20 @@ class TrainingQueue:
                 if job.get("name") == old:
                     job["name"] = new
                     touched = True
-                raw = job.get("sample_prompts")
-                if raw is None:
-                    raw = job.get("sample_prompt") or ""
-                prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
-                           for prompt in normalise_prompts(raw)]
+                exact = job.get("sample_prompts_exact")
+                if isinstance(exact, list):
+                    prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
+                               for prompt in exact]
+                else:
+                    raw = job.get("sample_prompts")
+                    if raw is None:
+                        raw = job.get("sample_prompt") or ""
+                    prompts = [retarget_trigger(prompt, old_trigger, new_trigger)
+                               for prompt in normalise_prompts(raw)]
                 if prompts and prompts != (job.get("sample_prompts") or []):
                     job["sample_prompts"] = prompts
+                    if isinstance(exact, list):
+                        job["sample_prompts_exact"] = prompts
                     job["sample_prompt"] = "\n".join(prompts)
                     touched = True
                 if touched:

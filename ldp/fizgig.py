@@ -294,9 +294,10 @@ def _normalise_proxy_token(value: str) -> str:
 
 
 def instance_connection(data_dir: Path, instance_id: str) -> dict[str, Any]:
-    """URL and token of one instance, for a probe that must not switch to it."""
+    """Connection fields of one instance, for a probe that must not switch to it."""
     instance = backend_instances.require(_document(data_dir), instance_id)
-    return {"url": instance["url"], "proxy_token": instance["proxy_token"]}
+    return {"url": instance["url"], "proxy_token": instance["proxy_token"],
+            "password": instance["password"]}
 
 
 def _http_error(response: requests.Response) -> str:
@@ -431,6 +432,25 @@ class FizgigClient:
     def stats(self) -> dict:
         return self.json("GET", "/api/stats")
 
+    def probe(self) -> dict[str, Any]:
+        """Page-level reachability; /api/stats is best-effort.
+
+        A busy training container can take longer than the status probe's
+        timeout to answer /api/stats while the Fizgig page itself is already
+        openable.  Treat the page as online and leave the device unknown.
+        """
+        self._bootstrap()
+        try:
+            # Give the page the full probe budget, but do not wait that long
+            # for a busy training container's stats endpoint.
+            stats = self.json("GET", "/api/stats", timeout=min(self.timeout, 5.0))
+        except Exception as exc:  # noqa: BLE001 - the page already answered
+            return {"reachable": True, "device": "",
+                    "detail": f"Fizgig 页面可达；状态接口未返回：{exc}"}
+        device = str(stats.get("device_name") or "")
+        return {"reachable": True, "device": device,
+                "detail": f"Fizgig 可达 · {device or 'GPU'}"}
+
     def run(self) -> dict:
         return self.json("GET", "/api/run")
 
@@ -488,9 +508,10 @@ class FizgigClient:
     def stop(self) -> dict:
         return self.json("POST", "/api/stop", json_body={})
 
-    def upload_dataset(self, zip_path: Path, folder: str) -> dict:
+    def upload_dataset(self, zip_path: Path, folder: str, *, nested: bool = False) -> dict:
         """Upload one dataset zip; Fizgig unpacks it into its training folder."""
-        folder = _safe_name(folder)
+        folder = ("/".join(_safe_name(part) for part in str(folder).split("/") if part)
+                  if nested else _safe_name(folder))
         if not folder:
             raise FizgigError("数据集名不能为空")
         for attempt in range(2):
@@ -500,7 +521,8 @@ class FizgigClient:
                 with Path(zip_path).open("rb") as handle:
                     response = self.session.post(
                         self.base_url + "/api/upload",
-                        params={"folder": folder, "name": f"{folder}.zip"},
+                        params={"folder": folder,
+                                "name": f"{folder.rsplit('/', 1)[-1]}.zip"},
                         headers={**self._proxy_headers(),
                                  "X-Fizgig-Token": self._page_token,
                                  "Content-Type": "application/zip"},

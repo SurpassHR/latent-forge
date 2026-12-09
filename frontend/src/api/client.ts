@@ -439,8 +439,11 @@ class ApiStudioDataSource implements StudioDataSource {
   selectComfyInstance(instanceId: string) {
     return json<ComfyUIConfig>(`/api/comfyui/instances/${pathPart(instanceId)}/select`, 'POST', {});
   }
-  testComfyInstance(instanceId: string) {
-    return json<ComfyStatus>(`/api/comfyui/instances/${pathPart(instanceId)}/test`, 'POST', {});
+  testComfyInstance(instanceId: string, timeout = 300) {
+    return json<ComfyStatus>(
+      `/api/comfyui/instances/${pathPart(instanceId)}/test?timeout=${encodeURIComponent(timeout)}`,
+      'POST', {},
+    );
   }
   testComfyConfig(input: { url?: string; proxy_token?: string | null }) {
     return json<ComfyStatus>('/api/comfyui/test', 'POST', input);
@@ -538,9 +541,10 @@ class ApiStudioDataSource implements StudioDataSource {
   selectFizgigInstance(instanceId: string) {
     return json<FizgigInstances>(`/api/fizgig/instances/${pathPart(instanceId)}/select`, 'POST', {});
   }
-  testFizgigInstance(instanceId: string) {
+  testFizgigInstance(instanceId: string, timeout = 30) {
     return json<{ reachable: boolean; url: string; detail: string }>(
-      `/api/fizgig/instances/${pathPart(instanceId)}/test`, 'POST', {},
+      `/api/fizgig/instances/${pathPart(instanceId)}/test?timeout=${encodeURIComponent(timeout)}`,
+      'POST', {},
     );
   }
   getFizgigProcess() {

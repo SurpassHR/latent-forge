@@ -58,7 +58,8 @@
 - **训练（Fizgig / Modal）**：可选阶段。工作台设置拆成「Fizgig 训练」和「Modal 启动」：
   Fizgig 面板保存连接、代理令牌和本机/SSH 进程启动器；Modal 面板保存 `modal-fizgig`
   项目、CLI、profile 和 GPU，供 Agent 唤醒托管在 Modal 上的 Fizgig。
-  「后端控制」页集中启动/停止 Fizgig 进程或 Modal、检测 ComfyUI 与打标服务。
+  「后端控制」页集中启动/停止 Fizgig 进程或 Modal、检测 ComfyUI 与打标服务；
+  存在多个实例时逐项显示在线状态，并可一键重新检测。
   项目页把数据集加入
   全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
   采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
@@ -68,6 +69,9 @@
   入队可用 `train_mode=auto|t2i|i2i` 与 `control_dataset` 明确训练类型；`auto` 会读取
   `dataset_info.json` 的 `type: i2i` / `control_dir`，i2i 控制集优先用已记录的
   `control_dataset`，其次才用 `<name>_start`。
+  多参考图采样用 `sample_reference_dataset` / `sample_reference_dir` / `sample_references`
+  指定来源，`sample_pairing=one_to_one|matrix|first_only` 控制配对；
+  `sample_use_ref_captions=true` 时优先读参考图同名 `.txt`。
   训练过程中每个 epoch 的预览图会实时出现在队列卡片里，可随时打开查看。
   点击队列任务可查看详情：Modal 启动耗时、排队/训练开始/结束时间、训练速度（s/it 与 it/s）、
   loss、LR、ETA、Fizgig run ID、输出目录和产物。
@@ -80,8 +84,8 @@
   队列没有运行中、排队中或待确认的测试后，自动执行 `modal app stop` 释放 GPU；
   Volume 中的模型、数据和 LoRA 保留。
   连接地址和 Modal 代理令牌只保存在本机（Modal 代理负责 header 验证，Fizgig
-  没有单独的登录密码）；Agent 可通过
-  `studio_fizgig_*` / `studio_train_*` 查看状态、上传、入队、读日志和停止。连接和接口细节见
+  没有单独的登录密码）；Agent 可通过 `studio_fizgig_*` / `studio_train_*` 查看状态、切换/修改实例、
+  调整 Modal GPU 与自动释放、上传、入队、读日志和停止，不必进设置页。连接和接口细节见
   [docs/fizgig-training.md](docs/fizgig-training.md)。
 - **交互状态**：toast、行内错误、乐观更新、撤销排除、`⌘K` 命令面板、检查器固定/收起、
   紧凑/舒适密度、亮/暗主题切换；采集配置仍保存到服务端 `data/ui_settings.json`，

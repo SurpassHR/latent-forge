@@ -59,6 +59,20 @@ def test_import_honours_min_short(tmp_path):
     assert out["files"] == ["big.jpg"]
 
 
+def test_import_can_copy_same_stem_captions(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "a.jpg")
+    (src / "a.txt").write_text("edit a\n", encoding="utf-8")
+    raw = tmp_path / "raw"
+    out = import_dir(src, raw, include_txt=True)
+    assert out["txt_files"] == 1
+    assert (raw / "a.txt").read_text(encoding="utf-8") == "edit a\n"
+
+    other = tmp_path / "raw_without_txt"
+    import_dir(src, other)
+    assert not (other / "a.txt").exists()
+
+
 # ------------------------------------------------ kohya pair folders (a whole
 # dataset handed over as 01.jpg + 01.txt): copy in, keep the captions, assemble.
 

@@ -28,6 +28,7 @@ import uuid
 import zipfile
 
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -3330,10 +3331,97 @@ def _enqueue_enrichment(job: dict) -> dict:
     }
 
 
+def _conflict_texts(values: Any) -> list[str]:
+    """Normalise Fizgig's plan problems/conflicts into readable strings."""
+    if not values:
+        return []
+    if isinstance(values, (str, dict)):
+        values = [values]
+    texts: list[str] = []
+    for value in values:
+        if isinstance(value, dict):
+            text = str(value.get("message") or value.get("error") or value.get("code") or "")
+        else:
+            text = str(value)
+        if text:
+            texts.append(text)
+    return texts
+
+
+def _queue_lora_conflicts(lora_name: str) -> tuple[list[str], list[dict]]:
+    """Blocking queue rows that already claim this resolved LoRA name."""
+    try:
+        jobs = training_queue.snapshot()
+    except Exception:  # noqa: BLE001 - a preview must not fail on queue reads
+        return [], []
+    conflicts: list[str] = []
+    details: list[dict] = []
+    for job in jobs:
+        if str(job.get("lora_name") or "") != lora_name:
+            continue
+        status = str(job.get("status") or "")
+        if status in {"failed", "stopped", "canceled"}:
+            continue
+        message = f"队列中已有同名 LoRA：{lora_name}（{job.get('id') or '?'}，{status}）"
+        conflicts.append(message)
+        details.append({
+            "code": "lora_name_in_queue",
+            "message": message,
+            "job_id": str(job.get("id") or ""),
+            "status": status,
+        })
+    return conflicts, details
+
+
+def _remote_lora_conflicts(client: FizgigClient | None,
+                           lora_name: str) -> tuple[list[str], list[dict]]:
+    """A read-only check for an existing output folder/run with this name."""
+    if client is None:
+        return [], []
+    try:
+        outputs = client.outputs()
+    except Exception:  # noqa: BLE001 - offline previews still report local facts
+        return [], []
+    runs = outputs.get("runs") if isinstance(outputs, dict) else None
+    if not isinstance(runs, list):
+        return [], []
+    for run in runs:
+        if not isinstance(run, dict) or str(run.get("name") or "") != lora_name:
+            continue
+        message = f"Fizgig 输出里已有同名 LoRA：{lora_name}"
+        return [message], [{
+            "code": "lora_name_in_outputs",
+            "message": message,
+            "folder": str(run.get("folder") or ""),
+        }]
+    return [], []
+
+
+def _dataset_toml_preview(folder: str, megapixels: str, control_dir: str = "") -> str:
+    """A local preview of Fizgig's dataset toml when /api/plan omits it."""
+    try:
+        area = float(str(megapixels or "")) * 1_000_000
+    except (TypeError, ValueError):
+        area = 0.0
+    side = int((int(area ** 0.5) // 16) * 16) if area > 0 else 0
+    lines = []
+    if side:
+        lines.append(f"resolution = [{side}, {side}]")
+    if folder:
+        lines.append(f'image_directory = "{folder}"')
+    if control_dir:
+        lines.append(f'control_directory = "{control_dir}"')
+    return "\n".join(lines)
+
+
 def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
     """Resolve an enqueue body without creating a queue row."""
-    name = str(payload.get("name") or "")
+    name = str(payload.get("name") or "").strip()
+    if not training_queue.dataset_ready(name):
+        raise ValueError("数据集还没有组装完成")
     strategy = str(payload.get("strategy") or "test")
+    if strategy not in {"test", "formal"}:
+        raise ValueError("strategy 只能是 test 或 formal")
     test = strategy == "test"
     target = str(payload.get("lora_name") or name)
     lora_name = f"{target}_test" if test else target
@@ -3386,18 +3474,37 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
     enrichment = _enqueue_enrichment(preview)
     warnings = list(sample.get("sample_warnings") or []) + list(enrichment["enqueue_warnings"] or [])
     plan: dict = {}
+    plan_error: dict | None = None
+    dataset_toml = ""
+    client: FizgigClient | None = None
     try:
         cfg = load_config(DATA_DIR)
         if cfg.get("url"):
             client = FizgigClient(cfg["url"], cfg["proxy_token"],
                                   password=cfg.get("password", ""), timeout=10.0)
             schema = client.schema()
+            remote_payload = client.datasets()
+            remote_datasets = (remote_payload.get("datasets") or []
+                               if isinstance(remote_payload, dict) else [])
+            remote = next((item for item in remote_datasets
+                           if isinstance(item, dict) and item.get("name") == name), None)
+            folder = str((remote or {}).get("path") or f"/mnt/fizgig/datasets/{name}")
+            control_dir = ""
+            if preview["train_mode"] == "i2i" and preview["control_dataset"]:
+                control = next((item for item in remote_datasets
+                                if isinstance(item, dict)
+                                and item.get("name") == preview["control_dataset"]), None)
+                control_dir = str((control or {}).get("path")
+                                  or f"/mnt/fizgig/datasets/{preview['control_dataset']}")
+            if not dataset_toml:
+                dataset_toml = _dataset_toml_preview(
+                    folder, preview["megapixels"], control_dir)
             family, values = build_train_values(
                 schema, preview["family"], lora_name=preview["lora_name"],
                 epochs=preview["epochs"], megapixels=preview["megapixels"],
                 preset=preview["preset"], sample_prompt=preview["sample_prompts"],
                 train_mode=preview["train_mode"], edit_instruction=preview["edit_instruction"],
-                edit_dir=preview["control_dataset"] or "control",
+                edit_dir=control_dir or "control",
                 overrides=preview["overrides"],
             )
             if remote_dir:
@@ -3408,16 +3515,34 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
                     values["SAMPLE_REFERENCE"] = resolved[0]["remote"]
             if preview["sample_prompts_exact"] is not None:
                 values["SAMPLE_PROMPT"] = "\n".join(preview["sample_prompts_exact"])
-            remote = _fizgig_remote_dataset(name)
-            folder = str((remote or {}).get("path") or f"/mnt/fizgig/datasets/{name}")
             plan = client.plan(preview["family"], values, folder)
             warnings += list(plan.get("warnings") or [])
+            raw_toml = plan.get("dataset_toml") or plan.get("toml")
+            if isinstance(raw_toml, str):
+                dataset_toml = raw_toml
+            elif raw_toml:
+                dataset_toml = json.dumps(raw_toml, ensure_ascii=False, indent=2)
     except Exception as exc:  # noqa: BLE001 - dry_run still reports local facts
+        plan_error = {"code": "plan_failed", "message": str(exc)}
         warnings.append(f"dry_run 未生成 Fizgig plan：{exc}")
+    conflicts: list[str] = []
+    conflict_details: list[dict] = []
+    plan_conflicts = _conflict_texts(plan.get("conflicts") if isinstance(plan, dict) else [])
+    plan_conflicts += _conflict_texts(plan.get("problems") if isinstance(plan, dict) else [])
+    for message in plan_conflicts:
+        conflicts.append(message)
+        conflict_details.append({"code": "plan_conflict", "message": message})
+    for messages, details in (
+        _queue_lora_conflicts(preview["lora_name"]),
+        _remote_lora_conflicts(client, preview["lora_name"]),
+    ):
+        conflicts += messages
+        conflict_details += details
     return {
         "ok": True,
         "dry_run": True,
         "would_queue": True,
+        "preview": True,
         "job": preview,
         "train_mode": preview["train_mode"],
         "control_dataset": preview["control_dataset"],
@@ -3436,8 +3561,11 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
         "sample_refs_bytes": 0,
         "cached": False,
         "plan": plan,
+        "dataset_toml": dataset_toml,
+        "plan_error": plan_error,
         "problems": plan.get("problems") or [],
-        "conflicts": [],
+        "conflicts": conflicts,
+        "conflict_details": conflict_details,
         "warnings": warnings,
     }
 
@@ -5547,6 +5675,27 @@ def _queue_error(exc: Exception):
     return JSONResponse({"error": str(exc)}, status_code=500)
 
 
+def _dry_run_error(exc: Exception):
+    """A failed preview is a JSON result, never a job followed by an error."""
+    if isinstance(exc, KeyError):
+        status, message = 404, "训练队列项不存在"
+    elif isinstance(exc, ValueError):
+        status, message = 400, str(exc)
+    elif isinstance(exc, FizgigError):
+        status, message = 502, str(exc)
+    else:
+        status, message = 500, str(exc)
+    return JSONResponse({
+        "ok": False,
+        "dry_run": True,
+        "would_queue": False,
+        "error": message,
+        "conflicts": [],
+        "conflict_details": [],
+        "warnings": [],
+    }, status_code=status)
+
+
 @app.get("/api/train/queue")
 def training_queue_state():
     try:
@@ -5706,6 +5855,8 @@ def enqueue_training(body: TrainingQueueBody):
             "cached": bool(job.get("sample_refs_cached")),
         }
     except Exception as exc:  # noqa: BLE001
+        if bool(body.dry_run):
+            return _dry_run_error(exc)
         return _queue_error(exc)
 
 

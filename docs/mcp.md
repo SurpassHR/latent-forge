@@ -326,7 +326,9 @@ schema 解析后的实际结果，未知 key 会进 `overrides_ignored` 并给 `
 `resolved_lora_name` 与 `estimate`（`total_steps` / `eta_seconds` / `usd_estimate`）。
 `sample_prompts` 原样使用入参，不拼接数据集指令或首条 caption。
 `dry_run=true` 返回 `would_queue`、`job` 预览、`resolved_sample_references`、`overrides_*`、
-`resource_plan`、`estimate` 和可用的 Fizgig `plan`，但不会创建队列项，也不会上传参考图。
+`resource_plan`、`estimate`、可用的 Fizgig `plan` 与 `dataset_toml`，但不会创建队列项、启动队列
+worker/GPU，也不会上传参考图。`conflicts` / `conflict_details` 报告队列内或 Fizgig 输出中的同名
+LoRA 冲突；数据集未组装等失败返回 `{ok:false, dry_run:true, error}`，不会先建 job 再报错。
 多参考图采样可用 `sample_reference_dataset`（已导入采集）、`sample_reference_dir`（本地目录）
 或 `sample_references`（显式文件）；`sample_pairing` 取 `one_to_one` / `matrix` / `first_only`，
 `sample_use_ref_captions=true` 时优先读参考图同名 `.txt`。返回的 `resolved_sample_references`

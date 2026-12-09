@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,6 +54,13 @@ class FakeFizgig:
         self.plan_warnings: list[str] = []
         self.plan_problems: list[str] = []
         self.plan_values: dict = {}
+        self.dataset_toml = "resolution = [1024, 1024]\nimage_directory = \"/uploads/demo\""
+        self.output_runs: list[dict] = [
+            {"name": "miku", "folder": "/out", "files": [
+                {"name": "miku.safetensors", "path": "/out/miku.safetensors",
+                 "size": 123},
+            ]},
+        ]
         self.started = False
         self.stopped = False
         self.uploaded_bytes = 0
@@ -131,9 +139,7 @@ class FakeFizgig:
                         } if outer.continue_available else None),
                     }]})
                 elif path == "/api/outputs":
-                    self._json({"runs": [{"name": "miku", "folder": "/out", "files": [
-                        {"name": "miku.safetensors", "path": "/out/miku.safetensors", "size": 123}
-                    ]}], "folders": ["/out"]})
+                    self._json({"runs": outer.output_runs, "folders": ["/out"]})
                 elif path == "/api/download":
                     self._send(200, b"safetensors-bytes", "application/octet-stream")
                 elif path == "/api/media":
@@ -164,6 +170,7 @@ class FakeFizgig:
                 elif path == "/api/plan":
                     outer.plan_values = json.loads(body or b"{}").get("values") or {}
                     self._json({"problems": outer.plan_problems, "warnings": outer.plan_warnings,
+                                "dataset_toml": outer.dataset_toml,
                                 "stages": [{"name": "Cache"}, {"name": "Training"}]})
                 elif path == "/api/start":
                     outer.started = True
@@ -1315,6 +1322,12 @@ def test_enqueue_dry_run_does_not_create_a_job_or_upload(queue_api):
     assert response["would_queue"] is True
     assert response["job"]["status"] == "dry_run"
     assert response["sample_every_n_epochs"] == 3
+    for field in ("plan", "dataset_toml", "resource_plan", "estimate", "conflicts",
+                  "resolved_sample_references", "overrides_applied", "overrides_ignored",
+                  "sample_warnings"):
+        assert field in response
+    assert response["dataset_toml"].startswith("resolution =")
+    assert not str(response["job"].get("id") or "").startswith("tq_")
     assert len(queue.list()) == before
     assert not any(call[0] == "POST" and call[1].startswith("/api/upload")
                    for call in fake.requests)
@@ -1338,6 +1351,95 @@ def test_enqueue_dry_run_resolves_references_without_uploading(queue_api, tmp_pa
     assert response["sample_refs_uploaded"] == 0
     assert not any(call[0] == "POST" and call[1].startswith("/api/upload")
                    for call in fake.requests)
+
+
+def test_enqueue_dry_run_keeps_sqlite_rows_and_has_no_upload_side_effects(queue_api, tmp_path):
+    client, queue, fake = queue_api
+    queue.list()  # open the store before counting rows
+    database = tmp_path / "train_queue.json"
+    with sqlite3.connect(database) as conn:
+        before = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    refs = tmp_path / "raw" / "refs"
+    refs.mkdir(parents=True)
+    (refs / "1.png").write_bytes(make_png(size=(640, 640)))
+    (refs / "1.txt").write_text("edit one")
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "sample_reference_dataset": "refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+        "dry_run": True,
+    }).json()
+
+    assert response["ok"] is True and response["would_queue"] is True
+    assert not response["job"]["id"].startswith("tq_")
+    with sqlite3.connect(database) as conn:
+        after = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    assert after == before
+    assert len(queue.list()) == before
+    assert not (tmp_path / "sample_refs_uploads.json").exists()
+    assert not any(call[0] == "POST" and call[1].startswith("/api/upload")
+                   for call in fake.requests)
+    assert not any(call[0] == "POST" and call[1].startswith("/api/start")
+                   for call in fake.requests)
+    assert fake.started is False
+
+
+def test_enqueue_dry_run_reports_queue_and_remote_lora_conflicts(queue_api):
+    client, _queue, fake = queue_api
+    client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo",
+    })
+    fake.output_runs = [{"name": "demo", "folder": "/out", "files": []}]
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+    }).json()
+
+    codes = {item["code"] for item in response["conflict_details"]}
+    assert "lora_name_in_queue" in codes
+    assert "lora_name_in_outputs" in codes
+    assert any("demo" in message for message in response["conflicts"])
+
+
+def test_enqueue_dry_run_dataset_toml_includes_i2i_control(queue_api):
+    client, _queue, fake = queue_api
+    fake.dataset_toml = ""
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "train_mode": "i2i", "control_dataset": "demo_start", "dry_run": True,
+    }).json()
+
+    assert response["train_mode"] == "i2i"
+    assert "resolution = [992, 992]" in response["dataset_toml"]
+    assert 'image_directory = "/uploads/demo"' in response["dataset_toml"]
+    assert ('control_directory = "/mnt/fizgig/datasets/demo_start"'
+            in response["dataset_toml"])
+
+
+def test_enqueue_dry_run_rejects_missing_dataset_without_a_job(queue_api):
+    client, queue, fake = queue_api
+    before = len(queue.list())
+
+    result = client.post("/api/train/queue", json={
+        "name": "missing", "strategy": "formal", "family": "krea2",
+        "dry_run": True,
+    })
+
+    assert result.status_code == 400
+    response = result.json()
+    assert response["ok"] is False
+    assert response["dry_run"] is True
+    assert response["would_queue"] is False
+    assert response["error"]
+    assert response["conflicts"] == []
+    assert len(queue.list()) == before
+    assert not any(call[0] == "POST" and call[1].startswith("/api/start")
+                   for call in fake.requests)
+
 
 def test_training_queue_rename_updates_names_and_prompts(fake, tmp_path):
     queue = _queue(tmp_path, fake)

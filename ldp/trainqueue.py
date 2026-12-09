@@ -220,6 +220,26 @@ class TrainingQueue:
             self.ensure_worker()
             return copy.deepcopy(sorted(self._jobs, key=lambda job: job.get("created", 0)))
 
+    def snapshot(self) -> list[dict]:
+        """Read the queue without starting or waking the worker.
+
+        Dry-run conflicts must never turn into a side effect such as starting a
+        previously queued GPU run.
+        """
+        with self._lock:
+            self._ensure_loaded()
+            return copy.deepcopy(sorted(self._jobs, key=lambda job: job.get("created", 0)))
+
+    def dataset_ready(self, name: str) -> bool:
+        """Whether the enqueue dataset check accepts ``name``.
+
+        Dry-run previews must apply the same check as :meth:`enqueue` without
+        creating a row; this keeps a failed preview identical to a failed
+        enqueue.
+        """
+        name = str(name or "").strip()
+        return bool(name and self._dataset_check(name))
+
     def summary(self) -> dict:
         jobs = self.list()
         counts: dict[str, int] = {}

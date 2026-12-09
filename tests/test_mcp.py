@@ -719,11 +719,20 @@ def test_studio_train_enqueue_sends_mode_and_control_dataset(studio_server, stud
     studio_server.call_ok("studio_train_enqueue", {
         "name": "pairs", "train_mode": "i2i",
         "control_dataset": "pairs_start",
+        "edit_instruction": "remove censorship",
     })
     body = [c for c in studio.calls if c["path"] == "/api/train/queue"
             and c["method"] == "POST"][0]["body"]
     assert body["train_mode"] == "i2i"
     assert body["control_dataset"] == "pairs_start"
+    assert body["edit_instruction"] == "remove censorship"
+
+
+def test_studio_train_enqueue_schema_exposes_edit_instruction(studio_server):
+    studio_server.connect()
+    tools = {t["name"]: t for t in studio_server.tools()}
+    schema = tools["studio_train_enqueue"]["inputSchema"]
+    assert schema["properties"]["edit_instruction"]["type"] == "string"
 
 
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):

@@ -915,7 +915,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  formal_epochs: int = 0,
                                  formal_megapixels: str = "",
                                  train_mode: str = "auto",
-                                 control_dataset: str = "") -> dict:
+                                 control_dataset: str = "",
+                                 edit_instruction: str = "") -> dict:
             body = {"name": name, "strategy": strategy, "family": family,
                     "lora_name": lora_name, "megapixels": megapixels,
                     "test_megapixels": test_megapixels,
@@ -923,7 +924,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     "sample_prompts": sample_prompts,
                     "formal_megapixels": formal_megapixels,
                     "train_mode": train_mode,
-                    "control_dataset": control_dataset}
+                    "control_dataset": control_dataset,
+                    "edit_instruction": edit_instruction}
             if epochs:
                 body["epochs"] = epochs
             if test_epochs:

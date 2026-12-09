@@ -11,8 +11,12 @@
 .defaultBar code { overflow: hidden; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
 .defaultActions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
 .layout { display: grid; grid-template-columns: minmax(230px, .7fr) minmax(0, 1.3fr); gap: 10px; }
-.providerColumn, .modelColumn { min-width: 0; padding: 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
-.sectionHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.providerColumn, .modelColumn { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface); }
+.authCard { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid color-mix(in srgb, var(--studio-accent) 26%, var(--studio-line)); border-radius: var(--studio-radius-md); background: linear-gradient(135deg, color-mix(in srgb, var(--studio-accent) 5%, transparent), transparent 40%), var(--studio-surface); }
+.authBody { display: flex; flex-direction: column; gap: 12px; }
+.authGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.authActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sectionHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .sectionHead h2 { margin: 4px 0 0; font-size: 15px; font-weight: 580; letter-spacing: -.025em; }
 .providers { display: grid; gap: 7px; }
 .providerCard { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-surface-raised); color: var(--studio-text); text-align: left; cursor: pointer; }
@@ -64,6 +68,7 @@
 .hint { margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.6; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
+  .authGrid { grid-template-columns: 1fr; }
   .panelHead, .defaultBar { flex-direction: column; align-items: stretch; }
   .panelActions, .defaultActions { justify-content: flex-start; }
 }

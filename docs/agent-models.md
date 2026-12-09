@@ -8,23 +8,28 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
 - `pi_runtime/` 固定 `@earendil-works/pi-agent-core@1.7.0`、`pi-ai`、`pi-mcp`
   与作为配置适配器的 `pi-coding-agent`。它是纯 agent loop：不创建 coding-agent
   session，不加载 Pi 的技能、扩展、主题或 coding tools。
-- 模型目录、OAuth/API Key 和默认模型来自 Pi 全局配置：`PI_CODING_AGENT_DIR`，
-  默认 `~/.pi/agent`。Studio 不编辑 `settings.json`、`models.json` 或 `auth.json`，
-  但可以通过 Studio Agent 模型选择覆盖新建对话使用的模型。
-- 默认模型取 `settings.json` 的 `defaultProvider` / `defaultModel`；指定模型不存在
-  或没有可用凭据时运行时直接报错，不会静默换模型。修改全局默认后，新建 Studio
-  对话才会使用新模型；已有对话继续使用创建时保存的模型。
+- 运行时使用 **Studio 自己的配置目录** `data/agent/runtime/`，不会把
+  `PI_CODING_AGENT_DIR` / `~/.pi/agent` 当作运行配置。目录权限为 `0700`，
+  `auth.json` 为 `0600`。
+- 首次初始化只从全局 Pi 复制非秘密模型目录：`models.json`、`models-store.json`；
+  `settings.json` 初始为空，认证初始为空。之后 Studio 不再读取全局认证。
+- 「设置 → Pi Agent」支持逐 Provider 配置认证方式：
+  - **API Key**：只写不读，保存到自己的 `auth.json`；
+  - **OAuth**：可从全局 Pi 显式导入一次该 Provider 的 OAuth 凭据，之后由本目录独立持有。
+- 默认模型由 Studio 选择覆盖新建对话；未覆盖时取运行时自己的 `settings.json`，
+  再回退到当前已认证的第一个模型。指定模型不存在或没有凭据时不会静默换成别的 Provider。
+  已有对话继续使用创建时保存的模型。
 - 每个 Studio 会话拥有一个常驻 sidecar，多轮复用；30 分钟空闲后回收。关闭页面
   或后端重启后，再次发送会从 `data/agent/pi_sessions/<session>.json`（`0600`）
   恢复模型上下文；恢复时丢弃旧 system message，重新注入当前系统提示与工具集。
 
 ## Studio Agent 模型选择
 
-- 「设置 → Pi Agent」会调用 `GET /api/agent/models` 列出当前 Pi 凭据可用的模型。
+- 「设置 → Pi Agent」会调用 `GET /api/agent/models` 列出当前 Studio 运行时凭据可用的模型。
 - 保存后写入 `data/agent_model.json`（`0600`），只影响之后新建的 Studio 对话；
   已有会话保持创建时保存的模型。
 - 「跟随 Pi 默认」会删除这个覆盖文件，继续使用 Pi 的 `settings.json` 默认模型。
-- 如果保存的模型后来从 Pi 模型目录或凭据中消失，新建对话会回退到 Pi 默认模型，
+- 如果保存的模型后来从运行时模型目录或凭据中消失，新建对话会回退到运行时默认模型，
   并在会话里写入一条提示；设置页会标记选择不可用。
 
 ## 工具边界
@@ -63,5 +68,12 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
 
 - 顶栏 Agent 面板显示当前 Studio 选择或 Pi 默认模型；`#/agent` 会话详情显示该会话保存的模型。
   保存的模型失效时会回退到当前默认模型并写入提示。
-- `#/settings → Pi Agent` 显示运行时版本、agent dir、shell/告警，并提供模型选择与刷新。
-- 终端排查：`pi --list-models`、`pi auth check`、`pi auth login <provider>`。
+- `#/settings → Pi Agent` 显示运行时版本、独立 agent dir、shell/告警，并提供模型选择、
+  Provider 认证方式、API Key 保存/清除和 OAuth 导入。
+- 终端排查时显式带上 Studio 配置目录：
+
+```bash
+pi --agent-dir data/agent/runtime --list-models
+pi --agent-dir data/agent/runtime auth check --provider opencode-go
+pi --agent-dir data/agent/runtime auth login opencode-go
+```

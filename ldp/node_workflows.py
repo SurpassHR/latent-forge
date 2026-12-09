@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from . import pi_config
 from .pi_runtime import (
     PiRuntimeError,
     PiRuntimeProcess,
@@ -215,10 +216,12 @@ class _NodeRunner:
         workspace.mkdir(parents=True, exist_ok=True)
         state_file = self.data_dir / "agent" / "pi_sessions" / f"{child_id}.json"
         state_file.parent.mkdir(parents=True, exist_ok=True)
+        agent_dir = pi_config.ensure_runtime_config(self.data_dir)
         self.process = PiRuntimeProcess(
             session_id=child_id,
             workspace=workspace,
             project_root=self.root,
+            agent_dir=agent_dir,
             runtime_entry=self.runtime_entry,
             node=self.node_binary,
             system_prompt=_node_system_prompt(self.workflow, self.node),

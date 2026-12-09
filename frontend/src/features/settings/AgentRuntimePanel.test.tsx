@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -10,7 +10,7 @@ import { createPreviewDataSource } from '../../preview/previewSource';
 
 function renderPanel() {
   const source = createPreviewDataSource();
-  return render(
+  render(
     <DataSourceProvider source={source}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
         <StudioProvider labels={appLabels}>
@@ -19,6 +19,7 @@ function renderPanel() {
       </QueryClientProvider>
     </DataSourceProvider>,
   );
+  return source;
 }
 
 describe('AgentRuntimePanel', () => {
@@ -42,5 +43,23 @@ describe('AgentRuntimePanel', () => {
 
     await waitFor(() => expect(screen.getByText('Pi 默认')).toBeInTheDocument());
     expect(select).toHaveValue('');
+  });
+
+  it('saves an API key into the Studio-owned Pi runtime config', async () => {
+    const user = userEvent.setup();
+    const source = renderPanel();
+    const save = vi.spyOn(source, 'saveAgentAuth');
+
+    await screen.findByRole('heading', { name: 'Pi Agent 运行时' });
+    await waitFor(() => expect(screen.getByLabelText('Pi Agent Provider')).toBeInTheDocument());
+    await user.selectOptions(screen.getByLabelText('Pi Agent Provider'), 'opencode-go');
+    await user.type(screen.getByLabelText('Pi Agent API Key'), 'runtime-secret');
+    await user.click(screen.getByRole('button', { name: '保存 API Key' }));
+
+    expect(save).toHaveBeenCalledWith({
+      provider_id: 'opencode-go', method: 'api_key', api_key: 'runtime-secret',
+    });
+    expect(await screen.findByText(/API Key 已写入 Studio 独立配置/)).toBeInTheDocument();
+    expect(screen.getByText('api_key')).toBeInTheDocument();
   });
 });

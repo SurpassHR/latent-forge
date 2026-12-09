@@ -9,6 +9,35 @@
 - i2i 打标面板在 instruction 调用后无论是否写入都刷新数据集，并展示逐对拒绝/跳过原因；仍保留 `written`、`would_write`、`skipped_pairs`、`violations` 等汇总字段以兼容既有调用方。
 - 补充显式 `max_words` 拒绝、旧值保留、dry-run/正式写入状态一致性和 API/MCP 返回形状测试。
 
+### Pi Agent 独立配置与 Studio 认证
+
+- Pi Agent sidecar 不再使用 `PI_CODING_AGENT_DIR` / `~/.pi/agent` 作为运行配置，改为独占 `data/agent/runtime/`（目录 `0700`，`auth.json` `0600`）；首次仅复制非秘密模型目录，运行时的认证、默认模型与状态均来自 Studio 配置。
+- 新增 `GET/PUT /api/agent/auth` 与 `DELETE /api/agent/auth/{provider_id}`：支持 API Key 写-only 保存、OAuth 从全局 Pi 显式导入、清除运行时凭据；接口不回传 Key，API Key 不进入日志、manifest 或全局配置。
+- 「设置 → Pi Agent」新增认证卡片：Provider、认证方式（API Key / OAuth 导入）、API Key 输入、保存/清除、独立配置路径和 0600 权限说明；模型列与运行时列统一间距。
+- `pi_runtime.py`、probe、Node 工作流和 sidecar 启动均显式传入独立 agent dir；新增配置迁移、权限、密钥不回传、API 认证和前端认证表单测试。
+
+### i2i 编辑指令模式
+
+- `studio_i2i_caption` / `POST /api/datasets/{name}/i2i/caption` 新增 `mode="instruction"`：同步写逐对编辑指令，不调用 JoyCaption；支持 `instructions` 显式覆盖、`template_pool` 轮换、`per_template` 按打码类型分组、`assignment` 类型指定、`seed`、`keep_clause_prob`、`max_words`、`language` 与 `banned_words`。
+- 新增 `analyze=true`：基于 start/end 像素差（缩略图 + ICC 转 sRGB）计算 `diff_pct`、bbox、连通块、边缘平滑度和打码类型建议；`skip_degenerate=true` 跳过近似相同 pair，`exclude_suggested` / `long_pairs` 只报告不自动删除。
+- instruction 写入 `start/<stem>.txt` 与 `end/<stem>.txt`，不修改 `captions.json`；写入前保存 `_i2i/instruction.prev.json`，新增 `studio_i2i_instruction_rollback` / `POST .../instruction/rollback`。默认跳过已有指令，`force=true` 才覆盖；重复调用保持幂等。
+- `studio_i2i_build` 优先读取逐对 `.txt`，同步复制到 image_dir 与 `_control/`，并在 `items.json` / `dataset_info.json` 标记 instruction 模式；普通 caption 路径保持兼容。
+- i2i 打标页新增逐对图像列表：左右显示 start/end 缩略图（可点开原图）、两侧 caption / instruction、分辨率与打标状态，并支持筛选全部、缺少文本或已有编辑指令的 pair。
+- i2i 打标面板新增 instruction 选项、dry-run、像素分析、退化跳过和模板池输入；补充 dry-run、退化/超尺寸、显式指令、banned/max_words、幂等、回滚、build 与 API/MCP 测试。
+
+### 界面纵向节奏
+
+- `InspectorSection` 统一增加 10px 的正文纵向间距，右侧各阶段面板的 label、控件、提示和按钮不再贴在一起。
+- 设置弹窗的实例列 / 模型列改为 flex-column + 10px gap；Pi Agent、Fizgig、Modal、放大、打标和辅助模型面板共用一致的卡片间距。
+- i2i 打标检查器进一步使用 14px 的表单栈，主操作按钮独占整行，修复 checkbox 与按钮同排或重叠。
+
+### 审核页全选与图片导出
+
+- 审核联系表新增「全选图片 / 取消全选」，作用于当前文件夹筛选下的可见图片；选中后显示「导出所选」，也保留原有的多选、批量排除和批量移动。
+- 导出弹窗提供两条路径：下载扁平图片 `.zip`，或写入本机指定目录。目录导出会新建带时间戳的 ASCII 子目录，先写隐藏 `.part` 目录，校验每张图片大小与 SHA-256 后原子改名，并生成 `manifest.json`（`kind: "review"`、数据集、任务 id、文件哈希）；已有归档不覆盖。
+- 新增 `POST /api/review/{name}/export.zip` 与 `POST /api/review/{name}/export`：审核任务只允许导出当前轮次仍保留的图片，视频、已排除、越界路径和其他轮次文件返回明确错误；无任务的数据集原图审核模式同样可导出。目录写入接口仅允许本机访问。
+- 新增后端 zip/目录/清单/哈希/不覆盖/轮次校验/原图模式/本机限制测试，以及审核页全选、目录导出和 zip 下载测试。
+
 ### 数据集增量并入未同步原图
 
 - `GET /api/datasets/{name}` 新增 `pending_sync: {count, files[]}` 与 `last_sync`：只对比顶层 raw 图片和 `items.json.src` 集合，不打开图片；`_rejected`、`_original`、`_hr`、`_hr_src`、`_norm` 等衍生/回收目录不计入。

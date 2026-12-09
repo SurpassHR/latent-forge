@@ -23,13 +23,16 @@ and auditable agent-driven workflows. Captioning can run fully locally with JoyC
 - **Virtual review folders:** create, rename, delete, drag into, multi-select move, count, and filter
   review images; the default Unfiled bucket is always present. Grouping lives only in
   `data/review/<dataset>/folders.json`, never as real directories. Deleting a folder only ungroups
-  images, and every dataset export stays flat (`0000.<ext> + 0000.txt`).
+  images, and every dataset export stays flat (`0000.<ext> + 0000.txt`). Select all review images to
+  download an image-only ZIP or write them to a local directory; directory exports use a new
+  timestamped folder, SHA-256 checks, and a `manifest.json` and never overwrite an earlier export.
 - **Local captioning:** JoyCaption runs through `llama-server`; the default path uses a 768 px copy of
   `_hr` images while the training images keep their original resolution.
 - **Training orchestration:** test-first Fizgig / Modal queues, per-epoch previews, loss/LR/ETA logs,
   checkpoint download, Hugging Face archive links, and safe Modal shutdown when the queue is idle.
-- **Pi Agent runtime:** a project-pinned Node sidecar inherits the global Pi model/auth configuration
-  and exposes only the project MCP tools plus a workspace-scoped `bash` tool.
+- **Pi Agent runtime:** a project-pinned Node sidecar owns an isolated configuration directory at
+  `data/agent/runtime/` and exposes only the project MCP tools plus a workspace-scoped `bash` tool.
+  Studio copies the non-secret model catalogs once; credentials and defaults are managed in Settings.
 - **MCP interface:** the same pipeline is available to external agents through `ldp/mcp_server.py`.
   `ldp_*` tools work against local data; `studio_*` tools drive the running web backend.
 
@@ -93,14 +96,21 @@ i2i datasets pair `start` and `end` images with a shared pair prefix, for exampl
 `example_pair_start` and `example_pair_end`. The assembled training set uses `end` images and writes
 `start` images under `_control/` for Edit-LoRA training. i2i currently expects pre-cropped images with
 matching aspect ratios; cropping and geometric normalization are T2I-only stages for now.
+For edit training, `studio_i2i_caption(mode="instruction")` writes pair-level imperative
+instructions instead of content descriptions; use `analyze=true, dry_run=true` first to inspect pixel
+diffs, degenerate pairs, censoring-type suggestions, and oversized images. The build step prefers
+those per-pair `.txt` files and copies them to both image_dir and `_control/`.
+The caption page shows every pair with start/end thumbnails, both captions or instructions,
+resolution, status, and filters for missing text or instruction-only pairs.
 
 ## Agent and MCP
 
 The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
 
-- models and credentials come from `PI_CODING_AGENT_DIR` (default `~/.pi/agent`);
-  Studio can select its own default Agent model under Settings → Pi Agent; the choice is
-  stored in `data/agent_model.json` and only affects new conversations;
+- the runtime uses `data/agent/runtime/` rather than `PI_CODING_AGENT_DIR` / `~/.pi/agent`;
+  non-secret model catalogs are copied once, while provider auth and API keys are written by
+  Settings → Pi Agent into its own `auth.json` (`0600`); Studio can select its own default Agent
+  model; the choice is stored in `data/agent_model.json` and only affects new conversations;
 - the runtime does not load Pi coding tools, skills, extensions, or themes;
 - The assistant's final summary contains only text blocks; thinking is stored as a separate collapsed
   item under execution details;
@@ -113,7 +123,8 @@ The in-app Agent is backed by the pinned `pi_runtime/` sidecar:
   sent to the model;
 - MCP tools are exposed as `mcp__latent_forge__<tool>`;
 - i2i pairing from two existing collections is available through `studio_i2i_from_collections`,
-  followed by `studio_i2i_finalize`, `studio_i2i_caption`, and `studio_i2i_build`;
+  followed by `studio_i2i_finalize`, `studio_i2i_caption` (content or instruction mode), and
+  `studio_i2i_build`;
 - `bash` runs in `data/agent/workspaces/<session>/`, with workspace/TMPDIR writes and no network by
   default on macOS;
 - dataset mutations must go through the `latent-forge` MCP server.
@@ -189,7 +200,11 @@ queues, workflows, settings, and the Pi Agent. A few important groups:
 - `GET/POST /api/review/{name}/folders`, `PATCH/DELETE /api/review/{name}/folders/{id}`,
   `POST /api/review/{name}/folders/move` — metadata-only virtual folders with atomic writes and
   degraded empty state on corrupt JSON; folder paths never enter exports
+- `POST /api/review/{name}/export.zip`, `POST /api/review/{name}/export` — image-only review
+  exports as a flat ZIP or into a new timestamped local folder with a hash manifest; directory
+  writes are loopback-only and never overwrite an existing export
 - `GET /api/agent/status`, `GET /api/agent/models`, `PUT/DELETE /api/agent/model`,
+  `GET/PUT /api/agent/auth`, `DELETE /api/agent/auth/{provider_id}`,
   `GET /api/agent/mcp`,
   `GET/POST /api/agent/sessions`, `GET/PATCH/DELETE /api/agent/sessions/{id}`,
   `POST /api/agent/sessions/.../messages` — Pi Agent
@@ -203,8 +218,8 @@ the detailed endpoint list and examples.
 
 - Run `./start.sh status` first: it checks the web process, caption service, ComfyUI, model directory,
   dataset count, and Pi Agent runtime.
-- If the Agent is unavailable, run `pi --list-models` and `pi auth check`; fix global Pi configuration
-  in `~/.pi/agent` and start a new Studio conversation.
+- If the Agent is unavailable, open Settings → Pi Agent and configure the provider API key or import
+  an OAuth credential. Terminal diagnostics should pass `--agent-dir data/agent/runtime` explicitly.
 - If shell tools are disabled, verify that macOS `sandbox-exec` is available; the runtime fails closed
   rather than running an unsandboxed shell.
 - If the frontend looks stale after source changes, run `./start.sh restart` or use `./start.sh dev`.

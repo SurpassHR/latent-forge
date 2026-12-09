@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Badge, Button, EmptyState, Field, Icon, Select, useToast,
+  Badge, Button, EmptyState, Field, Icon, Input, Select, useToast,
 } from '@xmsthc/studio-ui';
-import { useAgentModels, useAgentStatus } from '../../api/hooks';
+import { useAgentAuth, useAgentModels, useAgentStatus } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
 import type { AgentModelInfo } from '../../api/types';
@@ -23,23 +23,49 @@ export function AgentRuntimePanel() {
   const client = useQueryClient();
   const status = useAgentStatus();
   const modelsQuery = useAgentModels();
+  const authQuery = useAgentAuth();
   const source = useStudioSource();
   const { pushToast } = useToast();
   const data = status.data;
   const catalog = modelsQuery.data;
   const [draftKey, setDraftKey] = useState('');
   const [busy, setBusy] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
   const [error, setError] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authProvider, setAuthProvider] = useState('');
+  const [authProviderTouched, setAuthProviderTouched] = useState(false);
+  const [authMethod, setAuthMethod] = useState<'api_key' | 'oauth'>('api_key');
+  const [apiKey, setApiKey] = useState('');
   const selectedKey = catalog?.selected ? modelKey(catalog.selected) : '';
   const effective = catalog?.effective || data?.model || null;
   const selectedInModels = Boolean(catalog?.selected && catalog.models.some((model) => (
     model.provider_id === catalog.selected?.provider_id
     && model.model_id === catalog.selected?.model_id
   )));
+  const auth = authQuery.data;
+  const authProviders = auth?.providers ?? [];
+  const selectedAuth = authProviders.find((provider) => provider.provider_id === authProvider);
 
   useEffect(() => {
     setDraftKey(selectedKey);
   }, [selectedKey]);
+
+  useEffect(() => {
+    if (!authProviders.length) return;
+    const preferred = effective?.provider_id || auth?.default_provider || '';
+    if (!authProviderTouched) {
+      setAuthProvider(authProviders.some((provider) => provider.provider_id === preferred)
+        ? preferred : authProviders[0].provider_id);
+    } else if (!authProviders.some((provider) => provider.provider_id === authProvider)) {
+      setAuthProvider(authProviders[0].provider_id);
+    }
+  }, [auth?.default_provider, authProvider, authProviderTouched, authProviders, effective?.provider_id]);
+
+  useEffect(() => {
+    setAuthMethod(selectedAuth?.auth_type === 'oauth' ? 'oauth' : 'api_key');
+    setApiKey('');
+  }, [authProvider, selectedAuth?.auth_type]);
 
   const refresh = async () => {
     await Promise.all([status.refetch(), modelsQuery.refetch()]);
@@ -73,6 +99,55 @@ export function AgentRuntimePanel() {
     }
   };
 
+  const saveAuth = async () => {
+    if (!authProvider) return;
+    if (authMethod === 'api_key' && !apiKey.trim()) {
+      setAuthError('请输入 API Key');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      await source.saveAgentAuth({
+        provider_id: authProvider,
+        method: authMethod,
+        api_key: authMethod === 'api_key' ? apiKey.trim() : '',
+      });
+      setApiKey('');
+      await Promise.all([
+        authQuery.refetch(),
+        modelsQuery.refetch(),
+        status.refetch(),
+      ]);
+      pushToast({
+        message: authMethod === 'api_key'
+          ? `${authProvider} API Key 已写入 Studio 独立配置`
+          : `${authProvider} 的全局 Pi 凭据已导入运行时`,
+        tone: 'success',
+      });
+    } catch (reason) {
+      setAuthError(reason instanceof Error ? reason.message : '保存 Pi Agent 认证失败');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const clearAuth = async () => {
+    if (!authProvider) return;
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      await source.clearAgentAuth(authProvider);
+      setApiKey('');
+      await Promise.all([authQuery.refetch(), modelsQuery.refetch(), status.refetch()]);
+      pushToast({ message: `已清除 ${authProvider} 的运行时凭据`, tone: 'success' });
+    } catch (reason) {
+      setAuthError(reason instanceof Error ? reason.message : '清除认证失败');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   if (status.isLoading) {
     return <div className={styles.loading}>正在读取 Pi Agent 运行时…</div>;
   }
@@ -98,7 +173,7 @@ export function AgentRuntimePanel() {
         <div>
           <span className={styles.label}>PI AGENT / RUNTIME</span>
           <h2>Pi Agent 运行时</h2>
-          <p>模型与凭据来自 Pi 全局配置；可以在 Studio 选择 Agent 默认模型，只影响新建对话。</p>
+          <p>Studio 使用独立的 Pi Agent 配置目录；模型目录、认证和 API Key 不读写 ~/.pi/agent。</p>
         </div>
         <div className={styles.panelActions}>
           <Button icon="refresh" onClick={() => void refresh()}>刷新状态</Button>
@@ -117,6 +192,7 @@ export function AgentRuntimePanel() {
           <div className={styles.sectionHead}><span className={styles.label}>RUNTIME</span><Badge tone={data.available ? 'accent' : 'danger'} dot>{data.available ? '可用' : '不可用'}</Badge></div>
           <div className={`${styles.providerCard} ${styles.providerActive}`}>
             <div><strong>Pi Agent</strong><Badge tone="accent">{data.runtime_version || 'runtime'}</Badge></div>
+            <code title={data.agent_dir || ''}>{data.agent_dir || 'data/agent/runtime'}</code>
             <code>{data.runtime_path || 'pi_runtime/src/main.mjs'}</code>
             <span>Node {data.node_version || '—'} · 运行中 {data.running}</span>
           </div>
@@ -158,7 +234,7 @@ export function AgentRuntimePanel() {
                 ? `${catalog.pi_default.provider_id}/${catalog.pi_default.model_id}`
                 : data.pi_default_model
                   ? `${data.pi_default_model.provider_id}/${data.pi_default_model.model_id}`
-                  : data.agent_dir || '~/.pi/agent'}</code>
+                  : data.agent_dir || 'data/agent/runtime'}</code>
               <Badge tone="default">Pi 全局</Badge>
             </div>
           </div>
@@ -177,7 +253,7 @@ export function AgentRuntimePanel() {
               <>
                 <Field
                   label="Studio Agent 模型"
-                  hint="只影响新建对话；已有对话保持创建时模型。Pi 凭据仍由 ~/.pi/agent 管理。"
+                  hint="只影响新建对话；已有对话保持创建时模型。凭据由下方运行时认证独立管理。"
                 >
                   <Select
                     aria-label="Studio Agent 模型"
@@ -237,6 +313,109 @@ export function AgentRuntimePanel() {
           </div>
         </section>
       </div>
+
+      <section className={styles.authCard}>
+        <div className={styles.sectionHead}>
+          <div>
+            <span className={styles.label}>PI AUTH</span>
+            <h2>运行时认证</h2>
+          </div>
+          <Badge tone="accent">Studio 独立配置</Badge>
+        </div>
+        {authQuery.isLoading ? (
+          <div className={styles.loading}>正在读取 Pi Agent 认证配置…</div>
+        ) : authQuery.isError || !auth ? (
+          <div className={styles.warning}>
+            <Icon name="warning" size={15} />
+            <div>
+              <strong>无法读取 Pi Agent 认证配置</strong>
+              <span>{authQuery.error instanceof Error ? authQuery.error.message : '服务端没有返回认证配置。'}</span>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.authBody}>
+            <div className={styles.authGrid}>
+              <Field label="Provider" hint="凭据只写入 Studio 的 data/agent/runtime/auth.json。">
+                <Select
+                  aria-label="Pi Agent Provider"
+                  value={authProvider}
+                  onChange={(event) => {
+                    setAuthProviderTouched(true);
+                    setAuthProvider(event.target.value);
+                  }}
+                  disabled={authBusy || authProviders.length === 0}
+                >
+                  {authProviders.length === 0 && <option value="">没有可用 Provider</option>}
+                  {authProviders.map((provider) => (
+                    <option key={provider.provider_id} value={provider.provider_id}>
+                      {provider.provider_id}{provider.configured ? ' · 已配置' : ''}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="认证方式">
+                <Select
+                  aria-label="Pi Agent 认证方式"
+                  value={authMethod}
+                  onChange={(event) => setAuthMethod(event.target.value as 'api_key' | 'oauth')}
+                  disabled={authBusy || !authProvider}
+                >
+                  <option value="api_key">API Key</option>
+                  <option value="oauth">OAuth / 从全局 Pi 导入</option>
+                </Select>
+              </Field>
+            </div>
+            {authMethod === 'api_key' ? (
+              <Field
+                label="API Key"
+                hint={selectedAuth?.configured
+                  ? `当前已配置 ${selectedAuth.auth_type || '凭据'}；输入新 Key 会覆盖，读取接口不会返回旧值。`
+                  : '只写不读；保存后 Pi 运行时从 Studio 独立配置读取。'}
+              >
+                <Input
+                  aria-label="Pi Agent API Key"
+                  type="password"
+                  autoComplete="new-password"
+                  value={apiKey}
+                  placeholder={selectedAuth?.configured ? '已配置；输入新 Key 覆盖' : '粘贴 API Key'}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  disabled={authBusy || !authProvider}
+                />
+              </Field>
+            ) : (
+              <p className={styles.hint}>
+                OAuth 模式会从全局 ~/.pi/agent 一次性导入选中 Provider 的 OAuth 凭据；
+                Studio 不打开浏览器登录，也不会继续读取全局凭据。
+              </p>
+            )}
+            <div className={styles.authActions}>
+              <Button
+                variant="accent"
+                icon="check"
+                onClick={() => void saveAuth()}
+                disabled={authBusy || !authProvider || (authMethod === 'api_key' && !apiKey.trim())}
+              >
+                {authBusy ? '保存中…' : authMethod === 'api_key' ? '保存 API Key' : '导入 OAuth 凭据'}
+              </Button>
+              <Button
+                icon="trash"
+                onClick={() => void clearAuth()}
+                disabled={authBusy || !authProvider || !selectedAuth?.configured}
+              >
+                清除运行时凭据
+              </Button>
+              {selectedAuth?.configured && (
+                <Badge tone="accent">{selectedAuth.auth_type || '已配置'}</Badge>
+              )}
+            </div>
+            {authError && <p className={styles.error}>{authError}</p>}
+            <p className={styles.hint}>
+              配置目录：<code>{auth.agent_dir}</code> · 认证文件：
+              <code>{auth.auth_path}</code>（权限 0600）。
+            </p>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

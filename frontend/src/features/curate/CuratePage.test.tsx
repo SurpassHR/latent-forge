@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -71,6 +71,63 @@ describe('CuratePage selection', () => {
 
     expect(within(tile).getByRole('button', { name: '取消选中 preview_001.jpg' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('CuratePage export', () => {
+  it('selects all images and exports them to a chosen directory', async () => {
+    const user = userEvent.setup();
+    const source = createPreviewDataSource();
+    const exportDirectory = vi.spyOn(source, 'exportReviewDirectory');
+    renderCurate(source);
+
+    await screen.findByTestId('review-tile-preview_001.jpg');
+    await user.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getAllByText('已选 12 张')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '取消全选' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '导出所选 (12)' }));
+    const input = screen.getByLabelText('导出目录');
+    await user.clear(input);
+    await user.type(input, '/tmp/review-output');
+    await user.click(screen.getByRole('button', { name: '导出到目录' }));
+
+    expect(exportDirectory).toHaveBeenCalledWith(
+      'miku_stage_02',
+      expect.arrayContaining(['preview_001.jpg', 'preview_012.jpg']),
+      '/tmp/review-output',
+      'preview-review',
+    );
+    expect(exportDirectory.mock.calls[0][1]).toHaveLength(12);
+    expect(await screen.findByText(/已导出 12 张图片到/)).toBeInTheDocument();
+  });
+
+  it('downloads selected images as a zip', async () => {
+    const user = userEvent.setup();
+    const source = createPreviewDataSource();
+    const exportZip = vi.spyOn(source, 'exportReviewZip');
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true, value: vi.fn(() => 'blob:review-export'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true, value: vi.fn(),
+    });
+    renderCurate(source);
+
+    await screen.findByTestId('review-tile-preview_001.jpg');
+    await user.click(screen.getByRole('button', { name: '全选' }));
+    await user.click(screen.getByRole('button', { name: '导出所选 (12)' }));
+    await user.click(screen.getByRole('button', { name: '导出压缩包' }));
+
+    expect(exportZip).toHaveBeenCalledWith(
+      'miku_stage_02',
+      expect.arrayContaining(['preview_001.jpg', 'preview_012.jpg']),
+      'preview-review',
+    );
+    expect(anchorClick).toHaveBeenCalled();
+    expect(await screen.findByText('已开始下载 12 张图片的 zip')).toBeInTheDocument();
   });
 });
 

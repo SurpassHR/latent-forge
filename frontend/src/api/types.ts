@@ -288,6 +288,16 @@ export interface ReviewFolderMoveResult extends ReviewFoldersState {
   moved: string[];
 }
 
+export interface ReviewExportDirectoryResult {
+  ok: boolean;
+  kind: 'directory';
+  path: string;
+  manifest: string;
+  count: number;
+  size: number;
+  files: string[];
+}
+
 export interface ReviewDuplicateResult {
   ok: boolean;
   source: string;
@@ -1263,6 +1273,7 @@ export interface AgentStatus {
   runtime_version: string;
   node_version: string;
   agent_dir: string;
+  global_config_used?: false;
   model: AgentRuntimeModel | null;
   model_name: string;
   model_source?: 'studio' | 'pi-default';
@@ -1291,6 +1302,23 @@ export interface AgentModelCatalog {
   pi_default: AgentRuntimeModel | null;
   models: AgentModelInfo[];
   warnings: string[];
+}
+
+export interface AgentAuthProvider {
+  provider_id: string;
+  auth_type: 'api_key' | 'oauth' | '';
+  configured: boolean;
+}
+
+export interface AgentAuthConfig {
+  ok: boolean;
+  agent_dir: string;
+  auth_path: string;
+  global_config_used: false;
+  default_provider: string;
+  default_model: string;
+  providers: AgentAuthProvider[];
+  methods: Array<{ id: 'api_key' | 'oauth'; label: string }>;
 }
 
 export interface AgentMcpTool {

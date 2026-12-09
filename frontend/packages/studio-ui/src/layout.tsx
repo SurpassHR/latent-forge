@@ -100,7 +100,7 @@ export function InspectorSection({
           {actions}
         </div>
       )}
-      {children}
+      <div className={styles.inspectorBody}>{children}</div>
     </section>
   );
 }

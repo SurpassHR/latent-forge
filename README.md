@@ -40,8 +40,10 @@
   拒绝开始打标。每张可显式「跳过裁剪」（原样复制到 `_hr`）；完成裁剪遍时未裁项也按跳过处理。
   审核页支持**虚拟文件夹**：可新建/重命名/删除、拖拽或多选移动、按文件夹筛选；默认
   「未分组 (Unfiled)」桶，删除文件夹只解除分组。分组只写入
-  `data/review/<dataset>/folders.json`，不会创建真实目录，所有导出 zip 仍是扁平
-  `0000.<ext> + 0000.txt`。
+  `data/review/<dataset>/folders.json`，不会创建真实目录，数据集导出 zip 仍是扁平
+  `0000.<ext> + 0000.txt`。审核联系表支持**全选图片**，选中后可下载扁平图片 zip，
+  或导出到本机指定目录；目录导出会新建带时间戳的子目录、校验 SHA-256 并写
+  `manifest.json`，已有导出不会被覆盖。
 - **打标**：联系表里选中的图就是检查器正在编辑的对象（标题带 `001 · 文件名`），切换图片会先把
   未保存的编辑落盘。批量运行时正在推理的那张图会出现放大步骤同款绿色极光，完成后渐隐露出原图，
   描述和「已打标」标记随事件即时回填，不用等整批跑完。运行日志折叠在底部，不占用主视觉。
@@ -89,9 +91,11 @@
   落盘，重启 Studio 或 sidecar 空闲退出后仍能恢复模型上下文。思考块、工具调用和命令分开展示
   并折叠在执行过程里，最终总结只显示模型正文。Agent dock 在应用布局层常驻；进入 Agent
   对话页时会常驻展开为页面唯一的输入框，页面本身不再有独立 textarea。
-- **Pi Agent Runtime**：内置 Node sidecar 使用项目锁定版本的 `@earendil-works/pi-agent-core`，
-  模型与凭据继承 `~/.pi/agent`；Studio 设置页可选择 Agent 模型，只影响新建对话。Agent 工具只包含
-  `latent-forge` MCP 和 workspace 沙箱内的 `bash`；不加载 Pi 的 coding tools、技能或扩展。
+- **Pi Agent Runtime**：内置 Node sidecar 使用项目锁定版本的 `@earendil-works/pi-agent-core`；
+  运行时拥有独立配置目录 `data/agent/runtime/`，不再直接读取 `~/.pi/agent` 的认证或默认模型。
+  首次只复制非秘密模型目录；Studio 设置页可按 Provider 选择 API Key / OAuth 导入，
+  并选择 Agent 模型。Agent 工具只包含 `latent-forge` MCP 和 workspace 沙箱内的 `bash`；
+  不加载 Pi 的 coding tools、技能或扩展。
 - **辅助模型**：`#/settings` 的「辅助模型」管理 OpenAI-compatible 端点，仅供打标后端和
   sampling prompt 生成使用。Studio 不再读取 `~/.codex`；密钥只保存在本机 `0600` 文件，
   不进入 UI 响应、日志或命令行参数。
@@ -166,13 +170,13 @@ npm --prefix frontend run test:ui:visual
 跳转到 `#/agent/<id>`，页面只负责列表、transcript 和标题操作。
 在悬浮输入框键入 `/?` 会显示当前 MCP 工具清单并支持继续输入筛选；这是本地能力面板，不会发送给模型。
 
-- 需要 Node.js 22.19+ 和可用的 Pi 全局配置；`./start.sh setup` 会安装锁定版本的
-  `pi_runtime/` 依赖。运行时读取 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）的
-  `settings.json`、`models.json` 与 `auth.json`；Studio 只读使用 Pi 凭据和模型目录，
-  但可以在「设置 → Pi Agent」选择一个 Studio Agent 模型。
+- 需要 Node.js 22.19+；`./start.sh setup` 会安装锁定版本的 `pi_runtime/` 依赖。
+  Studio 在 `data/agent/runtime/` 维护自己的 `settings.json`、`models.json`、
+  `models-store.json` 与 `auth.json`；认证不读写 `~/.pi/agent`，API Key 只在
+  「设置 → Pi Agent」写入，接口不会回传旧 Key。
 - Studio 模型选择写入 `data/agent_model.json`，只影响新建对话；已有对话保持创建时保存的模型。
-  Pi 全局默认模型变化也会作为「跟随 Pi 默认」时的来源。模型或鉴权错误会在
-  Agent 面板提示，终端可用 `pi --list-models` / `pi auth check` 排查。
+  「跟随 Pi 默认」使用 Studio 运行时自己的默认模型。模型或鉴权错误会在
+  Agent 面板提示，可在设置页直接修正认证。
 - 视觉相关判断要求 agent 使用 `ldp_contact_sheet(inline=True)` 实际查看 contact sheet；
   标签共现只能用于候选召回，不能当作“画面符合”的结论。
 - Agent 的工作目录是 `data/agent/workspaces/<session>/`，提示词禁止修改仓库代码或执行 git；
@@ -329,11 +333,19 @@ i2i 与 t2i 是两套独立流水线。数据集创建时选择 i2i，之后类�
 2. 配对页左右两侧分别导入 start / end，支持 Ctrl+V、拖入文件/图片、选择文件夹；
 3. 左右各点一张，点「配对 ⏎」或按 Enter；两张图从面板移除并进入候选栏；
 4. 未配对图可用缩略图右下角 × 移除；配对长宽比相差 > 2% 会被拒绝；
-5. 「完成配对」写出 `data/raw/<name>/start`、`end`；两侧分别打标（内容描述）；
+5. 「完成配对」写出 `data/raw/<name>/start`、`end`；普通模式两侧打标（内容描述），编辑数据集选择
+   `instruction` 模式逐对写英文祈使句；指令模式可先 `analyze + dry_run` 查看 diff、退化 pair、
+   打码类型建议和超尺寸提示，再正式写入；
 6. 「组装」把 end 写成 `data/dataset/<name>/0000.jpg + .txt`，start 写成 `_control/0000.jpg`；
 7. Fizgig 训练只显示支持 Edit LoRA 的系列，上传两个文件夹并把 `_control` 作为 Originals folder。
 
-i2i 的 start caption 只存档；Fizgig 训练使用 end caption，Edit 指令只用于预览。
+打标页会按 pair 显示 start/end 缩略图、两侧 caption / instruction、分辨率和已打标状态；
+可按「缺少 caption / 指令」或「已有编辑指令」筛选。
+
+i2i 的 start caption 只存档；Fizgig 训练使用 end caption。编辑数据集用 instruction 模式把
+同一 pair 的指令写进 start/end 的 `.txt`，不修改 `captions.json`；写入前旧值保存在
+`_i2i/instruction.prev.json`，可一次性回滚。`studio_i2i_build` 优先复制逐对 `.txt` 到
+image_dir 与 `_control/`。
 本期 i2i 不做裁剪/几何整理/放大，要求配对图已同裁剪、同比例。
 如果裁剪后的 start 图因 inbox 已有同名文件而变成 `0018_1.png`，在配对页手动选择 `0018_1.png`
 与 end `0018.png`；MCP 对应 `studio_i2i_add_pair`，旧尺寸图可用 `studio_i2i_remove_inbox` 清理。
@@ -379,7 +391,7 @@ latent-forge/
 │   ├── model_providers.json  # 辅助模型 Provider 与本地密钥（0600）
 │   ├── backups/         # 配置备份（含密钥时 0600）
 │   ├── migrations/      # 旧 JSON/SQLite 迁移墓碑
-│   └── agent/           # Agent 会话、Pi 运行时快照、scratch workspace 与工具事件（本地持久化）
+│   └── agent/           # Agent 会话、Pi 快照、workspace，以及 runtime/ 独立 Pi 配置（auth 0600）
 ├── artifacts/           # 实验产物（gitignored；可丢弃，需 manifest）
 ├── modal/seedvr2/       # 专用 Modal T4 headless ComfyUI + SeedVR2
 └── models/              # JoyCaption GGUF
@@ -431,6 +443,7 @@ latent-forge/
   `GET/PATCH/DELETE /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
   `GET /api/agent/mcp` ·
   `GET /api/agent/models` · `PUT/DELETE /api/agent/model` ·
+  `GET/PUT /api/agent/auth` · `DELETE /api/agent/auth/{provider_id}`（独立运行时认证，Key 只写不读） ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
   · **辅助模型**：`GET/PUT /api/model-settings` · `GET/POST /api/model-providers` ·
   `PUT/DELETE /api/model-providers/{id}` · `GET .../models?refresh=` · `POST .../test`
@@ -459,6 +472,11 @@ latent-forge/
   `folder_id: null` 或 `"unfiled"` 表示移出文件夹。元数据原子写入
   `data/review/<name>/folders.json`，损坏时降级为空分组并保留坏文件供诊断；这些内容
   不进入任何数据集导出 zip。
+  · `POST /api/review/{name}/export.zip` 下载所选审核图片的扁平 zip；
+  `POST /api/review/{name}/export` 把所选图片写入本机目录（新建时间戳子目录 + `manifest.json`，
+  仅限本机调用）。传入当前审核任务的 `job_id` 时只允许本轮的保留图片；视频和已排除项不会导出；
+  不传 `job_id` 时可导出数据集原图审核模式中的图片。`POST /api/jobs/{id}/review/export[.zip]`
+  是同一能力的任务路径别名。
 - `WS /ws/jobs/{id}` 实时事件
 - `GET /api/datasets` 列表（合并进行中/中断恢复/未登记任务，live 卡片含 stage/progress）
   · `GET /api/datasets/{name}` 明细（已组装返回 `built: true`、`mtime`、`last_sync` 和
@@ -470,6 +488,12 @@ latent-forge/
   同步更新 `items.json` / `dataset_info.json`，不覆盖已有文件；裁剪状态与 `_original/` 一并复制，
   i2i 单张会返回 409，需复制整个 start/end 配对）
 - `POST /api/datasets/{name}/items` 上传 · `POST .../items/{file}/recaption` 重打标
+- **i2i 指令**：`POST /api/datasets/{name}/i2i/caption` 在普通 caption 任务之外支持
+  `{mode:"instruction", analyze?, dry_run?, skip_degenerate?, instructions?, template_pool?,
+  per_template?, assignment?, keep_clause_prob?, seed?, max_words?, language?, banned_words?,
+  preview_pairs?}`。instruction 同步完成、不创建 job，返回逐对 diff / censoring_type /
+  退化与超尺寸提示；写入 start/end 的 `.txt`，旧值存 `_i2i/instruction.prev.json`。
+  `POST /api/datasets/{name}/i2i/instruction/rollback` 一次性恢复旧值。
 - `POST /api/datasets/import` 导入 kohya 成对目录（`{source_dir, name?, trigger?}`；
   复制进 `data/raw/<名>` 并立刻组装，返回导入/跳过/近重复统计；同名已有 409，目录不存在 400）
 - `POST /api/datasets/import/upload` 浏览器导入（multipart `files` + `name` + `trigger`）：

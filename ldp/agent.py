@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from .agent_prompt import SYSTEM_PROMPT, user_prompt
+from . import pi_config
 from .pi_runtime import (
     PiRuntimeError,
     PiRuntimeProcess,
@@ -113,6 +114,7 @@ class AgentManager:
         node: str | None = None,
         probe: Callable[..., dict] | None = None,
         models_probe: Callable[..., dict] | None = None,
+        config_dir: Path | str | Callable[[], Path] | None = None,
         idle_seconds: float = IDLE_SECONDS,
     ):
         self.root = Path(root).resolve()
@@ -121,6 +123,7 @@ class AgentManager:
         self._node = node or resolve_node()
         self._probe = probe or probe_runtime
         self._models_probe = models_probe or probe_models
+        self._config_dir_source = config_dir
         self._idle_seconds = max(60.0, float(idle_seconds))
         self._lock = threading.RLock()
         self._probe_lock = threading.Lock()
@@ -156,6 +159,39 @@ class AgentManager:
 
     def _model_selection_path(self) -> Path:
         return self._root() / "agent_model.json"
+
+    def _agent_config_dir(self) -> Path:
+        if callable(self._config_dir_source):
+            return Path(self._config_dir_source()).expanduser().resolve()
+        if self._config_dir_source:
+            return Path(self._config_dir_source).expanduser().resolve()
+        return self._root() / "agent" / "runtime"
+
+    def agent_auth_config(self) -> dict:
+        return pi_config.public_config(self._root())
+
+    def save_agent_auth(self, provider_id: str, method: str,
+                        api_key: str = "") -> dict:
+        if method == "api_key":
+            result = pi_config.save_api_key(self._root(), provider_id, api_key)
+        elif method == "oauth":
+            result = pi_config.import_global_credential(
+                self._root(), provider_id, method="oauth")
+        else:
+            raise ValueError("认证方式只能是 api_key 或 oauth")
+        self._invalidate_agent_caches()
+        return result
+
+    def clear_agent_auth(self, provider_id: str) -> dict:
+        result = pi_config.clear_credential(self._root(), provider_id)
+        self._invalidate_agent_caches()
+        return result
+
+    def _invalidate_agent_caches(self) -> None:
+        with self._probe_lock:
+            self._probe_cache = None
+        with self._models_lock:
+            self._models_cache = None
 
     def _read_model_selection(self) -> dict | None:
         try:
@@ -244,6 +280,7 @@ class AgentManager:
                     self.root,
                     runtime_entry=self._runtime_entry,
                     node=self._node,
+                    agent_dir=self._agent_config_dir(),
                 )
             except Exception as exc:  # noqa: BLE001 - surfaced in the UI
                 payload = {
@@ -267,6 +304,7 @@ class AgentManager:
                     self.root,
                     runtime_entry=self._runtime_entry,
                     node=self._node,
+                    agent_dir=self._agent_config_dir(),
                 )
             except Exception as exc:  # noqa: BLE001 - surfaced in the UI
                 payload = {
@@ -318,7 +356,10 @@ class AgentManager:
                 if session.get("status") == "running"
             )
         selected = self._read_model_selection()
-        return self._status_payload(probe, running, selected)
+        payload = self._status_payload(probe, running, selected)
+        payload["agent_dir"] = str(self._agent_config_dir())
+        payload["global_config_used"] = False
+        return payload
 
     def model_catalog(self, *, refresh: bool = False) -> dict:
         probe = self._probe_status(refresh=refresh)
@@ -342,7 +383,7 @@ class AgentManager:
         return {
             "ok": bool(listing.get("ok")),
             "error": str(listing.get("error") or ""),
-            "agent_dir": str(listing.get("agent_dir") or probe.get("agent_dir") or ""),
+            "agent_dir": str(self._agent_config_dir()),
             "selected": selected,
             "selection_valid": valid,
             "effective": effective,
@@ -697,6 +738,7 @@ class AgentManager:
             session_id=session_id,
             workspace=self._workspace(session_id),
             project_root=self.root,
+            agent_dir=self._agent_config_dir(),
             runtime_entry=self._runtime_entry,
             node=self._node,
             system_prompt=SYSTEM_PROMPT,

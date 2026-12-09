@@ -6,6 +6,7 @@ interface StudioWorkspaceState {
   lastSelectedIndex: number;
   cropAspect: number;
   selectOnly: (file: string, index: number) => void;
+  selectMany: (files: string[]) => void;
   toggleSelection: (file: string, index: number, files: string[], add: boolean, range: boolean) => void;
   clearSelection: () => void;
   setCropAspect: (aspect: number) => void;
@@ -25,6 +26,10 @@ export const useStudioStore = create<StudioWorkspaceState>()(
       lastSelectedIndex: -1,
       cropAspect: 1,
       selectOnly: (file, index) => set({ selection: [file], lastSelectedIndex: index }),
+      selectMany: (files) => {
+        const unique = Array.from(new Set(files));
+        set({ selection: unique, lastSelectedIndex: unique.length - 1 });
+      },
       toggleSelection: (file, index, files, add, range) => {
         const state = get();
         if (range && state.lastSelectedIndex >= 0) {

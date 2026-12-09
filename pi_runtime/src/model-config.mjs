@@ -56,7 +56,7 @@ export async function resolveDefaultModel({ agentDir } = {}) {
     if (!model) {
       throw new Error(
         `Pi 默认模型 ${wantedProvider}/${wantedModel} 不在模型目录中；`
-        + '请运行 pi --list-models 检查，或修改 ~/.pi/agent/settings.json',
+        + '请检查 Studio 设置中的 Pi Agent 模型目录与 settings.json',
       );
     }
     let available = [];
@@ -65,13 +65,13 @@ export async function resolveDefaultModel({ agentDir } = {}) {
     } catch (error) {
       throw new Error(
         `无法检查 Pi 默认模型的凭据：${compactError(error)}；`
-        + '请运行 pi auth check 或 pi auth login',
+        + '请在 Studio 设置 → Pi Agent 中检查认证配置',
       );
     }
     if (!available.some((item) => item.provider === wantedProvider && item.id === wantedModel)) {
       throw new Error(
         `Pi 默认模型 ${wantedProvider}/${wantedModel} 没有可用凭据；`
-        + '请在终端运行 pi auth check 或 pi auth login',
+        + '请在 Studio 设置 → Pi Agent 中填写 API Key 或导入 OAuth 凭据',
       );
     }
   } else {
@@ -79,7 +79,7 @@ export async function resolveDefaultModel({ agentDir } = {}) {
     let available = [];
     try { available = await runtime.getAvailable(); } catch (error) { warnings.push(compactError(error)); }
     if (!available.length) {
-      throw new Error('Pi 没有可用模型；请先运行 pi auth login，或配置 ~/.pi/agent/models.json');
+      throw new Error('Pi 没有可用模型；请在 Studio 设置 → Pi Agent 中完成认证');
     }
     model = available[0];
     providerId = model.provider;

@@ -33,6 +33,7 @@ export const queryKeys = {
   agentStatus: ['agent-status'] as const,
   agentMcp: ['agent-mcp'] as const,
   agentModels: ['agent-models'] as const,
+  agentAuth: ['agent-auth'] as const,
   agentSessions: ['agent-sessions'] as const,
   agentSession: (id: string) => ['agent-session', id] as const,
   modelProviders: ['model-providers'] as const,

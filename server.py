@@ -38,6 +38,7 @@ from PIL import Image, ImageOps
 from ldp import fetch
 from ldp import i2i as i2i_store
 from ldp import i2i_instruction
+from ldp import pi_config
 from ldp import schemes as scheme_mod
 from ldp import gpu_catalog
 from ldp import vram_estimate
@@ -107,7 +108,10 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 model_provider_registry = ModelProviderRegistry(lambda: DATA_DIR)
-agent_manager = AgentManager(ROOT, lambda: DATA_DIR)
+agent_manager = AgentManager(
+    ROOT, lambda: DATA_DIR,
+    config_dir=lambda: pi_config.ensure_runtime_config(DATA_DIR),
+)
 _mcp_catalog_cache: tuple[float, dict] | None = None
 
 
@@ -1826,6 +1830,238 @@ def _unique_batch_files(files: list[str]) -> list[str]:
 def _is_bare_media_name(file: str) -> bool:
     return (bool(file) and Path(file).name == file
             and Path(file).suffix.lower() in fetch.MEDIA_EXTS)
+
+
+class ReviewExportBody(BaseModel):
+    files: list[str] = Field(min_length=1, max_length=1000)
+    job_id: str = Field(default="", max_length=128)
+
+
+class ReviewDirectoryExportBody(ReviewExportBody):
+    target_dir: str = Field(min_length=1, max_length=4096)
+
+
+def _local_request_only(request: Request):
+    """Path-bearing local exports must not be writable from LAN clients."""
+    host = (request.client.host if request.client else "") or ""
+    if host not in {"127.0.0.1", "::1", "localhost", "testclient", "testserver"}:
+        return JSONResponse({"error": "导出到目录只允许本机访问"}, status_code=403)
+    return None
+
+
+def _review_export_paths(name: str, body: ReviewExportBody):
+    """Resolve the selected active review images, all under the raw dir.
+
+    A review job may only export images from its current round. Without a
+    ``job_id`` the page's raw-collection mode is supported as well. Videos are
+    intentionally excluded: this action is the image-only review export.
+    """
+    raw_dir = DATA_DIR / "raw" / name
+    if not _review_dataset_exists(name) or not raw_dir.is_dir():
+        return [], JSONResponse({"error": "没有可导出的审核图片"}, status_code=404)
+
+    job = None
+    allowed: set[str] | None = None
+    if body.job_id:
+        job = manager.jobs.get(body.job_id)
+        if not job or job.name != name:
+            return [], JSONResponse({"error": "job not found"}, status_code=404)
+        if job.status != "review":
+            return [], JSONResponse(
+                {"error": f"任务当前状态为 {job.status}，不在审核阶段"},
+                status_code=400,
+            )
+        allowed = set(job.review_files) if job.review_files is not None else None
+
+    selected: list[tuple[str, Path]] = []
+    rejected = set(job.deleted) if job is not None else set()
+    for file in _unique_batch_files(body.files):
+        if not _is_bare_media_name(file):
+            return [], JSONResponse({"error": f"无效图片名: {file}"}, status_code=400)
+        if Path(file).suffix.lower() not in fetch.IMAGE_EXTS:
+            return [], JSONResponse({"error": f"只支持导出图片: {file}"}, status_code=400)
+        if file in rejected:
+            return [], JSONResponse({"error": f"已排除的图片不能导出: {file}"},
+                                    status_code=409)
+        if allowed is not None and file not in allowed:
+            return [], JSONResponse({"error": f"不在当前审核轮次: {file}"},
+                                    status_code=404)
+        path = raw_dir / file
+        if not _is_direct_child_file(path, raw_dir):
+            return [], JSONResponse({"error": f"not found: {file}"}, status_code=404)
+        selected.append((file, path))
+    if not selected:
+        return [], JSONResponse({"error": "files 中没有可导出的图片"}, status_code=400)
+    return selected, None
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _review_export_manifest(name: str, job_id: str,
+                            files: list[dict], *, title: str = "") -> dict:
+    return {
+        "schema": 1,
+        "kind": "review",
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "title": title or f"{name} · review images",
+        "dataset": name,
+        "job_id": job_id,
+        "source": "review",
+        "tool": "studio_review_export",
+        "files": files,
+    }
+
+
+def _review_export_stem(name: str, job_id: str) -> str:
+    """ASCII-only archive stem; dataset display names may contain Chinese."""
+    raw = job_id or re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._")
+    return (raw or "review")[:80]
+
+
+@app.post("/api/review/{name}/export.zip")
+def export_review_zip(name: str, body: ReviewExportBody):
+    """Download selected review images as a flat, image-only zip."""
+    selected, error = _review_export_paths(name, body)
+    if error:
+        return error
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    filename = f"{_review_export_stem(name, body.job_id)}_review_{stamp}.zip"
+    temp = tempfile.NamedTemporaryFile(
+        prefix="review-export-", suffix=".zip", delete=False)
+    temp_path = Path(temp.name)
+    temp.close()
+    try:
+        with zipfile.ZipFile(temp_path, "w", zipfile.ZIP_STORED) as archive:
+            for file, path in selected:
+                archive.write(path, file)
+    except OSError as exc:
+        temp_path.unlink(missing_ok=True)
+        return JSONResponse({"error": f"打包失败：{exc}"}, status_code=400)
+
+    def stream_zip():
+        try:
+            with temp_path.open("rb") as handle:
+                while chunk := handle.read(1 << 20):
+                    yield chunk
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    return StreamingResponse(
+        stream_zip(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{filename}\"",
+            "X-Review-Export-Count": str(len(selected)),
+            "Content-Length": str(temp_path.stat().st_size),
+        },
+    )
+
+
+@app.post("/api/jobs/{job_id}/review/export.zip")
+def export_job_review_zip(job_id: str, body: ReviewExportBody):
+    """Review-job alias for the image-only zip export."""
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    return export_review_zip(job.name, ReviewExportBody(
+        files=body.files, job_id=job_id))
+
+
+@app.post("/api/review/{name}/export")
+def export_review_directory(name: str, body: ReviewDirectoryExportBody,
+                            request: Request):
+    """Copy selected review images into a new timestamped directory.
+
+    The target directory is only writable from loopback clients. A unique
+    child folder is published atomically, with a manifest and per-file SHA-256;
+    an existing archive is never overwritten.
+    """
+    forbidden = _local_request_only(request)
+    if forbidden:
+        return forbidden
+    selected, error = _review_export_paths(name, body)
+    if error:
+        return error
+
+    target_value = body.target_dir.strip()
+    if not target_value:
+        return JSONResponse({"error": "导出目录不能为空"}, status_code=400)
+    try:
+        target = Path(os.path.expandvars(os.path.expanduser(target_value)))
+        if not target.is_absolute():
+            target = ROOT / target
+        target = target.resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        if not target.is_dir():
+            raise NotADirectoryError(str(target))
+    except OSError as exc:
+        return JSONResponse({"error": f"无法使用导出目录：{exc}"}, status_code=400)
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    suffix = uuid.uuid4().hex[:6]
+    final = target / f"{_review_export_stem(name, body.job_id)}_review_{stamp}_{suffix}"
+    staging = target / f".{final.name}.{uuid.uuid4().hex}.part"
+    try:
+        staging.mkdir()
+        entries: list[dict] = []
+        total = 0
+        for file, source in selected:
+            destination = staging / file
+            source_sha = _sha256_file(source)
+            _copy_new_file(source, destination)
+            destination_sha = _sha256_file(destination)
+            if destination_sha != source_sha:
+                raise OSError(f"导出校验失败：{file}")
+            size = destination.stat().st_size
+            total += size
+            entries.append({"path": file, "size": size, "sha256": destination_sha})
+        manifest = _review_export_manifest(name, body.job_id, entries)
+        manifest_path = staging / "manifest.json"
+        _write_text_atomic(
+            manifest_path,
+            json.dumps(manifest, ensure_ascii=False, indent=1) + "\n",
+        )
+        os.rename(staging, final)
+    except FileExistsError:
+        shutil.rmtree(staging, ignore_errors=True)
+        return JSONResponse({"error": "导出目录已存在，拒绝覆盖"}, status_code=409)
+    except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        return JSONResponse({"error": f"导出失败：{exc}"}, status_code=400)
+
+    return {
+        "ok": True,
+        "kind": "directory",
+        "path": str(final),
+        "manifest": str(final / "manifest.json"),
+        "count": len(entries),
+        "size": total,
+        "files": [entry["path"] for entry in entries],
+    }
+
+
+@app.post("/api/jobs/{job_id}/review/export")
+def export_job_review_directory(job_id: str, body: ReviewDirectoryExportBody,
+                                request: Request):
+    """Review-job alias for the local directory export."""
+    forbidden = _local_request_only(request)
+    if forbidden:
+        return forbidden
+    job = manager.jobs.get(job_id)
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    return export_review_directory(
+        job.name,
+        ReviewDirectoryExportBody(
+            files=body.files, job_id=job_id, target_dir=body.target_dir),
+        request,
+    )
 
 
 @app.get("/api/jobs/{job_id}/review")
@@ -3615,6 +3851,12 @@ class AgentModelBody(BaseModel):
     model_id: str = Field(min_length=1, max_length=200)
 
 
+class AgentAuthBody(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=80)
+    method: str = Field(default="api_key", max_length=20)
+    api_key: str = Field(default="", max_length=4096)
+
+
 class ModelProviderBody(BaseModel):
     name: str = Field(default="", max_length=120)
     base_url: str = Field(default="", max_length=400)
@@ -3678,6 +3920,44 @@ def agent_models(request: Request, refresh: bool = False):
         return forbidden
     try:
         return agent_manager.model_catalog(refresh=refresh)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.get("/api/agent/auth")
+def get_agent_auth(request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_manager.agent_auth_config()
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.put("/api/agent/auth")
+def save_agent_auth(body: AgentAuthBody, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_manager.save_agent_auth(
+            body.provider_id.strip(), body.method.strip().lower(), body.api_key)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@app.delete("/api/agent/auth/{provider_id}")
+def clear_agent_auth(provider_id: str, request: Request):
+    forbidden = _agent_forbidden(request)
+    if forbidden:
+        return forbidden
+    try:
+        return agent_manager.clear_agent_auth(provider_id)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"error": str(exc)}, status_code=500)
 

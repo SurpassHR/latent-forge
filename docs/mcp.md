@@ -19,7 +19,8 @@ Web 界面顶栏的 `Agent`（`⌘J`）已经内置这个桥接：后端在本�
 `data/agent/`；详细安全边界见 README 的「Agent 任务助手」。
 在悬浮输入框键入 `/?` 会调用 `GET /api/agent/mcp` 展示当前实际注册的工具（Studio 不可用时只有
 `ldp_*`），继续输入可筛选；这个面板是本地查询，不会发送给模型。
-Pi Agent 的 Provider / Model 继承 `~/.pi/agent`；MCP server 不接收模型凭据。打标与采样
+Pi Agent 使用 Studio 独立的 `data/agent/runtime/` 配置；Provider 认证与模型选择在
+「设置 → Pi Agent」管理，不再读取 `~/.pi/agent` 的运行时凭据。MCP server 不接收模型凭据。打标与采样
 prompt 的辅助 Provider 在 Studio `#/settings` 管理，详见 [agent-models.md](agent-models.md)。
 
 ## 一次性准备
@@ -251,7 +252,10 @@ end="example_end", source="raw", reuse_captions=True, finalize=True, build=True)
 `data/dataset/example_pair/` 与 `_control/`。
 
 如果源采集没有 end caption，先调用 `studio_i2i_caption(name="example_pair", side="end")`，
-用 `studio_job_status` 等它完成，再调用 `studio_i2i_build`。不要用 shell 复制、重命名或手写
+用 `studio_job_status` 等它完成，再调用 `studio_i2i_build`。编辑数据集不要用内容描述打标，
+应调用 `studio_i2i_caption(name=..., mode="instruction", analyze=true, dry_run=true)` 先看
+diff、退化 pair 和超尺寸提示，再 `dry_run=false` 写入；指令写入后 `studio_i2i_build` 会优先
+复制逐对 `.txt` 到 image_dir 与 `_control/`。不要用 shell 复制、重命名或手写
 `pairs.json` 绕过这套工具。
 
 编辑数据集不要用内容描述打标，应调用
@@ -268,6 +272,19 @@ end="example_end", source="raw", reuse_captions=True, finalize=True, build=True)
 `studio_i2i_state` 查看两侧的 available 列表，再调用
 `studio_i2i_add_pair(name="example_pair", start="0018_1.png", end="0018.png")`；
 旧尺寸图可用 `studio_i2i_remove_inbox` 清理，配对后重新 `finalize` / `caption` / `build`。
+
+编辑数据集先跑一次只读预览：
+
+```text
+studio_i2i_caption(name="example_pair", mode="instruction",
+                   analyze=true, dry_run=true, skip_degenerate=true)
+```
+
+返回会列出逐对 `diff_pct`、bbox、连通块、`censoring_type`、`exclude_suggested` 和
+`long_pairs`。确认后把 `dry_run` 改为 false；默认跳过已有指令，`force=true` 才覆盖。
+`instructions` 优先于模板池，`assignment` 可把 pair 指定为 pixelation / bar / blur /
+sticker / steam；写入旧值保存在 `_i2i/instruction.prev.json`，可用
+`studio_i2i_instruction_rollback` 一次性回滚。
 
 **5) Modal Fizgig 训练**
 

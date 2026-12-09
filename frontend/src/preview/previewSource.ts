@@ -2,6 +2,7 @@ import type {
   AgentContext,
   AgentMcpCatalog,
   AgentModelCatalog,
+  AgentAuthConfig,
   AgentModelInfo,
   AgentMessage,
   AgentRuntimeModel,
@@ -65,6 +66,7 @@ import type {
   RawImportResult,
   RawListing,
   ReviewItem,
+  ReviewExportDirectoryResult,
   ReviewFolder,
   ReviewFolderMoveResult,
   ReviewFoldersState,
@@ -398,6 +400,10 @@ class PreviewDataSource implements StudioDataSource {
       reasoning: true, input: ['text', 'image'], context_window: 1_000_000, max_tokens: 384_000,
     },
   ];
+  private agentAuth = new Map<string, 'api_key' | 'oauth'>([
+    ['opencode-go', 'api_key'],
+    ['deepseek', 'api_key'],
+  ]);
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
   private agentTimers = new Map<string, number[]>();
   private fizgig: FizgigState = {
@@ -978,6 +984,32 @@ class PreviewDataSource implements StudioDataSource {
     return { ...this.folderSnapshot(name), moved: files };
   }
 
+  async exportReviewZip(name: string, files: string[], jobId = '') {
+    return {
+      blob: new Blob([`preview review export for ${name}: ${files.length} images`], {
+        type: 'application/zip',
+      }),
+      filename: `${jobId || name}_review_preview.zip`,
+    };
+  }
+
+  async exportReviewDirectory(
+    name: string, files: string[], targetDir: string, jobId = '',
+  ): Promise<ReviewExportDirectoryResult> {
+    const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+    const folder = `${jobId || name}_review_${stamp}`;
+    const path = `${targetDir.replace(/\/+$/, '')}/${folder}`;
+    return {
+      ok: true,
+      kind: 'directory',
+      path,
+      manifest: `${path}/manifest.json`,
+      count: files.length,
+      size: 0,
+      files,
+    };
+  }
+
   async cropReviewItem(jobId: string, file: string, box: { x: number; y: number; w: number; h: number }) {
     if (jobId !== this.review.job_id) throw new Error('预览审核已结束');
     const item = this.review.items.find((entry) => entry.file === file);
@@ -1373,7 +1405,8 @@ class PreviewDataSource implements StudioDataSource {
       available: true, error: null,
       running: [...this.agentSessions.values()].filter((session) => session.status === 'running').length,
       runtime: 'pi-agent', runtime_path: 'pi_runtime/src/main.mjs',
-      runtime_version: '1.7.0', node_version: 'v24.20.0', agent_dir: '~/.pi/agent',
+      runtime_version: '1.7.0', node_version: 'v24.20.0', agent_dir: 'data/agent/runtime',
+      global_config_used: false,
       model,
       model_name: model.model_name || model.model_id,
       model_source: this.agentModelSelection ? 'studio' : 'pi-default',
@@ -1402,6 +1435,38 @@ class PreviewDataSource implements StudioDataSource {
 
   async listAgentModels(): Promise<AgentModelCatalog> {
     return this.agentModelCatalog();
+  }
+
+  async getAgentAuth(): Promise<AgentAuthConfig> {
+    const providers = ['deepseek', 'opencode-go'].map((provider_id) => ({
+      provider_id,
+      auth_type: (this.agentAuth.get(provider_id) || '') as 'api_key' | 'oauth' | '',
+      configured: this.agentAuth.has(provider_id),
+    }));
+    return {
+      ok: true,
+      agent_dir: 'data/agent/runtime',
+      auth_path: 'data/agent/runtime/auth.json',
+      global_config_used: false,
+      default_provider: 'deepseek',
+      default_model: 'deepseek-v4-pro',
+      providers,
+      methods: [
+        { id: 'api_key', label: 'API Key' },
+        { id: 'oauth', label: 'OAuth / 从全局 Pi 导入' },
+      ],
+    };
+  }
+
+  async saveAgentAuth(input: { provider_id: string; method: 'api_key' | 'oauth'; api_key?: string }): Promise<AgentAuthConfig> {
+    if (input.method === 'api_key' && !input.api_key?.trim()) throw new Error('API Key 不能为空');
+    this.agentAuth.set(input.provider_id, input.method);
+    return this.getAgentAuth();
+  }
+
+  async clearAgentAuth(providerId: string): Promise<AgentAuthConfig> {
+    this.agentAuth.delete(providerId);
+    return this.getAgentAuth();
   }
 
   async saveAgentModel(selection: ModelSelection): Promise<AgentModelCatalog> {

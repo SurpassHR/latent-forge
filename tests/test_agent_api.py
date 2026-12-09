@@ -1,9 +1,11 @@
 """HTTP and WebSocket surface for the Pi Agent task panel."""
 
 from fastapi.testclient import TestClient
+import json
 
 import server as server_mod
 from ldp.agent import AgentManager
+from ldp import pi_config
 import ldp.mcp_server as mcp_server
 
 
@@ -127,6 +129,42 @@ def test_agent_model_selection_rejects_unknown_model(tmp_path, monkeypatch):
     })
     assert response.status_code == 400
     assert "不在 Pi 可用列表" in response.json()["error"]
+
+
+def test_agent_auth_is_studio_owned_and_never_returns_the_key(tmp_path, monkeypatch):
+    global_dir = tmp_path / "global-pi"
+    global_dir.mkdir()
+    (global_dir / "models-store.json").write_text(json.dumps({
+        "opencode-go": {"models": [{"id": "deepseek-v4.1-flash"}]},
+    }))
+    (global_dir / "settings.json").write_text(json.dumps({
+        "defaultProvider": "opencode-go", "defaultModel": "deepseek-v4.1-flash",
+    }))
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    client, _ = make_client(tmp_path, monkeypatch)
+
+    initial = client.get("/api/agent/auth")
+    assert initial.status_code == 200
+    assert initial.json()["global_config_used"] is False
+    assert initial.json()["agent_dir"].endswith("data/agent/runtime")
+    assert initial.json()["providers"][0]["provider_id"] == "opencode-go"
+    assert initial.json()["providers"][0]["configured"] is False
+
+    saved = client.put("/api/agent/auth", json={
+        "provider_id": "opencode-go", "method": "api_key",
+        "api_key": "runtime-only-secret",
+    })
+    assert saved.status_code == 200, saved.text
+    assert "runtime-only-secret" not in saved.text
+    assert saved.json()["providers"][0]["configured"] is True
+    own = tmp_path / "data" / "agent" / "runtime" / "auth.json"
+    assert json.loads(own.read_text())["opencode-go"]["key"] == "runtime-only-secret"
+    if (global_dir / "auth.json").exists():
+        assert "runtime-only-secret" not in (global_dir / "auth.json").read_text()
+
+    cleared = client.delete("/api/agent/auth/opencode-go")
+    assert cleared.status_code == 200
+    assert cleared.json()["providers"][0]["configured"] is False
 
 
 def test_agent_mcp_catalog_lists_current_tools(tmp_path, monkeypatch):

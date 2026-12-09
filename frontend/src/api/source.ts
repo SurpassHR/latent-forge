@@ -2,6 +2,7 @@ import type {
   AgentContext,
   AgentMcpCatalog,
   AgentModelCatalog,
+  AgentAuthConfig,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -32,6 +33,7 @@ import type {
   DatasetSyncResult,
   I2iCaptionResponse,
   I2iImportResult,
+  I2iCaptionResponse,
   I2iFromCollectionsInput,
   DatasetConfigInput,
   DatasetConfigResult,
@@ -59,6 +61,7 @@ import type {
   RawImportResult,
   RawListing,
   ReviewDuplicateResult,
+  ReviewExportDirectoryResult,
   ReviewFolderMoveResult,
   ReviewFoldersState,
   ReviewSession,
@@ -136,6 +139,8 @@ export interface StudioDataSource {
   renameReviewFolder(name: string, folderId: string, folderName: string): Promise<ReviewFoldersState>;
   deleteReviewFolder(name: string, folderId: string): Promise<ReviewFoldersState>;
   moveReviewItems(name: string, files: string[], folderId: string | null): Promise<ReviewFolderMoveResult>;
+  exportReviewZip(name: string, files: string[], jobId?: string): Promise<{ blob: Blob; filename: string }>;
+  exportReviewDirectory(name: string, files: string[], targetDir: string, jobId?: string): Promise<ReviewExportDirectoryResult>;
   findReviewJob(name: string): Promise<JobSummary | null>;
   getSettings(): Promise<UiSettings>;
   saveSettings(settings: UiSettings): Promise<void>;
@@ -279,6 +284,9 @@ export interface StudioDataSource {
   getAgentStatus(): Promise<AgentStatus>;
   listAgentMcp(): Promise<AgentMcpCatalog>;
   listAgentModels(): Promise<AgentModelCatalog>;
+  getAgentAuth(): Promise<AgentAuthConfig>;
+  saveAgentAuth(input: { provider_id: string; method: 'api_key' | 'oauth'; api_key?: string }): Promise<AgentAuthConfig>;
+  clearAgentAuth(providerId: string): Promise<AgentAuthConfig>;
   saveAgentModel(selection: ModelSelection): Promise<AgentModelCatalog>;
   clearAgentModel(): Promise<AgentModelCatalog>;
   listAgentSessions(limit?: number): Promise<AgentSessionSummary[]>;

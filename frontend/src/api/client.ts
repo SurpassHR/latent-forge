@@ -2,6 +2,7 @@ import type {
   AgentContext,
   AgentMcpCatalog,
   AgentModelCatalog,
+  AgentAuthConfig,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -46,6 +47,7 @@ import type {
   ServerInfo,
   I2iCaptionResponse,
   I2iImportResult,
+  I2iCaptionResponse,
   I2iFromCollectionsInput,
   JobEvent,
   JobSnapshot,
@@ -59,6 +61,7 @@ import type {
   RawImportResult,
   RawListing,
   ReviewDuplicateResult,
+  ReviewExportDirectoryResult,
   ReviewFolderMoveResult,
   ReviewFoldersState,
   ReviewSession,
@@ -248,6 +251,41 @@ class ApiStudioDataSource implements StudioDataSource {
     return json<ReviewFolderMoveResult>(
       `/api/review/${pathPart(name)}/folders/move`, 'POST',
       { files, folder_id: folderId });
+  }
+  async exportReviewZip(name: string, files: string[], jobId = '') {
+    const response = await fetch(`/api/review/${pathPart(name)}/export.zip`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files, job_id: jobId }),
+    });
+    if (!response.ok) {
+      const contentType = response.headers.get('content-type') || '';
+      const body = contentType.includes('application/json')
+        ? await response.json()
+        : await response.text();
+      const payload = typeof body === 'object' && body ? body as Record<string, unknown> : {};
+      throw new StudioApiError(
+        payload.error ? String(payload.error) : `请求失败（${response.status}）`,
+        response.status,
+        payload,
+      );
+    }
+    const disposition = response.headers.get('content-disposition') || '';
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+    const plain = /filename="?([^";]+)"?/i.exec(disposition)?.[1];
+    let filename = 'review_export.zip';
+    try {
+      filename = encoded ? decodeURIComponent(encoded) : plain || filename;
+    } catch {
+      filename = plain || filename;
+    }
+    return { blob: await response.blob(), filename };
+  }
+  exportReviewDirectory(name: string, files: string[], targetDir: string, jobId = '') {
+    return json<ReviewExportDirectoryResult>(
+      `/api/review/${pathPart(name)}/export`, 'POST',
+      { files, target_dir: targetDir, job_id: jobId },
+    );
   }
   async findReviewJob(name: string) {
     const jobs = await this.listJobs();
@@ -695,6 +733,15 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   listAgentModels() {
     return request<AgentModelCatalog>('/api/agent/models');
+  }
+  getAgentAuth() {
+    return request<AgentAuthConfig>('/api/agent/auth');
+  }
+  saveAgentAuth(input: { provider_id: string; method: 'api_key' | 'oauth'; api_key?: string }) {
+    return json<AgentAuthConfig>('/api/agent/auth', 'PUT', input);
+  }
+  clearAgentAuth(providerId: string) {
+    return request<AgentAuthConfig>(`/api/agent/auth/${pathPart(providerId)}`, { method: 'DELETE' });
   }
   saveAgentModel(selection: ModelSelection) {
     return json<AgentModelCatalog>('/api/agent/model', 'PUT', selection);

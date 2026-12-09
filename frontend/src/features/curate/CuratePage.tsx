@@ -65,6 +65,17 @@ function skippedText(skipped: Record<string, number>): string {
     .join('、');
 }
 
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export function CuratePage() {
   const { name = '' } = useParams();
   const navigate = useWorkspaceNavigate();
@@ -75,6 +86,7 @@ export function CuratePage() {
   const presetsQuery = usePresets();
   const selection = useStudioStore((state) => state.selection);
   const selectOnly = useStudioStore((state) => state.selectOnly);
+  const selectMany = useStudioStore((state) => state.selectMany);
   const toggleSelection = useStudioStore((state) => state.toggleSelection);
   const clearSelection = useStudioStore((state) => state.clearSelection);
   const cropAspect = useStudioStore((state) => state.cropAspect);
@@ -102,6 +114,10 @@ export function CuratePage() {
   const [folderToDelete, setFolderToDelete] = useState<ReviewFolder | null>(null);
   const [folderDropTarget, setFolderDropTarget] = useState<string | null>(null);
   const [movingItems, setMovingItems] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportDir, setExportDir] = useState('~/Downloads');
+  const [exportBusy, setExportBusy] = useState<'zip' | 'directory' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
@@ -162,6 +178,12 @@ export function CuratePage() {
   }), [allItems, folderFilter, folderState?.assignments, folderIds]);
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
   const activeIndex = activeItem ? items.findIndex((item) => item.file === activeItem.file) : -1;
+  const selectableImages = items.filter((item) => item.media === 'image');
+  const selectedImages = selection
+    .map((file) => allItems.find((item) => item.file === file))
+    .filter((item): item is ReviewItem => Boolean(item && item.media === 'image'));
+  const allImagesSelected = selectableImages.length > 0
+    && selectableImages.every((item) => selection.includes(item.file));
   const rawPreset = rawQuery.data?.preset || '';
   const preset = presetsQuery.data?.presets.find((entry) => entry.id === (review?.preset || rawPreset));
   const rejected = review?.rejected ?? [];
@@ -212,6 +234,10 @@ export function CuratePage() {
       ? maxCenteredBox(activeItem.width, activeItem.height, aspect)
       : { x: 0, y: 0, w: 1, h: 1 });
   }, [activeItem?.file, activeItem?.width, activeItem?.height]);
+
+  useEffect(() => {
+    if (exportOpen && selectedImages.length === 0) setExportOpen(false);
+  }, [exportOpen, selectedImages.length]);
 
   useEffect(() => {
     if (!review || mode !== 'grid') return;
@@ -658,6 +684,65 @@ export function CuratePage() {
     toggleSelection(item.file, index, items.map((entry) => entry.file), true, false);
   };
 
+  const toggleAllImages = () => {
+    if (allImagesSelected) {
+      clearSelection();
+      return;
+    }
+    selectMany(selectableImages.map((item) => item.file));
+    if (selectableImages[0]) setActiveFile(selectableImages[0].file);
+  };
+
+  const openExport = () => {
+    if (!selectedImages.length) return;
+    setExportError(null);
+    setExportOpen(true);
+  };
+
+  const exportZip = async () => {
+    if (!selectedImages.length || exportBusy) return;
+    setExportBusy('zip');
+    setExportError(null);
+    try {
+      const result = await source.exportReviewZip(
+        name, selectedImages.map((item) => item.file), job?.id,
+      );
+      downloadBlob(result.blob, result.filename);
+      setExportOpen(false);
+      pushToast({ message: `已开始下载 ${selectedImages.length} 张图片的 zip`, tone: 'success' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '导出 zip 失败';
+      setExportError(message);
+      pushToast({ message, tone: 'danger' });
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const exportDirectory = async () => {
+    const target = exportDir.trim();
+    if (!target || !selectedImages.length || exportBusy) return;
+    setExportBusy('directory');
+    setExportError(null);
+    try {
+      const result = await source.exportReviewDirectory(
+        name, selectedImages.map((item) => item.file), target, job?.id,
+      );
+      setExportOpen(false);
+      pushToast({
+        message: `已导出 ${result.count} 张图片到 ${result.path}（含 manifest.json）`,
+        tone: 'success',
+        duration: 10000,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '导出到目录失败';
+      setExportError(message);
+      pushToast({ message, tone: 'danger' });
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
   const extractFrames = async () => {
     if (!job || !previewItem) return;
     setExtracting(true);
@@ -779,6 +864,14 @@ export function CuratePage() {
               ) : rawMode ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
+                  {selectableImages.length > 0 && (
+                    <Button variant="quiet" icon="check" onClick={toggleAllImages} title="全选当前视图中的图片">
+                      {allImagesSelected ? '取消全选' : '全选'}
+                    </Button>
+                  )}
+                  {selectedImages.length > 0 && (
+                    <Button icon="download" onClick={openExport}>导出所选 ({selectedImages.length})</Button>
+                  )}
                   {canReview
                     ? <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>{reopening ? '正在提交…' : '提交人工审核'}</Button>
                     : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>去组装</Button>}
@@ -786,6 +879,14 @@ export function CuratePage() {
               ) : review ? (
                 <>
                   <Button icon="grid" onClick={() => setMode('grid')}>联系表</Button>
+                  {selectableImages.length > 0 && (
+                    <Button variant="quiet" icon="check" onClick={toggleAllImages} title="全选当前视图中的图片">
+                      {allImagesSelected ? '取消全选' : '全选'}
+                    </Button>
+                  )}
+                  {selectedImages.length > 0 && (
+                    <Button icon="download" onClick={openExport}>导出所选 ({selectedImages.length})</Button>
+                  )}
                   {selection.length > 0 && <Button variant="quiet" onClick={clearSelection}>清空选择</Button>}
                   {selection.length > 0 && <Button variant="danger" icon="reject" onClick={() => void exclude(selection)}>排除 {selection.length}</Button>}
                   {liveJob?.stage === 'crop'
@@ -1014,6 +1115,58 @@ export function CuratePage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={exportOpen}
+        title={`导出所选图片 · ${selectedImages.length} 张`}
+        onClose={() => { if (!exportBusy) setExportOpen(false); }}
+        footer={<Button onClick={() => setExportOpen(false)} disabled={Boolean(exportBusy)}>取消</Button>}
+      >
+        <div className={styles.exportDialog}>
+          <p className={styles.exportLead}>
+            只导出当前选中的图片，保持原文件名；虚拟文件夹仅用于审核整理，不会进入导出目录。
+          </p>
+          <div className={styles.exportOption}>
+            <div>
+              <strong>压缩包</strong>
+              <span>下载一个扁平 `.zip`，不包含视频、caption 或审核分组。</span>
+            </div>
+            <Button
+              variant="primary"
+              icon="download"
+              onClick={() => void exportZip()}
+              disabled={Boolean(exportBusy)}
+            >
+              {exportBusy === 'zip' ? '打包中…' : '导出压缩包'}
+            </Button>
+          </div>
+          <div className={styles.exportOption}>
+            <div>
+              <strong>本机目录</strong>
+              <span>服务端会在目标下新建带时间戳的子目录，写入图片和 `manifest.json`；已有归档不会覆盖。</span>
+            </div>
+            <div className={styles.exportDirectoryRow}>
+              <Input
+                aria-label="导出目录"
+                value={exportDir}
+                placeholder="例如 ~/Downloads 或 /Volumes/素材/review"
+                onChange={(event) => setExportDir(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && exportDir.trim()) void exportDirectory();
+                }}
+              />
+              <Button
+                icon="folder"
+                onClick={() => void exportDirectory()}
+                disabled={Boolean(exportBusy) || !exportDir.trim()}
+              >
+                {exportBusy === 'directory' ? '写入中…' : '导出到目录'}
+              </Button>
+            </div>
+          </div>
+          {exportError && <p className={styles.exportError} role="alert">{exportError}</p>}
+        </div>
       </Modal>
 
       <Modal

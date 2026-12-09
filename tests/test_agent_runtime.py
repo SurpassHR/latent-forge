@@ -429,6 +429,7 @@ def test_runtime_passes_the_venv_python_to_the_mcp_child(tmp_path, monkeypatch):
         wait_for(lambda: init_log.is_file())
         command = json.loads(init_log.read_text())
         assert command["python"] == str(Path(sys.executable).absolute())
+        assert command["agent_dir"] == str(data / "agent" / "runtime")
     finally:
         manager.close_all()
 

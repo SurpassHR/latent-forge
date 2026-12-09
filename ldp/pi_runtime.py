@@ -43,7 +43,8 @@ def default_runtime_entry(root: Path) -> Path:
 
 
 def _probe_json(root: Path, runtime_entry: Path | None, node: str | None,
-                flag: str, label: str, timeout: float) -> dict:
+                flag: str, label: str, timeout: float,
+                agent_dir: Path | None = None) -> dict:
     entry = Path(runtime_entry or default_runtime_entry(root)).resolve()
     executable = node or resolve_node()
     if not executable:
@@ -61,13 +62,18 @@ def _probe_json(root: Path, runtime_entry: Path | None, node: str | None,
             "warnings": [],
         }
     try:
+        env = os.environ.copy()
+        if agent_dir:
+            env["PI_CODING_AGENT_DIR"] = str(Path(agent_dir).expanduser().resolve())
         completed = subprocess.run(
-            [executable, str(entry), flag, "--json"],
+            [executable, str(entry), flag, "--json"]
+            + (["--agent-dir", str(Path(agent_dir).expanduser().resolve())]
+               if agent_dir else []),
             cwd=str(Path(root)),
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=os.environ.copy(),
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
@@ -104,15 +110,19 @@ def _probe_json(root: Path, runtime_entry: Path | None, node: str | None,
 
 
 def probe_runtime(root: Path, runtime_entry: Path | None = None,
-                  node: str | None = None, timeout: float = 8.0) -> dict:
-    payload = _probe_json(root, runtime_entry, node, "--status", "状态探测", timeout)
+                  node: str | None = None, timeout: float = 8.0,
+                  agent_dir: Path | None = None) -> dict:
+    payload = _probe_json(root, runtime_entry, node, "--status", "状态探测",
+                          timeout, agent_dir=agent_dir)
     payload.setdefault("shell", {"available": False, "reason": "状态未知"})
     return payload
 
 
 def probe_models(root: Path, runtime_entry: Path | None = None,
-                 node: str | None = None, timeout: float = 8.0) -> dict:
-    payload = _probe_json(root, runtime_entry, node, "--models", "模型列表探测", timeout)
+                 node: str | None = None, timeout: float = 8.0,
+                 agent_dir: Path | None = None) -> dict:
+    payload = _probe_json(root, runtime_entry, node, "--models", "模型列表探测",
+                          timeout, agent_dir=agent_dir)
     payload.setdefault("models", [])
     return payload
 
@@ -126,6 +136,7 @@ class PiRuntimeProcess:
         session_id: str,
         workspace: Path,
         project_root: Path,
+        agent_dir: Path,
         runtime_entry: Path,
         node: str,
         system_prompt: str,
@@ -142,6 +153,7 @@ class PiRuntimeProcess:
         self.session_id = session_id
         self.workspace = Path(workspace)
         self.project_root = Path(project_root)
+        self.agent_dir = Path(agent_dir).expanduser().resolve()
         self.runtime_entry = Path(runtime_entry)
         self.node = node
         self.system_prompt = system_prompt
@@ -173,7 +185,10 @@ class PiRuntimeProcess:
             "--session-id", self.session_id,
             "--workspace", str(self.workspace),
             "--project-root", str(self.project_root),
+            "--agent-dir", str(self.agent_dir),
         ]
+        env = os.environ.copy()
+        env["PI_CODING_AGENT_DIR"] = str(self.agent_dir)
         try:
             self.proc = subprocess.Popen(
                 command,
@@ -186,7 +201,7 @@ class PiRuntimeProcess:
                 errors="replace",
                 bufsize=1,
                 start_new_session=True,
-                env=os.environ.copy(),
+                env=env,
             )
         except OSError as exc:
             raise PiRuntimeError(f"无法启动 Pi Agent：{redact(exc)}") from exc
@@ -202,6 +217,7 @@ class PiRuntimeProcess:
                 "system_prompt": self.system_prompt,
                 "studio_url": self.studio_url,
                 "data_dir": str(self.data_dir),
+                "agent_dir": str(self.agent_dir),
                 # Keep the venv launcher path; resolving the symlink points at
                 # the base interpreter, which does not have the venv's MCP deps.
                 "python": str(Path(sys.executable).absolute()),

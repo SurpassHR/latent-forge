@@ -76,6 +76,7 @@
 .inspectorSection:last-child { border-bottom: 0; }
 .inspectorTitleRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .inspectorTitleRow h3 { margin: 0; color: var(--studio-text); font-size: var(--studio-font-size-panel-title); font-weight: 610; }
+.inspectorBody { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 .metrics {
   display: grid;

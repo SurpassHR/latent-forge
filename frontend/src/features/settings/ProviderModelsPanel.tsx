@@ -167,7 +167,7 @@ export function ProviderModelsPanel() {
         <div>
           <span className={styles.label}>AUXILIARY / PROVIDERS / MODELS</span>
           <h2>辅助模型</h2>
-          <p>供打标后端和采样 prompt 生成使用的 OpenAI-compatible 端点。Pi Agent 自己的模型由 ~/.pi/agent 管理。</p>
+          <p>供打标后端和采样 prompt 生成使用的 OpenAI-compatible 端点。Pi Agent 使用独立的 data/agent/runtime 配置。</p>
         </div>
         <div className={styles.panelActions}>
           <Button icon="refresh" onClick={() => void refreshModels()} disabled={busy || !activeProviderId}>刷新模型</Button>

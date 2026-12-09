@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Agent 自动打开最新对话
+
+- 进入 `#/agent` 时自动打开最近更新的持久对话；从侧栏或悬浮面板点「新对话」仍停留在空白输入页，不会被自动跳转覆盖。
+
+### `web --restart` 真正重启到热重载
+
+- `./start.sh web --restart` 现在会先停掉当前监听端口的进程，再以 `--reload` 启动；已有任务时仍会拒绝，传 `--force` 才中断。
+- `./start.sh web --reload` 保持不变；仅当端口已有非热重载进程时，`--restart` 才会完成切换。
+
 ### 多参考图采样
 
 - `studio_train_enqueue` 新增 `sample_reference_dataset` / `sample_reference_dir` / `sample_references`、`sample_pairing`（`one_to_one` / `matrix` / `first_only`）、`sample_use_ref_captions` 与 `sample_max_outputs`；返回 `resolved_sample_references`、`sample_outputs_per_epoch` 和 `sample_warnings`。

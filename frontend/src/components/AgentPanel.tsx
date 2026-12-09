@@ -375,7 +375,7 @@ export function AgentPanel({ projectName, stage }: { projectName?: string; stage
     setMenuOpen(false);
     setOpen(true);
     setHovered(true);
-    if (agentPage) navigate('/agent');
+    if (agentPage) navigate('/agent', { state: { newAgentConversation: true } });
     window.setTimeout(() => inputRef.current?.focus(), 40);
   };
 

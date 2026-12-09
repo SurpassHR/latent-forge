@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Badge, Button, ConfirmDialog, EmptyState, Icon, Input, Modal, Page, useToast,
@@ -86,6 +86,7 @@ export function firstActivityKeys(items: TranscriptItem[]): Set<string> {
 
 export function AgentPage() {
   const { sessionId = '' } = useParams();
+  const location = useLocation();
   const navigate = useWorkspaceNavigate();
   const source = useStudioSource();
   const client = useQueryClient();
@@ -107,6 +108,7 @@ export function AgentPage() {
   const [renameValue, setRenameValue] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  const autoOpenedRef = useRef(false);
 
   const sessions = sessionsQuery.data ?? [];
   const visibleSessions = useMemo(() => {
@@ -115,6 +117,22 @@ export function AgentPage() {
     return sessions.filter((item) => `${item.title} ${item.preview}`.toLowerCase().includes(needle));
   }, [query, sessions]);
   const runningCount = sessions.filter((item) => item.status === 'running').length;
+
+  useEffect(() => {
+    if (sessionId) return;
+    const fresh = Boolean((location.state as { newAgentConversation?: boolean } | null)
+      ?.newAgentConversation);
+    if (fresh) {
+      autoOpenedRef.current = true;
+      navigate('/agent', { replace: true, state: null });
+      return;
+    }
+    if (autoOpenedRef.current) return;
+    if (sessionsQuery.isLoading || sessionsQuery.isError || sessions.length === 0) return;
+    autoOpenedRef.current = true;
+    navigate(`/agent/${encodeURIComponent(sessions[0].id)}`, { replace: true });
+  }, [location.state, navigate, sessionId, sessions, sessionsQuery.isError,
+      sessionsQuery.isLoading]);
 
   const lastMessage = session?.messages[session.messages.length - 1];
   const lastMessageLength = lastMessage && 'text' in lastMessage
@@ -133,7 +151,8 @@ export function AgentPage() {
 
   const newConversation = () => {
     setError('');
-    if (sessionId) navigate('/agent');
+    autoOpenedRef.current = true;
+    navigate('/agent', { state: { newAgentConversation: true } });
     window.setTimeout(() => {
       window.dispatchEvent(new CustomEvent(FOCUS_AGENT_INPUT_EVENT));
     }, 0);

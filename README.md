@@ -156,6 +156,7 @@ npm --prefix frontend run test:ui:visual
 # 平时：一个命令记所有事
 ./start.sh            # 起 Web 界面 → http://127.0.0.1:8000（Ctrl-C 停止）
 ./start.sh web --reload   # 开发用：改 server.py / ldp/*.py 自动重启，不用 kill 进程
+./start.sh web --restart  # 已有进程时先停掉，再以热重载启动（有任务会拒绝，--force 确认中断）
 ./start.sh restart    # 已经开着但代码是旧的：停掉再起；有任务在跑会拒绝，确认中断加 --force
 ./start.sh dev        # Vite 热更新（5173）+ API（8000）
 ./start.sh help       # 全部命令（dev / caption / mcp / cli / test / status）
@@ -559,7 +560,7 @@ latent-forge/
 
 - 页面打不开：确认 uvicorn 进程存活；端口占用换 `--port`
 - **改完后端没生效**：先 `./start.sh status`（或看界面右上角），显示「代码已更新 · 需重启」时
-  用 `./start.sh restart`；开发期建议 `./start.sh web --reload`，改 `server.py` / `ldp/*.py`
+  用 `./start.sh restart` 或 `./start.sh web --restart`；开发期建议 `./start.sh web --reload`，改 `server.py` / `ldp/*.py`
   会自动重启，不需要手动 kill。`restart` 发现还有任务在跑会拒绝执行（避免打断打标/采集），
   确实要中断再加 `--force`
 - **`killport 8000` 提示 freed，再启动还是 "address already in use"**：

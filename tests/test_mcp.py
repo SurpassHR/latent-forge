@@ -714,6 +714,18 @@ def test_studio_train_queue_tools_hit_the_queue_endpoints(studio_server, studio)
     assert "/api/train/queue/tq_1/samples" in studio.paths()
 
 
+def test_studio_train_enqueue_sends_mode_and_control_dataset(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_enqueue", {
+        "name": "pairs", "train_mode": "i2i",
+        "control_dataset": "pairs_start",
+    })
+    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
+            and c["method"] == "POST"][0]["body"]
+    assert body["train_mode"] == "i2i"
+    assert body["control_dataset"] == "pairs_start"
+
+
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):
     studio_server.connect()
     studio_server.call_ok("studio_rerun_stage", {"name": "demo", "stage": "upscale",

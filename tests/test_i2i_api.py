@@ -88,6 +88,17 @@ def test_create_import_pair_finalize_build(client):
     assert detail["i2i"]["pairs"][0]["start_caption"] == "anime girl"
     assert detail["i2i"]["pairs"][0]["end_caption"] == "a girl, portrait"
 
+    built = server_mod.DATA_DIR / "dataset" / "pairs"
+    info = json.loads((built / "dataset_info.json").read_text())
+    assert info["control_dir"] == "_control"
+    assert server_mod.train_mode_mod.resolve(built, "pairs") == (
+        "i2i", "pairs_start")
+    server_mod._record_control_dataset(built, "pairs_remote_start")
+    recorded = json.loads((built / "dataset_info.json").read_text())
+    assert recorded["control_dataset"] == "pairs_remote_start"
+    assert server_mod.train_mode_mod.resolve(built, "pairs") == (
+        "i2i", "pairs_remote_start")
+
 
 def test_pair_rejects_aspect_mismatch_and_unpair_returns(client):
     create_dataset(client)

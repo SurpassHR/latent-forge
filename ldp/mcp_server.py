@@ -903,7 +903,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             })
 
         @tool("把数据集加入全局训练队列。默认 strategy=test（低分辨率 0.25MP / 2 epochs，"
-                                 "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。")
+                                 "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。"
+                                 "train_mode=auto 按 dataset_info 的 type/control_dir 解析；"
+                                 "i2i 可用 control_dataset 指定远端控制集。")
         def studio_train_enqueue(name: str, strategy: str = "test",
                                  family: str = "", lora_name: str = "",
                                  epochs: int = 0, megapixels: str = "",
@@ -911,13 +913,17 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  preset: str = "", sample_prompt: str = "",
                                  sample_prompts: list[str] | None = None,
                                  formal_epochs: int = 0,
-                                 formal_megapixels: str = "") -> dict:
+                                 formal_megapixels: str = "",
+                                 train_mode: str = "auto",
+                                 control_dataset: str = "") -> dict:
             body = {"name": name, "strategy": strategy, "family": family,
                     "lora_name": lora_name, "megapixels": megapixels,
                     "test_megapixels": test_megapixels,
                     "preset": preset, "sample_prompt": sample_prompt,
                     "sample_prompts": sample_prompts,
-                    "formal_megapixels": formal_megapixels}
+                    "formal_megapixels": formal_megapixels,
+                    "train_mode": train_mode,
+                    "control_dataset": control_dataset}
             if epochs:
                 body["epochs"] = epochs
             if test_epochs:

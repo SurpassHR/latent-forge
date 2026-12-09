@@ -143,7 +143,7 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
 | `studio_fizgig_stop` | 停止当前 run |
 | `studio_fizgig_outputs` | LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 跨数据集的全局队列 |
-| `studio_train_enqueue` | 加入 test/formal 队列 |
+| `studio_train_enqueue` | 加入 test/formal 队列；`train_mode` 取 auto / t2i / i2i，`control_dataset` 指定远端控制集 |
 | `studio_train_approve` | 看样例后确认正式训练 |
 | `studio_train_stop` / `studio_train_retry` | 停止 / 重试队列项 |
 | `studio_train_samples` | 测试/正式 run 的样例图片 |
@@ -164,7 +164,7 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
 - `GET /api/fizgig/outputs`：输出 run 与文件（带 `download` URL）。
 - `GET /api/fizgig/download?path=`：仅允许输出目录中的 `.safetensors`。
 - `GET /api/train/queue`：全局队列、计数与当前 run。
-- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt}` 入队。
+- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt, train_mode: "auto"|"t2i"|"i2i", control_dataset}` 入队。`train_mode=auto` 由服务端读取 `data/dataset/<name>/dataset_info.json`：`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 未传 `control_dataset` 时复用已记录的 `control_dataset`，其次在 `_control/` 存在时用 `<name>_start`。解析后的实际控制集写入队列 job，后续 tick/approve/continue 不再按数据集名猜。
 - `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?}`，测试通过后创建正式队列项。
 - `POST /api/train/queue/{id}/stop` / `retry` / `DELETE`：停止、重试或移除。
 - `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`：样例清单与图片代理。

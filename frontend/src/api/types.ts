@@ -821,7 +821,7 @@ export interface TrainingQueueJob {
   continue_result?: Record<string, unknown>;
   values?: Record<string, unknown>;
   plan?: Record<string, unknown>;
-  train_mode?: 't2i' | 'i2i';
+  train_mode?: 'auto' | 't2i' | 'i2i';
   edit_instruction?: string;
   control_dataset?: string;
 }
@@ -848,8 +848,9 @@ export interface TrainingEnqueueInput {
   formal_megapixels?: string;
   force?: boolean;
   overrides?: Record<string, unknown>;
-  train_mode?: 't2i' | 'i2i';
+  train_mode?: 'auto' | 't2i' | 'i2i';
   edit_instruction?: string;
+  control_dataset?: string;
 }
 
 export interface SamplePromptsInput {

@@ -169,6 +169,21 @@ class TrainingQueue:
     def _client(self):
         return self._client_factory()
 
+    def _upload(self, name: str, control_dataset: str = "") -> dict:
+        """Upload a dataset, optionally naming its i2i control folder.
+
+        Older callbacks accept only the dataset name; keep them working while
+        the server callback accepts ``control_dataset`` explicitly.
+        """
+        if not control_dataset:
+            return self._upload_dataset(name)
+        try:
+            return self._upload_dataset(name, control_dataset=control_dataset)
+        except TypeError as exc:
+            if "control_dataset" not in str(exc):
+                raise
+            return self._upload_dataset(name)
+
     def _poll_locked(self, job: dict) -> None:
         try:
             run = self._client().run()
@@ -436,22 +451,42 @@ class TrainingQueue:
                            if item.get("name") == job["name"]), None)
             uploaded = None
             if remote is None:
-                uploaded = self._upload_dataset(job["name"])
+                uploaded = self._upload(
+                    job["name"],
+                    str(job.get("control_dataset") or "")
+                    if job.get("train_mode") == "i2i" else "",
+                )
                 remote = uploaded.get("dataset")
             if not remote or not remote.get("path"):
                 raise FizgigError("Fizgig 上找不到这个训练文件夹")
             control = None
             if job.get("train_mode") == "i2i":
+                control_name = str(job.get("control_dataset") or "").strip()
                 control = (uploaded or {}).get("control_dataset")
-                if not control:
+                if control:
+                    control_name = str(control.get("name") or control_name)
+                if not control and control_name:
                     control = next((item for item in client.datasets().get("datasets", [])
-                                    if item.get("name") == f"{job['name']}_start"), None)
-                if not control and uploaded is None:
-                    uploaded = self._upload_dataset(job["name"])
+                                    if item.get("name") == control_name), None)
+                if not control and control_name:
+                    uploaded = self._upload(job["name"], control_name)
                     remote = uploaded.get("dataset") or remote
                     control = uploaded.get("control_dataset")
+                    control_name = str((control or {}).get("name") or control_name)
+                if not control and not control_name:
+                    # Legacy queue rows predate control_dataset.  Only this
+                    # documented convention is allowed as a fallback.
+                    control_name = f"{job['name']}_start"
+                    control = next((item for item in client.datasets().get("datasets", [])
+                                    if item.get("name") == control_name), None)
+                    if not control and uploaded is None:
+                        uploaded = self._upload(job["name"], control_name)
+                        remote = uploaded.get("dataset") or remote
+                        control = uploaded.get("control_dataset")
                 if not control or not control.get("path"):
-                    raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录")
+                    raise FizgigError(
+                        f"Fizgig 上找不到 i2i 控制集：{control_name or job['name']}")
+                job["control_dataset"] = control_name
             schema = client.schema()
             family, values = build_train_values(
                 schema, job["family"], lora_name=job["lora_name"],
@@ -682,6 +717,13 @@ class TrainingQueue:
         if raw_prompts is None:
             raw_prompts = body.get("sample_prompt")
         prompts = normalise_prompts(raw_prompts)
+        train_mode = str(body.get("train_mode") or "t2i").strip().lower()
+        if train_mode == "auto":
+            raise ValueError("train_mode=auto 需要先由 HTTP 入队接口解析")
+        if train_mode not in {"t2i", "i2i"}:
+            raise ValueError("train_mode 只能是 t2i 或 i2i")
+        control_dataset = (str(body.get("control_dataset") or "").strip()
+                           if train_mode == "i2i" else "")
         job = {
             "id": f"tq_{uuid.uuid4().hex[:10]}",
             "name": name,
@@ -695,10 +737,9 @@ class TrainingQueue:
             "formal_epochs": formal_epochs,
             "formal_megapixels": formal_megapixels,
             "preset": str(body.get("preset") or ""),
-            "train_mode": str(body.get("train_mode") or "t2i"),
+            "train_mode": train_mode,
             "edit_instruction": str(body.get("edit_instruction") or ""),
-            "control_dataset": (f"{name}_start"
-                                if str(body.get("train_mode") or "t2i") == "i2i" else ""),
+            "control_dataset": control_dataset,
             "sample_prompt": "\n".join(prompts),
             "sample_prompts": prompts,
             "force": bool(body.get("force")),
@@ -853,6 +894,10 @@ class TrainingQueue:
                 "samples": [],
                 "parent_test": job_id,
             }
+            formal["train_mode"] = str(test.get("train_mode") or "t2i")
+            formal["control_dataset"] = (
+                str(test.get("control_dataset") or "")
+                if formal["train_mode"] == "i2i" else "")
             self._jobs.append(formal)
             test["status"] = "approved"
             test["approved_job"] = formal["id"]
@@ -966,8 +1011,6 @@ class TrainingQueue:
                 touched = False
                 if job.get("name") == old:
                     job["name"] = new
-                    if job.get("control_dataset") == f"{old}_start":
-                        job["control_dataset"] = f"{new}_start"
                     touched = True
                 raw = job.get("sample_prompts")
                 if raw is None:

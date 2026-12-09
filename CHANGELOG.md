@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 训练入队显式 train_mode / control_dataset
+
+- `studio_train_enqueue`、`POST /api/train/queue` 与队列 job 新增 `train_mode`（`auto` / `t2i` / `i2i`，默认 `auto`）和 `control_dataset`；MCP → HTTP → 队列全程透传，解析后的实际值保存在 job 中。
+- 服务端统一解析：显式 mode/control 优先；`auto` 读取 `data/dataset/<name>/dataset_info.json`，`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 先复用已记录的 `control_dataset`，再在 `_control/` 存在时使用文档化约定 `<name>_start`。显式 `t2i` 会清空控制集，i2i 找不到控制集直接报错。
+- 队列 tick 按 job 的实际 `control_dataset` 查找/上传控制集，不再固定拼 `<name>_start`；上传后把实际名称写回 `dataset_info.json`，approve / continue / rename 保留 mode 与控制集。
+- `_dataset_trigger` 只读显式 trigger（`dataset_info.json` / `job.json` / `t2i.json` / `i2i.json`），移除 `items.json` 第一条 caption 回退；enqueue 不再把数据集 caption/txt 追加进 `sample_prompts`。
+- 补充 MCP body、auto/t2i/i2i 解析、显式控制集 tick、approve/continue/rename 保留、`control_dir` 识别与 prompt 不被污染测试，并更新 MCP / Fizgig 训练文档。
+
 ### i2i instruction 结果行自解释
 
 - `write_instructions` / `studio_i2i_caption(mode="instruction")` / `POST /api/datasets/{name}/i2i/caption` 返回的 `pairs[]` 每行新增 `status`（`written` / `would_write` / `rejected` / `skipped` / `error`）、`written`、`requested_instruction`、`effective_instruction`、`skip_reason` 与 `rejection_reason`；被拒绝的显式文本会在行内回显清理后的请求值和原始违规原因（例如 `exceeds max_words (20)`），`instruction` 保持为空，不再把旧值误呈现为本次写入。

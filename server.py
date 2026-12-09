@@ -40,6 +40,7 @@ from ldp import i2i as i2i_store
 from ldp import i2i_instruction
 from ldp import pi_config
 from ldp import schemes as scheme_mod
+from ldp import train_mode as train_mode_mod
 from ldp import gpu_catalog
 from ldp import vram_estimate
 from ldp.agent import AgentManager, AgentSessionBusyError
@@ -201,7 +202,8 @@ training_queue = TrainingQueue(
     lambda: DATA_DIR / "train_queue.sqlite3",
     client_factory=lambda: _fizgig_client(),
     dataset_check=lambda name: _dataset_dir(name) is not None,
-    upload_dataset=lambda name: _fizgig_upload(name),
+    upload_dataset=lambda name, control_dataset="": _fizgig_upload(
+        name, control_dataset=control_dataset),
     ready_check=lambda: modal_runtime.ready_state(),
     preflight=_training_preflight,
     samples_dir=lambda: DATA_DIR / "train_samples",
@@ -3085,7 +3087,12 @@ def _dataset_counts(items: list[dict]) -> dict:
 
 
 def _dataset_trigger(name: str) -> str:
-    """The dataset's trigger word, including legacy datasets without info."""
+    """The dataset's explicitly declared trigger, or an empty string.
+
+    Captions are model context for prompt generation, not an implicit
+    trigger: using the first caption here would leak a dataset caption into
+    the user's preview prompts.
+    """
     d = _dataset_dir(name)
     if d is not None:
         try:
@@ -3097,18 +3104,13 @@ def _dataset_trigger(name: str) -> str:
             trigger = str(info.get("trigger") or cfg.get("trigger") or "").strip()
             if trigger:
                 return trigger
-        for item in _load_items(d):
-            caption = str(item.get("caption") or "")
-            first = re.split(r"[,，\n]", caption, maxsplit=1)[0].strip()
-            if first:
-                return first
     raw = DATA_DIR / "raw" / name
     try:
         job = json.loads((raw / "job.json").read_text())
     except (OSError, ValueError):
         job = {}
     cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
-    trigger = str(cfg.get("trigger") or "").strip()
+    trigger = str(job.get("trigger") or cfg.get("trigger") or "").strip()
     if trigger:
         return trigger
     try:
@@ -3118,6 +3120,19 @@ def _dataset_trigger(name: str) -> str:
     if isinstance(raw_info, dict):
         raw_cfg = raw_info.get("cfg") if isinstance(raw_info.get("cfg"), dict) else {}
         trigger = str(raw_info.get("trigger") or raw_cfg.get("trigger") or "").strip()
+        if trigger:
+            return trigger
+    for marker in (raw / "t2i.json", raw / "i2i.json"):
+        if not marker.is_file():
+            continue
+        try:
+            data = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        marker_cfg = data.get("cfg") if isinstance(data.get("cfg"), dict) else {}
+        trigger = str(data.get("trigger") or marker_cfg.get("trigger") or "").strip()
         if trigger:
             return trigger
     return ""
@@ -3165,6 +3180,22 @@ def _with_dataset_trigger(body: dict) -> dict:
     if not prompts:
         return body
     return {**body, "sample_prompt": "\n".join(prompts), "sample_prompts": prompts}
+
+
+def _resolved_enqueue_body(body: dict) -> dict:
+    """Apply the explicit trigger rule and resolve mode/control once.
+
+    Both the public queue endpoint and the workflow enqueue callback use this
+    helper so an i2i dataset cannot silently become a t2i run.
+    """
+    payload = _with_dataset_trigger(body)
+    name = str(payload.get("name") or payload.get("dataset") or "")
+    mode, control = train_mode_mod.resolve(
+        _dataset_dir(name), name,
+        train_mode=str(payload.get("train_mode") or "auto"),
+        control_dataset=str(payload.get("control_dataset") or ""),
+    )
+    return {**payload, "train_mode": mode, "control_dataset": control}
 
 
 def _save_items(d: Path, items: list[dict]):
@@ -4322,10 +4353,16 @@ def _fizgig_error(exc: FizgigError, *, status: int = 502):
     return JSONResponse({"error": str(exc)}, status_code=status)
 
 
-def _fizgig_upload(name: str) -> dict:
+def _fizgig_upload(name: str, *, control_dataset: str = "") -> dict:
     dataset_dir = _dataset_dir(name)
     if not dataset_dir:
         raise FizgigError("数据集尚未组装：先在「组装与导出」生成成对图片和 caption")
+    try:
+        info = json.loads((dataset_dir / "dataset_info.json").read_text())
+    except (OSError, ValueError):
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
     zip_path = make_upload_zip(dataset_dir)
     try:
         uploaded = _fizgig_client().upload_dataset(zip_path, name)
@@ -4336,24 +4373,64 @@ def _fizgig_upload(name: str) -> dict:
                     if item.get("name") == name), None)
     control = None
     raw_dir = DATA_DIR / "raw" / name
-    if i2i_store.is_i2i(raw_dir):
+    meta_i2i = (str(info.get("type") or "").strip().lower() == "i2i"
+                or bool(str(info.get("control_dir") or "").strip()))
+    is_i2i = i2i_store.is_i2i(raw_dir) or bool(control_dataset) or meta_i2i
+    if is_i2i:
         control_dir = dataset_dir / "_control"
         if not control_dir.is_dir():
             raise FizgigError("i2i 数据集缺少 _control（start）目录，重新组装后再上传")
+        control_name = (control_dataset or "").strip()
+        if not control_name:
+            control_name = str(info.get("control_dataset") or "").strip()
+        control_name = control_name or f"{name}_start"
         control_zip = make_upload_zip(control_dir)
         try:
             control_uploaded = _fizgig_client().upload_dataset(
-                control_zip, f"{name}_start")
+                control_zip, control_name)
         finally:
             control_zip.unlink(missing_ok=True)
         remote = _fizgig_client().datasets()
         control = next((item for item in remote.get("datasets", [])
-                        if item.get("name") == f"{name}_start"), None)
+                        if item.get("name") == control_name), None)
         if not control or not control.get("path"):
-            raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录")
+            raise FizgigError(f"Fizgig 上找不到 i2i 控制集：{control_name}")
+        _record_control_dataset(dataset_dir, control_name)
     return {"uploaded": uploaded, "dataset": dataset, "control_dataset": control,
             "files": uploaded.get("saved") or [],
             "folder": uploaded.get("folder") or ""}
+
+
+def _record_control_dataset(dataset_dir: Path, control_name: str) -> None:
+    """Persist the remote control-folder name for later enqueues."""
+    info_path = dataset_dir / "dataset_info.json"
+    try:
+        info = json.loads(info_path.read_text())
+    except (OSError, ValueError):
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+    if (info.get("control_dataset") == control_name
+            and str(info.get("control_dir") or "").strip()):
+        return
+    info["control_dataset"] = control_name
+    info.setdefault("control_dir", "_control")
+    _write_text_atomic(info_path,
+                       json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+
+
+def _dataset_control_dataset(name: str) -> str:
+    """The remote control-folder name persisted by a previous upload."""
+    dataset_dir = _dataset_dir(name)
+    if dataset_dir is None:
+        return ""
+    try:
+        info = json.loads((dataset_dir / "dataset_info.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(info, dict):
+        return ""
+    return str(info.get("control_dataset") or "").strip()
 
 
 def _fizgig_remote_dataset(name: str) -> dict | None:
@@ -4491,9 +4568,10 @@ def start_fizgig_training(body: FizgigTrainBody):
             raise FizgigError("Fizgig 上找不到这个训练文件夹；先上传数据集")
         control = (uploaded or {}).get("control_dataset")
         if is_i2i and not control:
-            control = _fizgig_remote_dataset(f"{name}_start")
+            control = _fizgig_remote_dataset(
+                _dataset_control_dataset(name) or f"{name}_start")
         if is_i2i and (not control or not control.get("path")):
-            raise FizgigError("Fizgig 上找不到 i2i 的 start 控制目录；先上传数据集")
+            raise FizgigError("Fizgig 上找不到 i2i 控制集；先上传数据集")
         family_key = body.family or cfg["family"]
         lora_name = body.lora_name or cfg["lora_name"] or name
         epochs = body.epochs or cfg["epochs"]
@@ -5024,7 +5102,8 @@ class TrainingQueueBody(BaseModel):
     sample_prompts: list[str] | None = None
     formal_epochs: int | None = Field(default=None, ge=1, le=500)
     formal_megapixels: str = ""
-    train_mode: str = "t2i"
+    train_mode: str = "auto"
+    control_dataset: str = Field(default="", max_length=160)
     edit_instruction: str = ""
     force: bool = False
     overrides: dict = Field(default_factory=dict)
@@ -5148,7 +5227,7 @@ def set_hf_backup(body: HfBackupBody):
 @app.post("/api/train/queue")
 def enqueue_training(body: TrainingQueueBody):
     try:
-        payload = _with_dataset_trigger(body.model_dump(exclude_none=True))
+        payload = _resolved_enqueue_body(body.model_dump(exclude_none=True))
         job = training_queue.enqueue(payload)
         if payload.get("sample_prompts") is not None or payload.get("sample_prompt"):
             save_config(DATA_DIR, {"sample_prompts": (
@@ -7782,7 +7861,7 @@ def _workflow_queue_summary() -> dict:
 
 
 def _workflow_enqueue(body: dict) -> dict:
-    return training_queue.enqueue(_with_dataset_trigger(body))
+    return training_queue.enqueue(_resolved_enqueue_body(body))
 
 
 def _workflow_approve_training(job_id: str, body: dict) -> dict:

@@ -17,6 +17,7 @@ from ldp.fizgig import (FizgigClient, FizgigError, build_dataset_zip,
                         build_train_values, load_config, make_upload_zip,
                         public_config, save_config)
 from ldp.trainqueue import TrainingQueue
+from tests.test_filters import make_png
 
 
 SCHEMA = {
@@ -358,6 +359,44 @@ def test_fizgig_upload_and_train_endpoint(api_client):
     assert forced["ok"] is True and fake.started is True
 
 
+def test_fizgig_upload_uses_and_records_the_explicit_control_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    dataset = tmp_path / "dataset" / "demo"
+    control = dataset / "_control"
+    control.mkdir(parents=True)
+    (dataset / "0000.jpg").write_bytes(make_png(color=(10, 20, 30)))
+    (dataset / "0000.txt").write_text("photo, portrait\n")
+    (control / "0000.jpg").write_bytes(make_png(color=(30, 20, 10)))
+    (dataset / "dataset_info.json").write_text(json.dumps({
+        "type": "i2i", "control_dir": "_control",
+    }))
+    raw = tmp_path / "raw" / "demo"
+    raw.mkdir(parents=True)
+    (raw / "i2i.json").write_text(json.dumps({"type": "i2i"}))
+
+    class UploadClient:
+        def __init__(self):
+            self.folders: list[str] = []
+
+        def upload_dataset(self, _zip_path, folder):
+            self.folders.append(folder)
+            return {"folder": f"/uploads/{folder}", "saved": ["0000.jpg"]}
+
+        def datasets(self):
+            return {"datasets": [
+                {"name": folder, "path": f"/uploads/{folder}"}
+                for folder in self.folders
+            ]}
+
+    client = UploadClient()
+    monkeypatch.setattr(server_mod, "_fizgig_client", lambda: client)
+    result = server_mod._fizgig_upload("demo", control_dataset="pairs_start")
+    assert client.folders == ["demo", "pairs_start"]
+    assert result["control_dataset"]["name"] == "pairs_start"
+    info = json.loads((dataset / "dataset_info.json").read_text())
+    assert info["control_dataset"] == "pairs_start"
+
+
 def test_fizgig_train_endpoint_accepts_multiple_prompts(api_client):
     client, fake = api_client
     result = client.post("/api/fizgig/train", json={
@@ -513,6 +552,56 @@ def test_training_queue_i2i_sends_edit_values(fake, tmp_path):
     assert fake.plan_values["FAMILY_KIND"] == "Edit LoRA"
     assert fake.plan_values["FAMILY_EDIT_DIR"] == "/uploads/demo_start"
     assert fake.plan_values["FAMILY_EDIT_CAPTION"] == "make it photoreal"
+
+
+def test_training_queue_i2i_uses_the_explicit_control_dataset(fake, tmp_path):
+    uploads: list[tuple[str, str]] = []
+
+    def upload(name: str, control_dataset: str = ""):
+        uploads.append((name, control_dataset))
+        return {
+            "dataset": {"name": name, "path": f"/uploads/{name}"},
+            "control_dataset": {"name": control_dataset,
+                                "path": f"/uploads/{control_dataset}"},
+        }
+
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=upload,
+        interval=0.01,
+        autostart=False,
+    )
+    job = queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                         "lora_name": "a2r", "epochs": 2, "train_mode": "i2i",
+                         "control_dataset": "pairs_start",
+                         "edit_instruction": "make it photoreal"})
+    assert job["train_mode"] == "i2i"
+    assert job["control_dataset"] == "pairs_start"
+    queue.tick()
+    assert fake.started is True
+    assert uploads == [("demo", "pairs_start")]
+    assert fake.plan_values["FAMILY_EDIT_DIR"] == "/uploads/pairs_start"
+
+
+def test_training_queue_i2i_without_a_control_dataset_fails_explicitly(fake, tmp_path):
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.json",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: name == "demo",
+        upload_dataset=lambda name: {"dataset": {"name": name,
+                                                "path": f"/uploads/{name}"}},
+        interval=0.01,
+        autostart=False,
+    )
+    queue.enqueue({"name": "demo", "strategy": "formal", "family": "krea2",
+                   "lora_name": "a2r", "epochs": 2, "train_mode": "i2i"})
+    queue.tick()
+    failed = queue.list()[0]
+    assert failed["status"] == "failed"
+    assert "i2i 控制集" in failed["error"]
+    assert fake.started is False
 
 
 def test_build_train_values_i2i_selects_edit_kind():
@@ -887,6 +976,54 @@ def test_training_queue_api_prefixes_the_dataset_trigger(queue_api):
     assert job["sample_prompts"] == ["miku, portrait, soft light"]
 
 
+def test_training_queue_api_resolves_i2i_from_dataset_info(queue_api, dataset):
+    client, _queue, _fake = queue_api
+    info = json.loads((dataset / "dataset_info.json").read_text())
+    info.update({"type": "i2i", "control_dir": "_control"})
+    (dataset / "dataset_info.json").write_text(json.dumps(info))
+
+    created = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 2,
+    }).json()
+    assert created["ok"] is True
+    job = created["job"]
+    assert job["train_mode"] == "i2i"
+    assert job["control_dataset"] == "demo_start"
+
+    forced = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 2,
+        "train_mode": "t2i", "control_dataset": "ignored_start",
+    }).json()["job"]
+    assert forced["train_mode"] == "t2i"
+    assert forced["control_dataset"] == ""
+
+    explicit = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 2,
+        "train_mode": "i2i", "control_dataset": "pairs_start",
+    }).json()["job"]
+    assert explicit["train_mode"] == "i2i"
+    assert explicit["control_dataset"] == "pairs_start"
+
+
+def test_enqueue_does_not_copy_dataset_captions_into_prompts(queue_api, dataset):
+    client, _queue, _fake = queue_api
+    # No explicit trigger anywhere: captions and 0000.txt must stay model
+    # context only, never extra preview prompts.
+    (dataset / "dataset_info.json").write_text(json.dumps({"images": 2}))
+    long_caption = "miku, " + "a very detailed caption " * 20
+    (dataset / "items.json").write_text(json.dumps([{
+        "file": "0000.jpg", "caption": long_caption, "captioned": True,
+    }]))
+    (dataset / "0000.txt").write_text(long_caption + "\n")
+
+    job = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 2,
+        "sample_prompts": ["portrait, soft light"],
+    }).json()["job"]
+    assert job["sample_prompts"] == ["portrait, soft light"]
+    assert job["sample_prompt"] == "portrait, soft light"
+
+
 def test_training_queue_rename_updates_names_and_prompts(fake, tmp_path):
     queue = _queue(tmp_path, fake)
     queue.enqueue({"name": "demo", "strategy": "formal", "lora_name": "demo",
@@ -896,3 +1033,32 @@ def test_training_queue_rename_updates_names_and_prompts(fake, tmp_path):
     job = queue.list()[0]
     assert job["name"] == "renamed"
     assert job["sample_prompt"] == "scream, portrait"
+
+
+def test_queue_keeps_mode_and_control_through_approve_continue_and_rename(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    test = queue.enqueue({"name": "demo", "strategy": "test",
+                          "lora_name": "demo", "epochs": 4,
+                          "train_mode": "i2i", "control_dataset": "demo_start"})
+    queue._jobs[0]["status"] = "waiting_approval"
+    formal = queue.approve(test["id"], epochs=4)
+    assert formal["train_mode"] == "i2i"
+    assert formal["control_dataset"] == "demo_start"
+
+    # A continuation copies both fields; it never re-derives them from the
+    # dataset name.
+    queue._jobs[-1]["status"] = "completed"
+    child = queue.continue_job(formal["id"], target_epochs=8)
+    assert child["train_mode"] == "i2i"
+    assert child["control_dataset"] == "demo_start"
+
+    custom = queue.enqueue({"name": "demo", "strategy": "formal",
+                            "lora_name": "custom", "epochs": 2,
+                            "train_mode": "i2i", "control_dataset": "other_start"})
+    queue.rename_dataset("demo", "renamed")
+    by_id = {job["id"]: job for job in queue.list()}
+    # A remote control folder is not renamed with the local dataset: keep the
+    # exact stored name instead of re-deriving it from the old name.
+    assert by_id[formal["id"]]["control_dataset"] == "demo_start"
+    assert by_id[custom["id"]]["control_dataset"] == "other_start"
+    assert all(job["train_mode"] == "i2i" for job in by_id.values())

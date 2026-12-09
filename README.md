@@ -62,7 +62,12 @@
   项目页把数据集加入
   全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
   采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
-  Fizgig 会为每条 prompt 生成预览图。入队时会把数据集触发词自动移到每条 prompt 开头。
+  Fizgig 会为每条 prompt 生成预览图。入队只给采样 prompt 加显式声明的 trigger
+  （`dataset_info.json` / `job.json` / `t2i.json` / `i2i.json`），没有显式 trigger 时
+  保留调用方给的 prompt，不会把数据集第一条 caption 或 `.txt` 追加进去。
+  入队可用 `train_mode=auto|t2i|i2i` 与 `control_dataset` 明确训练类型；`auto` 会读取
+  `dataset_info.json` 的 `type: i2i` / `control_dir`，i2i 控制集优先用已记录的
+  `control_dataset`，其次才用 `<name>_start`。
   训练过程中每个 epoch 的预览图会实时出现在队列卡片里，可随时打开查看。
   点击队列任务可查看详情：Modal 启动耗时、排队/训练开始/结束时间、训练速度（s/it 与 it/s）、
   loss、LR、ETA、Fizgig run ID、输出目录和产物。

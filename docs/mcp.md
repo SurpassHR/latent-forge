@@ -176,7 +176,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
 | `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集 caption 生成多条采样 prompt |
-| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal |
+| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集 |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
 | `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务 |
 | `studio_train_stop` | 停止队列中的某个 run |
@@ -301,8 +301,16 @@ Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 
 `waiting_approval`，先调 `studio_train_samples` 把样例给用户看，用户明确确认后再调
 `studio_train_approve` 排正式高分辨率训练。`studio_train_queue` 查看所有数据集的队列，
 `studio_train_stop` / `studio_train_retry` 控制单项，`studio_fizgig_outputs` 读取 LoRA 输出。
+`studio_train_enqueue` 的 `train_mode` 取 `auto`（默认）/ `t2i` / `i2i`，`control_dataset`
+是 Fizgig 远端控制集名称。`auto` 读取 `data/dataset/<name>/dataset_info.json`：`type: i2i`
+或非空 `control_dir` 按 i2i 入队；i2i 没有显式控制集时优先复用 `control_dataset`，其次在
+`_control/` 存在时使用 `<name>_start`。显式 `train_mode: t2i` 不会携带控制集；i2i 找不到
+控制集会直接报错。
 需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集 caption 生成），
 把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
+入队只给采样 prompt 加**显式声明的 trigger**（`dataset_info.json` / `job.json` /
+`t2i.json` / `i2i.json`）；没有显式 trigger 时保留调用方给的 prompt，不会读取
+`items.json` 或 `0000.txt` 的第一条 caption。
 如果训练中途发现步数不足，不要修改正在运行任务的 epochs：调用
 `studio_train_continue(job_id, target_epochs=18)` 会新增一个续训队列项，默认等当前 run
 完成后从 Fizgig 最新保存的 state 继续；`mode="now"` 会先停止当前 run，必须由用户确认并

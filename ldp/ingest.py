@@ -46,7 +46,8 @@ def _safe_stem(name: str) -> str:
 
 
 def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
-               min_short: int = 0, dedupe: int = 4, origin: str = "") -> dict:
+               min_short: int = 0, dedupe: int = 4, origin: str = "",
+               include_txt: bool = False) -> dict:
     """Copy images in, one meta row each; returns counts and the kept names."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     deduper = Deduper(threshold=dedupe)
@@ -54,6 +55,7 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
         deduper.register(row.get("md5", ""), row.get("dhash", ""))
 
     kept, skipped = [], {}
+    copied_txt = 0
     for path in _collect(Path(source).expanduser(), recursive):
         try:
             blob = path.read_bytes()
@@ -85,6 +87,18 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
             target = raw_dir / f"{_safe_stem(path.stem)}_{n}{path.suffix.lower()}"
             n += 1
         shutil.copyfile(path, target)
+        if include_txt:
+            caption = path.with_suffix(".txt")
+            if caption.is_file():
+                caption_target = target.with_suffix(".txt")
+                try:
+                    if caption_target.exists():
+                        skipped["txt_exists"] = skipped.get("txt_exists", 0) + 1
+                    else:
+                        shutil.copyfile(caption, caption_target)
+                        copied_txt += 1
+                except OSError:
+                    skipped["txt_unreadable"] = skipped.get("txt_unreadable", 0) + 1
         with (raw_dir / "meta.jsonl").open("a") as meta:
             meta.write(json.dumps({
                 "post_id": f"import:{digest}", "file": target.name, "url": "",
@@ -95,7 +109,8 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
             }) + "\n")
         kept.append(target.name)
 
-    return {"imported": len(kept), "files": kept, "skipped": skipped}
+    return {"imported": len(kept), "files": kept, "skipped": skipped,
+            "txt_files": copied_txt}
 
 
 # what may sit between a trigger word and its description: ASCII/Chinese

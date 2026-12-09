@@ -192,7 +192,7 @@ export interface StudioDataSource {
   updateComfyInstance(instanceId: string, input: ComfyInstanceInput): Promise<ComfyUIConfig>;
   deleteComfyInstance(instanceId: string): Promise<ComfyUIConfig>;
   selectComfyInstance(instanceId: string): Promise<ComfyUIConfig>;
-  testComfyInstance(instanceId: string): Promise<ComfyStatus>;
+  testComfyInstance(instanceId: string, timeout?: number): Promise<ComfyStatus>;
   testComfyConfig(input: { url?: string; proxy_token?: string | null }): Promise<ComfyStatus>;
   getCropStatus(name: string): Promise<CropStatus>;
   cropUpscaledItem(name: string, file: string, box: { x: number; y: number; w: number; h: number }): Promise<CropSaveResult>;
@@ -223,7 +223,7 @@ export interface StudioDataSource {
   updateFizgigInstance(instanceId: string, input: FizgigInstanceInput): Promise<FizgigInstances>;
   deleteFizgigInstance(instanceId: string): Promise<FizgigInstances>;
   selectFizgigInstance(instanceId: string): Promise<FizgigInstances>;
-  testFizgigInstance(instanceId: string): Promise<{ reachable: boolean; url: string; detail: string }>;
+  testFizgigInstance(instanceId: string, timeout?: number): Promise<{ reachable: boolean; url: string; detail: string }>;
   getFizgigProcess(): Promise<FizgigProcessStatus>;
   saveFizgigProcess(input: Partial<FizgigProcessConfig>): Promise<FizgigProcessStatus>;
   startFizgigProcess(): Promise<FizgigProcessStatus>;

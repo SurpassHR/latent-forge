@@ -14,5 +14,19 @@
 .logs pre { max-height: 160px; overflow: auto; margin: 7px 0 0; padding: 7px; border-radius: 4px; background: var(--studio-panel-sunken); color: var(--studio-log-text); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); line-height: 1.6; white-space: pre-wrap; }
 .statusLine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
 .statusLine code { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); }
-.link { color: var(--studio-accent); font-size: var(--studio-font-size-meta); text-decoration: none; }
+.instanceStatus { display: flex; flex-direction: column; gap: 7px; padding-top: 9px; border-top: 1px solid var(--studio-line); }
+.instanceHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.instanceHead > div { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.instanceSummary { color: var(--studio-muted); font-size: var(--studio-font-size-micro); }
+.instanceList { display: flex; flex-direction: column; gap: 6px; }
+.instanceRow { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 7px 8px; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-panel-sunken); }
+.instanceCurrent { border-color: var(--studio-accent); }
+.instanceInfo { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.instanceTitle { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.instanceTitle strong { overflow: hidden; font-size: var(--studio-font-size-micro); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.instanceUrl { overflow: hidden; color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
+.instanceDetail { overflow: hidden; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.instanceTail { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.instanceLink { color: var(--studio-accent); font-size: var(--studio-font-size-micro); text-decoration: none; white-space: nowrap; }
+.instanceLink:hover { text-decoration: underline; }
 @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }

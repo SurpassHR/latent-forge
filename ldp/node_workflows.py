@@ -119,6 +119,8 @@ ROLE_CATALOG: dict[str, dict[str, Any]] = {
             "studio_train_queue", "studio_train_samples",
             "studio_train_download_outputs", "studio_fizgig_status",
             "studio_fizgig_outputs", "studio_modal_status",
+            "studio_fizgig_instance_list", "studio_fizgig_instance_activate",
+            "studio_fizgig_instance_update", "studio_modal_config_update",
         ],
         "guidance": "准备或检查训练队列；需要付费或测试确认时返回 waiting 门禁。",
     },

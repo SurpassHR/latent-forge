@@ -29,6 +29,7 @@ import os
 import sys
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PIL import Image
 
@@ -92,9 +93,11 @@ INSTRUCTIONS = (
     "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
     "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
     "3) 训练：连接 Fizgig 后用 studio_fizgig_* / studio_train_* 控制。"
+    "Fizgig 实例可用 studio_fizgig_instance_list / activate / update 直接查看、切换和改 URL；"
+    "Modal 的 GPU/auto_stop/min_containers 用 studio_modal_config_update，不必进设置页。"
     "默认先入全局队列做低分辨率 test（0.25MP / 2 epochs）；test 完成停在 waiting_approval，"
     "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
-    "开始训练会产生 GPU 费用；连接地址和代理令牌只在「工作台设置 → Fizgig 训练」里填，不要向用户索要密码；"
+    "开始训练会产生 GPU 费用；连接地址和代理令牌可用 studio_fizgig_instance_update 修改，不要向用户索要密码；"
     "Fizgig 没有单独的登录密码。Modal 启动配置在「Modal 启动」，启停在侧边栏「后端控制」。\n"
     "4) 全流程：多步任务优先用 studio_workflow_plan 创建节点 DAG（可选 dataset_pipeline 模板），"
     "每个节点由独立子代理执行；旧环境才用 studio_workflow_start。"
@@ -137,6 +140,20 @@ def studio_url() -> str:
 
 def _tags(text: str) -> list[str]:
     return [t for t in (text or "").replace(",", " ").split() if t]
+
+
+def _is_local_url(url: str) -> bool:
+    try:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return (host in {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
+            or host.endswith(".local") or host.endswith(".localhost"))
+
+
+def _device_from_detail(detail: str) -> str:
+    text = str(detail or "")
+    return text.split("·", 1)[1].strip() if "·" in text else ""
 
 
 def _log(event: dict) -> None:
@@ -520,12 +537,13 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         return {"ok": True, "name": name, **summary, "dataset": card(name)}
 
     @tool("导入本地图片目录（官方动画版权绘 / 手工截图）：md5 + dhash 去重后复制进 "
-                             "data/raw/<name> 并写 meta.jsonl（尺寸、哈希、来源路径）。")
+                             "data/raw/<name> 并写 meta.jsonl（尺寸、哈希、来源路径）。"
+                             "include_txt=true 会同时复制同名 .txt，供多参考图采样读取。")
     def ldp_import(name: str, source_dir: str, recursive: bool = True,
-                   min_short: int = 0) -> dict:
+                   min_short: int = 0, include_txt: bool = False) -> dict:
         raw = raw_of(name, create=True)
         summary = import_dir(Path(source_dir), raw, recursive=recursive,
-                             min_short=min_short)
+                             min_short=min_short, include_txt=include_txt)
         return {"ok": True, "name": name, **summary, "dataset": card(name)}
 
     @tool("导入现成的 kohya 成对数据集目录（01.jpg + 01.txt 成对，txt 就是 caption）："
@@ -852,9 +870,121 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     **client.submit_review(job_id, action="refetch")}
 
         @tool("检查 Modal Fizgig 训练连接：是否已连接、GPU、当前 run、远端训练文件夹与输出。"
-                                 "连接信息只在 Web 训练页的连接弹窗里配置；此工具不会返回代理令牌。")
+                                 "连接信息可用 studio_fizgig_instance_update 修改；此工具不会返回代理令牌。")
         def studio_fizgig_status() -> dict:
             return client.fizgig()
+
+        @tool("只读列出全部 Fizgig 实例：当前实例、URL、是否有代理令牌、是否本地、"
+              "在线状态、GPU 设备与失败原因。永不返回明文 token。")
+        def studio_fizgig_instance_list() -> dict:
+            payload = client.fizgig_instances()
+            rows = []
+            for item in payload.get("instances") or []:
+                url = str(item.get("url") or "")
+                if not url:
+                    probe = {"reachable": False, "detail": "未填写 URL", "device": ""}
+                else:
+                    try:
+                        probe = client.test_fizgig_instance(str(item.get("id") or ""),
+                                                            timeout=15.0)
+                    except StudioError as exc:
+                        probe = {"reachable": False, "detail": str(exc), "device": ""}
+                reachable = bool(probe.get("reachable"))
+                rows.append({
+                    "id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or ""),
+                    "url": url,
+                    "has_proxy_token": bool(item.get("has_proxy_token")),
+                    "is_local": _is_local_url(url),
+                    "reachable": reachable,
+                    "device": str(probe.get("device") or _device_from_detail(probe.get("detail") or "")),
+                    "error": "" if reachable else str(probe.get("detail") or ""),
+                })
+            return {"ok": True, "active_id": str(payload.get("active_id") or ""),
+                    "instances": rows}
+
+        @tool("切换当前 Fizgig 实例。先探测目标；失败时返回 instance_unreachable，"
+              "active_id 保持原值。成功后返回设备名。")
+        def studio_fizgig_instance_activate(instance_id: str) -> dict:
+            payload = client.fizgig_instances()
+            active_id = str(payload.get("active_id") or "")
+            target = next((item for item in payload.get("instances") or []
+                           if str(item.get("id") or "") == instance_id), None)
+            if target is None:
+                return {"ok": False, "error": "instance_not_found",
+                        "detail": f"实例 {instance_id} 不存在", "active_id": active_id}
+            try:
+                probe = client.test_fizgig_instance(instance_id, timeout=15.0)
+            except StudioError as exc:
+                return {"ok": False, "error": "instance_unreachable",
+                        "detail": str(exc), "active_id": active_id}
+            if not probe.get("reachable"):
+                return {"ok": False, "error": "instance_unreachable",
+                        "detail": str(probe.get("detail") or "实例不可达"),
+                        "active_id": active_id}
+            client.select_fizgig_instance(instance_id)
+            try:
+                after = client.test_fizgig_instance(instance_id, timeout=15.0)
+            except StudioError as exc:
+                after = {"reachable": False, "detail": str(exc)}
+            if not after.get("reachable"):
+                if active_id:
+                    try:
+                        client.select_fizgig_instance(active_id)
+                    except StudioError:
+                        pass
+                return {"ok": False, "error": "instance_unreachable",
+                        "detail": str(after.get("detail") or "切换后探测失败"),
+                        "active_id": active_id}
+            return {"ok": True, "active_id": instance_id, "reachable": True,
+                    "device": str(after.get("device")
+                                  or _device_from_detail(after.get("detail") or ""))}
+
+        @tool("更新一个 Fizgig 实例的 URL 或代理令牌，写后立即探测并返回结果。"
+              "clear_proxy_token=true 清除令牌；token 只回布尔。")
+        def studio_fizgig_instance_update(instance_id: str, url: str | None = None,
+                                          proxy_token: str | None = None,
+                                          clear_proxy_token: bool = False) -> dict:
+            payload = client.fizgig_instances()
+            target = next((item for item in payload.get("instances") or []
+                           if str(item.get("id") or "") == instance_id), None)
+            if target is None:
+                return {"ok": False, "error": "instance_not_found",
+                        "detail": f"实例 {instance_id} 不存在"}
+            if url is not None and str(url).lower().startswith("https://") and _is_local_url(url):
+                return {"ok": False, "error": "invalid_url",
+                        "detail": "本地/隧道地址应使用 http://，不要用 https://127.0.0.1"}
+            body: dict = {}
+            if url is not None:
+                body["url"] = url
+            if clear_proxy_token:
+                body["proxy_token"] = ""
+            elif proxy_token is not None:
+                body["proxy_token"] = proxy_token
+            if body:
+                try:
+                    payload = client.update_fizgig_instance(instance_id, body)
+                except StudioError as exc:
+                    return {"ok": False, "error": "instance_update_failed",
+                            "detail": str(exc)}
+                target = next((item for item in payload.get("instances") or []
+                               if str(item.get("id") or "") == instance_id), target)
+            try:
+                probe = client.test_fizgig_instance(instance_id, timeout=15.0)
+            except StudioError as exc:
+                probe = {"reachable": False, "detail": str(exc), "device": ""}
+            return {
+                "ok": True,
+                "instance_id": instance_id,
+                "url": str(target.get("url") or ""),
+                "has_proxy_token": bool(target.get("has_proxy_token")),
+                "probe": {
+                    "reachable": bool(probe.get("reachable")),
+                    "device": str(probe.get("device")
+                                  or _device_from_detail(probe.get("detail") or "")),
+                    "detail": str(probe.get("detail") or ""),
+                },
+            }
 
         @tool("把已组装的 Studio 数据集打包上传到已连接的 Fizgig。name 是本地数据集名。")
         def studio_fizgig_upload(name: str) -> dict:
@@ -862,6 +992,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
         @tool("读取 Fizgig 当前训练 run 的状态和增量日志（since 传上次返回的 next）。")
         def studio_fizgig_run(since: int = 0) -> dict:
+            return client.fizgig_run(since)
+
+        @tool("读取 Fizgig 当前训练 run 的状态和增量日志（studio_fizgig_run 的同义名）。")
+        def studio_fizgig_run_logs(since: int = 0) -> dict:
             return client.fizgig_run(since)
 
         @tool("停止 Fizgig 当前训练 run（已保存的 epoch/state 保留）。")
@@ -875,6 +1009,19 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("查看 Modal/Fizgig 运行时：配置是否完整、部署阶段、Fizgig 就绪状态、自动释放与 workflow hold。")
         def studio_modal_status() -> dict:
             return client.modal_status()
+
+        @tool("更新 Modal 启动配置：GPU、auto_stop、min_containers、scaledown_seconds。"
+              "GPU 必须在白名单内；常驻计费场景会返回 cost_note。")
+        def studio_modal_config_update(gpu: str | None = None,
+                                       auto_stop: bool | None = None,
+                                       min_containers: int | None = None,
+                                       scaledown_seconds: int | None = None) -> dict:
+            body = {key: value for key, value in {
+                "gpu": gpu, "auto_stop": auto_stop,
+                "min_containers": min_containers,
+                "scaledown_seconds": scaledown_seconds,
+            }.items() if value is not None}
+            return client.update_modal_config(body)
 
         @tool("启动 Modal 部署并唤醒 Fizgig。会占用付费 GPU，必须由用户明确要求且 "
               "confirm_spend=true；缺少确认时拒绝启动。")
@@ -906,7 +1053,11 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("把数据集加入全局训练队列。默认 strategy=test（低分辨率 0.25MP / 2 epochs，"
                                  "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。"
                                  "train_mode=auto 按 dataset_info 的 type/control_dir 解析；"
-                                 "i2i 可用 control_dataset 指定远端控制集。")
+                                 "i2i 可用 control_dataset 指定远端控制集。"
+                                 "sample_reference_dataset / sample_reference_dir / sample_references "
+                                 "可指定多张采样参考图，sample_pairing=one_to_one|matrix|first_only，"
+                                 "sample_use_ref_captions=true 时优先读同名 .txt；dry_run=true "
+                                 "只返回解析结果/估算/plan，不创建 job、不上传参考图。")
         def studio_train_enqueue(name: str, strategy: str = "test",
                                  family: str = "", lora_name: str = "",
                                  epochs: int = 0, megapixels: str = "",
@@ -917,7 +1068,15 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  formal_megapixels: str = "",
                                  train_mode: str = "auto",
                                  control_dataset: str = "",
-                                 edit_instruction: str = "") -> dict:
+                                 edit_instruction: str = "",
+                                 sample_reference_dataset: str | None = None,
+                                 sample_reference_dir: str | None = None,
+                                 sample_references: list[str] | None = None,
+                                 sample_pairing: str = "one_to_one",
+                                 sample_use_ref_captions: bool = False,
+                                 sample_max_outputs: int = 12,
+                                 dry_run: bool = False,
+                                 overrides: dict | None = None) -> dict:
             body = {"name": name, "strategy": strategy, "family": family,
                     "lora_name": lora_name, "megapixels": megapixels,
                     "test_megapixels": test_megapixels,
@@ -926,7 +1085,19 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     "formal_megapixels": formal_megapixels,
                     "train_mode": train_mode,
                     "control_dataset": control_dataset,
-                    "edit_instruction": edit_instruction}
+                    "edit_instruction": edit_instruction,
+                    "sample_pairing": sample_pairing,
+                    "sample_use_ref_captions": sample_use_ref_captions,
+                    "sample_max_outputs": sample_max_outputs,
+                    "dry_run": dry_run}
+            if sample_reference_dataset is not None:
+                body["sample_reference_dataset"] = sample_reference_dataset
+            if sample_reference_dir is not None:
+                body["sample_reference_dir"] = sample_reference_dir
+            if sample_references is not None:
+                body["sample_references"] = sample_references
+            if overrides is not None:
+                body["overrides"] = overrides
             if epochs:
                 body["epochs"] = epochs
             if test_epochs:

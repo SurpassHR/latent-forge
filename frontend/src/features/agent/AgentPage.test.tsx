@@ -54,7 +54,9 @@ describe('AgentPage', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Agent 对话' })).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Agent 对话输入' })).not.toBeInTheDocument();
-    expect(await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 })).toBeEnabled();
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: 'Agent 指令' })).toBeEnabled();
+    }, { timeout: 5_000 });
 
     const saved = await screen.findByRole('button', { name: /检查工作区状态/ });
     await user.click(saved);
@@ -70,6 +72,7 @@ describe('AgentPage', () => {
     const user = userEvent.setup();
     render(withProviders(<AgentPage />));
 
+    await user.click(await screen.findByRole('button', { name: '新对话' }));
     const input = await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 });
     await user.type(input, '检查这个项目下一步该做什么{enter}');
 
@@ -84,6 +87,7 @@ describe('AgentPage', () => {
     const user = userEvent.setup();
     render(withProviders(<AgentPage />));
 
+    await user.click(await screen.findByRole('button', { name: '新对话' }));
     const input = await screen.findByRole('textbox', { name: 'Agent 指令' }, { timeout: 5_000 });
     await user.type(input, '/?');
     const panel = await screen.findByRole('region', { name: 'MCP 能力' });
@@ -106,6 +110,15 @@ describe('AgentPage', () => {
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/agent$/));
     expect(await screen.findByRole('heading', { level: 2, name: '把临时任务变成持久对话' })).toBeInTheDocument();
     expect(await screen.findByRole('textbox', { name: 'Agent 指令' })).toBeEnabled();
+  });
+
+  it('opens the latest saved conversation when entering the agent page', async () => {
+    render(withProviders(<AgentPage />));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('/agent/preview-agent-saved');
+    });
+    expect(await screen.findByRole('heading', { level: 2, name: '检查工作区状态' })).toBeInTheDocument();
   });
 
   it('disables the floating composer for a history-only conversation', async () => {

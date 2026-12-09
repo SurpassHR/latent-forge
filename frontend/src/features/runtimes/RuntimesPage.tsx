@@ -10,6 +10,7 @@ import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { queryKeys } from '../../app/query';
 import { fizgigProcessLabel, modalPhaseLabel, providerAvailability } from '../../lib/runtimeLabels';
+import { InstanceStatusList } from './InstanceStatusList';
 import styles from './RuntimesPage.module.css';
 
 function phaseTone(phase?: string) {
@@ -71,6 +72,25 @@ export function RuntimesPage() {
   }).data;
   const modalInstance = modalInstances?.instances.find((item) => item.id === modalInstances.active_id) ?? null;
   const captionInstance = captionInstances?.instances.find((item) => item.id === captionInstances.active_id) ?? null;
+  const fizgigItems = (fizgig?.instances ?? []).map((item) => ({
+    id: item.id, name: item.name, url: item.url, href: item.url,
+    configured: Boolean(item.url),
+  }));
+  const modalItems = (modalInstances?.instances ?? []).map((item) => ({
+    id: item.id, name: item.name, url: item.project_dir, configured: true,
+  }));
+  const comfyItems = (comfyConfig?.instances ?? []).map((item) => ({
+    id: item.id, name: item.name, url: item.url, configured: Boolean(item.url),
+  }));
+  const captionItems = (captionInstances?.instances ?? []).map((item) => {
+    const url = item.backend === 'openai'
+      ? item.openai.base_url
+      : item.local.port ? `http://127.0.0.1:${item.local.port}/v1` : '';
+    const configured = item.backend === 'openai'
+      ? Boolean(item.openai.base_url || item.openai.provider_id)
+      : Boolean(item.local.port);
+    return { id: item.id, name: item.name, url, configured };
+  });
   const activeJob = queue?.active ?? null;
   const modalManaged = Boolean(fizgig?.url && /\.modal\.run(?:[:/]|$)/i.test(fizgig.url));
   const processActive = process?.phase === 'starting' || process?.phase === 'stopping';
@@ -234,6 +254,14 @@ export function RuntimesPage() {
               {fizgig?.stats?.device_name && <span>{fizgig.stats.device_name}</span>}
               {modalManaged && <Badge tone="accent">Modal 托管</Badge>}
             </div>
+            {fizgigItems.length > 0 && (
+              <InstanceStatusList
+                items={fizgigItems}
+                activeId={fizgig?.active_id}
+                linkLabel="打开 Fizgig"
+                probe={(instanceId) => source.testFizgigInstance(instanceId, 15)}
+              />
+            )}
             <div className={styles.statusLine}>
               <span>进程</span>
               <Badge tone={phaseTone(process?.phase)} dot>{fizgigProcessLabel(process?.phase)}</Badge>
@@ -246,7 +274,6 @@ export function RuntimesPage() {
               <Button size="sm" icon="refresh" onClick={() => void refreshFizgig()}>刷新</Button>
               <Button size="sm" variant="accent" icon="play" onClick={() => void startFizgig()} disabled={Boolean(busy) || processActive || process?.phase === 'ready' || !process?.start_command || modalManaged}>启动进程</Button>
               <Button size="sm" variant="danger" icon="close" onClick={() => setStopFizgigOpen(true)} disabled={Boolean(busy) || processActive || process?.phase === 'stopped' || (!process?.stop_command && !process?.pid) || modalManaged}>停止进程</Button>
-              {fizgig?.url && <a className={styles.link} href={fizgig.url} target="_blank" rel="noreferrer">打开 Fizgig ↗</a>}
               <Button size="sm" icon="settings" onClick={() => openWorkspaceSettings('fizgig')}>配置</Button>
             </div>
             {process?.logs?.length ? (
@@ -269,6 +296,25 @@ export function RuntimesPage() {
               onStart={() => void startModal()}
               onStop={() => setStopModalOpen(true)}
             />
+            {modalItems.length > 1 && (
+              <InstanceStatusList
+                items={modalItems}
+                activeId={modalInstances?.active_id}
+                label="实例配置状态"
+                onlineLabel="配置正常"
+                offlineLabel="配置异常"
+                probe={async (instanceId) => {
+                  const result = await source.checkModalInstance(instanceId);
+                  return {
+                    reachable: result.configured,
+                    detail: result.configured
+                      ? '项目目录、app.py 与 Modal CLI 正常'
+                      : '项目目录、app.py 或 Modal CLI 未就绪',
+                    url: result.project_dir,
+                  };
+                }}
+              />
+            )}
           </section>
 
           <section className={styles.card}>
@@ -286,6 +332,13 @@ export function RuntimesPage() {
               <span>短边上限 {comfyConfig?.max_short_edge || 1280}px</span>
               <span>{comfyConfig?.workflow ? '自定义工作流' : '内置 SeedVR2'}</span>
             </div>
+            {comfyItems.length > 1 && (
+              <InstanceStatusList
+                items={comfyItems}
+                activeId={comfyConfig?.active_id}
+                probe={(instanceId) => source.testComfyInstance(instanceId, 5)}
+              />
+            )}
             <div className={styles.actions}>
               <Button size="sm" icon="refresh" onClick={() => void client.invalidateQueries({ queryKey: queryKeys.comfy(comfyConfig?.url || '') })} disabled={!comfyConfig?.url}>检测连接</Button>
               <Button size="sm" icon="settings" onClick={() => openWorkspaceSettings('upscale')}>配置</Button>
@@ -306,6 +359,13 @@ export function RuntimesPage() {
               {caption?.status.url && <code>{caption.status.url}</code>}
               {caption?.backend === 'openai' && caption.openai.model && <span>{caption.openai.model}</span>}
             </div>
+            {captionItems.length > 1 && (
+              <InstanceStatusList
+                items={captionItems}
+                activeId={captionInstances?.active_id}
+                probe={(instanceId) => source.testCaptionInstance(instanceId)}
+              />
+            )}
             <div className={styles.actions}>
               <Button size="sm" variant="accent" icon="play" onClick={() => void startCaption()} disabled={Boolean(busy) || caption?.backend === 'openai' || caption?.status.running}>启动服务</Button>
               <Button size="sm" variant="danger" icon="close" onClick={() => setStopCaptionOpen(true)} disabled={Boolean(busy) || caption?.backend === 'openai' || !caption?.status.running || (caption?.status.refcount ?? 0) > 0}>停止服务</Button>

@@ -330,6 +330,22 @@ class FakeRuntime:
         return self.status()
 
 
+class ConfigRuntime:
+    def __init__(self):
+        self.config = {
+            "phase": "stopped", "configured": True, "gpu": "L4",
+            "allowed_gpus": ["L4", "A10G", "L40S"], "auto_stop": True,
+            "min_containers": 0, "scaledown_seconds": 300,
+        }
+
+    def status(self):
+        return dict(self.config)
+
+    def save(self, patch):
+        self.config.update(patch)
+        return self.status()
+
+
 def test_modal_runtime_api_contract(monkeypatch, tmp_path):
     fake = FakeRuntime()
     monkeypatch.setattr(server_mod, "modal_runtime", fake)
@@ -363,3 +379,63 @@ def test_modal_api_saves_fizgig_endpoint_and_token_separately(monkeypatch):
         "proxy_token": "Bearer wk-new.ws-secret",
     }]
     assert "proxy_token" not in response.json()
+
+
+def test_modal_config_update_validates_gpu_and_reports_resident_cost(monkeypatch):
+    fake = ConfigRuntime()
+    monkeypatch.setattr(server_mod, "modal_runtime", fake)
+    client = TestClient(server_mod.app)
+
+    rejected = client.post("/api/modal/config", json={"gpu": "T4"}).json()
+    assert rejected["ok"] is False
+    assert rejected["error"] == "gpu_not_allowed"
+    assert "L4" in rejected["allowed"]
+
+    saved = client.post("/api/modal/config", json={
+        "gpu": "L4", "auto_stop": False, "min_containers": 1,
+        "scaledown_seconds": 1800,
+    }).json()
+    assert saved["ok"] is True
+    assert saved["config"]["gpu"] == "L4"
+    assert saved["config"]["vram_gb"] == 24
+    assert saved["config"]["usd_per_hour"] == 0.8
+    assert saved["config"]["scaledown_seconds"] == 1800
+    assert saved["requires_redeploy"] is False
+    assert "常驻计费" in saved["cost_note"]
+
+    changed = client.post("/api/modal/config", json={"gpu": "A10G"}).json()
+    assert changed["ok"] is True
+    assert changed["requires_redeploy"] is True
+
+
+def test_modal_start_keeps_the_active_local_fizgig_url(tmp_path, monkeypatch):
+    project, cli = _project(tmp_path)
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    modal = server_mod.create_fizgig_instance(
+        tmp_path, {"url": "https://old--modal-fizgig.modal.run"}, name="modal",
+    )["instances"][0]
+    local = server_mod.create_fizgig_instance(
+        tmp_path, {"url": "http://127.0.0.1:18081"}, name="myhost",
+    )["instances"][1]
+    server_mod.select_fizgig_instance(tmp_path, local["id"])
+    save_config(tmp_path, {"project_dir": str(project), "cli_path": str(cli)})
+
+    runtime = ModalRuntime(
+        lambda: tmp_path,
+        queue_summary=lambda: {"jobs": []},
+        fizgig_config=lambda: server_mod.load_config(tmp_path),
+        save_fizgig=server_mod._save_fizgig_connection,
+        deploy=lambda cfg, on_line: (
+            0, "Created web endpoint https://new--modal-fizgig.modal.run"),
+        ensure_token=lambda cfg: "Bearer wk-new.ws-secret",
+        probe=lambda url, token: (True, "NVIDIA L4"),
+        autostart=False,
+    )
+    runtime.start(wait=True)
+
+    payload = server_mod.fizgig_public_instances(tmp_path)
+    by_id = {item["id"]: item for item in payload["instances"]}
+    assert payload["active_id"] == local["id"]
+    assert by_id[local["id"]]["url"] == "http://127.0.0.1:18081"
+    assert by_id[modal["id"]]["url"] == "https://new--modal-fizgig.modal.run"
+    assert by_id[modal["id"]]["has_proxy_token"] is True

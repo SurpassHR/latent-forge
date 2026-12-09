@@ -115,3 +115,68 @@ def test_fizgig_instance_errors_are_explicit(client):
     assert client.delete("/api/fizgig/instances/nope").status_code == 404
     assert client.post("/api/fizgig/instances/nope/select", json={}).status_code == 404
     assert client.post("/api/fizgig/instances/nope/test").status_code == 404
+
+
+def test_fizgig_instance_probe_accepts_a_short_timeout(client, monkeypatch):
+    first = client.post("/api/fizgig/instances", json={
+        "name": "modal", "url": "https://modal.example",
+    }).json()["instances"][0]
+    client.post("/api/fizgig/instances", json={
+        "name": "myhost", "url": "http://127.0.0.1:18081",
+    })
+    active_before = client.get("/api/fizgig/instances").json()["active_id"]
+    seen: dict = {}
+
+    class FakeClient:
+        def __init__(self, url, proxy_token="", *, password="", timeout=30.0):
+            seen.update(url=url, proxy_token=proxy_token, password=password,
+                        timeout=timeout)
+
+        def probe(self):
+            return {"reachable": True, "device": "NVIDIA L4",
+                    "detail": "Fizgig 可达 · NVIDIA L4"}
+
+    monkeypatch.setattr(server_mod, "FizgigClient", FakeClient)
+    response = client.post(f"/api/fizgig/instances/{first['id']}/test?timeout=5", json={})
+    assert response.status_code == 200
+    assert response.json()["reachable"] is True
+    assert seen == {
+        "url": "https://modal.example", "proxy_token": "", "password": "",
+        "timeout": 5.0,
+    }
+    # Probing one instance must not switch the active instance.
+    assert client.get("/api/fizgig/instances").json()["active_id"] == active_before
+
+
+def test_modal_connection_save_does_not_overwrite_the_active_local_instance(client):
+    modal = client.post("/api/fizgig/instances", json={
+        "name": "modal", "url": "https://old--modal-fizgig.modal.run",
+    }).json()["instances"][0]
+    local = client.post("/api/fizgig/instances", json={
+        "name": "myhost", "url": "http://127.0.0.1:18081",
+    }).json()["instances"][1]
+    client.post(f"/api/fizgig/instances/{local['id']}/select", json={})
+
+    server_mod._save_fizgig_connection({
+        "url": "https://new--modal-fizgig.modal.run",
+        "proxy_token": "Bearer wk-new.ws-secret",
+    })
+
+    payload = client.get("/api/fizgig/instances").json()
+    by_id = {item["id"]: item for item in payload["instances"]}
+    assert payload["active_id"] == local["id"]
+    assert by_id[local["id"]]["url"] == "http://127.0.0.1:18081"
+    assert by_id[modal["id"]]["url"] == "https://new--modal-fizgig.modal.run"
+    assert by_id[modal["id"]]["has_proxy_token"] is True
+    assert "wk-new.ws-secret" not in json.dumps(payload)
+
+
+def test_fizgig_instance_rejects_https_loopback(client):
+    instance = client.post("/api/fizgig/instances", json={
+        "name": "myhost", "url": "http://127.0.0.1:18081",
+    }).json()["instances"][0]
+    response = client.patch(f"/api/fizgig/instances/{instance['id']}", json={
+        "url": "https://127.0.0.1:18081",
+    })
+    assert response.status_code == 400
+    assert "http://" in response.json()["error"]

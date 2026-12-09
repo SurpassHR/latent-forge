@@ -136,7 +136,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_pack` | 生成 `train_network.toml`（含桶参数）与 `preflight.md/json` 自检报告 |
 | `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr_src/`；裁剪由用户在 Crop 页完成；`plan_only` 只看计划不连 ComfyUI |
 | `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |
-| `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径） |
+| `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径）；`include_txt=true` 同时复制同名 `.txt` |
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
 | `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
 | `ldp_crop` | 裁掉烧录字幕：`files` 里每张按 `bottom` 比例切掉底部一条（`0.11` = 底部 11%），或 `box=[x,y,w,h]` 指定裁剪框；原图备份进 `_original/`、记账到 `crops.json`、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
@@ -170,19 +170,24 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_i2i_instruction_rollback` | 回滚最近一次 instruction 写入，恢复 `_i2i/instruction.prev.json` 中的旧值 |
 | `studio_i2i_build` | 组装 i2i：`end` 进 image_dir，`start` 进 `_control/` |
 | `studio_fizgig_status` | 检查 Modal Fizgig 连接、GPU、当前 run、远端训练文件夹与输出 |
+| `studio_fizgig_instance_list` | 只读列出全部 Fizgig 实例：当前实例、URL、令牌布尔、是否本地、在线状态、GPU 与失败原因 |
+| `studio_fizgig_instance_activate` | 切换当前 Fizgig 实例；先探测，失败不改 `active_id`，成功后返回设备名 |
+| `studio_fizgig_instance_update` | 更新实例 URL / 代理令牌并立即探测；令牌只回布尔，`clear_proxy_token=true` 清除 |
 | `studio_fizgig_upload` | 把已组装的 Studio 数据集打包上传到 Fizgig |
 | `studio_fizgig_run` | 读取当前 run 状态与增量日志 |
+| `studio_fizgig_run_logs` | `studio_fizgig_run` 的同义名，便于按“日志”语义调用 |
 | `studio_fizgig_stop` | 停止当前训练（已保存的 epoch/state 保留） |
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
 | `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集内容线索（显式 trigger、tags、非 instruction caption）生成多条采样 prompt |
-| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集，`edit_instruction` 传入 i2i 逐对编辑说明 |
+| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集，`edit_instruction` 传入 i2i 逐对编辑说明；`overrides` 会回显实际生效/忽略项，并返回 `resolved_lora_name` 与 `estimate`；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 支持多参考图采样；`dry_run=true` 只预览、不建 job |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
 | `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务 |
 | `studio_train_stop` | 停止队列中的某个 run |
 | `studio_train_retry` | 重试失败/中断/停止的队列项 |
 | `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL（优先本地缓存，容器停止后仍可查看） |
 | `studio_modal_status` | Modal/Fizgig 启动配置、阶段、自动释放与 workflow hold |
+| `studio_modal_config_update` | 更新 Modal 的 GPU / auto_stop / min_containers / scaledown_seconds；GPU 白名单校验，常驻计费时返回 `cost_note` |
 | `studio_modal_start` | 启动 Modal 并唤醒 Fizgig；必须传 `confirm_spend=true` |
 | `studio_modal_stop` | 停止 Modal 应用并释放 GPU，Volume 内容保留 |
 | `studio_workflow_list` | 列出所有 Agent 工作流及当前步骤 |
@@ -290,12 +295,13 @@ sticker / steam；写入旧值保存在 `_i2i/instruction.prev.json`，可用
 
 > 把这个项目的 LoRA 放到 Modal 的 Fizgig 上训练 12 个 epoch。
 
-先在 Studio 的「工作台设置 → Modal 启动」里配置本机 `modal-fizgig` 项目，
-在「Fizgig 训练」里保存连接或本机/SSH 启动器；启动/停止在侧边栏「后端控制」页。Modal 代理负责
-`requires_proxy_auth` 的 header 验证，Fizgig 没有单独的登录密码。连接配置只在
-本机的 `data/fizgig.json`，MCP 工具不会返回代理令牌。
-Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 工具暴露；启动云 GPU
-需要你在界面上明确点击。agent 只操作已经就绪的队列。
+Fizgig 连接保存在本机 `data/fizgig.json`，MCP 工具不会返回代理令牌。agent 可以调
+`studio_fizgig_instance_list` 查看全部实例及在线状态，用 `studio_fizgig_instance_update`
+修改 URL / 代理令牌，再用 `studio_fizgig_instance_activate` 切换当前实例；切换失败不会改变
+`active_id`。Modal 启动参数用 `studio_modal_config_update` 直接改 GPU / `auto_stop` /
+`min_containers` / `scaledown_seconds`；GPU 必须在 `allowed_gpus` 内，常驻计费场景会返回
+`cost_note`。`studio_modal_start` 会启动付费 GPU，必须由用户明确同意并传
+`confirm_spend=true`；`studio_modal_stop` 释放 GPU。agent 只操作已经就绪的队列。
 之后 agent 可以调 `studio_fizgig_status` 检查连接，`studio_train_enqueue` 把项目加入
 全局训练队列。默认是低分辨率 test（0.25 MP / 2 epochs）；test 完成停在
 `waiting_approval`，先调 `studio_train_samples` 把样例给用户看，用户明确确认后再调
@@ -308,6 +314,18 @@ Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 
 或非空 `control_dir` 按 i2i 入队；i2i 没有显式控制集时优先复用 `control_dataset`，其次在
 `_control/` 存在时使用 `<name>_start`。显式 `train_mode: t2i` 不会携带控制集；i2i 找不到
 控制集会直接报错。
+`overrides` 传 Fizgig 训练参数（如 `FAMILY_PRECISION` / `OPTIMIZER_TYPE` /
+`NETWORK_DIM`）；返回的 `overrides_applied` / `overrides_ignored` 是服务端按当前 family
+schema 解析后的实际结果，未知 key 会进 `overrides_ignored` 并给 `warnings`。返回还会带
+`resolved_lora_name` 与 `estimate`（`total_steps` / `eta_seconds` / `usd_estimate`）。
+`sample_prompts` 原样使用入参，不拼接数据集指令或首条 caption。
+`dry_run=true` 返回 `would_queue`、`job` 预览、`resolved_sample_references`、`overrides_*`、
+`resource_plan`、`estimate` 和可用的 Fizgig `plan`，但不会创建队列项，也不会上传参考图。
+多参考图采样可用 `sample_reference_dataset`（已导入采集）、`sample_reference_dir`（本地目录）
+或 `sample_references`（显式文件）；`sample_pairing` 取 `one_to_one` / `matrix` / `first_only`，
+`sample_use_ref_captions=true` 时优先读参考图同名 `.txt`。返回的 `resolved_sample_references`
+包含每对参考图 / prompt / 远端路径，`sample_warnings` 会报告数量不匹配、缺 txt、短边过小和
+matrix 截断；参考图会上传到远端 `sample_refs/<dataset>/`，同一内容哈希第二次入队返回 `cached: true`。
 需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集内容线索生成），
 把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
 `instruction_mode` 的 i2i 数据集只使用显式 trigger、tags 和真正的 caption：逐对编辑指令

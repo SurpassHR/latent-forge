@@ -133,17 +133,45 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
 训练会占用 Modal GPU 并按分钟计费；页面会明确提示，Agent 也只有在用户明确要求时才会
 调用 `studio_train_enqueue`。
 
+## 多参考图采样
+
+`studio_train_enqueue` 可以把多张参考图各自配一条 prompt 送入 Fizgig：
+
+```python
+studio_train_enqueue(
+    name="decensor_moss_edit", strategy="formal", family="moss_image",
+    sample_reference_dataset="decensor_sample_refs",
+    sample_pairing="one_to_one", sample_use_ref_captions=True,
+    overrides={"SAMPLE_EVERY_N_EPOCHS": 3},
+)
+```
+
+- `sample_reference_dataset` 指向 `data/raw/<name>` 或 `data/dataset/<name>`；
+  `sample_reference_dir` 接受本地目录；`sample_references` 接受显式文件列表。
+- `one_to_one` 按第 i 张图配第 i 条 prompt；`matrix` 做笛卡尔积并受 `sample_max_outputs` 限制；
+  `first_only` 保持旧行为。
+- `sample_use_ref_captions=true` 时优先读同名 `.txt`，缺失会回退到对应 prompt 并给 warning。
+- 参考图（含同名 `.txt`）上传到 `/mnt/fizgig/datasets/sample_refs/<dataset>/`；同一内容哈希
+  第二次入队跳过上传并返回 `cached: true`。
+- 返回 `resolved_sample_references`、`sample_outputs_per_epoch`、`sample_warnings`；
+  训练端按 `--sample_reference_dir` / `--sample_pairing` 配对，采样图文件名带 `_r{ref_idx}`。
+
 ## Agent 工具
 
 | 工具 | 作用 |
 |---|---|
 | `studio_fizgig_status` | 连接、GPU、当前 run、远端数据集与输出 |
+| `studio_fizgig_instance_list` | 全部 Fizgig 实例、在线状态、设备与错误原因 |
+| `studio_fizgig_instance_activate` | 切换当前实例；失败不改 `active_id` |
+| `studio_fizgig_instance_update` | 修改实例 URL/令牌并立即探测 |
 | `studio_fizgig_upload` | 上传当前 Studio 数据集 |
 | `studio_fizgig_run` | run 状态与增量日志 |
+| `studio_fizgig_run_logs` | `studio_fizgig_run` 的同义名 |
 | `studio_fizgig_stop` | 停止当前 run |
 | `studio_fizgig_outputs` | LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 跨数据集的全局队列 |
-| `studio_train_enqueue` | 加入 test/formal 队列；`train_mode` 取 auto / t2i / i2i，`control_dataset` 指定远端控制集 |
+| `studio_modal_config_update` | 修改 GPU / auto_stop / min_containers / scaledown_seconds |
+| `studio_train_enqueue` | 加入 test/formal 队列；`train_mode` 取 auto / t2i / i2i，`control_dataset` 指定远端控制集，`overrides` 回显实际生效项；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 指定多参考图采样 |
 | `studio_train_approve` | 看样例后确认正式训练 |
 | `studio_train_stop` / `studio_train_retry` | 停止 / 重试队列项 |
 | `studio_train_samples` | 测试/正式 run 的样例图片 |
@@ -152,9 +180,11 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
 
 - `GET /api/modal`：启动配置、解析后的 CLI/项目路径、阶段、日志、Fizgig 就绪与队列状态。
 - `PUT /api/modal`：保存启动配置；可同时提交 `fizgig_url` 和 `proxy_token`。
+- `POST /api/modal/config`：agent 用的 Modal 配置更新；校验 GPU 白名单并返回常驻计费提示。
 - `POST /api/modal/start`：后台执行 deploy、令牌准备和 Fizgig 唤醒；立即返回当前阶段。
 - `POST /api/modal/stop`：后台执行 `modal app stop`；也用于取消正在进行的启动。
 - `GET/PUT /api/fizgig`：读取/保存连接与训练默认值；返回体不含代理令牌。
+- `GET /api/fizgig/instances`、`PATCH /api/fizgig/instances/{id}`、`POST .../select`、`POST .../test`：实例列表、更新、切换与探测；切换失败不改当前实例。
 - `GET/PUT /api/fizgig/process`：读取/保存本机或 SSH 进程启动器。
 - `POST /api/fizgig/process/start|stop`：启动/停止 Fizgig 进程并轮询健康 URL。
 - `POST /api/fizgig/upload`：`{name}`，把 `data/dataset/<name>` 上传为 Fizgig 训练文件夹。

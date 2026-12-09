@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Agent 自动打开最新对话
+
+- 进入 `#/agent` 时自动打开最近更新的持久对话；从侧栏或悬浮面板点「新对话」仍停留在空白输入页，不会被自动跳转覆盖。
+
+### `web --restart` 真正重启到热重载
+
+- `./start.sh web --restart` 现在会先停掉当前监听端口的进程，再以 `--reload` 启动；已有任务时仍会拒绝，传 `--force` 才中断。
+- `./start.sh web --reload` 保持不变；仅当端口已有非热重载进程时，`--restart` 才会完成切换。
+
+### 多参考图采样
+
+- `studio_train_enqueue` 新增 `sample_reference_dataset` / `sample_reference_dir` / `sample_references`、`sample_pairing`（`one_to_one` / `matrix` / `first_only`）、`sample_use_ref_captions` 与 `sample_max_outputs`；返回 `resolved_sample_references`、`sample_outputs_per_epoch` 和 `sample_warnings`。
+- 参考图与同名 `.txt` 上传到 `/mnt/fizgig/datasets/sample_refs/<dataset>/`，按内容哈希缓存；第二次入队返回 `cached: true`。
+- 训练端新增 `--sample_reference_dir` / `--sample_pairing` / `--sample_max_outputs`，按参考图与 prompt 配对渲染，采样文件名带 `_r{ref_idx}`；不传新参数时保持原有单参考图行为。
+- `ldp_import` 新增 `include_txt=true`，把源目录同名 `.txt` 一并复制进 `data/raw/<name>/`，供 `sample_use_ref_captions` 直接读取。
+- `studio_train_enqueue` 的 `dry_run=true` 现在只返回解析结果、`resolved_sample_references`、override 回显、`resource_plan`、`estimate` 与可用的 Fizgig `plan`，不会创建队列项或上传参考图。
+- 补充配对、captions、数量不匹配、短边、matrix 截断、缓存复用和远端路径测试，并更新 MCP / Fizgig 文档。
+
+### Agent 全链路 Fizgig 配置
+
+- 新增 MCP 工具 `studio_fizgig_instance_list`、`studio_fizgig_instance_activate`、`studio_fizgig_instance_update` 与 `studio_modal_config_update`：agent 可直接查看/切换/修改 Fizgig 实例，调整 Modal GPU、`auto_stop`、`min_containers` 与缩容时间，无需进设置页。
+- 实例列表返回每个实例的 `reachable`、`device` 与 `error`；激活先探测，失败不改变 `active_id`；更新 URL 后立即探测。代理令牌只返回布尔值。
+- `studio_modal_start` 发现的 Fizgig URL/token 现在写入 Modal 绑定的实例（优先当前 `.modal.run` 实例，其次名为 `modal` 的实例），不再覆盖当前激活的本地实例 URL。
+- `studio_train_enqueue` 新增 `overrides` 参数，并回显 `train_mode`、`control_dataset`、`resolved_lora_name`、`overrides_applied`、`overrides_ignored`、`resource_plan` 与 `estimate`；未知 override 进入 `overrides_ignored` 并返回 `warnings`。
+- `sample_prompts` 保持调用方传入内容，不再拼接数据集指令；新增 i2i 解析、override 生效/忽略、估算与 Modal 配置门禁测试，并更新 MCP 文档。
+
+### 后端控制显示多实例在线状态
+
+- 「后端控制」页的 Fizgig、放大、打标卡片在存在多个实例时显示完整实例列表，逐项探测并标记在线 / 离线；当前实例高亮，可一键「检测全部」。
+- Fizgig 实例探测先确认页面可达；`/api/stats` 超时或繁忙时仍显示在线（设备留空），不再因为状态接口慢而误报离线；每个实例行直接带「打开 Fizgig」链接。
+- Fizgig 与 ComfyUI 的单实例探测接口新增 `timeout` 查询参数；后端控制页用 5 秒短探测，避免离线实例长时间占住状态检测，设置页原有的默认超时行为不变。
+- 打标实例探测改用该实例自己的本地端口；此前所有本地实例都会探测当前实例的端口。
+- Modal 卡片列出全部实例并检查项目目录、`app.py` 与 Modal CLI 配置；仍只有当前实例会被实际启动。
+- 新增实例状态列表组件、前端在线/离线与刷新测试，以及探测超时的后端测试。
+
 ### 采样 prompt 不使用 i2i 编辑指令
 
 - `dataset_prompt_context` 跳过 `items.json` 中 `instruction: true` 的条目；`dataset_info.instruction_mode` 为真时，也会识别并排除旧数据里被写成 caption 的编辑指令。

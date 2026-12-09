@@ -30,6 +30,8 @@ and auditable agent-driven workflows. Captioning can run fully locally with JoyC
   `_hr` images while the training images keep their original resolution.
 - **Training orchestration:** test-first Fizgig / Modal queues, per-epoch previews, loss/LR/ETA logs,
   checkpoint download, Hugging Face archive links, and safe Modal shutdown when the queue is idle.
+  The backend-control page lists every configured Fizgig / Modal / ComfyUI / caption instance with
+  its own online state.
 - **Pi Agent runtime:** a project-pinned Node sidecar owns an isolated configuration directory at
   `data/agent/runtime/` and exposes only the project MCP tools plus a workspace-scoped `bash` tool.
   Studio copies the non-secret model catalogs once; credentials and defaults are managed in Settings.

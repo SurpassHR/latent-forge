@@ -57,6 +57,7 @@ usage() {
 
   web        启动 Web 界面（默认命令）→ http://127.0.0.1:8000
              --reload 用热重载启动：改 server.py / ldp/*.py 自动重启，不用杀进程
+             --restart 先停掉当前进程，再以热重载启动；有任务在跑会拒绝，确认中断加 --force
   restart    停掉当前监听 8000 的进程再启动；有任务在跑时会拒绝，确认中断加 --force
   dev        前端热更新 + 后端：Vite 5173，API 8000
   caption    预热本地打标服务（内置：web 任务与 MCP 工具会自己拉起，手动起只为预热）
@@ -83,12 +84,18 @@ EOF
 
 cmd_web() {
   need_venv
-  local reload=0
+  local reload=0 restart=0 restart_args=()
   for arg in "$@"; do
     case "$arg" in
       --reload|-r) reload=1 ;;
+      --restart) restart=1; reload=1 ;;
+      *) restart_args+=("$arg") ;;
     esac
   done
+  if [ "$restart" = 1 ]; then
+    cmd_restart --reload "${restart_args[@]}"
+    return
+  fi
   if port_busy "$HOST" "$PORT"; then
     say "已在运行：http://$HOST:$PORT"
     "$PY" - "$HOST" "$PORT" <<'EOF'

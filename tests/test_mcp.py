@@ -548,18 +548,39 @@ def test_ldp_upscale_plan_only_needs_no_comfyui(tmp_path):
     assert not (data / "raw" / "miku" / "_hr").exists()
 
 
+def test_ldp_import_include_txt_copies_captions(tmp_path):
+    data = tmp_path / "data"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "a.png").write_bytes(make_png())
+    (source / "a.txt").write_text("edit a", encoding="utf-8")
+    srv = StdioServer(data)
+    try:
+        srv.connect()
+        result = srv.call_ok("ldp_import", {
+            "name": "refs", "source_dir": str(source), "include_txt": True,
+        })
+    finally:
+        srv.close()
+    assert result["txt_files"] == 1
+    assert (data / "raw" / "refs" / "a.txt").read_text(encoding="utf-8") == "edit a"
+
+
 def test_studio_tools_appear_when_the_api_answers(studio_server):
     studio_server.connect()
     names = set(studio_server.names())
     assert {"studio_create_job", "studio_review", "studio_reject_review",
             "studio_restore_review", "studio_refetch_review",
             "studio_fizgig_status", "studio_fizgig_upload",
-            "studio_fizgig_run",
+            "studio_fizgig_instance_list", "studio_fizgig_instance_activate",
+            "studio_fizgig_instance_update",
+            "studio_fizgig_run", "studio_fizgig_run_logs",
             "studio_fizgig_stop", "studio_fizgig_outputs",
             "studio_train_queue", "studio_train_enqueue",
             "studio_train_approve", "studio_train_stop",
             "studio_train_retry", "studio_train_samples",
             "studio_modal_status", "studio_modal_start", "studio_modal_stop",
+            "studio_modal_config_update",
             "studio_workflow_list", "studio_workflow_plan", "studio_workflow_start",
             "studio_workflow_status",
             "studio_workflow_resume", "studio_workflow_approve_test",
@@ -726,6 +747,140 @@ def test_studio_train_enqueue_sends_mode_and_control_dataset(studio_server, stud
     assert body["train_mode"] == "i2i"
     assert body["control_dataset"] == "pairs_start"
     assert body["edit_instruction"] == "remove censorship"
+
+
+def test_studio_train_enqueue_sends_overrides(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_enqueue", {
+        "name": "demo", "overrides": {"NETWORK_DIM": 16, "FOO": 1},
+    })
+    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
+            and c["method"] == "POST"][0]["body"]
+    assert body["overrides"] == {"NETWORK_DIM": 16, "FOO": 1}
+
+
+def test_studio_train_enqueue_sends_sample_reference_options(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_enqueue", {
+        "name": "demo",
+        "sample_reference_dataset": "decensor_sample_refs",
+        "sample_references": ["1.jpg", "2.jpg"],
+        "sample_pairing": "matrix",
+        "sample_use_ref_captions": True,
+        "sample_max_outputs": 8,
+    })
+    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
+            and c["method"] == "POST"][0]["body"]
+    assert body["sample_reference_dataset"] == "decensor_sample_refs"
+    assert body["sample_references"] == ["1.jpg", "2.jpg"]
+    assert body["sample_pairing"] == "matrix"
+    assert body["sample_use_ref_captions"] is True
+    assert body["sample_max_outputs"] == 8
+
+
+def test_studio_train_enqueue_sends_dry_run(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_enqueue", {
+        "name": "demo", "dry_run": True,
+    })
+    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
+            and c["method"] == "POST"][0]["body"]
+    assert body["dry_run"] is True
+
+
+def test_studio_fizgig_instance_tools_list_activate_and_update(studio_server, studio):
+    instances = {
+        "active_id": "fz_a",
+        "instances": [
+            {"id": "fz_a", "name": "modal", "url": "https://a.modal.run",
+             "has_proxy_token": True},
+            {"id": "fz_b", "name": "myhost", "url": "http://127.0.0.1:18081",
+             "has_proxy_token": False},
+        ],
+    }
+
+    def answer(method, path, body):
+        base = path.split("?", 1)[0]
+        if base == "/api/version":
+            return {"version": "9.9.9"}
+        if base == "/api/fizgig/instances" and method == "GET":
+            return instances
+        if base.endswith("/test"):
+            if "fz_b" in base:
+                return {"reachable": False, "url": "http://127.0.0.1:18081",
+                        "detail": "Connection refused", "device": ""}
+            return {"reachable": True, "url": "https://a.modal.run",
+                    "detail": "Fizgig 可达 · NVIDIA L4", "device": "NVIDIA L4"}
+        if base.endswith("/select"):
+            return {**instances, "active_id": base.split("/")[-2]}
+        if method == "PATCH":
+            target = next(item for item in instances["instances"]
+                          if base.endswith(item["id"]))
+            updated = {**target, **(body or {})}
+            if "proxy_token" in (body or {}):
+                updated["has_proxy_token"] = bool(body["proxy_token"])
+            return {"active_id": instances["active_id"],
+                    "instances": [updated if item["id"] == target["id"] else item
+                                  for item in instances["instances"]]}
+        return {"ok": True}
+
+    studio.override = answer
+    studio_server.connect()
+    listed = studio_server.call_ok("studio_fizgig_instance_list")
+    assert listed["active_id"] == "fz_a"
+    assert listed["instances"][0]["device"] == "NVIDIA L4"
+    assert listed["instances"][1]["reachable"] is False
+    assert listed["instances"][1]["error"] == "Connection refused"
+    assert "wk-" not in json.dumps(listed)
+
+    failed = studio_server.call_ok("studio_fizgig_instance_activate", {
+        "instance_id": "fz_b",
+    })
+    assert failed["ok"] is False and failed["active_id"] == "fz_a"
+    assert not any(call["path"].endswith("/fz_b/select") for call in studio.calls)
+
+    invalid = studio_server.call_ok("studio_fizgig_instance_update", {
+        "instance_id": "fz_b", "url": "https://127.0.0.1:18081",
+    })
+    assert invalid["ok"] is False and invalid["error"] == "invalid_url"
+    assert not any(call["method"] == "PATCH" for call in studio.calls)
+
+    updated = studio_server.call_ok("studio_fizgig_instance_update", {
+        "instance_id": "fz_b", "url": "http://127.0.0.1:18082",
+        "clear_proxy_token": True,
+    })
+    patch = next(call for call in studio.calls if call["method"] == "PATCH")
+    assert patch["body"] == {"url": "http://127.0.0.1:18082", "proxy_token": ""}
+    assert updated["ok"] is True
+    assert updated["url"] == "http://127.0.0.1:18082"
+
+
+def test_studio_modal_config_update_hits_the_agent_endpoint(studio_server, studio):
+    def answer(method, path, body):
+        if path == "/api/version":
+            return {"version": "9.9.9"}
+        if path == "/api/modal/config" and method == "POST":
+            return {
+                "ok": True,
+                "config": {"gpu": body.get("gpu", "L4"), "vram_gb": 24,
+                           "usd_per_hour": 0.8, "auto_stop": body.get("auto_stop", True),
+                           "min_containers": body.get("min_containers", 0),
+                           "scaledown_seconds": body.get("scaledown_seconds", 300)},
+                "requires_redeploy": True,
+                "cost_note": "min_containers=1 且 auto_stop=false：容器常驻计费 $0.80/hr（即使无任务）",
+            }
+        return {"ok": True}
+
+    studio.override = answer
+    studio_server.connect()
+    result = studio_server.call_ok("studio_modal_config_update", {
+        "gpu": "L4", "auto_stop": False, "min_containers": 1,
+    })
+    body = next(call for call in studio.calls
+                if call["path"] == "/api/modal/config")["body"]
+    assert body == {"gpu": "L4", "auto_stop": False, "min_containers": 1}
+    assert result["ok"] is True
+    assert result["cost_note"]
 
 
 def test_studio_train_enqueue_schema_exposes_edit_instruction(studio_server):

@@ -113,3 +113,26 @@ def test_comfyui_instance_errors_are_explicit(client):
     assert client.delete("/api/comfyui/instances/nope").status_code == 404
     assert client.post("/api/comfyui/instances/nope/select", json={}).status_code == 404
     assert client.post("/api/comfyui/instances/nope/test").status_code == 404
+
+
+def test_comfyui_instance_probe_accepts_a_short_timeout(client, monkeypatch):
+    created = client.post("/api/comfyui/instances", json={
+        "name": "Local", "url": "http://127.0.0.1:8188",
+    }).json()
+    instance = created["instances"][0]
+    seen: dict = {}
+
+    class FakeClient:
+        def __init__(self, base_url, *, timeout=30.0, proxy_token=""):
+            seen.update(base_url=base_url, timeout=timeout, proxy_token=proxy_token)
+            self.base_url = base_url
+
+        def reachable(self):
+            return True, "NVIDIA T4"
+
+    monkeypatch.setattr(server_mod, "ComfyUIClient", FakeClient)
+    response = client.post(f"/api/comfyui/instances/{instance['id']}/test?timeout=5", json={})
+    assert response.status_code == 200
+    assert response.json()["reachable"] is True
+    assert seen["timeout"] == 5.0
+    assert seen["base_url"] == "http://127.0.0.1:8188"

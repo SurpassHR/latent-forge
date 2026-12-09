@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field, ValidationError
 from PIL import Image, ImageOps
 
 from ldp import fetch
+from ldp import dataset_cache
 from ldp import i2i as i2i_store
 from ldp import i2i_instruction
 from ldp import pi_config
@@ -207,6 +208,10 @@ training_queue = TrainingQueue(
     dataset_check=lambda name: _dataset_dir(name) is not None,
     upload_dataset=lambda name, control_dataset="": _fizgig_upload(
         name, control_dataset=control_dataset),
+    ensure_dataset=lambda name, control_dataset="": _ensure_fizgig_dataset(
+        name, control_dataset=control_dataset),
+    check_dataset=lambda name, control_dataset="": _ensure_fizgig_dataset(
+        name, control_dataset=control_dataset, upload=False),
     ready_check=lambda: modal_runtime.ready_state(),
     preflight=_training_preflight,
     samples_dir=lambda: DATA_DIR / "train_samples",
@@ -1901,11 +1906,7 @@ def _review_export_paths(name: str, body: ReviewExportBody):
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return dataset_cache.sha256_file(path)
 
 
 def _review_export_manifest(name: str, job_id: str,
@@ -3471,6 +3472,22 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
         "sample_refs_cached": False,
         "overrides": payload.get("overrides") if isinstance(payload.get("overrides"), dict) else {},
     }
+    cache_state: dict = {}
+    try:
+        cache_state = _ensure_fizgig_dataset(
+            name,
+            control_dataset=(str(preview["control_dataset"] or "")
+                             if preview["train_mode"] == "i2i" else ""),
+            upload=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - dry_run still reports local facts
+        cache_state = {"dataset_cached": False, "dataset_uploaded": None,
+                       "dataset_cache_error": str(exc)}
+    preview.update({key: cache_state.get(key) for key in (
+        "dataset_cached", "dataset_fingerprint", "dataset_remote",
+        "control_dataset_cached", "control_dataset_fingerprint",
+        "control_dataset_remote", "dataset_cache_error")})
+    preview["dataset_uploaded"] = None
     enrichment = _enqueue_enrichment(preview)
     warnings = list(sample.get("sample_warnings") or []) + list(enrichment["enqueue_warnings"] or [])
     plan: dict = {}
@@ -3560,6 +3577,12 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
         "sample_refs_uploaded": 0,
         "sample_refs_bytes": 0,
         "cached": False,
+        "dataset_cached": bool(preview.get("dataset_cached")),
+        "dataset_uploaded": None,
+        "dataset_fingerprint": preview.get("dataset_fingerprint") or "",
+        "dataset_remote": preview.get("dataset_remote") or {},
+        "control_dataset_cached": preview.get("control_dataset_cached"),
+        "dataset_cache_error": preview.get("dataset_cache_error") or "",
         "plan": plan,
         "dataset_toml": dataset_toml,
         "plan_error": plan_error,
@@ -4815,7 +4838,9 @@ def _fizgig_upload(name: str, *, control_dataset: str = "") -> dict:
         info = {}
     if not isinstance(info, dict):
         info = {}
+    fingerprint = dataset_cache.fingerprint_dataset(dataset_dir)
     zip_path = make_upload_zip(dataset_dir)
+    zip_bytes = zip_path.stat().st_size
     try:
         uploaded = _fizgig_client().upload_dataset(zip_path, name)
     finally:
@@ -4824,6 +4849,8 @@ def _fizgig_upload(name: str, *, control_dataset: str = "") -> dict:
     dataset = next((item for item in remote.get("datasets", [])
                     if item.get("name") == name), None)
     control = None
+    control_fingerprint: dict = {}
+    control_zip_bytes = 0
     raw_dir = DATA_DIR / "raw" / name
     meta_i2i = (str(info.get("type") or "").strip().lower() == "i2i"
                 or bool(str(info.get("control_dir") or "").strip()))
@@ -4836,7 +4863,9 @@ def _fizgig_upload(name: str, *, control_dataset: str = "") -> dict:
         if not control_name:
             control_name = str(info.get("control_dataset") or "").strip()
         control_name = control_name or f"{name}_start"
+        control_fingerprint = dataset_cache.fingerprint_dataset(control_dir)
         control_zip = make_upload_zip(control_dir)
+        control_zip_bytes = control_zip.stat().st_size
         try:
             control_uploaded = _fizgig_client().upload_dataset(
                 control_zip, control_name)
@@ -4848,9 +4877,157 @@ def _fizgig_upload(name: str, *, control_dataset: str = "") -> dict:
         if not control or not control.get("path"):
             raise FizgigError(f"Fizgig 上找不到 i2i 控制集：{control_name}")
         _record_control_dataset(dataset_dir, control_name)
+    uploaded_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    remote_path = str((dataset or {}).get("path") or uploaded.get("folder") or "")
+    if remote_path:
+        dataset_cache.record_upload(
+            DATA_DIR, name, fingerprint,
+            remote_name=name, remote_path=remote_path,
+            upload_bytes=zip_bytes, uploaded_at=uploaded_at,
+            source="studio_train",
+        )
+    if control and control_fingerprint:
+        dataset_cache.record_upload(
+            DATA_DIR, str(control.get("name") or control_name), control_fingerprint,
+            remote_name=str(control.get("name") or control_name),
+            remote_path=str(control.get("path") or ""),
+            upload_bytes=control_zip_bytes, uploaded_at=uploaded_at,
+            source="studio_train_control",
+        )
     return {"uploaded": uploaded, "dataset": dataset, "control_dataset": control,
             "files": uploaded.get("saved") or [],
-            "folder": uploaded.get("folder") or ""}
+            "folder": uploaded.get("folder") or "",
+            "fingerprint": fingerprint["fingerprint"],
+            "file_count": int(fingerprint["files"]),
+            "bytes": zip_bytes,
+            "control_fingerprint": str(control_fingerprint.get("fingerprint") or ""),
+            "control_file_count": int(control_fingerprint.get("files") or 0),
+            "control_bytes": control_zip_bytes}
+
+
+def _remote_datasets_by_name(client: FizgigClient) -> dict[str, dict]:
+    payload = client.datasets()
+    rows = payload.get("datasets") if isinstance(payload, dict) else None
+    return {str(item.get("name") or ""): item for item in rows or []
+            if isinstance(item, dict) and item.get("name")}
+
+
+def _ensure_fizgig_dataset(name: str, *, control_dataset: str = "",
+                           upload: bool = True) -> dict:
+    """Reuse a remote dataset only when its upload receipt matches local content.
+
+    A remote folder with the expected name is not enough: rebuilding the local
+    dataset keeps that name while changing captions/images.  The persisted
+    receipt records the fingerprint that was actually uploaded.  Missing or
+    legacy receipts are treated as a cache miss, so the first enqueue after an
+    upgrade re-uploads once instead of silently reusing unknown content.
+    """
+    dataset_dir = _dataset_dir(name)
+    if dataset_dir is None:
+        raise FizgigError("数据集尚未组装：先在「组装与导出」生成成对图片和 caption")
+    try:
+        info = json.loads((dataset_dir / "dataset_info.json").read_text())
+    except (OSError, ValueError):
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+
+    raw_dir = DATA_DIR / "raw" / name
+    meta_i2i = (str(info.get("type") or "").strip().lower() == "i2i"
+                or bool(str(info.get("control_dir") or "").strip()))
+    is_i2i = i2i_store.is_i2i(raw_dir) or bool(control_dataset) or meta_i2i
+    control_name = str(control_dataset or "").strip()
+    control_dir = dataset_dir / "_control"
+    if is_i2i:
+        control_name = (control_name
+                        or str(info.get("control_dataset") or "").strip()
+                        or f"{name}_start")
+    control_fingerprint: dict = {}
+    if is_i2i and control_dir.is_dir():
+        control_fingerprint = dataset_cache.fingerprint_dataset(control_dir)
+
+    fingerprint = dataset_cache.fingerprint_dataset(dataset_dir)
+    remote = _remote_datasets_by_name(_fizgig_client())
+    target = remote.get(name) or {}
+    target_path = str(target.get("path") or "")
+    target_record = dataset_cache.get_record(DATA_DIR, name)
+    target_cached = bool(
+        target_path
+        and dataset_cache.record_matches(
+            target_record, fingerprint, remote_name=name, remote_path=target_path)
+    )
+
+    control = (remote.get(control_name) or {}) if is_i2i else {}
+    control_path = str(control.get("path") or "")
+    control_record = (dataset_cache.get_record(DATA_DIR, control_name)
+                      if is_i2i else {})
+    control_cached = bool(
+        not is_i2i or (
+            control_path and control_fingerprint
+            and dataset_cache.record_matches(
+                control_record, control_fingerprint,
+                remote_name=control_name, remote_path=control_path)
+        )
+    )
+
+    if target_cached and control_cached:
+        return {
+            "dataset_cached": True,
+            "dataset_uploaded": None,
+            "dataset_fingerprint": fingerprint["fingerprint"],
+            "dataset_remote": {"name": name, "path": target_path},
+            "control_dataset_cached": bool(control_cached) if is_i2i else None,
+            "control_dataset_fingerprint": str(
+                control_fingerprint.get("fingerprint") or ""),
+            "control_dataset_remote": ({"name": control_name, "path": control_path}
+                                       if is_i2i else {}),
+            "dataset_cache_error": "",
+        }
+
+    if not upload:
+        return {
+            "dataset_cached": False,
+            "dataset_uploaded": None,
+            "dataset_fingerprint": fingerprint["fingerprint"],
+            "dataset_remote": {"name": name, "path": target_path},
+            "control_dataset_cached": bool(control_cached) if is_i2i else None,
+            "control_dataset_fingerprint": str(
+                control_fingerprint.get("fingerprint") or ""),
+            "control_dataset_remote": ({"name": control_name, "path": control_path}
+                                       if is_i2i else {}),
+            "dataset_cache_error": "",
+        }
+
+    uploaded = _fizgig_upload(
+        name, control_dataset=control_name if is_i2i else "")
+    dataset = uploaded.get("dataset") or {}
+    control = uploaded.get("control_dataset") or {}
+    files = int(uploaded.get("file_count") or 0)
+    upload_bytes = int(uploaded.get("bytes") or 0)
+    control_files = int(uploaded.get("control_file_count") or 0)
+    control_bytes = int(uploaded.get("control_bytes") or 0)
+    return {
+        "dataset_cached": False,
+        "dataset_uploaded": {
+            "files": files + control_files,
+            "bytes": upload_bytes + control_bytes,
+            "dataset_files": files,
+            "dataset_bytes": upload_bytes,
+            "control_files": control_files,
+            "control_bytes": control_bytes,
+        },
+        "dataset_fingerprint": str(uploaded.get("fingerprint") or ""),
+        "dataset_remote": {"name": name,
+                           "path": str(dataset.get("path") or uploaded.get("folder") or "")},
+        "control_dataset_cached": False if is_i2i else None,
+        "control_dataset_fingerprint": str(
+            uploaded.get("control_fingerprint") or ""),
+        "control_dataset_remote": ({
+            "name": str(control.get("name") or control_name),
+            "path": str(control.get("path") or ""),
+        } if is_i2i else {}),
+        "dataset_cache_error": "",
+    }
 
 
 def _record_control_dataset(dataset_dir: Path, control_name: str) -> None:
@@ -5012,7 +5189,11 @@ def upload_fizgig_dataset(body: FizgigUploadBody):
     if not _NAME_RE.match(name):
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
-        return {"ok": True, "name": name, **_fizgig_upload(name)}
+        uploaded = _fizgig_upload(name)
+        return {"ok": True, "name": name, **uploaded,
+                "dataset_cached": False,
+                "dataset_uploaded": {"files": uploaded["file_count"],
+                                     "bytes": uploaded["bytes"]}}
     except FizgigError as exc:
         return _fizgig_error(exc)
 
@@ -5838,6 +6019,12 @@ def enqueue_training(body: TrainingQueueBody):
             "ok": True, "job": job, **training_queue.summary(),
             "train_mode": job.get("train_mode"),
             "control_dataset": job.get("control_dataset"),
+            "dataset_cached": bool(job.get("dataset_cached")),
+            "dataset_uploaded": job.get("dataset_uploaded"),
+            "dataset_fingerprint": job.get("dataset_fingerprint") or "",
+            "dataset_remote": job.get("dataset_remote") or {},
+            "control_dataset_cached": job.get("control_dataset_cached"),
+            "dataset_cache_error": job.get("dataset_cache_error") or "",
             "resolved_lora_name": job.get("resolved_lora_name"),
             "overrides_applied": job.get("overrides_applied") or {},
             "overrides_ignored": job.get("overrides_ignored") or [],
@@ -5867,7 +6054,13 @@ def approve_training(job_id: str, body: TrainingApproveBody):
             job_id, epochs=body.epochs,
             megapixels=body.megapixels.strip(),
         )
-        return {"ok": True, "job": job, **training_queue.summary()}
+        return {"ok": True, "job": job, **training_queue.summary(),
+                "dataset_cached": bool(job.get("dataset_cached")),
+                "dataset_uploaded": job.get("dataset_uploaded"),
+                "dataset_fingerprint": job.get("dataset_fingerprint") or "",
+                "dataset_remote": job.get("dataset_remote") or {},
+                "control_dataset_cached": job.get("control_dataset_cached"),
+                "dataset_cache_error": job.get("dataset_cache_error") or ""}
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
 
@@ -6077,7 +6270,13 @@ def continue_training(job_id: str, body: TrainingContinueBody):
             confirm_stop=body.confirm_stop,
             sample=sample,
         )
-        return {"ok": True, "job": job, **training_queue.summary()}
+        return {"ok": True, "job": job, **training_queue.summary(),
+                "dataset_cached": bool(job.get("dataset_cached")),
+                "dataset_uploaded": job.get("dataset_uploaded"),
+                "dataset_fingerprint": job.get("dataset_fingerprint") or "",
+                "dataset_remote": job.get("dataset_remote") or {},
+                "control_dataset_cached": job.get("control_dataset_cached"),
+                "dataset_cache_error": job.get("dataset_cache_error") or ""}
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
 

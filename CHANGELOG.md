@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 数据集内容指纹与远端上传缓存
+
+- 新增 `sha256-tree-v1` 数据集指纹：覆盖 Fizgig 上传包内每个图片/`.txt` 的相对路径、大小和内容 SHA-256；mtime 不参与，改一条 caption 或替换同大小图片都会失效。
+- 上传收据持久化到 `data/dataset_uploads.json`，队列 job 保存 `dataset_fingerprint` / `dataset_cached` / `dataset_uploaded` / `dataset_remote`；服务重启后仍能复用，旧 job 缺字段时按当前内容安全重算。
+- enqueue 与 continue 在复用远端数据集前重新比较指纹和远端 folder 路径；变化时重新上传。返回 `dataset_cached: true|false`，上传时返回 `dataset_uploaded: {files, bytes, ...}`。
+- 补充内容变化重传、未变化/仅改 mtime 跳过、continue 复检、重启持久化与 legacy job 重算测试。
+
 ### 续训继承与覆盖采样设置
 
 - `studio_train_continue` / `POST /api/train/queue/{id}/continue` 新增 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 可选覆盖参数；未传时从 parent job 完整继承，不再回落到空的 `first_only`。

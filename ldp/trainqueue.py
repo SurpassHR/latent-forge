@@ -160,6 +160,8 @@ class TrainingQueue:
         client_factory: Callable[[], Any],
         dataset_check: Callable[[str], bool],
         upload_dataset: Callable[[str], dict],
+        ensure_dataset: Callable[[str, str], dict] | None = None,
+        check_dataset: Callable[[str, str], dict] | None = None,
         ready_check: Callable[[], tuple[bool, str]] | None = None,
         preflight: Callable[[dict], tuple[bool, str]] | None = None,
         samples_dir: Callable[[], Path] | None = None,
@@ -173,6 +175,8 @@ class TrainingQueue:
         self._client_factory = client_factory
         self._dataset_check = dataset_check
         self._upload_dataset = upload_dataset
+        self._ensure_dataset = ensure_dataset
+        self._check_dataset = check_dataset
         self._ready_check = ready_check
         self._preflight = preflight
         self._samples_dir = samples_dir
@@ -313,6 +317,41 @@ class TrainingQueue:
             if "control_dataset" not in str(exc):
                 raise
             return self._upload_dataset(name)
+
+    def _dataset_cache_state(self, name: str, control_dataset: str = "", *,
+                             upload: bool = True) -> dict:
+        """Ask the server to verify/upload a dataset, without failing the queue.
+
+        A cache miss uploads immediately so the enqueue/continue response can
+        say whether the remote copy was reused.  If Fizgig is offline the job
+        still queues; the worker retries the same check before it starts.
+        """
+        callback = self._ensure_dataset if upload else self._check_dataset
+        if callback is None:
+            return {}
+        try:
+            return callback(name, control_dataset)
+        except Exception as exc:  # noqa: BLE001 - queueing must survive an offline Fizgig
+            return {"dataset_cached": False, "dataset_uploaded": None,
+                    "dataset_cache_error": str(exc)}
+
+    @staticmethod
+    def _dataset_cache_fields(state: dict | None) -> dict:
+        state = state if isinstance(state, dict) else {}
+        return {
+            "dataset_cached": bool(state.get("dataset_cached")),
+            "dataset_uploaded": state.get("dataset_uploaded"),
+            "dataset_fingerprint": str(state.get("dataset_fingerprint") or ""),
+            "dataset_remote": (state.get("dataset_remote")
+                               if isinstance(state.get("dataset_remote"), dict) else {}),
+            "control_dataset_cached": state.get("control_dataset_cached"),
+            "control_dataset_fingerprint": str(
+                state.get("control_dataset_fingerprint") or ""),
+            "control_dataset_remote": (
+                state.get("control_dataset_remote")
+                if isinstance(state.get("control_dataset_remote"), dict) else {}),
+            "dataset_cache_error": str(state.get("dataset_cache_error") or ""),
+        }
 
     def _poll_locked(self, job: dict) -> None:
         try:
@@ -579,46 +618,53 @@ class TrainingQueue:
                     job["waiting_for_runtime"] = True
                     self._save_locked()
                     return
-            remote = next((item for item in client.datasets().get("datasets", [])
-                           if item.get("name") == job["name"]), None)
+            requested_control = (str(job.get("control_dataset") or "").strip()
+                                 if job.get("train_mode") == "i2i" else "")
+            control_name = requested_control
             uploaded = None
-            if remote is None:
-                uploaded = self._upload(
-                    job["name"],
-                    str(job.get("control_dataset") or "")
-                    if job.get("train_mode") == "i2i" else "",
-                )
-                remote = uploaded.get("dataset")
-            if not remote or not remote.get("path"):
-                raise FizgigError("Fizgig 上找不到这个训练文件夹")
+            remote = None
             control = None
-            if job.get("train_mode") == "i2i":
-                control_name = str(job.get("control_dataset") or "").strip()
-                control = (uploaded or {}).get("control_dataset")
-                if control:
-                    control_name = str(control.get("name") or control_name)
-                if not control and control_name:
-                    control = next((item for item in client.datasets().get("datasets", [])
-                                    if item.get("name") == control_name), None)
-                if not control and control_name:
+            if self._ensure_dataset is not None:
+                state = self._dataset_cache_state(
+                    job["name"], requested_control)
+                job.update(self._dataset_cache_fields(state))
+                if state.get("dataset_cache_error"):
+                    raise FizgigError(
+                        f"数据集缓存校验失败：{state['dataset_cache_error']}")
+                remote = state.get("dataset_remote") or None
+                control = state.get("control_dataset_remote") or None
+                if job.get("train_mode") == "i2i":
+                    control_name = str((control or {}).get("name") or requested_control)
+                    if control_name:
+                        job["control_dataset"] = control_name
+            else:
+                control_name = ""
+                if job.get("train_mode") == "i2i":
+                    control_name = requested_control or f"{job['name']}_start"
+                remote = next((item for item in client.datasets().get("datasets", [])
+                               if item.get("name") == job["name"]), None)
+                if remote is None:
                     uploaded = self._upload(job["name"], control_name)
-                    remote = uploaded.get("dataset") or remote
-                    control = uploaded.get("control_dataset")
-                    control_name = str((control or {}).get("name") or control_name)
-                if not control and not control_name:
-                    # Legacy queue rows predate control_dataset.  Only this
-                    # documented convention is allowed as a fallback.
-                    control_name = f"{job['name']}_start"
-                    control = next((item for item in client.datasets().get("datasets", [])
-                                    if item.get("name") == control_name), None)
-                    if not control and uploaded is None:
+                    remote = uploaded.get("dataset")
+                if job.get("train_mode") == "i2i":
+                    control = (uploaded or {}).get("control_dataset")
+                    if control:
+                        control_name = str(control.get("name") or control_name)
+                    if not control and control_name:
+                        control = next((item for item in client.datasets().get("datasets", [])
+                                        if item.get("name") == control_name), None)
+                    if not control and control_name:
                         uploaded = self._upload(job["name"], control_name)
                         remote = uploaded.get("dataset") or remote
                         control = uploaded.get("control_dataset")
-                if not control or not control.get("path"):
-                    raise FizgigError(
-                        f"Fizgig 上找不到 i2i 控制集：{control_name or job['name']}")
-                job["control_dataset"] = control_name
+                        control_name = str((control or {}).get("name") or control_name)
+                    job["control_dataset"] = control_name
+            if not remote or not remote.get("path"):
+                raise FizgigError("Fizgig 上找不到这个训练文件夹")
+            if job.get("train_mode") == "i2i" and (
+                    not control or not control.get("path")):
+                raise FizgigError(
+                    f"Fizgig 上找不到 i2i 控制集：{control_name or job['name']}")
             schema = client.schema()
             family, values = build_train_values(
                 schema, job["family"], lora_name=job["lora_name"],
@@ -816,6 +862,17 @@ class TrainingQueue:
                 job["error"] = "等待 Fizgig 完成当前 run 并写出最新 checkpoint…"
                 self._save_locked()
                 return
+            if self._ensure_dataset is not None:
+                control_name = (str(job.get("control_dataset") or "").strip()
+                                if job.get("train_mode") == "i2i" else "")
+                state = self._dataset_cache_state(job["name"], control_name)
+                job.update(self._dataset_cache_fields(state))
+                if state.get("dataset_cache_error"):
+                    job["status"] = "blocked"
+                    job["error"] = f"续训前数据集缓存校验失败：{state['dataset_cache_error']}"
+                    self._save_locked()
+                    return
+                self._save_locked()
             target = int(job.get("target_epochs") or job.get("epochs") or 0)
             result = client.continue_run(run_id, more_epochs=target)
             if result.get("error") or result.get("problems"):
@@ -874,6 +931,8 @@ class TrainingQueue:
             raise ValueError("train_mode 只能是 t2i 或 i2i")
         control_dataset = (str(body.get("control_dataset") or "").strip()
                            if train_mode == "i2i" else "")
+        cache_state = (self._dataset_cache_state(name, control_dataset)
+                       if self._ensure_dataset is not None else {})
         job = {
             "id": f"tq_{uuid.uuid4().hex[:10]}",
             "name": name,
@@ -890,6 +949,7 @@ class TrainingQueue:
             "train_mode": train_mode,
             "edit_instruction": str(body.get("edit_instruction") or ""),
             "control_dataset": control_dataset,
+            **self._dataset_cache_fields(cache_state),
             "sample_reference_dataset": str(body.get("sample_reference_dataset") or ""),
             "sample_reference_dir": str(body.get("sample_reference_dir") or ""),
             "sample_references": list(body.get("sample_references") or []),
@@ -1005,6 +1065,16 @@ class TrainingQueue:
                     key: copy.deepcopy(sample[key]) for key in SAMPLE_JOB_FIELDS
                     if key in sample
                 })
+            cache_state: dict = {}
+            cache_name = str(parent.get("name") or "")
+            cache_control = (str(parent.get("control_dataset") or "")
+                             if str(parent.get("train_mode") or "t2i") == "i2i" else "")
+            if status not in ACTIVE and status != "queued":
+                cache_state = self._dataset_cache_state(
+                    cache_name, cache_control, upload=True)
+            elif self._check_dataset is not None:
+                cache_state = self._dataset_cache_state(
+                    cache_name, cache_control, upload=False)
             job = {
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "name": parent.get("name") or "",
@@ -1021,6 +1091,7 @@ class TrainingQueue:
                 "train_mode": parent.get("train_mode") or "t2i",
                 "edit_instruction": parent.get("edit_instruction") or "",
                 "control_dataset": parent.get("control_dataset") or "",
+                **self._dataset_cache_fields(cache_state),
                 **sample_fields,
                 "parent_job": parent.get("id"),
                 "parent_test": None,
@@ -1068,6 +1139,10 @@ class TrainingQueue:
                     "sample_outputs_per_epoch", "resolved_sample_references",
                     "sample_warnings", "sample_refs_uploaded", "sample_refs_bytes",
                     "sample_refs_cached", "sample_refs_remote_dir",
+                    "dataset_cached", "dataset_uploaded", "dataset_fingerprint",
+                    "dataset_remote", "control_dataset_cached",
+                    "control_dataset_fingerprint", "control_dataset_remote",
+                    "dataset_cache_error",
                     "force", "overrides")},
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "strategy": "formal",

@@ -133,6 +133,24 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
 训练会占用 Modal GPU 并按分钟计费；页面会明确提示，Agent 也只有在用户明确要求时才会
 调用 `studio_train_enqueue`。
 
+## 数据集内容缓存
+
+远端同名文件夹不代表内容仍是当前版本：本地 rebuild 会保留 `data/dataset/<name>/`，
+但 `image_35` 的 `.txt` 可能已经改过。Studio 因此给每次上传保存一份内容收据：
+
+- 指纹算法 `sha256-tree-v1`：对数据集根目录下 Fizgig 会打包的图片与 `.txt` 按相对路径排序，
+  逐项写入 `relative_path\0size\0sha256(content)`，再取整体 SHA-256。图片字节也参与哈希，
+  所以同大小的图片替换同样会失效；mtime 不参与计算。
+- 收据持久化在 `data/dataset_uploads.json`，按远端数据集名记录 `fingerprint`、`remote_name`、
+  `remote_path`、`files`、`content_bytes`、`upload_bytes` 与 `uploaded_at`；队列 job 同时保存
+  `dataset_fingerprint` / `dataset_cached` / `dataset_uploaded` / `dataset_remote`。
+- `POST /api/train/queue` 与 `POST /api/train/queue/{id}/continue` 在复用远端数据集前重新计算
+  本地指纹，并同时确认收据和远端 folder 路径；任一不匹配就重新上传。旧队列项缺少这些字段时
+  按当前内容重算，不会因为远端路径相同而误用旧缓存。
+- 返回 `dataset_cached: true|false`。需要上传时返回
+  `dataset_uploaded: {files, bytes, dataset_files, dataset_bytes, control_files, control_bytes}`；
+  `files`/`bytes` 是本次实际打包的图片数与 zip 字节数。内容未变时 `dataset_uploaded` 为 `null`。
+
 ## 多参考图采样
 
 `studio_train_enqueue` 可以把多张参考图各自配一条 prompt 送入 Fizgig：
@@ -196,8 +214,8 @@ studio_train_enqueue(
 - `GET /api/fizgig/outputs`：输出 run 与文件（带 `download` URL）。
 - `GET /api/fizgig/download?path=`：仅允许输出目录中的 `.safetensors`。
 - `GET /api/train/queue`：全局队列、计数与当前 run。
-- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt, train_mode: "auto"|"t2i"|"i2i", control_dataset}` 入队。`train_mode=auto` 由服务端读取 `data/dataset/<name>/dataset_info.json`：`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 未传 `control_dataset` 时复用已记录的 `control_dataset`，其次在 `_control/` 存在时用 `<name>_start`。解析后的实际控制集写入队列 job，后续 tick/approve/continue 不再按数据集名猜。
-- `POST /api/train/queue/{id}/continue`：`{target_epochs, mode: "after_current"|"now", confirm_stop}` 新增续训队列项。可选 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 覆盖父 job；未传的 `sample_*`、`resolved_sample_references`、`sample_warnings` 与 `sample_refs_remote_dir` 从父 job 继承。显式覆盖会重新解析参考图、prompt 配对与远端路径；续训调度（等待当前 run / `mode=now` 停止）不变。
+- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt, train_mode: "auto"|"t2i"|"i2i", control_dataset}` 入队。`train_mode=auto` 由服务端读取 `data/dataset/<name>/dataset_info.json`：`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 未传 `control_dataset` 时复用已记录的 `control_dataset`，其次在 `_control/` 存在时用 `<name>_start`。解析后的实际控制集写入队列 job，后续 tick/approve/continue 不再按数据集名猜。返回 `dataset_cached`、`dataset_uploaded`、`dataset_fingerprint` 与 `dataset_remote`；`dry_run=true` 只做只读指纹判断，不上传。
+- `POST /api/train/queue/{id}/continue`：`{target_epochs, mode: "after_current"|"now", confirm_stop}` 新增续训队列项。可选 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 覆盖父 job；未传的 `sample_*`、`resolved_sample_references`、`sample_warnings` 与 `sample_refs_remote_dir` 从父 job 继承。续训前同样重新校验数据集指纹，返回 `dataset_cached` / `dataset_uploaded`；父 run 仍在跑时只读预检，真正上传在继续训练前完成。显式覆盖会重新解析参考图、prompt 配对与远端路径；续训调度（等待当前 run / `mode=now` 停止）不变。
 - `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?}`，测试通过后创建正式队列项。
 - `POST /api/train/queue/{id}/stop` / `retry` / `DELETE`：停止、重试或移除。
 - `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`：样例清单与图片代理。

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 
@@ -64,6 +65,8 @@ class FakeFizgig:
         self.started = False
         self.stopped = False
         self.uploaded_bytes = 0
+        self.uploads: list[dict] = []
+        self.uploaded_folders: set[str] = set()
         self.run_state = "idle"
         self.run_lora = "miku_test"
         self.run_id = "fr_demo"
@@ -114,10 +117,16 @@ class FakeFizgig:
                 elif path == "/api/schema":
                     self._json(SCHEMA)
                 elif path == "/api/datasets":
-                    self._json({"root": "/uploads", "datasets": [
+                    datasets = [
                         {"name": "miku", "path": "/uploads/miku"},
                         {"name": "demo", "path": "/uploads/demo"},
-                    ]})
+                    ]
+                    datasets += [
+                        {"name": folder, "path": f"/uploads/{folder}"}
+                        for folder in sorted(outer.uploaded_folders)
+                        if folder not in {"miku", "demo"}
+                    ]
+                    self._json({"root": "/uploads", "datasets": datasets})
                 elif path == "/api/stats":
                     self._json({"device_name": "NVIDIA L4"})
                 elif path == "/api/run":
@@ -166,6 +175,8 @@ class FakeFizgig:
                 if path == "/api/upload":
                     outer.uploaded_bytes = len(body)
                     folder = parse_qs(urlparse(self.path).query).get("folder", ["miku"])[0]
+                    outer.uploads.append({"folder": folder, "bytes": len(body)})
+                    outer.uploaded_folders.add(folder)
                     self._json({"folder": f"/uploads/{folder}", "saved": ["0000.jpg", "0000.txt"]})
                 elif path == "/api/plan":
                     outer.plan_values = json.loads(body or b"{}").get("values") or {}
@@ -940,6 +951,186 @@ def queue_api(tmp_path, monkeypatch, dataset, fake):
         yield TestClient(server_mod.app), queue, fake
     finally:
         server_mod._reset_fizgig_client()
+
+
+@pytest.fixture()
+def dataset_cache_queue_api(tmp_path, monkeypatch, dataset, fake):
+    """Queue wired to the real fingerprint/upload callbacks."""
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    save_config(tmp_path, {"url": fake.url, "proxy_token": "wk-test.ws-test",
+                          "epochs": 3})
+    server_mod._reset_fizgig_client()
+    queue = TrainingQueue(
+        lambda: tmp_path / "train_queue.sqlite3",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: server_mod._dataset_dir(name) is not None,
+        upload_dataset=lambda name, control_dataset="": server_mod._fizgig_upload(
+            name, control_dataset=control_dataset),
+        ensure_dataset=lambda name, control_dataset="": server_mod._ensure_fizgig_dataset(
+            name, control_dataset=control_dataset),
+        check_dataset=lambda name, control_dataset="": server_mod._ensure_fizgig_dataset(
+            name, control_dataset=control_dataset, upload=False),
+        autostart=False,
+    )
+    monkeypatch.setattr(server_mod, "training_queue", queue)
+    try:
+        yield TestClient(server_mod.app), queue, fake
+    finally:
+        server_mod._reset_fizgig_client()
+
+
+def _make_cache_dataset(root: Path, count: int = 37) -> Path:
+    dataset = root / "dataset" / "cache_demo"
+    dataset.mkdir(parents=True)
+    for index in range(count):
+        (dataset / f"{index:04d}.png").write_bytes(
+            make_png(color=(index, (index * 3) % 255, 40), size=(48, 48)))
+        (dataset / f"{index:04d}.txt").write_text(
+            f"cache_demo, picture {index}\n")
+    (dataset / "dataset_info.json").write_text(json.dumps({"images": count}))
+    return dataset
+
+
+def _cache_enqueue(client: TestClient) -> dict:
+    response = client.post("/api/train/queue", json={
+        "name": "cache_demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "cache_demo", "epochs": 4,
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["ok"] is True, payload
+    return payload
+
+
+def test_enqueue_reuploads_only_when_dataset_content_changes(
+        dataset_cache_queue_api, tmp_path):
+    client, _queue, fake = dataset_cache_queue_api
+    dataset = _make_cache_dataset(tmp_path)
+    txt = dataset / "0035.txt"
+
+    first = _cache_enqueue(client)
+    assert first["dataset_cached"] is False
+    assert first["dataset_uploaded"]["files"] == 37
+    assert first["dataset_uploaded"]["bytes"] > 0
+    assert len(fake.uploads) == 1 and fake.uploads[0]["folder"] == "cache_demo"
+    fingerprint = first["dataset_fingerprint"]
+    assert fingerprint
+
+    cached = _cache_enqueue(client)
+    assert cached["dataset_cached"] is True
+    assert cached["dataset_uploaded"] is None
+    assert cached["dataset_fingerprint"] == fingerprint
+    assert len(fake.uploads) == 1
+
+    # A timestamp-only change is not content: the cached upload is still valid.
+    stamp = 1_700_000_000
+    for path in dataset.iterdir():
+        os.utime(path, (stamp, stamp))
+    touched = _cache_enqueue(client)
+    assert touched["dataset_cached"] is True
+    assert touched["dataset_uploaded"] is None
+    assert len(fake.uploads) == 1
+
+    txt.write_text("cache_demo, corrected picture 35\n")
+    changed = _cache_enqueue(client)
+    assert changed["dataset_cached"] is False
+    assert changed["dataset_uploaded"]["files"] == 37
+    assert changed["dataset_fingerprint"] != fingerprint
+    assert len(fake.uploads) == 2
+    assert fake.uploads[-1]["folder"] == "cache_demo"
+
+
+def test_continue_rechecks_dataset_fingerprint(dataset_cache_queue_api, tmp_path):
+    client, queue, fake = dataset_cache_queue_api
+    dataset = _make_cache_dataset(tmp_path)
+    parent = _cache_enqueue(client)["job"]
+    queue._jobs[0]["status"] = "completed"
+    queue._save_locked()
+
+    cached = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 8,
+    }).json()
+    assert cached["ok"] is True, cached
+    assert cached["dataset_cached"] is True
+    assert cached["dataset_uploaded"] is None
+    assert len(fake.uploads) == 1
+
+    (dataset / "0035.txt").write_text("cache_demo, continue with corrected 35\n")
+    changed = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 8,
+    }).json()
+    assert changed["ok"] is True, changed
+    assert changed["dataset_cached"] is False
+    assert changed["dataset_uploaded"]["files"] == 37
+    assert len(fake.uploads) == 2
+
+
+def test_continue_probe_does_not_upload_while_parent_runs(
+        dataset_cache_queue_api, tmp_path):
+    client, queue, fake = dataset_cache_queue_api
+    _make_cache_dataset(tmp_path)
+    parent = _cache_enqueue(client)["job"]
+    queue.tick()
+    assert queue.list()[0]["status"] == "running"
+
+    response = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 8,
+    }).json()
+    assert response["ok"] is True, response
+    assert response["dataset_cached"] is True
+    assert response["dataset_uploaded"] is None
+    assert len(fake.uploads) == 1
+
+
+def test_dataset_cache_survives_restart_and_legacy_jobs_recompute(
+        dataset_cache_queue_api, tmp_path, fake):
+    client, queue, _fake = dataset_cache_queue_api
+    dataset = _make_cache_dataset(tmp_path)
+    first = _cache_enqueue(client)
+    assert len(fake.uploads) == 1
+
+    # Drop the new fields to mirror a row written by an older Studio build.
+    job = queue._jobs[0]
+    for key in ("dataset_cached", "dataset_uploaded", "dataset_fingerprint",
+                "dataset_remote", "control_dataset_cached",
+                "control_dataset_fingerprint", "control_dataset_remote",
+                "dataset_cache_error"):
+        job.pop(key, None)
+    job["status"] = "queued"
+    queue._save_locked()
+
+    restarted = TrainingQueue(
+        lambda: tmp_path / "train_queue.sqlite3",
+        client_factory=lambda: client_for(fake),
+        dataset_check=lambda name: server_mod._dataset_dir(name) is not None,
+        upload_dataset=lambda name, control_dataset="": server_mod._fizgig_upload(
+            name, control_dataset=control_dataset),
+        ensure_dataset=lambda name, control_dataset="": server_mod._ensure_fizgig_dataset(
+            name, control_dataset=control_dataset),
+        check_dataset=lambda name, control_dataset="": server_mod._ensure_fizgig_dataset(
+            name, control_dataset=control_dataset, upload=False),
+        autostart=False,
+    )
+    restarted.tick()
+    refreshed = restarted.list()[0]
+    assert refreshed["dataset_cached"] is True
+    assert refreshed["dataset_fingerprint"] == first["dataset_fingerprint"]
+    assert len(fake.uploads) == 1
+
+    # The same legacy row must not reuse the remote copy after a local edit.
+    (dataset / "0035.txt").write_text("cache_demo, restart sees a correction\n")
+    restarted.stop_worker()
+    fake.run_state = "idle"
+    restarted._jobs[0]["status"] = "queued"
+    for key in ("dataset_cached", "dataset_uploaded", "dataset_fingerprint",
+                "dataset_remote", "dataset_cache_error"):
+        restarted._jobs[0].pop(key, None)
+    restarted._save_locked()
+    restarted.tick()
+    changed = restarted.list()[0]
+    assert changed["dataset_cached"] is False
+    assert changed["dataset_uploaded"]["files"] == 37
+    assert len(fake.uploads) == 2
 
 
 def test_training_queue_api_test_approve_and_samples(queue_api):

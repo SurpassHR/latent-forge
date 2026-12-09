@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 
@@ -17,7 +18,8 @@ from fastapi.testclient import TestClient
 import server as server_mod
 from ldp.fizgig import (FizgigClient, FizgigError, build_dataset_zip,
                         build_train_values, load_config, make_upload_zip,
-                        public_config, save_config)
+                        plan_train_cmd, public_config, resolve_train_overrides,
+                        save_config)
 from ldp.trainqueue import TrainingConflictError, TrainingQueue
 from tests.test_filters import make_png
 
@@ -27,6 +29,7 @@ SCHEMA = {
         "key": "krea2", "display_name": "Krea 2", "media": ["photo"],
         "edit_training": True,
         "presets": [{"name": "Krea 2 · 1024", "values": {"NETWORK_DIM": "8"}}],
+        "n_blocks": 28,
         "form": {"sections": [{"title": "Output", "rows": [
             {"key": "LORA_NAME", "kind": "entry", "default": ""},
             {"key": "MAX_TRAIN_EPOCHS", "kind": "entry", "default": "12"},
@@ -39,11 +42,69 @@ SCHEMA = {
             {"key": "DATASET_CAPTION_EXT", "kind": "entry", "default": ".txt"},
             {"key": "ENABLE_BUCKET", "kind": "check", "default": True},
             {"key": "SAMPLE_ENABLED", "kind": "check", "default": True},
+            {"key": "FAMILY_PRECISION", "kind": "choice", "default": "Auto (fits your free VRAM)",
+             "choices": ["Auto (fits your free VRAM)", "bf16 (full precision)",
+                         "INT8 (8-bit, fastest)", "4-bit NF4 (smallest)"]},
+            {"key": "OPTIMIZER_TYPE", "kind": "choice", "default": "adamw8bit",
+             "choices": ["adamw8bit", "adamw", "adafactor", "muon"]},
+            {"key": "LEARNING_RATE", "kind": "entry", "default": "4e-4"},
+            {"key": "NETWORK_DIM", "kind": "entry", "default": "4"},
+            {"key": "NETWORK_ALPHA", "kind": "entry", "default": "4"},
+            {"key": "SAVE_EVERY_N_EPOCHS", "kind": "cadence", "default": "1"},
+            {"key": "COMPILE_BLOCKS", "kind": "choice", "default": "Auto",
+             "choices": ["Auto", "On", "Off"]},
+            {"key": "BLOCKS_SWAP", "kind": "combo", "default": "Auto (detect from GPU)",
+             "choices": ["Auto (detect from GPU)", "0  (No swap)", "4  (Light)",
+                         "8  (Moderate)", "0", "1", "2", "4", "8"]},
+            {"key": "GRADIENT_ACCUMULATION", "kind": "entry", "default": "1"},
+            {"key": "STAGE_MP", "kind": "choice", "default": "Off",
+             "choices": ["Off", "0.25", "0.37", "0.5", "0.75"]},
+            {"key": "MASKED_TRAINING", "kind": "check", "default": False},
+            {"key": "SAMPLE_EVERY_N_EPOCHS", "kind": "cadence", "default": "1"},
             {"key": "NOTE", "kind": "note", "default": "ignored"},
         ]}]},
     }],
     "order": ["krea2"],
 }
+
+
+_FAKE_PRECISION = {
+    "Auto (fits your free VRAM)": "auto",
+    "bf16 (full precision)": "bf16",
+    "INT8 (8-bit, fastest)": "int8",
+    "4-bit NF4 (smallest)": "nf4",
+}
+
+
+def fake_train_cmd(values: dict) -> list[str]:
+    """The small slice of Fizgig's train command the override tests need."""
+    cmd = ["python", "train.py"]
+    for flag, key in (("--network_dim", "NETWORK_DIM"),
+                      ("--network_alpha", "NETWORK_ALPHA"),
+                      ("--learning_rate", "LEARNING_RATE"),
+                      ("--save_every_n_epochs", "SAVE_EVERY_N_EPOCHS"),
+                      ("--optimizer_type", "OPTIMIZER_TYPE"),
+                      ("--sample_every_n_epochs", "SAMPLE_EVERY_N_EPOCHS")):
+        if key in values and values[key] != "":
+            cmd += [flag, str(values[key])]
+    compile_blocks = str(values.get("COMPILE_BLOCKS") or "").lower()
+    if compile_blocks in {"auto", "on", "off"}:
+        cmd += ["--compile_blocks", compile_blocks]
+    blocks = str(values.get("BLOCKS_SWAP") or "")
+    if blocks and not blocks.lower().startswith("auto"):
+        match = re.match(r"\d+", blocks)
+        if match:
+            cmd += ["--blocks_to_swap", match.group()]
+    try:
+        accumulation = int(str(values.get("GRADIENT_ACCUMULATION") or 1))
+    except ValueError:
+        accumulation = 1
+    if accumulation > 1:
+        cmd += ["--gradient_accumulation_steps", str(accumulation)]
+    cmd += ["--precision", _FAKE_PRECISION.get(str(values.get("FAMILY_PRECISION") or ""), "auto")]
+    if values.get("MASKED_TRAINING") is True:
+        cmd.append("--masked_training")
+    return cmd
 
 
 class FakeFizgig:
@@ -182,7 +243,9 @@ class FakeFizgig:
                     outer.plan_values = json.loads(body or b"{}").get("values") or {}
                     self._json({"problems": outer.plan_problems, "warnings": outer.plan_warnings,
                                 "dataset_toml": outer.dataset_toml,
-                                "stages": [{"name": "Cache"}, {"name": "Training"}]})
+                                "stages": [{"name": "Cache"},
+                                           {"name": "Training",
+                                            "cmd": fake_train_cmd(outer.plan_values)}]})
                 elif path == "/api/start":
                     outer.started = True
                     outer.run_state = "running"
@@ -1457,6 +1520,172 @@ def test_enqueue_echoes_resolved_i2i_overrides_and_estimate(queue_api, dataset):
     assert created["estimate"]["eta_seconds"] > 0
     assert created["job"]["sample_prompts"] == ["portrait, soft light"]
     assert created["job"]["sample_prompt"] == "portrait, soft light"
+
+
+def test_override_types_and_enums_are_normalised():
+    overrides = {
+        "FAMILY_PRECISION": "bf16",
+        "OPTIMIZER_TYPE": "adamw",
+        "LEARNING_RATE": "1e-4",
+        "NETWORK_DIM": "8.0",
+        "NETWORK_ALPHA": "8",
+        "SAVE_EVERY_N_EPOCHS": "2",
+        "COMPILE_BLOCKS": "on",
+        "BLOCKS_SWAP": "4",
+        "GRADIENT_ACCUMULATION": "2",
+        "STAGE_MP": "0.25",
+        "MASKED_TRAINING": "false",
+        "SAMPLE_EVERY_N_EPOCHS": "3",
+    }
+    _family, values = build_train_values(
+        SCHEMA, "krea2", lora_name="demo", epochs=4, overrides=overrides)
+    assert values["FAMILY_PRECISION"] == "bf16 (full precision)"
+    assert values["OPTIMIZER_TYPE"] == "adamw"
+    assert values["LEARNING_RATE"] == pytest.approx(1e-4)
+    assert values["NETWORK_DIM"] == 8
+    assert values["NETWORK_ALPHA"] == 8.0
+    assert values["SAVE_EVERY_N_EPOCHS"] == 2
+    assert values["COMPILE_BLOCKS"] == "On"
+    assert values["BLOCKS_SWAP"] == "4"
+    assert values["GRADIENT_ACCUMULATION"] == 2
+    assert values["STAGE_MP"] == "0.25"
+    assert values["MASKED_TRAINING"] is False
+    assert values["SAMPLE_EVERY_N_EPOCHS"] == 3
+    _family, truthy = build_train_values(
+        SCHEMA, "krea2", lora_name="demo", epochs=4,
+        overrides={"MASKED_TRAINING": "true"})
+    assert truthy["MASKED_TRAINING"] is True
+    _family, floats = build_train_values(
+        SCHEMA, "krea2", lora_name="demo", epochs=4,
+        overrides={"NETWORK_DIM": 8.0, "NETWORK_ALPHA": 8.0})
+    assert floats["NETWORK_DIM"] == 8
+    assert floats["NETWORK_ALPHA"] == 8.0
+    _family, enum_labels = build_train_values(
+        SCHEMA, "krea2", lora_name="demo", epochs=4,
+        overrides={"BLOCKS_SWAP": "4  (Light)", "STAGE_MP": "Off",
+                   "COMPILE_BLOCKS": "OFF"})
+    assert enum_labels["BLOCKS_SWAP"] == "4  (Light)"
+    assert enum_labels["STAGE_MP"] == "Off"
+    assert enum_labels["COMPILE_BLOCKS"] == "Off"
+
+
+def test_override_rejects_invalid_values_and_unsupported_keys():
+    family = next(item for item in SCHEMA["families"] if item["key"] == "krea2")
+    applied, ignored, warnings = resolve_train_overrides(family, {
+        "FAMILY_PRECISION": "fp16",
+        "OPTIMIZER_TYPE": "bogus",
+        "LEARNING_RATE": "0",
+        "NETWORK_DIM": 8.5,
+        "NETWORK_ALPHA": "-1",
+        "SAVE_EVERY_N_EPOCHS": "0",
+        "COMPILE_BLOCKS": "sometimes",
+        "BLOCKS_SWAP": "99",
+        "GRADIENT_ACCUMULATION": "1.5",
+        "STAGE_MP": "0.9",
+        "MASKED_TRAINING": "maybe",
+        "UNKNOWN_KEY": 1,
+    })
+    assert applied == {}
+    assert set(ignored) == {
+        "FAMILY_PRECISION", "OPTIMIZER_TYPE", "LEARNING_RATE", "NETWORK_DIM",
+        "NETWORK_ALPHA", "SAVE_EVERY_N_EPOCHS", "COMPILE_BLOCKS", "BLOCKS_SWAP",
+        "GRADIENT_ACCUMULATION", "STAGE_MP", "MASKED_TRAINING", "UNKNOWN_KEY",
+    }
+    assert any("UNKNOWN_KEY" in warning for warning in warnings)
+    for key in set(ignored) - {"UNKNOWN_KEY"}:
+        assert any(key in warning for warning in warnings), key
+
+
+def test_override_key_missing_from_one_family_is_ignored():
+    schema = {"families": [{
+        "key": "acestep15xl", "display_name": "ACE-Step",
+        "presets": [],
+        "form": {"sections": [{"rows": [
+            {"key": "NETWORK_DIM", "kind": "entry", "default": "4"},
+            {"key": "FAMILY_PRECISION", "kind": "choice", "default": "Off",
+             "choices": ["Off"]},
+        ]}]},
+    }]}
+    family, values = build_train_values(
+        schema, "acestep15xl", lora_name="demo", epochs=1,
+        overrides={"NETWORK_DIM": 8, "COMPILE_BLOCKS": "On"})
+    assert values["NETWORK_DIM"] == 8
+    applied, ignored, warnings = resolve_train_overrides(family, {
+        "NETWORK_DIM": 8, "COMPILE_BLOCKS": "On"})
+    assert applied == {"NETWORK_DIM": 8}
+    assert ignored == ["COMPILE_BLOCKS"]
+    assert any("COMPILE_BLOCKS" in warning for warning in warnings)
+
+
+def test_dry_run_precision_override_reaches_plan_train_cmd(queue_api):
+    client, _queue, fake = queue_api
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 4, "dry_run": True,
+        "overrides": {"FAMILY_PRECISION": "bf16"},
+    }).json()
+    assert response["ok"] is True
+    assert response["overrides_applied"]["FAMILY_PRECISION"] == "bf16 (full precision)"
+    assert response["overrides_ignored"] == []
+    assert fake.plan_values["FAMILY_PRECISION"] == "bf16 (full precision)"
+    assert "--precision bf16" in response["plan"]["train_cmd"]
+    assert "--precision auto" not in response["plan"]["train_cmd"]
+    assert "--precision bf16" in response["train_cmd"]
+    assert plan_train_cmd(response["plan"]) == response["train_cmd"]
+
+
+def test_dry_run_masked_training_string_true_reaches_plan(queue_api):
+    client, _queue, _fake = queue_api
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 4, "dry_run": True,
+        "overrides": {"MASKED_TRAINING": "true"},
+    }).json()
+    assert response["overrides_applied"]["MASKED_TRAINING"] is True
+    assert "--masked_training" in response["plan"]["train_cmd"]
+
+
+def test_queue_start_applies_normalised_overrides(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    job = queue.enqueue({
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 4,
+        "overrides": {
+            "FAMILY_PRECISION": "bf16",
+            "OPTIMIZER_TYPE": "adamw",
+            "LEARNING_RATE": "1e-4",
+            "NETWORK_DIM": "8",
+            "NETWORK_ALPHA": "8",
+            "SAVE_EVERY_N_EPOCHS": "2",
+            "COMPILE_BLOCKS": "on",
+            "BLOCKS_SWAP": "4",
+            "GRADIENT_ACCUMULATION": "2",
+            "STAGE_MP": "0.25",
+            "MASKED_TRAINING": "false",
+            "SAMPLE_EVERY_N_EPOCHS": 3,
+        },
+    })
+    queue.tick()
+    running = queue.list()[0]
+    assert running["status"] == "running"
+    assert fake.plan_values["FAMILY_PRECISION"] == "bf16 (full precision)"
+    assert fake.plan_values["MASKED_TRAINING"] is False
+    assert fake.plan_values["COMPILE_BLOCKS"] == "On"
+    assert fake.plan_values["BLOCKS_SWAP"] == "4"
+    assert fake.plan_values["SAMPLE_EVERY_N_EPOCHS"] == 3
+    command = running["plan"]["train_cmd"]
+    assert "--precision bf16" in command
+    assert "--network_dim 8" in command
+    assert "--network_alpha 8.0" in command
+    assert "--learning_rate 0.0001" in command
+    assert "--save_every_n_epochs 2" in command
+    assert "--compile_blocks on" in command
+    assert "--blocks_to_swap 4" in command
+    assert "--gradient_accumulation_steps 2" in command
+    assert "--optimizer_type adamw" in command
+    assert "--masked_training" not in command
+    assert "--sample_every_n_epochs 3" in command
+    assert job["id"]
 
 
 def test_enqueue_resolves_and_caches_sample_reference_dataset(queue_api, tmp_path):

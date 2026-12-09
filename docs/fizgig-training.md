@@ -176,6 +176,17 @@ studio_train_enqueue(
 - 返回 `resolved_sample_references`、`sample_outputs_per_epoch`、`sample_warnings`；
   训练端按 `--sample_reference_dir` / `--sample_pairing` 配对，采样图文件名带 `_r{ref_idx}`。
 
+## 训练 overrides
+
+`overrides` 以当前 family 的 Fizgig form schema 为准，支持 `FAMILY_PRECISION`、`OPTIMIZER_TYPE`、
+`LEARNING_RATE`、`NETWORK_DIM` / `NETWORK_ALPHA`、`SAVE_EVERY_N_EPOCHS`、`COMPILE_BLOCKS`、
+`BLOCKS_SWAP`、`GRADIENT_ACCUMULATION`、`STAGE_MP`、`MASKED_TRAINING` 和原有的
+`SAMPLE_EVERY_N_EPOCHS`。值会按 form row 规范化：`check` 接受 `true`/`false`/`1`/`0`（字符串
+`"false"` 不会当成真），整数/浮点转成数值，枚举转成 Fizgig 的 choice 标签；`FAMILY_PRECISION`
+还接受 `bf16` / `int8` / `nf4` / `hqq` / `auto` 别名。该 family 没有的 key、非法枚举和非法数值
+进入 `overrides_ignored` 并出现在 `warnings` 中。`dry_run` 返回的 `plan.train_cmd` 是训练阶段的
+实际命令行，可直接核对 `--precision bf16` 等覆盖值。
+
 ## Agent 工具
 
 | 工具 | 作用 |

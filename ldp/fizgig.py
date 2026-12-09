@@ -630,6 +630,306 @@ def form_row(family: dict, key: str) -> dict:
     return {}
 
 
+def _family_value_keys(family: dict) -> set[str]:
+    """Every setting the family's schema names, including preset-only ones."""
+    keys = set(default_values(family))
+    for preset in family.get("presets") or []:
+        values = preset.get("values") if isinstance(preset, dict) else None
+        if isinstance(values, dict):
+            keys.update(str(key) for key in values)
+    return keys
+
+
+_INT_OVERRIDE_KEYS = {
+    "NETWORK_DIM", "SAVE_EVERY_N_EPOCHS", "GRADIENT_ACCUMULATION",
+    "SAMPLE_EVERY_N_EPOCHS", "MAX_TRAIN_EPOCHS", "SAMPLE_STEPS",
+    "SAMPLE_HEIGHT", "SAMPLE_WIDTH", "SAMPLE_SEED", "SEED", "BATCH_SIZE",
+    "KEEP_LAST_N_STATES", "LORA_LR_RATIO", "LOKR_FACTOR",
+}
+_FLOAT_OVERRIDE_KEYS = {
+    "LEARNING_RATE", "NETWORK_ALPHA", "SAMPLE_CFG_SCALE",
+    "FAMILY_TURBO_STRENGTH", "MAX_GRAD_NORM",
+}
+_BOOL_OVERRIDE_KEYS = {
+    "ADAPTIVE_LR", "BUCKET_NO_UPSCALE", "ENABLE_BUCKET", "ENABLE_CACHE",
+    "FACE_BOOST", "FAMILY_CONCEPT_BALANCE", "FAMILY_EDIT", "FAMILY_FAST_ID",
+    "FAMILY_FT_FUSED", "FAMILY_MP_FACECROPS_FIRST", "FAMILY_MP_MANUAL",
+    "FAMILY_PREVIEW_LOOK", "FAMILY_PREVIEW_SMALL", "FAMILY_REG_ON",
+    "FAMILY_SLIDER_ULTRA", "FAMILY_SUBJECT_FIX", "FAMILY_TRAINING_ADAPTER",
+    "FAMILY_TURBO_ON", "H3_CLIP_STILL", "H3_DISTILL", "H3_TRAIN_REFINER",
+    "H3_TREAD", "KREA2_AUTO_RECAPTION", "KREA2_LOSS_WATCH",
+    "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "MASKED_TRAINING",
+    "MINIMAX_IMAGE_LIKENESS_OPT", "MOSS_LORA_SFT", "MULTI_CAPTION",
+    "RECAPTION_REVISE", "SAMPLE_AT_FIRST", "SAMPLE_CHECKPOINT",
+    "SAMPLE_ENABLED", "SAMPLE_STRENGTHS", "SAVE_STATE",
+    "SAVE_STATE_ON_TRAIN_END", "TRAINING_MAPS", "TRAIN_SUBFOLDERS",
+    "TRAIN_SUBFOLDER_REPEATS",
+}
+# These are handled outside the form's numeric casts in Fizgig's own
+# ``form.inputs``; accepting them even on a schema that omits the row keeps the
+# existing sample-cadence behaviour intact.
+_SPECIAL_OVERRIDE_KEYS = {"SAMPLE_EVERY_N_EPOCHS"}
+# Presets can carry stale keys a family's driver does not actually expose
+# (ACE-Step's presets still name precision and block swap, but its form has no
+# such rows). These keys only apply when the family's form shows them.
+_FORM_ONLY_OVERRIDE_KEYS = {
+    "FAMILY_PRECISION", "COMPILE_BLOCKS", "BLOCKS_SWAP", "STAGE_MP",
+    "MASKED_TRAINING",
+}
+_TRUE_WORDS = {"true", "1", "yes", "on", "y"}
+_FALSE_WORDS = {"false", "0", "no", "off", "n"}
+
+
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in _TRUE_WORDS:
+            return True
+        if text in _FALSE_WORDS:
+            return False
+    raise ValueError(f"应为布尔值，收到 {value!r}")
+
+
+def _coerce_int(value: Any, *, minimum: int | None = None) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"应为整数，收到 {value!r}")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError(f"应为整数，收到 {value!r}")
+        number = int(value)
+    else:
+        try:
+            number = int(str(value).strip())
+        except (TypeError, ValueError):
+            # JSON sends 8.0 for an integral float often enough to accept it,
+            # but never silently truncate 8.5.
+            try:
+                as_float = float(str(value).strip())
+            except (TypeError, ValueError):
+                raise ValueError(f"应为整数，收到 {value!r}") from None
+            if not as_float.is_integer():
+                raise ValueError(f"应为整数，收到 {value!r}")
+            number = int(as_float)
+    if minimum is not None and number < minimum:
+        raise ValueError(f"不能小于 {minimum}，收到 {value!r}")
+    return number
+
+
+def _coerce_float(value: Any, *, minimum: float | None = None,
+                  exclusive: bool = False) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"应为数字，收到 {value!r}")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"应为数字，收到 {value!r}") from None
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError(f"应为有限数字，收到 {value!r}")
+    if minimum is not None and (number <= minimum if exclusive else number < minimum):
+        relation = "大于" if exclusive else "不小于"
+        raise ValueError(f"应{relation} {minimum}，收到 {value!r}")
+    return number
+
+
+def _precision_key(family: dict, choice: Any) -> str:
+    """The trainer key a family's Base precision label stands for."""
+    label = str(choice or "").strip()
+    explicit = family.get("precision_labels")
+    if isinstance(explicit, dict):
+        for key, value in explicit.items():
+            if label.casefold() == str(value).casefold():
+                return str(key).lower()
+    lowered = label.casefold()
+    if lowered.startswith("auto") or "auto" in lowered:
+        return "auto"
+    if "hqq" in lowered:
+        return "hqq"
+    if "bf16" in lowered:
+        return "bf16"
+    if "int8" in lowered:
+        return "int8"
+    if "nf4" in lowered or "4-bit" in lowered or "4bit" in lowered:
+        return "nf4"
+    return ""
+
+
+def _coerce_precision(family: dict, row: dict, value: Any) -> str:
+    choices = [str(choice) for choice in (row.get("choices") or [])]
+    raw = str(value or "").strip()
+    for choice in choices:
+        if raw.casefold() == choice.casefold():
+            return choice
+    aliases = {
+        "auto": "auto", "bf16": "bf16", "fp8": "bf16",
+        "int8": "int8", "8bit": "int8", "8-bit": "int8",
+        "nf4": "nf4", "4bit": "nf4", "4-bit": "nf4",
+        "hqq": "hqq",
+    }
+    wanted = aliases.get(raw.casefold(), "")
+    if wanted:
+        for choice in choices:
+            if _precision_key(family, choice) == wanted:
+                return choice
+    raise ValueError(f"不是该系列支持的精度，收到 {value!r}")
+
+
+def _coerce_choice(family: dict, key: str, row: dict, value: Any) -> str:
+    choices = [str(choice) for choice in (row.get("choices") or [])]
+    if not choices:
+        return str(value).strip()
+    if key == "FAMILY_PRECISION":
+        return _coerce_precision(family, row, value)
+    if key == "COMPILE_BLOCKS":
+        if isinstance(value, bool):
+            wanted = "on" if value else "off"
+        else:
+            wanted = str(value).strip().casefold()
+        for choice in choices:
+            if choice.casefold() == wanted:
+                return choice
+        raise ValueError(f"只能是 {' / '.join(choices)}，收到 {value!r}")
+    if key == "STAGE_MP":
+        text = str(value).strip()
+        if isinstance(value, bool):
+            text = "off" if not value else text
+        if text.casefold() in {"off", "none", "false", "0", "0.0"}:
+            off = next((choice for choice in choices if choice.casefold() == "off"), None)
+            if off is not None:
+                return off
+        for choice in choices:
+            if text.casefold() == choice.casefold():
+                return choice
+        try:
+            wanted = float(text)
+        except ValueError:
+            wanted = None
+        if wanted is not None:
+            for choice in choices:
+                try:
+                    if float(choice) == wanted:
+                        return choice
+                except ValueError:
+                    continue
+        raise ValueError(f"只能是 {' / '.join(choices)}，收到 {value!r}")
+    if key == "BLOCKS_SWAP":
+        text = str(value).strip()
+        if isinstance(value, bool):
+            raise ValueError(f"应为 Auto 或 0-{max(0, int(family.get('n_blocks') or 0) - 2)} 的整数，收到 {value!r}")
+        for choice in choices:
+            if text.casefold() == choice.casefold():
+                return choice
+        if text.casefold().startswith("auto"):
+            auto = next((choice for choice in choices
+                         if choice.casefold().startswith("auto")), None)
+            if auto is not None:
+                return auto
+        match = re.match(r"\d+", text)
+        try:
+            wanted = _coerce_int(match.group() if match else text, minimum=0)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from None
+        n_blocks = int(family.get("n_blocks") or 0)
+        if n_blocks and wanted > max(0, n_blocks - 2):
+            raise ValueError(f"不能超过 {max(0, n_blocks - 2)}，收到 {value!r}")
+        exact = next((choice for choice in choices if choice == str(wanted)), None)
+        if exact is not None:
+            return exact
+        labelled = next((choice for choice in choices if choice.startswith(f"{wanted} ")), None)
+        if labelled is not None:
+            return labelled
+        # ``swap_blocks`` in Fizgig's launch reads a bare number even when the
+        # combo's long label is not present in this schema revision.
+        return str(wanted)
+    raw = str(value).strip()
+    for choice in choices:
+        if raw == choice:
+            return choice
+    folded = raw.casefold()
+    for choice in choices:
+        if folded == choice.casefold():
+            return choice
+    raise ValueError(f"只能是 {' / '.join(choices)}，收到 {value!r}")
+
+
+def _normalize_override(family: dict, key: str, value: Any) -> Any:
+    row = form_row(family, key)
+    kind = str(row.get("kind") or "")
+    if kind == "check":
+        return _coerce_bool(value)
+    if kind in ("choice", "radio", "combo"):
+        return _coerce_choice(family, key, row, value)
+    if kind == "cadence" or key in _INT_OVERRIDE_KEYS:
+        minimum = 0 if key == "SAMPLE_EVERY_N_EPOCHS" else 1
+        return _coerce_int(value, minimum=minimum)
+    if key in _FLOAT_OVERRIDE_KEYS:
+        if key == "LEARNING_RATE":
+            return _coerce_float(value, minimum=0.0, exclusive=True)
+        return _coerce_float(value, minimum=0.0)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    return str(value).strip()
+
+
+def normalize_known_override(key: str, value: Any) -> Any:
+    """Best-effort typing when no family schema is reachable.
+
+    The real schema is authoritative for enums and bounds; this keeps the
+    obvious booleans and numbers from being echoed as truthy strings while
+    offline.
+    """
+    if key in _BOOL_OVERRIDE_KEYS:
+        return _coerce_bool(value)
+    if key in _INT_OVERRIDE_KEYS:
+        minimum = 0 if key == "SAMPLE_EVERY_N_EPOCHS" else 1
+        return _coerce_int(value, minimum=minimum)
+    if key in _FLOAT_OVERRIDE_KEYS:
+        if key == "LEARNING_RATE":
+            return _coerce_float(value, minimum=0.0, exclusive=True)
+        return _coerce_float(value, minimum=0.0)
+    return value
+
+
+def resolve_train_overrides(family: dict, overrides: dict[str, Any] | None) -> tuple[dict, list[str], list[str]]:
+    """Validate overrides against one family's form schema.
+
+    Returns ``(applied, ignored, warnings)``. A key the family does not show
+    is ignored, as is a value whose type or enum token the family cannot take.
+    """
+    applied: dict[str, Any] = {}
+    unknown: list[str] = []
+    invalid: list[str] = []
+    warnings: list[str] = []
+    supported = _family_value_keys(family)
+    for raw_key, value in (overrides or {}).items():
+        key = str(raw_key)
+        row = form_row(family, key)
+        if not row and key in _FORM_ONLY_OVERRIDE_KEYS:
+            unknown.append(key)
+            continue
+        if not row and key not in supported and key not in _SPECIAL_OVERRIDE_KEYS:
+            unknown.append(key)
+            continue
+        if value is None:
+            continue
+        try:
+            applied[key] = _normalize_override(family, key, value)
+        except ValueError as exc:
+            invalid.append(key)
+            warnings.append(f"overrides 取值无效，已忽略：{key}（{exc}）")
+    ignored = unknown + invalid
+    if unknown:
+        warnings.insert(0, f"未知 overrides 已忽略：{', '.join(unknown)}")
+    return applied, ignored, warnings
+
+
 def edit_kind_label(family: dict) -> str:
     """The family's FAMILY_KIND label that means Edit LoRA, or ""."""
     row = form_row(family, "FAMILY_KIND")
@@ -689,10 +989,34 @@ def build_train_values(schema: dict, family_key: str, *, lora_name: str,
     prompts = normalise_prompts(sample_prompt)
     if prompts:
         values["SAMPLE_PROMPT"] = "\n".join(prompts)
-    for key, value in (overrides or {}).items():
-        if value is not None and key in values:
-            values[key] = value
+    applied, _ignored, _warnings = resolve_train_overrides(family, overrides)
+    values.update(applied)
     return family, values
+
+
+def plan_train_cmd(plan: dict | None) -> str:
+    """The training stage's command line, for previews and assertions.
+
+    Fizgig answers ``/api/plan`` with ``stages[].cmd``; some builds also
+    expose a flat ``train_cmd``. Keep whichever is present.
+    """
+    if not isinstance(plan, dict):
+        return ""
+    flat = plan.get("train_cmd")
+    if isinstance(flat, str) and flat.strip():
+        return flat.strip()
+    for stage in plan.get("stages") or []:
+        if not isinstance(stage, dict):
+            continue
+        name = str(stage.get("name") or "").casefold()
+        if name not in {"training", "train"} and "training" not in name:
+            continue
+        cmd = stage.get("cmd")
+        if isinstance(cmd, str):
+            return cmd.strip()
+        if isinstance(cmd, (list, tuple)):
+            return " ".join(str(part) for part in cmd).strip()
+    return ""
 
 
 def make_upload_zip(dataset_dir: Path) -> Path:

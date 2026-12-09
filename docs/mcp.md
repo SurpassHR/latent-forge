@@ -322,7 +322,11 @@ Fizgig 连接保存在本机 `data/fizgig.json`，MCP 工具不会返回代理�
 控制集会直接报错。
 `overrides` 传 Fizgig 训练参数（如 `FAMILY_PRECISION` / `OPTIMIZER_TYPE` /
 `NETWORK_DIM`）；返回的 `overrides_applied` / `overrides_ignored` 是服务端按当前 family
-schema 解析后的实际结果，未知 key 会进 `overrides_ignored` 并给 `warnings`。返回还会带
+schema 解析后的实际结果，未知或该 family 没有的 key 会进 `overrides_ignored` 并给 `warnings`。
+值会先规范化：`check` 接受 `true`/`false`/`1`/`0`（字符串 `"false"` 不会当成真），数值项转成
+整数/浮点，枚举与 `FAMILY_PRECISION`（`bf16` / `int8` / `nf4` / `hqq` / `auto`）按 family
+choices 映射成 Fizgig 实际标签；非法值同样被忽略并给 warning。dry_run 的 `plan.train_cmd`
+是训练阶段的真实命令行，可直接核对 `--precision` 等参数。返回还会带
 `resolved_lora_name` 与 `estimate`（`total_steps` / `eta_seconds` / `usd_estimate`）。
 `on_conflict` 默认 `fail`：同名 LoRA 已在队列或 Fizgig 输出中时拒绝入队并返回结构化
 `conflict_details`（HTTP 409），不会启动训练。`suffix` 自动尝试 `<name>_2`、`<name>_3` …，

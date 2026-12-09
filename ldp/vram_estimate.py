@@ -64,7 +64,20 @@ _LABELS = {
 def precision_of(job: dict) -> str:
     """The base precision this job will run at (Auto means int8 for MOSS)."""
     raw = str((job.get("overrides") or {}).get("FAMILY_PRECISION") or "").strip()
-    return _LABELS.get(raw.lower(), "int8")
+    folded = raw.casefold()
+    if folded in _LABELS:
+        return _LABELS[folded]
+    if not folded or folded.startswith("auto"):
+        return "int8"
+    if "hqq" in folded:
+        return "nf4"
+    if "bf16" in folded or folded == "fp8":
+        return "bf16"
+    if "nf4" in folded or "4-bit" in folded or "4bit" in folded:
+        return "nf4"
+    if "int8" in folded or "8-bit" in folded or "8bit" in folded:
+        return "int8"
+    return "int8"
 
 
 def _interpolate(points: tuple[tuple[float, float], ...], megapixels: float) -> float:

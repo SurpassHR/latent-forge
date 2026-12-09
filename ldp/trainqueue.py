@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .train_store import TrainingStore
-from .fizgig import FizgigError, build_train_values
+from .fizgig import FizgigError, build_train_values, plan_train_cmd
 from .sample_prompts import normalise_prompts, prompt_for_sample, retarget_trigger
 
 
@@ -870,6 +870,8 @@ class TrainingQueue:
                 values["SAMPLE_PROMPT"] = "\n".join(
                     str(prompt) for prompt in job["sample_prompts_exact"])
             plan = client.plan(job["family"], values, str(remote["path"]))
+            if plan_train_cmd(plan) and not plan.get("train_cmd"):
+                plan = {**plan, "train_cmd": plan_train_cmd(plan)}
             job["values"] = values
             job["plan"] = plan
             problems = plan.get("problems") or []

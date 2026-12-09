@@ -77,7 +77,10 @@ from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
                         delete_instance as delete_fizgig_instance,
                         family_by_key, instance_connection as fizgig_instance_connection,
                         load_config, make_upload_zip,
+                        normalize_known_override,
+                        plan_train_cmd,
                         public_config, public_instances as fizgig_public_instances,
+                        resolve_train_overrides,
                         save_config,
                         select_instance as select_fizgig_instance,
                         update_instance as update_fizgig_instance)
@@ -3250,30 +3253,33 @@ def _override_preview(job: dict) -> tuple[dict, list[str], list[str]]:
         schema = FizgigClient(cfg["url"], cfg["proxy_token"],
                               password=cfg.get("password", ""),
                               timeout=5.0).schema()
-        _family, values = build_train_values(
-            schema, str(job.get("family") or "krea2"),
-            lora_name=str(job.get("lora_name") or job.get("name") or "lora"),
-            epochs=int(job.get("epochs") or 1),
-            megapixels=str(job.get("megapixels") or ""),
-            preset=str(job.get("preset") or ""),
-            sample_prompt=job.get("sample_prompts") or job.get("sample_prompt") or "",
-            train_mode=str(job.get("train_mode") or "t2i"),
-            edit_instruction=str(job.get("edit_instruction") or ""),
-            edit_dir=str(job.get("control_dataset") or "control"),
-            overrides=overrides,
-        )
-        applied = {key: values[key] for key in overrides if key in values}
-        ignored = [key for key in overrides if key not in values]
-        warnings = ([f"未知 overrides 已忽略：{', '.join(ignored)}"] if ignored else [])
-        return applied, ignored, warnings
     except Exception as exc:  # noqa: BLE001 - enqueue still works offline
-        applied = {key: value for key, value in overrides.items()
-                   if key in KNOWN_OVERRIDE_KEYS}
-        ignored = [key for key in overrides if key not in KNOWN_OVERRIDE_KEYS]
+        applied = {}
+        unknown = []
+        invalid = []
+        invalid_warnings = []
+        for key, value in overrides.items():
+            if key not in KNOWN_OVERRIDE_KEYS:
+                unknown.append(key)
+                continue
+            if value is None:
+                continue
+            try:
+                applied[key] = normalize_known_override(key, value)
+            except ValueError as exc:
+                invalid.append(key)
+                invalid_warnings.append(f"overrides 取值无效，已忽略：{key}（{exc}）")
+        ignored = unknown + invalid
         warnings = [f"Fizgig 暂不可达，overrides 将在启动时再校验：{exc}"]
-        if ignored:
-            warnings.append(f"未知 overrides 已忽略：{', '.join(ignored)}")
+        if unknown:
+            warnings.append(f"未知 overrides 已忽略：{', '.join(unknown)}")
+        warnings += invalid_warnings
         return applied, ignored, warnings
+    family = family_by_key(schema, str(job.get("family") or "krea2"))
+    if family is None:
+        return {}, list(overrides), [
+            f"未知训练系列 {job.get('family')!r}，overrides 已忽略"]
+    return resolve_train_overrides(family, overrides)
 
 
 def _training_estimate(job: dict) -> tuple[dict, dict]:
@@ -3497,6 +3503,9 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
             if preview["sample_prompts_exact"] is not None:
                 values["SAMPLE_PROMPT"] = "\n".join(preview["sample_prompts_exact"])
             plan = client.plan(preview["family"], values, folder)
+            train_cmd = plan_train_cmd(plan)
+            if train_cmd and not plan.get("train_cmd"):
+                plan = {**plan, "train_cmd": train_cmd}
             warnings += list(plan.get("warnings") or [])
             raw_toml = plan.get("dataset_toml") or plan.get("toml")
             if isinstance(raw_toml, str):
@@ -3549,6 +3558,7 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
         "control_dataset_cached": preview.get("control_dataset_cached"),
         "dataset_cache_error": preview.get("dataset_cache_error") or "",
         "plan": plan,
+        "train_cmd": plan_train_cmd(plan),
         "dataset_toml": dataset_toml,
         "plan_error": plan_error,
         "problems": plan.get("problems") or [],

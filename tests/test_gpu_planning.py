@@ -37,6 +37,10 @@ def test_estimate_uses_the_measured_family_figures():
 def test_precision_label_maps_to_the_trainer_keys():
     assert estimate.precision_of({"overrides": {"FAMILY_PRECISION": "INT8 (8-bit, fastest)"}}) == "int8"
     assert estimate.precision_of({"overrides": {"FAMILY_PRECISION": "4-bit NF4 (smallest)"}}) == "nf4"
+    assert estimate.precision_of({"overrides": {"FAMILY_PRECISION": "bf16"}}) == "bf16"
+    assert estimate.precision_of({"overrides": {"FAMILY_PRECISION": "bf16 (full precision)"}}) == "bf16"
+    assert estimate.precision_of({"overrides": {"FAMILY_PRECISION": "nf4"}}) == "nf4"
+    assert estimate.precision_of({"overrides": {"FAMILY_PRECISION": "auto"}}) == "int8"
     assert estimate.precision_of({}) == "int8"
 
 

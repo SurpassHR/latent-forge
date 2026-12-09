@@ -175,7 +175,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_fizgig_stop` | 停止当前训练（已保存的 epoch/state 保留） |
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
-| `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集 caption 生成多条采样 prompt |
+| `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集内容线索（显式 trigger、tags、非 instruction caption）生成多条采样 prompt |
 | `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集，`edit_instruction` 传入 i2i 逐对编辑说明 |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
 | `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务 |
@@ -308,8 +308,12 @@ Modal 应用的部署、Fizgig 唤醒和 `modal app stop` 当前不作为 agent 
 或非空 `control_dir` 按 i2i 入队；i2i 没有显式控制集时优先复用 `control_dataset`，其次在
 `_control/` 存在时使用 `<name>_start`。显式 `train_mode: t2i` 不会携带控制集；i2i 找不到
 控制集会直接报错。
-需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集 caption 生成），
+需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集内容线索生成），
 把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
+`instruction_mode` 的 i2i 数据集只使用显式 trigger、tags 和真正的 caption：逐对编辑指令
+以及 `0000.txt` 等 sidecar 文本不会进入 caption 上下文。排除后没有内容线索时生成通用预览，
+不会复制 instruction 原文或把它加到每条 prompt 前面；普通 t2i 和 `ps2_style` 这类把
+`edit_instruction` 单独存放的 i2i 数据集仍按 caption 生成。
 入队只给采样 prompt 加**显式声明的 trigger**（`dataset_info.json` / `job.json` /
 `t2i.json` / `i2i.json`）；没有显式 trigger 时保留调用方给的 prompt，不会读取
 `items.json` 或 `0000.txt` 的第一条 caption。

@@ -892,8 +892,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         def studio_train_queue() -> dict:
             return client.train_queue()
 
-        @tool("用 Studio 设置里选择的 Provider/模型，根据数据集 caption 生成多条 Fizgig 采样 prompt。"
-              "返回 prompts 列表；不会启动 GPU 训练。")
+        @tool("用 Studio 设置里选择的 Provider/模型，根据数据集内容线索（显式 trigger、"
+              "tags、非 instruction caption）生成多条 Fizgig 采样 prompt；i2i 编辑指令"
+              "不会当作 caption。返回 prompts 列表；不会启动 GPU 训练。")
         def studio_train_sample_prompts(dataset: str, count: int = 4,
                                         trigger: str = "", mode: str = "test",
                                         direction: str = "") -> dict:

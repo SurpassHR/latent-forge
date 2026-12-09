@@ -12,9 +12,9 @@ from fastapi.testclient import TestClient
 
 import server as server_mod
 from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
-                                ensure_trigger, generate_sample_prompts,
-                                normalise_prompts, prompt_for_sample,
-                                prompts_for_trigger)
+                                build_messages, ensure_trigger,
+                                generate_sample_prompts, normalise_prompts,
+                                prompt_for_sample, prompts_for_trigger)
 
 
 def test_prompt_for_sample_uses_the_preview_index():
@@ -109,6 +109,50 @@ def test_dataset_context_reads_legacy_txt_captions(tmp_path):
     assert context["captions"] == ["miku, 1girl, school uniform"]
 
 
+def test_instruction_mode_dataset_excludes_edit_text_from_captions(tmp_path):
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    instruction = "Remove the mosaic pixelation on the genitals."
+    content = "A silver-haired woman standing in a dim workshop."
+    (dataset / "dataset_info.json").write_text(json.dumps({
+        "type": "i2i",
+        "instruction_mode": True,
+        "edit_instruction": "Remove the censorship and keep the rest unchanged.",
+    }))
+    (dataset / "items.json").write_text(json.dumps([
+        {"file": "0000.png", "caption": instruction, "tags": ["1girl"]},
+        {"file": "0001.png", "caption": "Remove the black bar.",
+         "instruction": True, "tags": ["1girl", "bar"]},
+        {"file": "0002.png", "caption": content, "tags": ["night"]},
+    ]))
+    (dataset / "0000.txt").write_text(instruction + "\n")
+    (dataset / "0001.txt").write_text("Remove the black bar.\n")
+
+    context = dataset_prompt_context(dataset)
+
+    assert context["captions"] == [content]
+    assert all("Remove the" not in caption for caption in context["captions"])
+    assert context["tags"] == ["1girl", "bar", "night"]
+    messages = build_messages(
+        trigger="", captions=context["captions"], tags=context["tags"], count=2,
+    )
+    user_message = messages[1]["content"]
+    assert instruction not in user_message
+    assert "Remove the black bar." not in user_message
+    assert content in user_message
+
+
+def test_i2i_dataset_does_not_use_sidecar_txt_as_caption(tmp_path):
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "dataset_info.json").write_text(json.dumps({"type": "i2i"}))
+    (dataset / "0000.txt").write_text("Remove the mosaic pixelation.\n")
+
+    context = dataset_prompt_context(dataset)
+
+    assert context["captions"] == []
+
+
 def test_generate_prompts_adds_trigger_and_parses_chat_reply(prompt_stub):
     prompt_stub.reply = "1. portrait in soft light\n2. `miku, night street`\n3. portrait in soft light"
     prompts = generate_sample_prompts(
@@ -181,6 +225,36 @@ def test_endpoint_generates_with_the_configured_model(tmp_path, monkeypatch, pro
     ]
     assert body["provider_id"] == "studio_test"
     assert body["model_id"] == "prompt-stub"
+
+
+def test_endpoint_instruction_dataset_uses_generic_clues(
+        tmp_path, monkeypatch, prompt_stub):
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    _write_provider(tmp_path, prompt_stub)
+    dataset = tmp_path / "dataset" / "edit"
+    dataset.mkdir(parents=True)
+    instruction = "Remove the mosaic pixelation on the genitals."
+    (dataset / "dataset_info.json").write_text(json.dumps({
+        "type": "i2i", "instruction_mode": True,
+    }))
+    (dataset / "items.json").write_text(json.dumps([
+        {"file": "0000.png", "caption": instruction, "tags": []},
+    ]))
+    (dataset / "0000.txt").write_text(instruction + "\n")
+    prompt_stub.reply = "portrait in soft light"
+    server_mod.model_provider_registry._cache.clear()
+    client = TestClient(server_mod.app)
+
+    response = client.post("/api/train/sample-prompts", json={
+        "dataset": "edit", "count": 1, "mode": "test",
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.json()["prompts"] == ["portrait in soft light"]
+    user_message = prompt_stub.requests[0]["messages"][1]["content"]
+    assert "No dataset clues are available" in user_message
+    assert instruction not in user_message
+    assert "Captions:" not in user_message
 
 
 def test_endpoint_reports_an_unavailable_model(tmp_path, monkeypatch, prompt_stub):

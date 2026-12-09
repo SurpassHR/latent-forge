@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 采样 prompt 不使用 i2i 编辑指令
+
+- `dataset_prompt_context` 跳过 `items.json` 中 `instruction: true` 的条目；`dataset_info.instruction_mode` 为真时，也会识别并排除旧数据里被写成 caption 的编辑指令。
+- `instruction_mode` / `type: i2i` 数据集不再把 `dataset_dir/*.txt` 当 legacy caption，`0000.txt` 等 sidecar 编辑文本不会进入 `Captions:` 上下文；没有内容线索时走通用预览分支，不再用 instruction 兜底。
+- `studio_train_sample_prompts` 对没有 caption/tags/trigger 的 instruction 数据集也能生成通用 prompt，不会复制第一条 instruction 或给每条 prompt 加 instruction 前缀；普通 t2i 与 `ps2_style` 这类独立 `edit_instruction` 数据集的 caption 行为不变。
+- 补充 instruction_mode 新旧数据、sidecar txt 排除、`build_messages` 不泄漏 instruction 和 API 通用分支测试，并更新 MCP 文档。
+
 ### 训练入队显式 train_mode / control_dataset
 
 - `studio_train_enqueue`、`POST /api/train/queue` 与队列 job 新增 `train_mode`（`auto` / `t2i` / `i2i`，默认 `auto`）和 `control_dataset`；MCP → HTTP → 队列全程透传，解析后的实际值保存在 job 中。

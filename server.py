@@ -5167,10 +5167,6 @@ def generate_train_sample_prompts(body: SamplePromptsBody):
     trigger = body.trigger.strip() or str(context.get("trigger") or "")
     if not scheme_mod.uses_trigger(str(context.get("scheme") or "")):
         trigger = ""
-    if not context["captions"] and not context["tags"] and not trigger:
-        return JSONResponse({
-            "error": "这个数据集还没有 caption 或标签，无法推断采样提示词",
-        }, status_code=400)
     try:
         model_provider_registry.require_available(provider_id, model_id)
         provider = model_provider_registry.provider_connection(provider_id)

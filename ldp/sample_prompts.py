@@ -128,6 +128,53 @@ def _read_json(path: Path, fallback: Any) -> Any:
         return fallback
 
 
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().casefold() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+_INSTRUCTION_START = re.compile(
+    r"^(?:please\s+)?(?:remove|erase|eliminate|delete|replace|restore|"
+    r"reconstruct|reveal|convert|transform|change|make|turn|edit|modify|"
+    r"adjust|apply|add|insert|keep|leave|preserve|retain|redraw|reimagine|"
+    r"stylize|stylise|render|enhance|upscale|denoise|sharpen|crop|resize|"
+    r"swap|blend|uncensor|decensor|fix|clean|paint|draw)\b",
+    re.I,
+)
+_CJK_INSTRUCTION_START = re.compile(
+    r"^(?:请)?(?:移除|去掉|去除|删除|替换|恢复|重建|转换|改变|修改|调整|"
+    r"应用|添加|插入|保留|保持|重绘|增强|修复|放大|裁剪|消除|揭开|露出|"
+    r"遮盖|打码|去码)"
+)
+
+
+def _looks_like_edit_instruction(text: str) -> bool:
+    """Whether a caption reads like an i2i edit command rather than content."""
+    value = str(text or "").strip().strip("\"'`")
+    if not value:
+        return False
+    return bool(_INSTRUCTION_START.match(value) or _CJK_INSTRUCTION_START.match(value))
+
+
+def _instruction_texts(info: dict, cfg: dict, items: list[Any]) -> set[str]:
+    """Instruction text that must never become subject context."""
+    values: list[Any] = [info.get("edit_instruction"), cfg.get("edit_instruction")]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        marker = item.get("instruction")
+        if isinstance(marker, str):
+            values.append(marker)
+        values.append(item.get("instruction_text"))
+        values.append(item.get("edit_instruction"))
+    return {
+        re.sub(r"\s+", " ", str(value or "")).strip().strip("\"'`").casefold()
+        for value in values
+        if str(value or "").strip()
+    }
+
+
 def dataset_prompt_context(dataset_dir: Path, *, limit: int = 8) -> dict:
     """Subject clues for the model: trigger, captions and source tags."""
     info = _read_json(Path(dataset_dir) / "dataset_info.json", {})
@@ -138,9 +185,13 @@ def dataset_prompt_context(dataset_dir: Path, *, limit: int = 8) -> dict:
     scheme = scheme_mod.normalize(str(info.get("scheme") or cfg.get("scheme") or ""))
     if not scheme_mod.uses_trigger(scheme):
         trigger = ""
+    dataset_type = str(info.get("type") or cfg.get("type") or "").strip().casefold()
+    instruction_mode = _truthy(info.get("instruction_mode")) or _truthy(
+        cfg.get("instruction_mode"))
     raw_items = _read_json(Path(dataset_dir) / "items.json", [])
     if not isinstance(raw_items, list):
         raw_items = []
+    instructions = _instruction_texts(info, cfg, raw_items)
     captions: list[str] = []
     tags: list[str] = []
     seen_tags: set[str] = set()
@@ -148,7 +199,19 @@ def dataset_prompt_context(dataset_dir: Path, *, limit: int = 8) -> dict:
         if not isinstance(item, dict):
             continue
         caption = re.sub(r"\s+", " ", str(item.get("caption") or "")).strip()
-        if caption and caption not in captions and len(captions) < limit:
+        marker = item.get("instruction")
+        explicit_instruction = (
+            marker.strip().casefold() not in {"", "0", "false", "no", "off"}
+            if isinstance(marker, str) else bool(marker)
+        )
+        legacy_instruction = (
+            instruction_mode
+            and caption
+            and (caption.strip("\"'`").casefold() in instructions
+                 or _looks_like_edit_instruction(caption))
+        )
+        if (caption and not explicit_instruction and not legacy_instruction
+                and caption not in captions and len(captions) < limit):
             captions.append(caption[:MAX_CAPTION_CHARS])
         for tag in item.get("tags") or []:
             text = str(tag or "").strip()
@@ -156,9 +219,10 @@ def dataset_prompt_context(dataset_dir: Path, *, limit: int = 8) -> dict:
             if text and key not in seen_tags:
                 seen_tags.add(key)
                 tags.append(text)
-    if len(captions) < limit:
+    if len(captions) < limit and not instruction_mode and dataset_type != "i2i":
         # Legacy datasets may predate items.json; their captions are next to
-        # the images as kohya-style .txt files.
+        # the images as kohya-style .txt files.  i2i/instruction datasets are
+        # excluded: their sidecar text is an edit command, not subject content.
         for txt in sorted(Path(dataset_dir).glob("*.txt")):
             if len(captions) >= limit:
                 break

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 续训继承与覆盖采样设置
+
+- `studio_train_continue` / `POST /api/train/queue/{id}/continue` 新增 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 可选覆盖参数；未传时从 parent job 完整继承，不再回落到空的 `first_only`。
+- 显式覆盖会重新解析 `resolved_sample_references`、prompt 配对与远端参考图路径，续训 job 保留 `sample_*`、`resolved_sample_references`、`sample_warnings` 和 `sample_refs_remote_dir`。
+- 旧队列项可从 `run.values` 的 `SAMPLE_PROMPT` / `SAMPLE_REFERENCE` / `SAMPLE_REFERENCE_DIR` / `SAMPLE_PAIRING` / `SAMPLE_EVERY_N_EPOCHS` 恢复继承；worker 会把 job 的 `sample_every_n_epochs` 写入实际 plan。
+- 补充 MCP → HTTP → queue 的采样透传/继承、显式 dataset 覆盖与 legacy parent 恢复测试。
+
 ### Agent 自动打开最新对话
 
 - 进入 `#/agent` 时自动打开最近更新的持久对话；从侧栏或悬浮面板点「新对话」仍停留在空白输入页，不会被自动跳转覆盖。

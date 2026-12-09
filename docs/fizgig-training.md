@@ -197,6 +197,7 @@ studio_train_enqueue(
 - `GET /api/fizgig/download?path=`：仅允许输出目录中的 `.safetensors`。
 - `GET /api/train/queue`：全局队列、计数与当前 run。
 - `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt, train_mode: "auto"|"t2i"|"i2i", control_dataset}` 入队。`train_mode=auto` 由服务端读取 `data/dataset/<name>/dataset_info.json`：`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 未传 `control_dataset` 时复用已记录的 `control_dataset`，其次在 `_control/` 存在时用 `<name>_start`。解析后的实际控制集写入队列 job，后续 tick/approve/continue 不再按数据集名猜。
+- `POST /api/train/queue/{id}/continue`：`{target_epochs, mode: "after_current"|"now", confirm_stop}` 新增续训队列项。可选 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 覆盖父 job；未传的 `sample_*`、`resolved_sample_references`、`sample_warnings` 与 `sample_refs_remote_dir` 从父 job 继承。显式覆盖会重新解析参考图、prompt 配对与远端路径；续训调度（等待当前 run / `mode=now` 停止）不变。
 - `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?}`，测试通过后创建正式队列项。
 - `POST /api/train/queue/{id}/stop` / `retry` / `DELETE`：停止、重试或移除。
 - `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`：样例清单与图片代理。

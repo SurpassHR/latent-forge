@@ -188,7 +188,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集内容线索（显式 trigger、tags、非 instruction caption）生成多条采样 prompt |
 | `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集，`edit_instruction` 传入 i2i 逐对编辑说明；`overrides` 会回显实际生效/忽略项，并返回 `resolved_lora_name` 与 `estimate`；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 支持多参考图采样；`dry_run=true` 只预览、不建 job |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
-| `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务 |
+| `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务。不传 `sample_*` 时完整继承父 job 的参考图、pairing、prompt 与采样频率；传 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts_exact` / `sample_every_n_epochs` 时覆盖父值并重新解析本次参考图与远端路径 |
 | `studio_train_stop` | 停止队列中的某个 run |
 | `studio_train_retry` | 重试失败/中断/停止的队列项 |
 | `studio_train_samples` | 读取测试/正式 run 的生成样例图片 URL（优先本地缓存，容器停止后仍可查看） |
@@ -344,7 +344,11 @@ matrix 截断；参考图会上传到远端 `sample_refs/<dataset>/`，同一内
 如果训练中途发现步数不足，不要修改正在运行任务的 epochs：调用
 `studio_train_continue(job_id, target_epochs=18)` 会新增一个续训队列项，默认等当前 run
 完成后从 Fizgig 最新保存的 state 继续；`mode="now"` 会先停止当前 run，必须由用户确认并
-传 `confirm_stop=true`。
+传 `confirm_stop=true`。续训默认继承父 job 的 `sample_*`、`resolved_sample_references` 与
+`sample_warnings`；需要换参考图或 prompt 时显式传 `sample_reference_dataset` /
+`sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` /
+`sample_max_outputs` / `sample_prompts_exact` / `sample_every_n_epochs`，服务端会重新解析
+`resolved_sample_references`、prompt 与远端路径，未传的字段仍从父 job 继承。
 训练会占用 Modal GPU 并按分钟计费，开始前必须得到用户明确同意；不要自动 approve。
 
 **6) Agent 全流程工作流**

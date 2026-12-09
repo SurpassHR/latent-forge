@@ -1125,19 +1125,46 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         @tool("续训一个正式训练 run：target_epochs 是续训后的总 epochs（不是新增量），"
               "从 Fizgig 最新保存的 checkpoint 继续。mode=after_current 等当前 run 完成后再开始；"
               "mode=now 会先停止当前 run，必须由用户明确确认并传 confirm_stop=true。"
-              "不会原地修改正在运行任务的 epochs，而是新增一个 continue 队列项。")
+              "不会原地修改正在运行任务的 epochs，而是新增一个 continue 队列项。"
+              "不传 sample_* 时完整继承 parent job 的参考图、pairing、prompt 与采样频率；"
+              "传 sample_reference_dataset / sample_reference_dir / sample_references / "
+              "sample_pairing / sample_use_ref_captions / sample_max_outputs / "
+              "sample_prompts_exact / sample_every_n_epochs 时按新值重新解析本次采样。")
         def studio_train_continue(job_id: str, target_epochs: int,
                                   mode: str = "after_current",
-                                  confirm_stop: bool = False) -> dict:
+                                  confirm_stop: bool = False,
+                                  sample_reference_dataset: str | None = None,
+                                  sample_reference_dir: str | None = None,
+                                  sample_references: list[str] | None = None,
+                                  sample_pairing: str | None = None,
+                                  sample_use_ref_captions: bool | None = None,
+                                  sample_max_outputs: int | None = None,
+                                  sample_prompts: list[str] | None = None,
+                                  sample_prompts_exact: list[str] | None = None,
+                                  sample_every_n_epochs: int | None = None) -> dict:
             if mode not in ("after_current", "now"):
                 raise ValueError("mode 只能是 after_current 或 now")
             if mode == "now" and not confirm_stop:
                 raise ValueError("立即续训会中止当前 run；用户明确确认后传 confirm_stop=true")
-            return client.continue_training(job_id, {
+            body = {
                 "target_epochs": target_epochs,
                 "mode": mode,
                 "confirm_stop": confirm_stop,
-            })
+            }
+            for key, value in (
+                ("sample_reference_dataset", sample_reference_dataset),
+                ("sample_reference_dir", sample_reference_dir),
+                ("sample_references", sample_references),
+                ("sample_pairing", sample_pairing),
+                ("sample_use_ref_captions", sample_use_ref_captions),
+                ("sample_max_outputs", sample_max_outputs),
+                ("sample_prompts", sample_prompts),
+                ("sample_prompts_exact", sample_prompts_exact),
+                ("sample_every_n_epochs", sample_every_n_epochs),
+            ):
+                if value is not None:
+                    body[key] = value
+            return client.continue_training(job_id, body)
 
         @tool("停止全局队列中的某个训练 run（已保存的 epoch/state 保留）。")
         def studio_train_stop(job_id: str) -> dict:

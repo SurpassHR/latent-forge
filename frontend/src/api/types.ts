@@ -880,6 +880,15 @@ export interface TrainingContinueInput {
   target_epochs: number;
   mode?: 'after_current' | 'now';
   confirm_stop?: boolean;
+  sample_reference_dataset?: string;
+  sample_reference_dir?: string;
+  sample_references?: string[];
+  sample_pairing?: 'one_to_one' | 'matrix' | 'first_only';
+  sample_use_ref_captions?: boolean;
+  sample_max_outputs?: number;
+  sample_prompts?: string[];
+  sample_prompts_exact?: string[];
+  sample_every_n_epochs?: number;
 }
 
 export type ModalRuntimePhase =

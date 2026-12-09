@@ -585,7 +585,7 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
             "studio_fizgig_run", "studio_fizgig_run_logs",
             "studio_fizgig_stop", "studio_fizgig_outputs",
             "studio_train_queue", "studio_train_enqueue",
-            "studio_train_approve", "studio_train_stop",
+            "studio_train_approve", "studio_train_continue", "studio_train_stop",
             "studio_train_retry", "studio_train_samples",
             "studio_modal_status", "studio_modal_start", "studio_modal_stop",
             "studio_modal_config_update",
@@ -784,6 +784,46 @@ def test_studio_train_enqueue_sends_sample_reference_options(studio_server, stud
     assert body["sample_pairing"] == "matrix"
     assert body["sample_use_ref_captions"] is True
     assert body["sample_max_outputs"] == 8
+
+
+def test_studio_train_continue_sends_sample_overrides(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_continue", {
+        "job_id": "tq_1", "target_epochs": 18,
+        "sample_reference_dataset": "decensor_sample_refs",
+        "sample_reference_dir": "/tmp/refs",
+        "sample_references": ["1.jpg", "2.jpg"],
+        "sample_pairing": "matrix",
+        "sample_use_ref_captions": False,
+        "sample_max_outputs": 8,
+        "sample_prompts": ["first", "second"],
+        "sample_prompts_exact": ["first", "second"],
+        "sample_every_n_epochs": 2,
+    })
+    body = [c for c in studio.calls
+            if c["path"] == "/api/train/queue/tq_1/continue"][0]["body"]
+    assert body["target_epochs"] == 18
+    assert body["sample_reference_dataset"] == "decensor_sample_refs"
+    assert body["sample_reference_dir"] == "/tmp/refs"
+    assert body["sample_references"] == ["1.jpg", "2.jpg"]
+    assert body["sample_pairing"] == "matrix"
+    assert body["sample_use_ref_captions"] is False
+    assert body["sample_max_outputs"] == 8
+    assert body["sample_prompts"] == ["first", "second"]
+    assert body["sample_prompts_exact"] == ["first", "second"]
+    assert body["sample_every_n_epochs"] == 2
+
+
+def test_studio_train_continue_omits_unset_sample_fields(studio_server, studio):
+    studio_server.connect()
+    studio_server.call_ok("studio_train_continue", {
+        "job_id": "tq_1", "target_epochs": 18,
+    })
+    body = [c for c in studio.calls
+            if c["path"] == "/api/train/queue/tq_1/continue"][0]["body"]
+    assert body == {
+        "target_epochs": 18, "mode": "after_current", "confirm_stop": False,
+    }
 
 
 def test_studio_train_enqueue_sends_dry_run(studio_server, studio):

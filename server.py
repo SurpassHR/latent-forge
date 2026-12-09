@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 from datetime import datetime
 import hashlib
 import io
@@ -98,7 +99,7 @@ from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
                                 prompts_for_trigger,
                                 retarget_trigger)
 from ldp.trainpack import bucket_fit, write_pack
-from ldp.trainqueue import TrainingQueue
+from ldp.trainqueue import TrainingQueue, inherited_sample_fields
 from ldp.workflows import WorkflowManager
 from ldp.node_workflows import NodeWorkflowError, NodeWorkflowManager
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
@@ -5513,6 +5514,17 @@ class TrainingContinueBody(BaseModel):
     target_epochs: int = Field(ge=1, le=500)
     mode: str = "after_current"
     confirm_stop: bool = False
+    # ``None`` means "inherit the parent job"; an explicit value (including
+    # false/empty) overrides it for this continuation only.
+    sample_reference_dataset: str | None = Field(default=None, max_length=64)
+    sample_reference_dir: str | None = Field(default=None, max_length=500)
+    sample_references: list[str] | None = None
+    sample_pairing: str | None = None
+    sample_use_ref_captions: bool | None = None
+    sample_max_outputs: int | None = Field(default=None, ge=1, le=200)
+    sample_prompts: list[str] | None = None
+    sample_prompts_exact: list[str] | None = None
+    sample_every_n_epochs: int | None = Field(default=None, ge=0, le=1000)
 
 
 class SamplePromptsBody(BaseModel):
@@ -5709,14 +5721,210 @@ def approve_training(job_id: str, body: TrainingApproveBody):
         return _queue_error(exc)
 
 
+CONTINUE_SAMPLE_SOURCE_FIELDS = (
+    "sample_reference_dataset",
+    "sample_reference_dir",
+    "sample_references",
+)
+CONTINUE_SAMPLE_FIELDS = CONTINUE_SAMPLE_SOURCE_FIELDS + (
+    "sample_pairing",
+    "sample_use_ref_captions",
+    "sample_max_outputs",
+    "sample_prompts",
+    "sample_prompts_exact",
+    "sample_every_n_epochs",
+)
+
+
+def _continue_sample_overrides(parent: dict, body: dict) -> dict | None:
+    """Resolve explicit continuation sampling overrides, or inherit the parent.
+
+    ``None`` means the request carried no sample_* key: the queue copies the
+    parent's plan verbatim.  Explicit values override the corresponding field
+    and re-run reference pairing so prompts, resolved references and remote
+    paths all describe this continuation, not the parent.
+    """
+    explicit = {key: body[key] for key in CONTINUE_SAMPLE_FIELDS
+                if key in body and body[key] is not None}
+    if not explicit:
+        return None
+
+    base = inherited_sample_fields(parent)
+    parent_dataset = base["sample_reference_dataset"]
+    parent_dir = base["sample_reference_dir"]
+    parent_refs = list(base["sample_references"])
+    parent_has_source = bool(parent_dataset or parent_dir or parent_refs
+                             or base["resolved_sample_references"])
+    source_explicit = any(key in explicit for key in CONTINUE_SAMPLE_SOURCE_FIELDS)
+
+    dataset = str(explicit.get("sample_reference_dataset", parent_dataset) or "")
+    reference_dir = str(explicit.get("sample_reference_dir", parent_dir) or "")
+    # A newly selected source replaces the other inherited source kind; mixing
+    # a dataset with the parent's directory would silently resolve the wrong
+    # folder (``resolve`` prefers sample_reference_dataset).
+    if "sample_reference_dataset" in explicit and dataset:
+        reference_dir = str(explicit.get("sample_reference_dir", "") or "")
+    elif "sample_reference_dir" in explicit and reference_dir:
+        dataset = str(explicit.get("sample_reference_dataset", "") or "")
+    if "sample_references" in explicit:
+        refs = [str(value) for value in explicit["sample_references"] or []]
+    elif source_explicit:
+        # Re-enumerate a changed source; reuse the parent's exact subset when
+        # the source is unchanged so an explicit dataset override is a no-op.
+        moved = dataset != parent_dataset or reference_dir != parent_dir
+        refs = [] if moved else parent_refs
+    else:
+        refs = parent_refs
+
+    pairing = explicit.get("sample_pairing")
+    if pairing is None:
+        # An old parent that never stored a source also stored the implicit
+        # ``first_only`` placeholder.  A fresh explicit source should use the
+        # same default as a new enqueue instead of inheriting that placeholder.
+        pairing = ("one_to_one" if source_explicit and not parent_has_source
+                   else base["sample_pairing"])
+    pairing = str(pairing or "first_only")
+
+    if "sample_prompts_exact" in explicit:
+        prompts = [str(prompt) for prompt in explicit["sample_prompts_exact"] or []]
+        exact = list(prompts)
+    elif "sample_prompts" in explicit:
+        prompts = [str(prompt) for prompt in explicit["sample_prompts"] or []]
+        exact = list(prompts)
+    else:
+        prompts = list(base["sample_prompts"])
+        exact = copy.deepcopy(base["sample_prompts_exact"])
+
+    use_captions = bool(explicit.get("sample_use_ref_captions",
+                                     base["sample_use_ref_captions"]))
+    max_outputs = int(explicit.get("sample_max_outputs", base["sample_max_outputs"]))
+    every = int(explicit.get("sample_every_n_epochs", base["sample_every_n_epochs"]))
+    cleared = source_explicit and not dataset and not reference_dir and not refs
+    resolve_needed = (
+        not cleared
+        and (source_explicit or any(key in explicit for key in (
+            "sample_pairing", "sample_use_ref_captions", "sample_max_outputs")))
+        and bool(dataset or reference_dir or refs
+                 or base["resolved_sample_references"])
+    )
+
+    if resolve_needed:
+        sample = sample_refs_mod.resolve(
+            DATA_DIR,
+            name=str(parent.get("name") or ""),
+            control_dataset=str(parent.get("control_dataset") or ""),
+            sample_reference_dataset=dataset,
+            sample_reference_dir=reference_dir,
+            sample_references=refs or None,
+            sample_pairing=pairing,
+            sample_prompts=prompts or None,
+            sample_use_ref_captions=use_captions,
+            sample_max_outputs=max_outputs,
+            sample_every_n_epochs=every,
+        )
+        if sample["explicit"]:
+            prompts = [str(prompt) for prompt in sample["prompts"] or []]
+            exact = list(prompts)
+            same_refs = ([str(path) for path in sample["refs"]]
+                         == list(base["sample_references"]))
+            if sample["refs"] and same_refs and base["sample_refs_remote_dir"]:
+                # Same files, same Fizgig folder: re-pair prompts locally and
+                # keep the parent's remote paths instead of re-uploading.
+                remote = str(base["sample_refs_remote_dir"])
+                _set_sample_ref_remotes(sample, remote)
+                upload = {
+                    "sample_refs_cached": True,
+                    "sample_refs_uploaded": 0,
+                    "sample_refs_bytes": 0,
+                    "sample_refs_remote_dir": remote,
+                }
+            elif sample["refs"]:
+                upload = _upload_sample_refs(str(parent.get("name") or ""), sample)
+            else:
+                upload = {
+                    "sample_refs_cached": False,
+                    "sample_refs_uploaded": 0,
+                    "sample_refs_bytes": 0,
+                    "sample_refs_remote_dir": "",
+                }
+            return {
+                "sample_reference_dataset": sample["sample_reference_dataset"],
+                "sample_reference_dir": sample["sample_reference_dir"],
+                "sample_references": list(sample["sample_references"]),
+                "sample_pairing": sample["sample_pairing"],
+                "sample_use_ref_captions": bool(sample["sample_use_ref_captions"]),
+                "sample_max_outputs": int(sample["sample_max_outputs"]),
+                "sample_every_n_epochs": int(sample["sample_every_n_epochs"]),
+                "sample_outputs_per_epoch": int(sample["sample_outputs_per_epoch"]),
+                "resolved_sample_references": list(sample["resolved_sample_references"]),
+                "sample_warnings": list(sample["sample_warnings"]),
+                **upload,
+                "sample_prompt": "\n".join(prompts),
+                "sample_prompts": prompts,
+                "sample_prompts_exact": exact,
+            }
+        # A remote-only parent has no local files to re-pair.  Keep its resolved
+        # references and only apply the explicit knobs.
+        return {
+            **base,
+            "sample_pairing": pairing,
+            "sample_use_ref_captions": use_captions,
+            "sample_max_outputs": max_outputs,
+            "sample_every_n_epochs": every,
+            "sample_prompt": "\n".join(prompts),
+            "sample_prompts": prompts,
+            "sample_prompts_exact": exact,
+        }
+
+    if cleared:
+        resolved: list[dict] = []
+        warnings: list[str] = []
+        uploads = 0
+        uploaded_bytes = 0
+        cached = False
+        remote = ""
+    else:
+        resolved = copy.deepcopy(base["resolved_sample_references"])
+        warnings = list(base["sample_warnings"])
+        uploads = int(base["sample_refs_uploaded"])
+        uploaded_bytes = int(base["sample_refs_bytes"])
+        cached = bool(base["sample_refs_cached"])
+        remote = str(base["sample_refs_remote_dir"])
+    return {
+        "sample_reference_dataset": dataset,
+        "sample_reference_dir": reference_dir,
+        "sample_references": refs,
+        "sample_pairing": "first_only" if cleared else pairing,
+        "sample_use_ref_captions": use_captions,
+        "sample_max_outputs": max_outputs,
+        "sample_every_n_epochs": every,
+        "sample_outputs_per_epoch": 0 if cleared else int(base["sample_outputs_per_epoch"]),
+        "resolved_sample_references": resolved,
+        "sample_warnings": warnings,
+        "sample_refs_uploaded": uploads,
+        "sample_refs_bytes": uploaded_bytes,
+        "sample_refs_cached": cached,
+        "sample_refs_remote_dir": remote,
+        "sample_prompt": "\n".join(prompts),
+        "sample_prompts": prompts,
+        "sample_prompts_exact": exact,
+    }
+
+
 @app.post("/api/train/queue/{job_id}/continue")
 def continue_training(job_id: str, body: TrainingContinueBody):
     try:
+        parent = next((job for job in training_queue.list()
+                       if job.get("id") == job_id), None)
+        if parent is None:
+            raise KeyError(job_id)
+        sample = _continue_sample_overrides(parent, body.model_dump(exclude_none=True))
         job = training_queue.continue_job(
             job_id,
             target_epochs=body.target_epochs,
             mode=body.mode,
             confirm_stop=body.confirm_stop,
+            sample=sample,
         )
         return {"ok": True, "job": job, **training_queue.summary()}
     except Exception as exc:  # noqa: BLE001

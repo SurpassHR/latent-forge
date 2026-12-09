@@ -40,6 +40,116 @@ def _safe_lora(value: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "_", str(value or "").strip()).strip(". ")[:80]
 
 
+def _as_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+SAMPLE_JOB_FIELDS = (
+    "sample_reference_dataset",
+    "sample_reference_dir",
+    "sample_references",
+    "sample_pairing",
+    "sample_use_ref_captions",
+    "sample_max_outputs",
+    "sample_every_n_epochs",
+    "sample_outputs_per_epoch",
+    "resolved_sample_references",
+    "sample_warnings",
+    "sample_refs_uploaded",
+    "sample_refs_bytes",
+    "sample_refs_cached",
+    "sample_refs_remote_dir",
+    "sample_prompt",
+    "sample_prompts",
+    "sample_prompts_exact",
+)
+
+
+def inherited_sample_fields(parent: dict) -> dict[str, Any]:
+    """Copy a parent job's sampling plan, including pre-multi-ref rows.
+
+    Queue rows created before multi-reference sampling existed only stored
+    prompts at the top level; their actual sampling values live in the Fizgig
+    run snapshot.  Reading both keeps a continuation on the same plan instead
+    of silently falling back to ``first_only``/empty references.
+    """
+    run = parent.get("run") if isinstance(parent.get("run"), dict) else {}
+    values = run.get("values") if isinstance(run.get("values"), dict) else {}
+    overrides = parent.get("overrides") if isinstance(parent.get("overrides"), dict) else {}
+
+    exact = parent.get("sample_prompts_exact")
+    exact = [str(prompt) for prompt in exact] if isinstance(exact, list) else None
+    prompts = parent.get("sample_prompts")
+    if isinstance(exact, list):
+        prompts = list(exact)
+    elif not isinstance(prompts, list) or not prompts:
+        prompts = normalise_prompts(parent.get("sample_prompt")
+                                    or values.get("SAMPLE_PROMPT") or "")
+    prompts = [str(prompt) for prompt in prompts or []]
+
+    refs = parent.get("sample_references")
+    refs = [str(value) for value in refs] if isinstance(refs, list) else []
+    raw_resolved = parent.get("resolved_sample_references")
+    resolved = ([copy.deepcopy(item) for item in raw_resolved
+                 if isinstance(item, dict)] if isinstance(raw_resolved, list) else [])
+    remote_dir = str(parent.get("sample_refs_remote_dir")
+                     or values.get("SAMPLE_REFERENCE_DIR") or "")
+    if not resolved and values.get("SAMPLE_REFERENCE"):
+        remote = str(values["SAMPLE_REFERENCE"])
+        resolved = [{
+            "ref": Path(remote).name,
+            "local": "",
+            "remote": remote,
+            "prompt": prompts[0] if prompts else "",
+        }]
+    if not refs and resolved:
+        refs = [str(item["local"]) for item in resolved if item.get("local")]
+
+    pairing = str(parent.get("sample_pairing") or values.get("SAMPLE_PAIRING") or "")
+    if not pairing:
+        pairing = "one_to_one" if len(resolved) > 1 or len(refs) > 1 else "first_only"
+
+    every = parent.get("sample_every_n_epochs")
+    if not _as_int(every, 0):
+        # Rows written before the field was inherited can carry 0 while the
+        # override/run snapshot still remembers the real interval.
+        for candidate in (overrides.get("SAMPLE_EVERY_N_EPOCHS"),
+                          values.get("SAMPLE_EVERY_N_EPOCHS")):
+            if _as_int(candidate, 0) > 0:
+                every = candidate
+                break
+    outputs = parent.get("sample_outputs_per_epoch")
+    if outputs is None:
+        outputs = len(resolved) if resolved else len(prompts)
+    max_outputs = parent.get("sample_max_outputs")
+    if max_outputs is None:
+        max_outputs = values.get("SAMPLE_MAX_OUTPUTS")
+
+    return {
+        "sample_reference_dataset": str(parent.get("sample_reference_dataset") or ""),
+        "sample_reference_dir": str(parent.get("sample_reference_dir") or ""),
+        "sample_references": refs,
+        "sample_pairing": pairing,
+        "sample_use_ref_captions": bool(parent.get("sample_use_ref_captions")),
+        "sample_max_outputs": max(1, _as_int(max_outputs, 12)),
+        "sample_every_n_epochs": max(0, _as_int(every, 0)),
+        "sample_outputs_per_epoch": max(0, _as_int(outputs, 0)),
+        "resolved_sample_references": resolved,
+        "sample_warnings": ([str(item) for item in parent.get("sample_warnings") or []]
+                            if isinstance(parent.get("sample_warnings"), list) else []),
+        "sample_refs_uploaded": max(0, _as_int(parent.get("sample_refs_uploaded"), 0)),
+        "sample_refs_bytes": max(0, _as_int(parent.get("sample_refs_bytes"), 0)),
+        "sample_refs_cached": bool(parent.get("sample_refs_cached")),
+        "sample_refs_remote_dir": remote_dir,
+        "sample_prompt": "\n".join(prompts),
+        "sample_prompts": prompts,
+        "sample_prompts_exact": exact,
+    }
+
+
 class TrainingQueue:
     """Persisted FIFO training plans with a test -> approval -> formal gate."""
 
@@ -511,6 +621,8 @@ class TrainingQueue:
                                if item.get("remote")]
                 if remote_refs:
                     values["SAMPLE_REFERENCE"] = remote_refs[0]
+            if job.get("sample_every_n_epochs"):
+                values["SAMPLE_EVERY_N_EPOCHS"] = int(job["sample_every_n_epochs"])
             if job.get("sample_prompts_exact") is not None:
                 values["SAMPLE_PROMPT"] = "\n".join(
                     str(prompt) for prompt in job["sample_prompts_exact"])
@@ -814,13 +926,16 @@ class TrainingQueue:
 
     def continue_job(self, job_id: str, *, target_epochs: int,
                      mode: str = "after_current",
-                     confirm_stop: bool = False) -> dict:
+                     confirm_stop: bool = False,
+                     sample: dict[str, Any] | None = None) -> dict:
         """Queue a continuation from a run's newest checkpoint.
 
         ``target_epochs`` is the new total, never an increment.  The source
         job is not edited: a new ``continue`` job waits for it (or stops it
         first with explicit confirmation) and resumes through Fizgig's own
-        ``/api/runs/continue`` endpoint.
+        ``/api/runs/continue`` endpoint.  ``sample`` is a fully resolved
+        sampling override from the HTTP layer; without it the parent's
+        sampling plan is inherited verbatim.
         """
         with self._lock:
             self._ensure_loaded()
@@ -864,7 +979,12 @@ class TrainingQueue:
                         pass
                     parent["status"] = "stopped"
                     parent["ended"] = _now()
-            prompts = copy.deepcopy(parent.get("sample_prompts") or [])
+            sample_fields = inherited_sample_fields(parent)
+            if sample is not None:
+                sample_fields.update({
+                    key: copy.deepcopy(sample[key]) for key in SAMPLE_JOB_FIELDS
+                    if key in sample
+                })
             job = {
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "name": parent.get("name") or "",
@@ -881,23 +1001,7 @@ class TrainingQueue:
                 "train_mode": parent.get("train_mode") or "t2i",
                 "edit_instruction": parent.get("edit_instruction") or "",
                 "control_dataset": parent.get("control_dataset") or "",
-                "sample_reference_dataset": parent.get("sample_reference_dataset") or "",
-                "sample_reference_dir": parent.get("sample_reference_dir") or "",
-                "sample_references": list(parent.get("sample_references") or []),
-                "sample_pairing": parent.get("sample_pairing") or "first_only",
-                "sample_use_ref_captions": bool(parent.get("sample_use_ref_captions")),
-                "sample_max_outputs": int(parent.get("sample_max_outputs") or 12),
-                "sample_every_n_epochs": int(parent.get("sample_every_n_epochs") or 0),
-                "sample_outputs_per_epoch": int(parent.get("sample_outputs_per_epoch") or 0),
-                "resolved_sample_references": list(parent.get("resolved_sample_references") or []),
-                "sample_warnings": list(parent.get("sample_warnings") or []),
-                "sample_refs_uploaded": int(parent.get("sample_refs_uploaded") or 0),
-                "sample_refs_bytes": int(parent.get("sample_refs_bytes") or 0),
-                "sample_refs_cached": bool(parent.get("sample_refs_cached")),
-                "sample_refs_remote_dir": parent.get("sample_refs_remote_dir") or "",
-                "sample_prompt": parent.get("sample_prompt") or "",
-                "sample_prompts": prompts,
-                "sample_prompts_exact": copy.deepcopy(parent.get("sample_prompts_exact")),
+                **sample_fields,
                 "parent_job": parent.get("id"),
                 "parent_test": None,
                 "target_epochs": target,

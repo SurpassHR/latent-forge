@@ -990,6 +990,167 @@ def test_training_queue_api_continue_creates_a_new_job(queue_api):
     assert fake.continue_calls == [{"id": "fr_demo", "more": "18"}]
 
 
+def test_training_queue_api_continue_inherits_sample_settings(queue_api, tmp_path):
+    client, queue, _fake = queue_api
+    refs = tmp_path / "raw" / "decensor_sample_refs"
+    refs.mkdir(parents=True)
+    for index, text in enumerate(("edit one", "edit two", "edit three"), start=1):
+        (refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (refs / f"{index}.txt").write_text(text)
+    parent = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 12,
+        "sample_reference_dataset": "decensor_sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+        "overrides": {"SAMPLE_EVERY_N_EPOCHS": 3},
+    }).json()["job"]
+    assert parent["sample_prompts"] == ["edit one", "edit two", "edit three"]
+    queue._jobs[0]["status"] = "completed"
+
+    response = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 18,
+    })
+    assert response.status_code == 200, response.text
+    child = response.json()["job"]
+    for key in (
+        "sample_reference_dataset", "sample_reference_dir", "sample_references",
+        "sample_pairing", "sample_use_ref_captions", "sample_max_outputs",
+        "sample_every_n_epochs", "sample_outputs_per_epoch",
+        "resolved_sample_references", "sample_warnings", "sample_prompts",
+        "sample_prompts_exact", "sample_prompt", "sample_refs_remote_dir",
+    ):
+        assert child[key] == parent[key], key
+    assert child["sample_pairing"] == "one_to_one"
+    assert child["sample_every_n_epochs"] == 3
+    assert [item["prompt"] for item in child["resolved_sample_references"]] == [
+        "edit one", "edit two", "edit three",
+    ]
+
+
+def test_training_queue_api_continue_overrides_sample_settings(queue_api, tmp_path):
+    client, queue, _fake = queue_api
+    parent_refs = tmp_path / "raw" / "decensor_sample_refs"
+    other_refs = tmp_path / "raw" / "other_refs"
+    parent_refs.mkdir(parents=True)
+    other_refs.mkdir(parents=True)
+    for index, text in enumerate(("parent one", "parent two", "parent three"), start=1):
+        (parent_refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (parent_refs / f"{index}.txt").write_text(text)
+    for index, text in enumerate(("new one", "new two"), start=1):
+        (other_refs / f"{index}.png").write_bytes(make_png(size=(720, 720)))
+        (other_refs / f"{index}.txt").write_text(text)
+    parent = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 12,
+        "sample_reference_dataset": "decensor_sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+        "overrides": {"SAMPLE_EVERY_N_EPOCHS": 3},
+    }).json()["job"]
+    queue._jobs[0]["status"] = "completed"
+
+    response = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 18,
+        "sample_reference_dataset": "other_refs",
+        "sample_pairing": "one_to_one",
+        "sample_use_ref_captions": False,
+        "sample_max_outputs": 5,
+        "sample_prompts_exact": ["new prompt one", "new prompt two"],
+        "sample_every_n_epochs": 2,
+    })
+    assert response.status_code == 200, response.text
+    child = response.json()["job"]
+    assert child["sample_reference_dataset"] == "other_refs"
+    assert all("other_refs" in item["local"] for item in child["resolved_sample_references"])
+    assert child["sample_references"] != parent["sample_references"]
+    assert child["sample_pairing"] == "one_to_one"
+    assert child["sample_use_ref_captions"] is False
+    assert child["sample_max_outputs"] == 5
+    assert child["sample_every_n_epochs"] == 2
+    assert child["sample_prompts"] == ["new prompt one", "new prompt two"]
+    assert child["sample_prompts_exact"] == ["new prompt one", "new prompt two"]
+    assert [item["prompt"] for item in child["resolved_sample_references"]] == [
+        "new prompt one", "new prompt two",
+    ]
+    assert child["sample_refs_remote_dir"].endswith("/sample_refs/demo")
+
+
+def test_training_queue_api_continue_reexplicit_same_dataset_matches_parent(
+        queue_api, tmp_path):
+    client, queue, _fake = queue_api
+    refs = tmp_path / "raw" / "decensor_sample_refs"
+    refs.mkdir(parents=True)
+    for index, text in enumerate(("edit one", "edit two", "edit three"), start=1):
+        (refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (refs / f"{index}.txt").write_text(text)
+    parent = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 12,
+        "sample_reference_dataset": "decensor_sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+    }).json()["job"]
+    queue._jobs[0]["status"] = "completed"
+
+    response = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 18,
+        "sample_reference_dataset": "decensor_sample_refs",
+    })
+    assert response.status_code == 200, response.text
+    child = response.json()["job"]
+    assert child["sample_reference_dataset"] == parent["sample_reference_dataset"]
+    assert child["resolved_sample_references"] == parent["resolved_sample_references"]
+    assert child["sample_prompts"] == parent["sample_prompts"]
+    assert child["sample_refs_remote_dir"] == parent["sample_refs_remote_dir"]
+
+
+def test_training_queue_api_continue_accepts_refs_for_a_legacy_parent(
+        queue_api, tmp_path):
+    client, queue, _fake = queue_api
+    refs = tmp_path / "raw" / "decensor_sample_refs"
+    refs.mkdir(parents=True)
+    for index, text in enumerate(("edit one", "edit two", "edit three"), start=1):
+        (refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (refs / f"{index}.txt").write_text(text)
+    parent = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "epochs": 12,
+        "sample_prompts_exact": ["old one", "old two", "old three", "old four"],
+    }).json()["job"]
+    # Mirror a pre-c8543ace row: prompts exist, but no sample reference keys.
+    queue._jobs[0].update({
+        "sample_reference_dataset": "",
+        "sample_reference_dir": "",
+        "sample_references": [],
+        "sample_pairing": "first_only",
+        "sample_use_ref_captions": False,
+        "sample_max_outputs": 12,
+        "sample_every_n_epochs": 0,
+        "sample_outputs_per_epoch": 0,
+        "resolved_sample_references": [],
+        "sample_warnings": [],
+        "sample_refs_remote_dir": "",
+        "status": "completed",
+        "run": {"values": {"SAMPLE_PROMPT": "\n".join(
+            ["old one", "old two", "old three", "old four"])}},
+    })
+
+    response = client.post(f"/api/train/queue/{parent['id']}/continue", json={
+        "target_epochs": 18,
+        "sample_reference_dataset": "decensor_sample_refs",
+    })
+    assert response.status_code == 200, response.text
+    child = response.json()["job"]
+    assert child["sample_reference_dataset"] == "decensor_sample_refs"
+    assert child["sample_pairing"] == "one_to_one"
+    assert child["sample_prompts"] == ["old one", "old two", "old three", "old four"]
+    assert len(child["resolved_sample_references"]) == 3
+    assert [item["ref"] for item in child["resolved_sample_references"]] == [
+        "1.png", "2.png", "3.png",
+    ]
+    assert [item["prompt"] for item in child["resolved_sample_references"]] == [
+        "old one", "old two", "old three",
+    ]
+
+
 def test_training_queue_api_prefixes_the_dataset_trigger(queue_api):
     client, _queue, _fake = queue_api
     created = client.post("/api/train/queue", json={
@@ -1216,3 +1377,45 @@ def test_queue_keeps_mode_and_control_through_approve_continue_and_rename(fake, 
     assert by_id[formal["id"]]["control_dataset"] == "demo_start"
     assert by_id[custom["id"]]["control_dataset"] == "other_start"
     assert all(job["train_mode"] == "i2i" for job in by_id.values())
+
+
+def test_continue_inherits_legacy_sample_values_from_run_snapshot(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    parent = queue.enqueue({"name": "demo", "strategy": "formal",
+                            "lora_name": "demo", "epochs": 6})
+    queue._jobs[0].pop("sample_prompts_exact", None)
+    queue._jobs[0]["sample_prompts"] = []
+    queue._jobs[0]["sample_prompt"] = ""
+    queue._jobs[0].update({
+        "sample_reference_dataset": "",
+        "sample_reference_dir": "",
+        "sample_references": [],
+        "sample_pairing": "",
+        "sample_use_ref_captions": False,
+        "sample_max_outputs": 12,
+        "sample_every_n_epochs": 0,
+        "sample_outputs_per_epoch": 0,
+        "resolved_sample_references": [],
+        "sample_warnings": [],
+        "sample_refs_remote_dir": "",
+        "overrides": {},
+        "run": {"values": {
+            "SAMPLE_PROMPT": "legacy one\nlegacy two\nlegacy three",
+            "SAMPLE_REFERENCE": "/remote/sample_refs/1.png",
+            "SAMPLE_REFERENCE_DIR": "/remote/sample_refs",
+            "SAMPLE_PAIRING": "one_to_one",
+            "SAMPLE_EVERY_N_EPOCHS": 3,
+            "SAMPLE_MAX_OUTPUTS": "12",
+        }},
+        "status": "completed",
+    })
+
+    child = queue.continue_job(parent["id"], target_epochs=12)
+    assert child["sample_prompts"] == ["legacy one", "legacy two", "legacy three"]
+    assert child["sample_pairing"] == "one_to_one"
+    assert child["sample_every_n_epochs"] == 3
+    assert child["sample_refs_remote_dir"] == "/remote/sample_refs"
+    assert child["resolved_sample_references"] == [{
+        "ref": "1.png", "local": "", "remote": "/remote/sample_refs/1.png",
+        "prompt": "legacy one",
+    }]

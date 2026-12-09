@@ -191,7 +191,7 @@ studio_train_enqueue(
 | `studio_fizgig_outputs` | LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 跨数据集的全局队列 |
 | `studio_modal_config_update` | 修改 GPU / auto_stop / min_containers / scaledown_seconds |
-| `studio_train_enqueue` | 加入 test/formal 队列；`train_mode` 取 auto / t2i / i2i，`control_dataset` 指定远端控制集，`overrides` 回显实际生效项；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 指定多参考图采样 |
+| `studio_train_enqueue` | 加入 test/formal 队列；`train_mode` 取 auto / t2i / i2i，`control_dataset` 指定远端控制集，`on_conflict=fail\|suffix\|overwrite` 处理同名输出，`overrides` 回显实际生效项；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 指定多参考图采样 |
 | `studio_train_approve` | 看样例后确认正式训练 |
 | `studio_train_stop` / `studio_train_retry` | 停止 / 重试队列项 |
 | `studio_train_samples` | 测试/正式 run 的样例图片 |
@@ -214,8 +214,8 @@ studio_train_enqueue(
 - `GET /api/fizgig/outputs`：输出 run 与文件（带 `download` URL）。
 - `GET /api/fizgig/download?path=`：仅允许输出目录中的 `.safetensors`。
 - `GET /api/train/queue`：全局队列、计数与当前 run。
-- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt, train_mode: "auto"|"t2i"|"i2i", control_dataset}` 入队。`train_mode=auto` 由服务端读取 `data/dataset/<name>/dataset_info.json`：`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 未传 `control_dataset` 时复用已记录的 `control_dataset`，其次在 `_control/` 存在时用 `<name>_start`。解析后的实际控制集写入队列 job，后续 tick/approve/continue 不再按数据集名猜。返回 `dataset_cached`、`dataset_uploaded`、`dataset_fingerprint` 与 `dataset_remote`；`dry_run=true` 只做只读指纹判断，不上传。
+- `POST /api/train/queue`：`{name, strategy: "test"|"formal", family, lora_name, epochs, megapixels, preset, sample_prompt, train_mode: "auto"|"t2i"|"i2i", control_dataset, on_conflict}` 入队。`train_mode=auto` 由服务端读取 `data/dataset/<name>/dataset_info.json`：`type: i2i` 或非空 `control_dir` 判为 i2i；i2i 未传 `control_dataset` 时复用已记录的 `control_dataset`，其次在 `_control/` 存在时用 `<name>_start`。解析后的实际控制集写入队列 job，后续 tick/approve/continue 不再按数据集名猜。返回 `dataset_cached`、`dataset_uploaded`、`dataset_fingerprint` 与 `dataset_remote`；`dry_run=true` 只做只读指纹判断，不上传。`on_conflict` 默认 `fail`，同名输出存在时返回 409 和 `conflict_details`；`suffix` 自动选下一个 `<name>_N` 并把实际 `resolved_lora_name` 写入 job；`overwrite` 只有显式选择时才保留原名并使用 Fizgig 的覆盖路径，不会由 Studio 删除文件。
 - `POST /api/train/queue/{id}/continue`：`{target_epochs, mode: "after_current"|"now", confirm_stop}` 新增续训队列项。可选 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 覆盖父 job；未传的 `sample_*`、`resolved_sample_references`、`sample_warnings` 与 `sample_refs_remote_dir` 从父 job 继承。续训前同样重新校验数据集指纹，返回 `dataset_cached` / `dataset_uploaded`；父 run 仍在跑时只读预检，真正上传在继续训练前完成。显式覆盖会重新解析参考图、prompt 配对与远端路径；续训调度（等待当前 run / `mode=now` 停止）不变。
-- `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?}`，测试通过后创建正式队列项。
+- `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?, on_conflict?}`，测试通过后创建正式队列项；`on_conflict` 使用同一套 fail / suffix / overwrite 语义。`continue` 直接续接原 Fizgig run，不分配新的输出名，因此不接收 `on_conflict`。
 - `POST /api/train/queue/{id}/stop` / `retry` / `DELETE`：停止、重试或移除。
 - `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`：样例清单与图片代理。

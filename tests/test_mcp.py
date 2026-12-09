@@ -725,19 +725,22 @@ def test_studio_train_queue_tools_hit_the_queue_endpoints(studio_server, studio)
 
     studio_server.call_ok("studio_train_enqueue", {
         "name": "demo", "strategy": "test", "family": "krea2",
-        "epochs": 6, "megapixels": "1.0",
+        "epochs": 6, "megapixels": "1.0", "on_conflict": "suffix",
     })
     enqueue = [c for c in studio.calls if c["path"] == "/api/train/queue"
                and c["method"] == "POST"][0]
     assert enqueue["body"]["name"] == "demo"
     assert enqueue["body"]["strategy"] == "test"
     assert enqueue["body"]["epochs"] == 6
+    assert enqueue["body"]["on_conflict"] == "suffix"
 
     studio_server.call_ok("studio_train_approve", {
-        "job_id": "tq_1", "epochs": 8, "confirm_user_approval": True,
+        "job_id": "tq_1", "epochs": 8, "on_conflict": "overwrite",
+        "confirm_user_approval": True,
     })
     approve = [c for c in studio.calls if c["path"] == "/api/train/queue/tq_1/approve"][0]
     assert approve["body"]["epochs"] == 8
+    assert approve["body"]["on_conflict"] == "overwrite"
 
     studio_server.call_ok("studio_train_samples", {"job_id": "tq_1"})
     assert "/api/train/queue/tq_1/samples" in studio.paths()
@@ -936,6 +939,11 @@ def test_studio_train_enqueue_schema_exposes_edit_instruction(studio_server):
     tools = {t["name"]: t for t in studio_server.tools()}
     schema = tools["studio_train_enqueue"]["inputSchema"]
     assert schema["properties"]["edit_instruction"]["type"] == "string"
+    on_conflict = schema["properties"]["on_conflict"]
+    assert on_conflict["type"] == "string"
+    assert on_conflict["default"] == "fail"
+    approve_schema = tools["studio_train_approve"]["inputSchema"]
+    assert approve_schema["properties"]["on_conflict"]["default"] == "fail"
 
 
 def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):

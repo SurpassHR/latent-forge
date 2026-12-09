@@ -1060,7 +1060,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  "sample_reference_dataset / sample_reference_dir / sample_references "
                                  "可指定多张采样参考图，sample_pairing=one_to_one|matrix|first_only，"
                                  "sample_use_ref_captions=true 时优先读同名 .txt；dry_run=true "
-                                 "只返回解析结果/估算/plan，不创建 job、不上传参考图。")
+                                 "只返回解析结果/估算/plan，不创建 job、不上传参考图。"
+                                 "on_conflict=fail|suffix|overwrite（默认 fail）：同名输出已存在时"
+                                 "fail 拒绝、suffix 自动加 _2/_3 后缀、overwrite 仅在显式选择时"
+                                 "覆盖同名输出；返回值带 resolved_lora_name 与 conflict_resolution。")
         def studio_train_enqueue(name: str, strategy: str = "test",
                                  family: str = "", lora_name: str = "",
                                  epochs: int = 0, megapixels: str = "",
@@ -1079,6 +1082,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  sample_use_ref_captions: bool = False,
                                  sample_max_outputs: int = 12,
                                  dry_run: bool = False,
+                                 on_conflict: str = "fail",
                                  overrides: dict | None = None) -> dict:
             body = {"name": name, "strategy": strategy, "family": family,
                     "lora_name": lora_name, "megapixels": megapixels,
@@ -1092,6 +1096,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                     "sample_pairing": sample_pairing,
                     "sample_use_ref_captions": sample_use_ref_captions,
                     "sample_max_outputs": sample_max_outputs,
+                    "on_conflict": on_conflict,
                     "dry_run": dry_run}
             if sample_reference_dataset is not None:
                 body["sample_reference_dataset"] = sample_reference_dataset
@@ -1111,13 +1116,15 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
         @tool("通过一个 waiting_approval 的测试 run，安排正式高分辨率训练。"
                                  "只有用户看过测试生成结果并明确同意后，传 "
-                                 "confirm_user_approval=true 才能调用。")
+                                 "confirm_user_approval=true 才能调用。on_conflict=fail|suffix|overwrite "
+                                 "决定正式输出名已存在时拒绝、自动加后缀还是显式覆盖。")
         def studio_train_approve(job_id: str, epochs: int = 0,
                                  megapixels: str = "",
+                                 on_conflict: str = "fail",
                                  confirm_user_approval: bool = False) -> dict:
             if not confirm_user_approval:
                 raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
-            body = {"megapixels": megapixels}
+            body = {"megapixels": megapixels, "on_conflict": on_conflict}
             if epochs:
                 body["epochs"] = epochs
             return client.approve_training(job_id, body)
@@ -1232,6 +1239,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
             sample_prompts: list[str] | None = None,
             test_epochs: int = 2, test_megapixels: str = "0.25",
             formal_epochs: int = 12, formal_megapixels: str = "1.0",
+            on_conflict: str = "fail",
             repeats: int = 10, batch_size: int = 1, tag_dropout: float = 0.0,
             no_shuffle: bool = False, download_artifacts: bool = True,
             confirm_spend: bool = False,
@@ -1247,7 +1255,8 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                 "sample_prompt": sample_prompt, "sample_prompts": sample_prompts,
                 "test_epochs": test_epochs,
                 "test_megapixels": test_megapixels, "formal_epochs": formal_epochs,
-                "formal_megapixels": formal_megapixels, "repeats": repeats,
+                "formal_megapixels": formal_megapixels, "on_conflict": on_conflict,
+                "repeats": repeats,
                 "batch_size": batch_size, "tag_dropout": tag_dropout,
                 "no_shuffle": no_shuffle, "download_artifacts": download_artifacts,
                 "confirm_spend": confirm_spend,
@@ -1265,10 +1274,11 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
               "必须由用户当轮明确确认并传 confirm_user_approval=true，不得自动调用。")
         def studio_workflow_approve_test(workflow_id: str, epochs: int = 0,
                                          megapixels: str = "",
+                                         on_conflict: str = "fail",
                                          confirm_user_approval: bool = False) -> dict:
             if not confirm_user_approval:
                 raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
-            body = {"megapixels": megapixels}
+            body = {"megapixels": megapixels, "on_conflict": on_conflict}
             if epochs:
                 body["epochs"] = epochs
             return client.approve_workflow_test(workflow_id, body)

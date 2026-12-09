@@ -847,6 +847,7 @@ export interface TrainingEnqueueInput {
   formal_epochs?: number;
   formal_megapixels?: string;
   force?: boolean;
+  on_conflict?: 'fail' | 'suffix' | 'overwrite';
   overrides?: Record<string, unknown>;
   train_mode?: 'auto' | 't2i' | 'i2i';
   edit_instruction?: string;
@@ -874,6 +875,7 @@ export interface SamplePromptResult {
 export interface TrainingApproveInput {
   epochs?: number;
   megapixels?: string;
+  on_conflict?: 'fail' | 'suffix' | 'overwrite';
 }
 
 export interface TrainingContinueInput {

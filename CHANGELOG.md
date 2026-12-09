@@ -9,6 +9,13 @@
 - enqueue 与 continue 在复用远端数据集前重新比较指纹和远端 folder 路径；变化时重新上传。返回 `dataset_cached: true|false`，上传时返回 `dataset_uploaded: {files, bytes, ...}`。
 - 补充内容变化重传、未变化/仅改 mtime 跳过、continue 复检、重启持久化与 legacy job 重算测试。
 
+### 训练入队同名 LoRA 冲突策略
+
+- `studio_train_enqueue`、`POST /api/train/queue` 与 `studio_train_approve` 新增 `on_conflict: fail | suffix | overwrite`，默认 `fail`；同名输出已存在时返回结构化 `conflict_details`，不会先建 job 再在 worker 里 blocked。
+- `suffix` 自动选择 `_2`、`_3` … 中第一个在本地队列与 Fizgig 输出中都未占用的名称，并在响应/job 中回显 `requested_lora_name`、`resolved_lora_name` 与 `conflict_resolution`。
+- `overwrite` 只有调用方显式选择时才保留原名并让该 job 使用 Fizgig 的显式覆盖路径；Studio 不删除输出目录或无关文件。`dry_run` 同样展示冲突检测与最终名称。
+- 非法 `on_conflict` 值返回 400；补充 fail/suffix/overwrite、dry-run、approve 与 MCP schema 测试。
+
 ### 续训继承与覆盖采样设置
 
 - `studio_train_continue` / `POST /api/train/queue/{id}/continue` 新增 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts` / `sample_prompts_exact` / `sample_every_n_epochs` 可选覆盖参数；未传时从 parent job 完整继承，不再回落到空的 `first_only`。

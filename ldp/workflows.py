@@ -348,6 +348,7 @@ class WorkflowManager:
             "test_megapixels": str(body.get("test_megapixels") or "0.25"),
             "formal_epochs": max(1, int(body.get("formal_epochs") or 12)),
             "formal_megapixels": str(body.get("formal_megapixels") or "1.0"),
+            "on_conflict": str(body.get("on_conflict") or "fail"),
             "repeats": max(1, int(body.get("repeats") or 10)),
             "batch_size": max(1, int(body.get("batch_size") or 1)),
             "tag_dropout": max(0.0, min(1.0, float(body.get("tag_dropout") or 0.0))),
@@ -375,7 +376,7 @@ class WorkflowManager:
         return self.get(workflow_id)
 
     def approve_test(self, workflow_id: str, *, epochs: int | None = None,
-                     megapixels: str = "") -> dict:
+                     megapixels: str = "", on_conflict: str = "fail") -> dict:
         with self._lock:
             self._ensure_loaded()
             flow = self._find(workflow_id)
@@ -389,6 +390,7 @@ class WorkflowManager:
             self._event(flow, "用户确认测试通过，安排正式训练", step="test_approval")
             self._approve_training(job_id, {
                 "epochs": epochs, "megapixels": megapixels,
+                "on_conflict": on_conflict,
             })
             self._save_locked()
         self.tick()
@@ -713,6 +715,7 @@ class WorkflowManager:
                 "megapixels": config["formal_megapixels"],
                 "formal_epochs": config["formal_epochs"],
                 "formal_megapixels": config["formal_megapixels"],
+                "on_conflict": config.get("on_conflict") or "fail",
                 "preset": config["preset"],
                 "sample_prompt": config["sample_prompt"],
                 "sample_prompts": config.get("sample_prompts") or [],

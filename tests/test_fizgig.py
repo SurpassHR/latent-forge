@@ -18,7 +18,7 @@ import server as server_mod
 from ldp.fizgig import (FizgigClient, FizgigError, build_dataset_zip,
                         build_train_values, load_config, make_upload_zip,
                         public_config, save_config)
-from ldp.trainqueue import TrainingQueue
+from ldp.trainqueue import TrainingConflictError, TrainingQueue
 from tests.test_filters import make_png
 
 
@@ -524,6 +524,19 @@ def test_training_queue_blocks_on_warnings_and_retries_with_force(fake, tmp_path
     assert fake.started is True
 
 
+def test_training_queue_rechecks_a_name_conflict_before_starting(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    queue.enqueue({"name": "demo", "strategy": "formal", "lora_name": "demo"})
+    fake.output_runs = [{"name": "demo", "folder": "/out", "files": []}]
+
+    queue.tick()
+
+    blocked = queue.list()[0]
+    assert blocked["status"] == "blocked"
+    assert blocked["conflict_details"][0]["code"] == "lora_name_in_outputs"
+    assert fake.started is False
+
+
 def test_training_queue_sends_multiple_sample_prompts(fake, tmp_path):
     queue = _queue(tmp_path, fake)
     job = queue.enqueue({
@@ -991,10 +1004,10 @@ def _make_cache_dataset(root: Path, count: int = 37) -> Path:
     return dataset
 
 
-def _cache_enqueue(client: TestClient) -> dict:
+def _cache_enqueue(client: TestClient, on_conflict: str = "fail") -> dict:
     response = client.post("/api/train/queue", json={
         "name": "cache_demo", "strategy": "formal", "family": "krea2",
-        "lora_name": "cache_demo", "epochs": 4,
+        "lora_name": "cache_demo", "epochs": 4, "on_conflict": on_conflict,
     })
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -1016,7 +1029,7 @@ def test_enqueue_reuploads_only_when_dataset_content_changes(
     fingerprint = first["dataset_fingerprint"]
     assert fingerprint
 
-    cached = _cache_enqueue(client)
+    cached = _cache_enqueue(client, on_conflict="suffix")
     assert cached["dataset_cached"] is True
     assert cached["dataset_uploaded"] is None
     assert cached["dataset_fingerprint"] == fingerprint
@@ -1026,13 +1039,13 @@ def test_enqueue_reuploads_only_when_dataset_content_changes(
     stamp = 1_700_000_000
     for path in dataset.iterdir():
         os.utime(path, (stamp, stamp))
-    touched = _cache_enqueue(client)
+    touched = _cache_enqueue(client, on_conflict="suffix")
     assert touched["dataset_cached"] is True
     assert touched["dataset_uploaded"] is None
     assert len(fake.uploads) == 1
 
     txt.write_text("cache_demo, corrected picture 35\n")
-    changed = _cache_enqueue(client)
+    changed = _cache_enqueue(client, on_conflict="suffix")
     assert changed["dataset_cached"] is False
     assert changed["dataset_uploaded"]["files"] == 37
     assert changed["dataset_fingerprint"] != fingerprint
@@ -1160,6 +1173,9 @@ def test_training_queue_api_test_approve_and_samples(queue_api):
         "epochs": 8, "megapixels": "1.5",
     }).json()
     assert approved["ok"] is True
+    assert approved["resolved_lora_name"] == "demo"
+    assert approved["on_conflict"] == "fail"
+    assert approved["conflict_resolution"]["action"] == "none"
     formal = next(item for item in approved["jobs"] if item["strategy"] == "formal")
     assert formal["status"] == "queued"
     assert formal["epochs"] == 8 and formal["megapixels"] == "1.5"
@@ -1385,14 +1401,14 @@ def test_training_queue_api_resolves_i2i_from_dataset_info(queue_api, dataset):
     assert job["control_dataset"] == "demo_start"
 
     forced = client.post("/api/train/queue", json={
-        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 2,
+        "name": "demo", "strategy": "formal", "lora_name": "demo_t2i", "epochs": 2,
         "train_mode": "t2i", "control_dataset": "ignored_start",
     }).json()["job"]
     assert forced["train_mode"] == "t2i"
     assert forced["control_dataset"] == ""
 
     explicit = client.post("/api/train/queue", json={
-        "name": "demo", "strategy": "formal", "lora_name": "demo", "epochs": 2,
+        "name": "demo", "strategy": "formal", "lora_name": "demo_i2i", "epochs": 2,
         "train_mode": "i2i", "control_dataset": "pairs_start",
     }).json()["job"]
     assert explicit["train_mode"] == "i2i"
@@ -1472,9 +1488,11 @@ def test_enqueue_resolves_and_caches_sample_reference_dataset(queue_api, tmp_pat
     assert len([call for call in fake.requests
                 if call[0] == "POST" and call[1].startswith("/api/upload")]) == 1
 
-    cached = client.post("/api/train/queue", json=body).json()
+    cached = client.post("/api/train/queue", json={**body, "on_conflict": "suffix"}).json()
     assert cached["cached"] is True
     assert cached["sample_refs_uploaded"] == 0
+    assert cached["resolved_lora_name"] == "demo_2"
+    assert cached["conflict_resolution"]["action"] == "suffix"
     assert len([call for call in fake.requests
                 if call[0] == "POST" and call[1].startswith("/api/upload")]) == 1
 
@@ -1593,6 +1611,154 @@ def test_enqueue_dry_run_reports_queue_and_remote_lora_conflicts(queue_api):
     assert "lora_name_in_queue" in codes
     assert "lora_name_in_outputs" in codes
     assert any("demo" in message for message in response["conflicts"])
+
+
+def test_enqueue_on_conflict_fail_is_structured_and_creates_no_job(queue_api):
+    client, queue, fake = queue_api
+    fake.output_runs = [{"name": "demo", "folder": "/out", "files": [
+        {"name": "demo.safetensors", "path": "/out/demo.safetensors", "size": 1},
+    ]}]
+    before = len(queue.list())
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "fail",
+    })
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["ok"] is False
+    assert body["on_conflict"] == "fail"
+    assert body["requested_lora_name"] == "demo"
+    assert body["resolved_lora_name"] is None
+    assert body["would_queue"] is False
+    assert any(item["code"] == "lora_name_in_outputs"
+               for item in body["conflict_details"])
+    assert len(queue.list()) == before
+
+    # A queued row with the same resolved name is a conflict too.
+    fake.output_runs = []
+    first = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo",
+    })
+    assert first.status_code == 200
+    queued = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "fail",
+    })
+    assert queued.status_code == 409
+    assert any(item["code"] == "lora_name_in_queue"
+               for item in queued.json()["conflict_details"])
+    assert len(queue.list()) == before + 1
+
+
+def test_enqueue_on_conflict_suffix_picks_next_available_name(queue_api):
+    client, queue, fake = queue_api
+    fake.output_runs = [{"name": "demo", "folder": "/out", "files": []}]
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "suffix",
+    }).json()
+
+    assert response["ok"] is True
+    assert response["requested_lora_name"] == "demo"
+    assert response["resolved_lora_name"] == "demo_2"
+    assert response["on_conflict"] == "suffix"
+    assert response["conflict_resolution"]["action"] == "suffix"
+    assert response["conflict_resolution"]["suffix_index"] == 2
+    assert response["job"]["target_lora"] == "demo_2"
+    assert response["job"]["lora_name"] == "demo_2"
+    assert any(item["code"] == "lora_name_in_outputs"
+               for item in response["conflict_details"])
+
+    again = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "suffix",
+    }).json()
+    assert again["resolved_lora_name"] == "demo_3"
+    assert len(queue.list()) == 2
+
+
+def test_enqueue_on_conflict_overwrite_is_explicit_and_bypasses_conflict(queue_api):
+    client, queue, fake = queue_api
+    fake.output_runs = [{"name": "demo", "folder": "/out", "files": []}]
+    fake.plan_warnings = ["demo already has files"]
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "overwrite",
+    }).json()
+
+    assert response["ok"] is True
+    assert response["resolved_lora_name"] == "demo"
+    assert response["overwrite"] is True
+    assert response["conflict_resolution"]["action"] == "overwrite"
+    assert response["job"]["force"] is True
+
+    queue.tick()
+    assert fake.started is True
+    assert queue.list()[0]["status"] == "running"
+
+
+def test_enqueue_rejects_an_unknown_on_conflict_policy(queue_api):
+    client, queue, _fake = queue_api
+    before = len(queue.list())
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "lora_name": "demo",
+        "on_conflict": "rename",
+    })
+
+    assert response.status_code == 400
+    assert "on_conflict" in response.json()["error"]
+    assert len(queue.list()) == before
+
+
+def test_enqueue_dry_run_shows_conflict_policy_and_resolved_name(queue_api):
+    client, _queue, fake = queue_api
+    fake.output_runs = [{"name": "demo", "folder": "/out", "files": []}]
+
+    failed = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "fail", "dry_run": True,
+    }).json()
+    assert failed["ok"] is True and failed["would_queue"] is False
+    assert failed["resolved_lora_name"] == "demo"
+    assert failed["conflict_resolution"]["action"] == "fail"
+
+    suffixed = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "suffix", "dry_run": True,
+    }).json()
+    assert suffixed["would_queue"] is True
+    assert suffixed["resolved_lora_name"] == "demo_2"
+    assert suffixed["job"]["lora_name"] == "demo_2"
+
+    overwritten = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "on_conflict": "overwrite", "dry_run": True,
+    }).json()
+    assert overwritten["overwrite"] is True
+    assert overwritten["conflict_resolution"]["action"] == "overwrite"
+
+
+def test_approve_applies_the_same_on_conflict_policy(fake, tmp_path):
+    queue = _queue(tmp_path, fake)
+    test = queue.enqueue({"name": "demo", "strategy": "test",
+                          "lora_name": "demo", "epochs": 4})
+    queue._jobs[0]["status"] = "waiting_approval"
+    queue.enqueue({"name": "demo", "strategy": "formal", "lora_name": "demo"})
+
+    with pytest.raises(TrainingConflictError):
+        queue.approve(test["id"])
+
+    formal = queue.approve(test["id"], on_conflict="suffix")
+    assert formal["target_lora"] == "demo_2"
+    assert formal["lora_name"] == "demo_2"
+    assert formal["requested_lora_name"] == "demo"
+    assert formal["lora_resolution"]["action"] == "suffix"
 
 
 def test_enqueue_dry_run_dataset_toml_includes_i2i_control(queue_api):

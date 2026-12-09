@@ -29,6 +29,27 @@ from .sample_prompts import normalise_prompts, prompt_for_sample, retarget_trigg
 
 ACTIVE = {"uploading", "starting", "running"}
 TERMINAL = {"completed", "approved", "failed", "stopped", "canceled"}
+CONFLICT_POLICIES = {"fail", "suffix", "overwrite"}
+
+
+class TrainingConflictError(ValueError):
+    """A resolved LoRA output name already exists and ``on_conflict=fail``."""
+
+    def __init__(self, resolution: dict[str, Any]):
+        self.resolution = resolution
+        self.lora_name = str(resolution.get("requested_lora_name") or "")
+        self.details = list(resolution.get("conflict_details") or [])
+        self.conflicts = [str(item.get("message") or "") for item in self.details]
+        message = (resolution.get("message")
+                   or f"同名 LoRA 已存在：{self.lora_name}；on_conflict=fail 拒绝入队")
+        super().__init__(message)
+
+
+def _normalise_on_conflict(value: Any) -> str:
+    policy = str(value or "fail").strip().lower()
+    if policy not in CONFLICT_POLICIES:
+        raise ValueError("on_conflict 只能是 fail、suffix 或 overwrite")
+    return policy
 
 
 def _now() -> float:
@@ -243,6 +264,137 @@ class TrainingQueue:
         """
         name = str(name or "").strip()
         return bool(name and self._dataset_check(name))
+
+    # -- LoRA output-name conflicts -------------------------------------
+    def _lora_claims_locked(self, *, exclude_job_id: str | None = None
+                            ) -> tuple[dict[str, list[dict]], list[str]]:
+        """Every non-terminal queue/output name that already claims a LoRA.
+
+        Queue rows are authoritative locally.  Fizgig's output listing is a
+        best-effort read: an offline preview must still resolve a suffix from
+        the local queue instead of turning an unreachable backend into a false
+        conflict.
+        """
+        claims: dict[str, list[dict]] = {}
+        for job in self._jobs:
+            if exclude_job_id and str(job.get("id") or "") == exclude_job_id:
+                continue
+            name = str(job.get("lora_name") or "").strip()
+            status = str(job.get("status") or "")
+            if not name or status in TERMINAL:
+                continue
+            claims.setdefault(name, []).append({
+                "code": "lora_name_in_queue",
+                "message": f"队列中已有同名 LoRA：{name}（{job.get('id') or '?'}，{status}）",
+                "lora_name": name,
+                "job_id": str(job.get("id") or ""),
+                "status": status,
+                "source": "queue",
+            })
+
+        warnings: list[str] = []
+        try:
+            client = self._client()
+            outputs = client.outputs()
+        except Exception as exc:  # noqa: BLE001 - preview must not fail on this
+            warnings.append(f"未能检查 Fizgig 输出中的同名 LoRA：{exc}")
+            return claims, warnings
+        runs = outputs.get("runs") if isinstance(outputs, dict) else None
+        if not isinstance(runs, list):
+            return claims, warnings
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            name = str(run.get("name") or "").strip()
+            if not name:
+                continue
+            files = run.get("files")
+            count = len(files) if isinstance(files, list) else 0
+            message = f"Fizgig 输出里已有同名 LoRA：{name}"
+            if count:
+                message = f"{message}（{count} 个文件）"
+            claim = {
+                "code": "lora_name_in_outputs",
+                "message": message,
+                "lora_name": name,
+                "folder": str(run.get("folder") or ""),
+                "source": "outputs",
+            }
+            if count:
+                claim["files"] = count
+            claims.setdefault(name, []).append(claim)
+        return claims, warnings
+
+    def resolve_lora_name(self, target_lora: str, *, test: bool = False,
+                          on_conflict: str = "fail",
+                          exclude_job_id: str | None = None,
+                          raise_on_fail: bool = True) -> dict:
+        """Resolve the actual output name for a test/formal run.
+
+        ``fail`` raises :class:`TrainingConflictError` unless ``raise_on_fail``
+        is false (the dry-run path wants to show the conflict without creating
+        a job).  ``suffix`` appends ``_2``, ``_3``… until both the local queue
+        and Fizgig outputs are free.  ``overwrite`` keeps the requested name and
+        asks the start path to use Fizgig's explicit ``anyway`` bypass.
+        """
+        policy = _normalise_on_conflict(on_conflict)
+        target = _safe_lora(target_lora)
+        with self._lock:
+            self._ensure_loaded()
+            claims, warnings = self._lora_claims_locked(exclude_job_id=exclude_job_id)
+            requested = f"{target}_test" if test else target
+            details = list(claims.get(requested) or [])
+            resolution = {
+                "on_conflict": policy,
+                "requested_lora_name": requested,
+                "requested_target_lora": target,
+                "resolved_lora_name": requested,
+                "resolved_target_lora": target,
+                "conflict": bool(details),
+                "conflict_details": details,
+                "action": "none" if not details else policy,
+                "overwrite": False,
+                "suffix_index": 0,
+                "would_queue": True,
+                "warnings": warnings,
+                "message": "",
+            }
+            if not details:
+                return resolution
+            if policy == "fail":
+                resolution["would_queue"] = False
+                resolution["message"] = (
+                    f"同名 LoRA 已存在：{requested}；on_conflict=fail 拒绝入队")
+                if raise_on_fail:
+                    raise TrainingConflictError(resolution)
+                return resolution
+            if policy == "overwrite":
+                resolution.update({
+                    "overwrite": True,
+                    "message": (
+                        f"将覆盖同名 LoRA 输出：{requested}（仅同名文件；不删除其他文件）"),
+                })
+                return resolution
+
+            # suffix: keep the requested stem, then append _2, _3, … until the
+            # full test/formal output name is unused in both places.
+            for index in range(2, 1000):
+                suffix = f"_{index}"
+                stem = target[:max(1, 80 - len(suffix))].rstrip(". _-")
+                candidate = _safe_lora(f"{stem}{suffix}" if stem else suffix.lstrip("_"))
+                output = f"{candidate}_test" if test else candidate
+                if output in claims:
+                    continue
+                resolution.update({
+                    "resolved_lora_name": output,
+                    "resolved_target_lora": candidate,
+                    "suffix_index": index,
+                    "action": "suffix",
+                    "message": (
+                        f"同名 LoRA 已存在：{requested}；已自动改用 {output}"),
+                })
+                return resolution
+            raise ValueError(f"无法为 {requested} 找到可用的后缀名称")
 
     def summary(self) -> dict:
         jobs = self.list()
@@ -592,6 +744,31 @@ class TrainingQueue:
             if job.get("strategy") == "continue":
                 self._start_continue_locked(job, client)
                 return
+            # Re-check the output name at the start boundary as well.  A name
+            # can become occupied between enqueue and the worker tick; the
+            # explicit policy must still decide instead of falling through to
+            # Fizgig's generic "already has files" block.
+            resolution = self.resolve_lora_name(
+                str(job.get("target_lora") or job.get("lora_name") or job.get("name") or ""),
+                test=job.get("strategy") == "test",
+                on_conflict=str(job.get("on_conflict") or "fail"),
+                exclude_job_id=str(job.get("id") or ""),
+                raise_on_fail=False,
+            )
+            job["lora_resolution"] = resolution
+            job["conflict_details"] = resolution["conflict_details"]
+            job["requested_lora_name"] = resolution["requested_lora_name"]
+            if resolution["conflict"] and resolution["action"] == "fail":
+                job["status"] = "blocked"
+                job["error"] = resolution["message"]
+                job["problems"] = resolution["conflict_details"]
+                self._save_locked()
+                return
+            if resolution["action"] == "suffix":
+                job["target_lora"] = resolution["resolved_target_lora"]
+                job["lora_name"] = resolution["resolved_lora_name"]
+            if resolution["overwrite"] or str(job.get("on_conflict") or "") == "overwrite":
+                job["force"] = True
             try:
                 current = client.run()
             except FizgigError:
@@ -912,8 +1089,9 @@ class TrainingQueue:
         strategy = str(body.get("strategy") or "test")
         if strategy not in {"test", "formal"}:
             raise ValueError("strategy 只能是 test 或 formal")
-        target = _safe_lora(str(body.get("lora_name") or name))
         test = strategy == "test"
+        on_conflict = _normalise_on_conflict(body.get("on_conflict"))
+        requested_target = _safe_lora(str(body.get("lora_name") or name))
         formal_epochs = int(body.get("formal_epochs") or body.get("epochs") or 12)
         formal_megapixels = str(body.get("formal_megapixels") or body.get("megapixels") or "1.0")
         epochs = int(body.get("test_epochs") or (2 if test else body.get("epochs") or 12))
@@ -933,56 +1111,67 @@ class TrainingQueue:
                            if train_mode == "i2i" else "")
         cache_state = (self._dataset_cache_state(name, control_dataset)
                        if self._ensure_dataset is not None else {})
-        job = {
-            "id": f"tq_{uuid.uuid4().hex[:10]}",
-            "name": name,
-            "strategy": strategy,
-            "status": "queued",
-            "family": str(body.get("family") or "krea2"),
-            "target_lora": target,
-            "lora_name": f"{target}_test" if test else target,
-            "epochs": epochs,
-            "megapixels": megapixels,
-            "formal_epochs": formal_epochs,
-            "formal_megapixels": formal_megapixels,
-            "preset": str(body.get("preset") or ""),
-            "train_mode": train_mode,
-            "edit_instruction": str(body.get("edit_instruction") or ""),
-            "control_dataset": control_dataset,
-            **self._dataset_cache_fields(cache_state),
-            "sample_reference_dataset": str(body.get("sample_reference_dataset") or ""),
-            "sample_reference_dir": str(body.get("sample_reference_dir") or ""),
-            "sample_references": list(body.get("sample_references") or []),
-            "sample_pairing": str(body.get("sample_pairing") or "first_only"),
-            "sample_use_ref_captions": bool(body.get("sample_use_ref_captions")),
-            "sample_max_outputs": int(body.get("sample_max_outputs") or 12),
-            "sample_every_n_epochs": int(body.get("sample_every_n_epochs") or 0),
-            "sample_outputs_per_epoch": int(body.get("sample_outputs_per_epoch") or 0),
-            "resolved_sample_references": list(body.get("resolved_sample_references") or []),
-            "sample_warnings": list(body.get("sample_warnings") or []),
-            "sample_refs_uploaded": int(body.get("sample_refs_uploaded") or 0),
-            "sample_refs_bytes": int(body.get("sample_refs_bytes") or 0),
-            "sample_refs_cached": bool(body.get("sample_refs_cached")),
-            "sample_refs_remote_dir": str(body.get("sample_refs_remote_dir") or ""),
-            "sample_prompt": "\n".join(prompts),
-            "sample_prompts": prompts,
-            "sample_prompts_exact": (prompts if isinstance(exact_prompts, list) else None),
-            "force": bool(body.get("force")),
-            "overrides": body.get("overrides") if isinstance(body.get("overrides"), dict) else {},
-            "created": _now(),
-            "started": None,
-            "ended": None,
-            "error": "",
-            "waiting_for_runtime": False,
-            "warnings": [],
-            "problems": [],
-            "progress": None,
-            "run": {},
-            "samples": [],
-            "parent_test": None,
-        }
         with self._lock:
             self._ensure_loaded()
+            resolution = self.resolve_lora_name(
+                requested_target, test=test, on_conflict=on_conflict,
+                raise_on_fail=True,
+            )
+            target = resolution["resolved_target_lora"]
+            lora_name = resolution["resolved_lora_name"]
+            job = {
+                "id": f"tq_{uuid.uuid4().hex[:10]}",
+                "name": name,
+                "strategy": strategy,
+                "status": "queued",
+                "family": str(body.get("family") or "krea2"),
+                "target_lora": target,
+                "lora_name": lora_name,
+                "requested_lora_name": resolution["requested_lora_name"],
+                "on_conflict": on_conflict,
+                "conflict_details": resolution["conflict_details"],
+                "lora_resolution": resolution,
+                "overwrite": resolution["overwrite"],
+                "epochs": epochs,
+                "megapixels": megapixels,
+                "formal_epochs": formal_epochs,
+                "formal_megapixels": formal_megapixels,
+                "preset": str(body.get("preset") or ""),
+                "train_mode": train_mode,
+                "edit_instruction": str(body.get("edit_instruction") or ""),
+                "control_dataset": control_dataset,
+                **self._dataset_cache_fields(cache_state),
+                "sample_reference_dataset": str(body.get("sample_reference_dataset") or ""),
+                "sample_reference_dir": str(body.get("sample_reference_dir") or ""),
+                "sample_references": list(body.get("sample_references") or []),
+                "sample_pairing": str(body.get("sample_pairing") or "first_only"),
+                "sample_use_ref_captions": bool(body.get("sample_use_ref_captions")),
+                "sample_max_outputs": int(body.get("sample_max_outputs") or 12),
+                "sample_every_n_epochs": int(body.get("sample_every_n_epochs") or 0),
+                "sample_outputs_per_epoch": int(body.get("sample_outputs_per_epoch") or 0),
+                "resolved_sample_references": list(body.get("resolved_sample_references") or []),
+                "sample_warnings": list(body.get("sample_warnings") or []),
+                "sample_refs_uploaded": int(body.get("sample_refs_uploaded") or 0),
+                "sample_refs_bytes": int(body.get("sample_refs_bytes") or 0),
+                "sample_refs_cached": bool(body.get("sample_refs_cached")),
+                "sample_refs_remote_dir": str(body.get("sample_refs_remote_dir") or ""),
+                "sample_prompt": "\n".join(prompts),
+                "sample_prompts": prompts,
+                "sample_prompts_exact": (prompts if isinstance(exact_prompts, list) else None),
+                "force": bool(body.get("force")) or on_conflict == "overwrite",
+                "overrides": body.get("overrides") if isinstance(body.get("overrides"), dict) else {},
+                "created": _now(),
+                "started": None,
+                "ended": None,
+                "error": "",
+                "waiting_for_runtime": False,
+                "warnings": [],
+                "problems": [],
+                "progress": None,
+                "run": {},
+                "samples": [],
+                "parent_test": None,
+            }
             self._jobs.append(job)
             self._save_locked()
             self.ensure_worker()
@@ -1118,7 +1307,7 @@ class TrainingQueue:
             return copy.deepcopy(job)
 
     def approve(self, job_id: str, *, epochs: int | None = None,
-                megapixels: str = "") -> dict:
+                megapixels: str = "", on_conflict: str = "fail") -> dict:
         with self._lock:
             self._ensure_loaded()
             test = self._find(job_id)
@@ -1128,6 +1317,12 @@ class TrainingQueue:
                 raise ValueError("这个测试还不能通过（需要先完成测试训练）")
             if any(job.get("parent_test") == job_id for job in self._jobs):
                 raise ValueError("这个测试已经安排过正式训练")
+            policy = _normalise_on_conflict(on_conflict)
+            target = str(test.get("target_lora") or test.get("name") or "")
+            resolution = self.resolve_lora_name(
+                target, test=False, on_conflict=policy,
+                exclude_job_id=job_id, raise_on_fail=True,
+            )
             formal = {
                 **{key: test.get(key) for key in (
                     "name", "family", "target_lora", "preset", "sample_prompt",
@@ -1147,7 +1342,14 @@ class TrainingQueue:
                 "id": f"tq_{uuid.uuid4().hex[:10]}",
                 "strategy": "formal",
                 "status": "queued",
-                "lora_name": test.get("target_lora") or test.get("name"),
+                "target_lora": resolution["resolved_target_lora"],
+                "lora_name": resolution["resolved_lora_name"],
+                "requested_lora_name": resolution["requested_lora_name"],
+                "on_conflict": policy,
+                "conflict_details": resolution["conflict_details"],
+                "lora_resolution": resolution,
+                "overwrite": resolution["overwrite"],
+                "force": bool(test.get("force")) or policy == "overwrite",
                 "epochs": int(epochs or test.get("formal_epochs") or 12),
                 "megapixels": str(megapixels or test.get("formal_megapixels") or "1.0"),
                 "formal_epochs": int(test.get("formal_epochs") or 12),

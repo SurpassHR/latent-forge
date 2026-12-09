@@ -304,8 +304,8 @@ class FakeWorkflowApi:
         self.calls.append(("resume", (workflow_id, confirm_spend)))
         return {**self.flow, "status": "running"}
 
-    def approve_test(self, workflow_id, epochs=None, megapixels=""):
-        self.calls.append(("approve", (workflow_id, epochs, megapixels)))
+    def approve_test(self, workflow_id, epochs=None, megapixels="", on_conflict="fail"):
+        self.calls.append(("approve", (workflow_id, epochs, megapixels, on_conflict)))
         return {**self.flow, "status": "running"}
 
     def cancel(self, workflow_id):
@@ -333,7 +333,7 @@ def test_workflow_http_api_contract(monkeypatch):
     assert client.post("/api/workflows/wf_api/cancel").json()["status"] == "canceled"
     assert client.post("/api/workflows/wf_api/retry").json()["status"] == "running"
     assert ("resume", ("wf_api", True)) in fake.calls
-    assert ("approve", ("wf_api", 8, "")) in fake.calls
+    assert ("approve", ("wf_api", 8, "", "fail")) in fake.calls
 
 
 class FakeDownload:

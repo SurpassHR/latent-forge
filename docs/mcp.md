@@ -186,7 +186,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_fizgig_outputs` | 列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint |
 | `studio_train_queue` | 查看跨数据集的全局训练队列与当前 GPU run |
 | `studio_train_sample_prompts` | 用设置里的 Provider/模型，根据数据集内容线索（显式 trigger、tags、非 instruction caption）生成多条采样 prompt |
-| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集，`edit_instruction` 传入 i2i 逐对编辑说明；`overrides` 会回显实际生效/忽略项，并返回 `resolved_lora_name` 与 `estimate`；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 支持多参考图采样；`dry_run=true` 只预览、不建 job |
+| `studio_train_enqueue` | 把数据集加入全局队列；默认低分辨率 test，也可直接 formal；`train_mode` / `control_dataset` 显式声明 t2i/i2i 与控制集，`edit_instruction` 传入 i2i 逐对编辑说明；`overrides` 会回显实际生效/忽略项，并返回 `resolved_lora_name` 与 `estimate`；`on_conflict=fail\|suffix\|overwrite` 处理同名输出；`sample_reference_dataset` / `sample_reference_dir` / `sample_references` + `sample_pairing` 支持多参考图采样；`dry_run=true` 只预览、不建 job |
 | `studio_train_approve` | 通过 waiting_approval 的测试；需用户确认并传 `confirm_user_approval=true` |
 | `studio_train_continue` | 从最新 checkpoint 续训到更大的总 epochs；默认等当前 run 完成，不原地修改任务。不传 `sample_*` 时完整继承父 job 的参考图、pairing、prompt 与采样频率；传 `sample_reference_dataset` / `sample_reference_dir` / `sample_references` / `sample_pairing` / `sample_use_ref_captions` / `sample_max_outputs` / `sample_prompts_exact` / `sample_every_n_epochs` 时覆盖父值并重新解析本次参考图与远端路径 |
 | `studio_train_stop` | 停止队列中的某个 run |
@@ -324,11 +324,19 @@ Fizgig 连接保存在本机 `data/fizgig.json`，MCP 工具不会返回代理�
 `NETWORK_DIM`）；返回的 `overrides_applied` / `overrides_ignored` 是服务端按当前 family
 schema 解析后的实际结果，未知 key 会进 `overrides_ignored` 并给 `warnings`。返回还会带
 `resolved_lora_name` 与 `estimate`（`total_steps` / `eta_seconds` / `usd_estimate`）。
+`on_conflict` 默认 `fail`：同名 LoRA 已在队列或 Fizgig 输出中时拒绝入队并返回结构化
+`conflict_details`（HTTP 409），不会启动训练。`suffix` 自动尝试 `<name>_2`、`<name>_3` …，
+返回 `resolved_lora_name`、`requested_lora_name` 和 `conflict_resolution.action=suffix`。
+`overwrite` 仅在调用方显式选择时保留原名，返回 `overwrite=true` 并让该 job 使用 Fizgig 的
+显式覆盖路径；Studio 不删除输出目录或无关文件。`studio_train_approve` 同样接受
+`on_conflict`，用于测试通过后正式输出名的冲突处理。
 `sample_prompts` 原样使用入参，不拼接数据集指令或首条 caption。
 `dry_run=true` 返回 `would_queue`、`job` 预览、`resolved_sample_references`、`overrides_*`、
 `resource_plan`、`estimate`、可用的 Fizgig `plan` 与 `dataset_toml`，但不会创建队列项、启动队列
 worker/GPU，也不会上传参考图。`conflicts` / `conflict_details` 报告队列内或 Fizgig 输出中的同名
-LoRA 冲突；数据集未组装等失败返回 `{ok:false, dry_run:true, error}`，不会先建 job 再报错。
+LoRA 冲突；`on_conflict=fail` 时 `would_queue=false` 并保留冲突明细，`suffix` 会在预览里返回
+最终 `resolved_lora_name`，`overwrite` 会标记 `overwrite=true`。数据集未组装等失败返回
+`{ok:false, dry_run:true, error}`，不会先建 job 再报错。
 多参考图采样可用 `sample_reference_dataset`（已导入采集）、`sample_reference_dir`（本地目录）
 或 `sample_references`（显式文件）；`sample_pairing` 取 `one_to_one` / `matrix` / `first_only`，
 `sample_use_ref_captions=true` 时优先读参考图同名 `.txt`。返回的 `resolved_sample_references`

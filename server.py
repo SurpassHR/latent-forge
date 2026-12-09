@@ -101,7 +101,8 @@ from ldp.sample_prompts import (SamplePromptError, dataset_prompt_context,
                                 prompts_for_trigger,
                                 retarget_trigger)
 from ldp.trainpack import bucket_fit, write_pack
-from ldp.trainqueue import TrainingQueue, inherited_sample_fields
+from ldp.trainqueue import (TrainingConflictError, TrainingQueue,
+                             inherited_sample_fields)
 from ldp.workflows import WorkflowManager
 from ldp.node_workflows import NodeWorkflowError, NodeWorkflowManager
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
@@ -3349,55 +3350,6 @@ def _conflict_texts(values: Any) -> list[str]:
     return texts
 
 
-def _queue_lora_conflicts(lora_name: str) -> tuple[list[str], list[dict]]:
-    """Blocking queue rows that already claim this resolved LoRA name."""
-    try:
-        jobs = training_queue.snapshot()
-    except Exception:  # noqa: BLE001 - a preview must not fail on queue reads
-        return [], []
-    conflicts: list[str] = []
-    details: list[dict] = []
-    for job in jobs:
-        if str(job.get("lora_name") or "") != lora_name:
-            continue
-        status = str(job.get("status") or "")
-        if status in {"failed", "stopped", "canceled"}:
-            continue
-        message = f"队列中已有同名 LoRA：{lora_name}（{job.get('id') or '?'}，{status}）"
-        conflicts.append(message)
-        details.append({
-            "code": "lora_name_in_queue",
-            "message": message,
-            "job_id": str(job.get("id") or ""),
-            "status": status,
-        })
-    return conflicts, details
-
-
-def _remote_lora_conflicts(client: FizgigClient | None,
-                           lora_name: str) -> tuple[list[str], list[dict]]:
-    """A read-only check for an existing output folder/run with this name."""
-    if client is None:
-        return [], []
-    try:
-        outputs = client.outputs()
-    except Exception:  # noqa: BLE001 - offline previews still report local facts
-        return [], []
-    runs = outputs.get("runs") if isinstance(outputs, dict) else None
-    if not isinstance(runs, list):
-        return [], []
-    for run in runs:
-        if not isinstance(run, dict) or str(run.get("name") or "") != lora_name:
-            continue
-        message = f"Fizgig 输出里已有同名 LoRA：{lora_name}"
-        return [message], [{
-            "code": "lora_name_in_outputs",
-            "message": message,
-            "folder": str(run.get("folder") or ""),
-        }]
-    return [], []
-
-
 def _dataset_toml_preview(folder: str, megapixels: str, control_dir: str = "") -> str:
     """A local preview of Fizgig's dataset toml when /api/plan omits it."""
     try:
@@ -3424,8 +3376,13 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
     if strategy not in {"test", "formal"}:
         raise ValueError("strategy 只能是 test 或 formal")
     test = strategy == "test"
-    target = str(payload.get("lora_name") or name)
-    lora_name = f"{target}_test" if test else target
+    on_conflict = str(payload.get("on_conflict") or "fail")
+    resolution = training_queue.resolve_lora_name(
+        str(payload.get("lora_name") or name), test=test,
+        on_conflict=on_conflict, raise_on_fail=False,
+    )
+    target = resolution["resolved_target_lora"]
+    lora_name = resolution["resolved_lora_name"]
     epochs = int(payload.get("test_epochs") or (2 if test else payload.get("epochs") or 12))
     megapixels = str(payload.get("test_megapixels") or
                      ("0.25" if test else payload.get("megapixels") or "1.0"))
@@ -3444,6 +3401,11 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
         "family": str(payload.get("family") or "krea2"),
         "target_lora": target,
         "lora_name": lora_name,
+        "requested_lora_name": resolution["requested_lora_name"],
+        "on_conflict": resolution["on_conflict"],
+        "conflict_details": resolution["conflict_details"],
+        "lora_resolution": resolution,
+        "overwrite": resolution["overwrite"],
         "epochs": epochs,
         "megapixels": megapixels,
         "formal_epochs": int(payload.get("formal_epochs") or payload.get("epochs") or 12),
@@ -3489,7 +3451,9 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
         "control_dataset_remote", "dataset_cache_error")})
     preview["dataset_uploaded"] = None
     enrichment = _enqueue_enrichment(preview)
-    warnings = list(sample.get("sample_warnings") or []) + list(enrichment["enqueue_warnings"] or [])
+    warnings = (list(sample.get("sample_warnings") or [])
+                + list(enrichment["enqueue_warnings"] or [])
+                + list(resolution.get("warnings") or []))
     plan: dict = {}
     plan_error: dict | None = None
     dataset_toml = ""
@@ -3542,28 +3506,29 @@ def _dry_run_enqueue(payload: dict, sample: dict) -> dict:
     except Exception as exc:  # noqa: BLE001 - dry_run still reports local facts
         plan_error = {"code": "plan_failed", "message": str(exc)}
         warnings.append(f"dry_run 未生成 Fizgig plan：{exc}")
-    conflicts: list[str] = []
-    conflict_details: list[dict] = []
+    conflicts: list[str] = [str(item.get("message") or "")
+                            for item in resolution["conflict_details"]]
+    conflict_details: list[dict] = list(resolution["conflict_details"])
     plan_conflicts = _conflict_texts(plan.get("conflicts") if isinstance(plan, dict) else [])
     plan_conflicts += _conflict_texts(plan.get("problems") if isinstance(plan, dict) else [])
     for message in plan_conflicts:
-        conflicts.append(message)
-        conflict_details.append({"code": "plan_conflict", "message": message})
-    for messages, details in (
-        _queue_lora_conflicts(preview["lora_name"]),
-        _remote_lora_conflicts(client, preview["lora_name"]),
-    ):
-        conflicts += messages
-        conflict_details += details
+        if message not in conflicts:
+            conflicts.append(message)
+        if not any(item.get("message") == message for item in conflict_details):
+            conflict_details.append({"code": "plan_conflict", "message": message})
     return {
         "ok": True,
         "dry_run": True,
-        "would_queue": True,
+        "would_queue": bool(resolution["would_queue"]),
         "preview": True,
         "job": preview,
         "train_mode": preview["train_mode"],
         "control_dataset": preview["control_dataset"],
-        "resolved_lora_name": enrichment["resolved_lora_name"],
+        "resolved_lora_name": lora_name,
+        "requested_lora_name": resolution["requested_lora_name"],
+        "on_conflict": resolution["on_conflict"],
+        "overwrite": resolution["overwrite"],
+        "conflict_resolution": resolution,
         "overrides_applied": enrichment["overrides_applied"],
         "overrides_ignored": enrichment["overrides_ignored"],
         "resource_plan": enrichment["resource_plan"],
@@ -5811,12 +5776,14 @@ class TrainingQueueBody(BaseModel):
     sample_prompts_exact: list[str] | None = None
     dry_run: bool = False
     force: bool = False
+    on_conflict: str = "fail"
     overrides: dict = Field(default_factory=dict)
 
 
 class TrainingApproveBody(BaseModel):
     epochs: int | None = Field(default=None, ge=1, le=500)
     megapixels: str = ""
+    on_conflict: str = "fail"
 
 
 class TrainingContinueBody(BaseModel):
@@ -5849,6 +5816,19 @@ class SamplePromptsBody(BaseModel):
 def _queue_error(exc: Exception):
     if isinstance(exc, KeyError):
         return JSONResponse({"error": "训练队列项不存在"}, status_code=404)
+    if isinstance(exc, TrainingConflictError):
+        resolution = exc.resolution
+        return JSONResponse({
+            "ok": False,
+            "error": str(exc),
+            "would_queue": False,
+            "on_conflict": resolution.get("on_conflict") or "fail",
+            "requested_lora_name": resolution.get("requested_lora_name") or "",
+            "resolved_lora_name": None,
+            "overwrite": False,
+            "conflicts": exc.conflicts,
+            "conflict_details": exc.details,
+        }, status_code=409)
     if isinstance(exc, ValueError):
         return JSONResponse({"error": str(exc)}, status_code=400)
     if isinstance(exc, FizgigError):
@@ -6026,11 +6006,20 @@ def enqueue_training(body: TrainingQueueBody):
             "control_dataset_cached": job.get("control_dataset_cached"),
             "dataset_cache_error": job.get("dataset_cache_error") or "",
             "resolved_lora_name": job.get("resolved_lora_name"),
+            "requested_lora_name": job.get("requested_lora_name") or job.get("lora_name"),
+            "on_conflict": job.get("on_conflict") or "fail",
+            "overwrite": bool(job.get("overwrite")),
+            "conflict": bool(job.get("conflict_details")),
+            "conflicts": [str(item.get("message") or "")
+                          for item in job.get("conflict_details") or []],
+            "conflict_details": job.get("conflict_details") or [],
+            "conflict_resolution": job.get("lora_resolution") or {},
             "overrides_applied": job.get("overrides_applied") or {},
             "overrides_ignored": job.get("overrides_ignored") or [],
             "estimate": job.get("estimate") or {},
             "resource_plan": job.get("resource_plan") or {},
-            "warnings": job.get("enqueue_warnings") or [],
+            "warnings": (list(job.get("enqueue_warnings") or [])
+                         + list((job.get("lora_resolution") or {}).get("warnings") or [])),
             "resolved_sample_references": job.get("resolved_sample_references") or [],
             "sample_pairing": job.get("sample_pairing") or "first_only",
             "sample_every_n_epochs": job.get("sample_every_n_epochs") or 0,
@@ -6053,14 +6042,26 @@ def approve_training(job_id: str, body: TrainingApproveBody):
         job = training_queue.approve(
             job_id, epochs=body.epochs,
             megapixels=body.megapixels.strip(),
+            on_conflict=body.on_conflict,
         )
-        return {"ok": True, "job": job, **training_queue.summary(),
-                "dataset_cached": bool(job.get("dataset_cached")),
-                "dataset_uploaded": job.get("dataset_uploaded"),
-                "dataset_fingerprint": job.get("dataset_fingerprint") or "",
-                "dataset_remote": job.get("dataset_remote") or {},
-                "control_dataset_cached": job.get("control_dataset_cached"),
-                "dataset_cache_error": job.get("dataset_cache_error") or ""}
+        return {
+            "ok": True, "job": job, **training_queue.summary(),
+            "dataset_cached": bool(job.get("dataset_cached")),
+            "dataset_uploaded": job.get("dataset_uploaded"),
+            "dataset_fingerprint": job.get("dataset_fingerprint") or "",
+            "dataset_remote": job.get("dataset_remote") or {},
+            "control_dataset_cached": job.get("control_dataset_cached"),
+            "dataset_cache_error": job.get("dataset_cache_error") or "",
+            "requested_lora_name": job.get("requested_lora_name") or job.get("lora_name"),
+            "resolved_lora_name": job.get("lora_name"),
+            "on_conflict": job.get("on_conflict") or "fail",
+            "overwrite": bool(job.get("overwrite")),
+            "conflict": bool(job.get("conflict_details")),
+            "conflicts": [str(item.get("message") or "")
+                          for item in job.get("conflict_details") or []],
+            "conflict_details": job.get("conflict_details") or [],
+            "conflict_resolution": job.get("lora_resolution") or {},
+        }
     except Exception as exc:  # noqa: BLE001
         return _queue_error(exc)
 
@@ -8814,6 +8815,7 @@ class WorkflowBody(BaseModel):
     test_megapixels: str = "0.25"
     formal_epochs: int = Field(default=12, ge=1, le=500)
     formal_megapixels: str = "1.0"
+    on_conflict: str = "fail"
     repeats: int = Field(default=10, ge=1, le=100)
     batch_size: int = Field(default=1, ge=1, le=64)
     tag_dropout: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -8829,6 +8831,7 @@ class WorkflowResumeBody(BaseModel):
 class WorkflowApproveBody(BaseModel):
     epochs: int | None = Field(default=None, ge=1, le=500)
     megapixels: str = ""
+    on_conflict: str = "fail"
 
 
 def _api_payload(result):
@@ -8886,6 +8889,7 @@ def _workflow_approve_training(job_id: str, body: dict) -> dict:
     return training_queue.approve(
         job_id, epochs=body.get("epochs"),
         megapixels=str(body.get("megapixels") or ""),
+        on_conflict=str(body.get("on_conflict") or "fail"),
     )
 
 
@@ -9268,7 +9272,8 @@ def approve_workflow_test(workflow_id: str, body: WorkflowApproveBody = Workflow
             return _workflow_error(exc)
     try:
         return workflow_manager.approve_test(
-            workflow_id, epochs=body.epochs, megapixels=body.megapixels.strip())
+            workflow_id, epochs=body.epochs, megapixels=body.megapixels.strip(),
+            on_conflict=body.on_conflict)
     except Exception as exc:  # noqa: BLE001
         return _workflow_error(exc)
 

@@ -106,3 +106,147 @@ def test_import_rejects_a_method_mismatch(tmp_path, monkeypatch):
 def test_invalid_provider_ids_are_rejected(tmp_path):
     with pytest.raises(ValueError, match="Provider id"):
         pi_config.save_api_key(tmp_path / "data", "../escape", "key")
+
+
+def test_custom_provider_without_key_is_saved_and_visible(tmp_path, monkeypatch):
+    global_dir = seed_global(tmp_path)
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    data = tmp_path / "data"
+    seen = []
+
+    def fetch(base_url, api_key):
+        seen.append((base_url, api_key))
+        return [{
+            "id": "stub-chat", "name": "Stub Chat",
+            "context_window": 8192, "max_tokens": 1024,
+        }]
+
+    result = pi_config.save_custom_provider(
+        data, "custom-local", "http://127.0.0.1:1234/v1", "",
+        fetch_models=fetch,
+    )
+
+    assert seen == [("http://127.0.0.1:1234/v1", "")]
+    own_models = data / "agent" / "runtime" / "models.json"
+    own_auth = data / "agent" / "runtime" / "auth.json"
+    saved_models = json.loads(own_models.read_text())
+    provider = saved_models["providers"]["custom-local"]
+    assert provider["baseUrl"] == "http://127.0.0.1:1234/v1"
+    assert provider["api"] == "openai-completions"
+    assert provider["apiKey"] == pi_config._KEYLESS_API_KEY
+    assert provider["models"][0]["id"] == "stub-chat"
+    assert provider["models"][0]["contextWindow"] == 8192
+    assert "custom-local" not in json.loads(own_auth.read_text())
+
+    rows = {row["provider_id"]: row for row in result["providers"]}
+    assert rows["custom-local"]["custom"] is True
+    assert rows["custom-local"]["configured"] is True
+    assert rows["custom-local"]["keyless"] is True
+    assert rows["custom-local"]["base_url"] == "http://127.0.0.1:1234/v1"
+    assert "no-key" not in json.dumps(result)
+    assert stat.S_IMODE(own_models.stat().st_mode) == 0o600
+    assert stat.S_IMODE(own_auth.stat().st_mode) == 0o600
+    assert stat.S_IMODE(pi_config.custom_providers_path(data).stat().st_mode) == 0o600
+    assert pi_config._custom_providers(data)["custom-local"]["keyless"] is True
+
+
+def test_custom_provider_blank_key_keeps_existing_secret(tmp_path, monkeypatch):
+    global_dir = seed_global(tmp_path)
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    data = tmp_path / "data"
+    secret = "custom-provider-secret"
+    seen = []
+
+    def fetch(base_url, api_key):
+        seen.append((base_url, api_key))
+        return [{"id": "stub-chat"}]
+
+    pi_config.save_custom_provider(
+        data, "custom-local", "http://127.0.0.1:1234/v1", secret,
+        fetch_models=fetch,
+    )
+    own_auth = data / "agent" / "runtime" / "auth.json"
+    assert json.loads(own_auth.read_text())["custom-local"]["key"] == secret
+
+    updated = pi_config.save_custom_provider(
+        data, "custom-local", "http://127.0.0.1:2345/v1", "",
+        fetch_models=fetch,
+    )
+
+    assert seen[-1] == ("http://127.0.0.1:2345/v1", secret)
+    assert json.loads(own_auth.read_text())["custom-local"]["key"] == secret
+    assert secret not in json.dumps(updated)
+    own_models = json.loads((data / "agent" / "runtime" / "models.json").read_text())
+    assert "apiKey" not in own_models["providers"]["custom-local"]
+    row = next(item for item in updated["providers"] if item["provider_id"] == "custom-local")
+    assert row["keyless"] is False
+    assert row["configured"] is True
+
+
+def test_custom_provider_discovery_failure_keeps_models_and_warns(
+        tmp_path, monkeypatch):
+    global_dir = seed_global(tmp_path)
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    data = tmp_path / "data"
+    pi_config.save_custom_provider(
+        data, "custom-local", "http://127.0.0.1:1234/v1", "",
+        fetch_models=lambda base, key: [{"id": "stub-chat"}],
+    )
+
+    def offline(base_url, api_key):
+        raise RuntimeError("stub offline")
+
+    result = pi_config.save_custom_provider(
+        data, "custom-local", "http://127.0.0.1:1234/v1", "",
+        fetch_models=offline,
+    )
+
+    assert any("模型发现失败" in warning and "stub offline" in warning
+               for warning in result["warnings"])
+    own_models = json.loads((data / "agent" / "runtime" / "models.json").read_text())
+    assert own_models["providers"]["custom-local"]["models"][0]["id"] == "stub-chat"
+
+
+def test_clearing_custom_provider_key_falls_back_to_keyless(tmp_path, monkeypatch):
+    global_dir = seed_global(tmp_path)
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    data = tmp_path / "data"
+    pi_config.save_custom_provider(
+        data, "custom-local", "http://127.0.0.1:1234/v1", "secret-value",
+        fetch_models=lambda base, key: [{"id": "stub-chat"}],
+    )
+
+    cleared = pi_config.clear_credential(data, "custom-local")
+
+    runtime = data / "agent" / "runtime"
+    assert "custom-local" not in json.loads((runtime / "auth.json").read_text())
+    models = json.loads((runtime / "models.json").read_text())
+    assert models["providers"]["custom-local"]["apiKey"] == pi_config._KEYLESS_API_KEY
+    row = next(item for item in cleared["providers"] if item["provider_id"] == "custom-local")
+    assert row["keyless"] is True
+    assert row["configured"] is True
+
+
+@pytest.mark.parametrize("base_url", [
+    "",
+    "ftp://127.0.0.1/v1",
+    "127.0.0.1:1234/v1",
+    "http://127.0.0.1/v1?token=bad",
+    "http://127.0.0.1:bad/v1",
+])
+def test_custom_provider_rejects_invalid_base_url(tmp_path, base_url):
+    with pytest.raises(ValueError, match="Base URL"):
+        pi_config.save_custom_provider(
+            tmp_path / "data", "custom-local", base_url, "",
+            fetch_models=lambda base, key: [{"id": "stub-chat"}],
+        )
+
+
+def test_custom_provider_rejects_an_existing_provider_id(tmp_path, monkeypatch):
+    global_dir = seed_global(tmp_path)
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    with pytest.raises(ValueError, match="已被现有配置占用"):
+        pi_config.save_custom_provider(
+            tmp_path / "data", "opencode-go", "http://127.0.0.1:1234/v1", "",
+            fetch_models=lambda base, key: [{"id": "stub-chat"}],
+        )

@@ -3,6 +3,7 @@ import type {
   AgentMcpCatalog,
   AgentModelCatalog,
   AgentAuthConfig,
+  AgentAuthInput,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -740,7 +741,7 @@ class ApiStudioDataSource implements StudioDataSource {
   getAgentAuth() {
     return request<AgentAuthConfig>('/api/agent/auth');
   }
-  saveAgentAuth(input: { provider_id: string; method: 'api_key' | 'oauth'; api_key?: string }) {
+  saveAgentAuth(input: AgentAuthInput) {
     return json<AgentAuthConfig>('/api/agent/auth', 'PUT', input);
   }
   clearAgentAuth(providerId: string) {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { resolveDefaultModel } from '../src/model-config.mjs';
+import { listAvailableModels, resolveDefaultModel } from '../src/model-config.mjs';
 
 function fixture(settings = {}, auth = { deepseek: { type: 'api_key', key: 'test-key' } }) {
   const dir = mkdtempSync(join(tmpdir(), 'lf-pi-config-'));
@@ -64,6 +64,33 @@ test('rejects a configured default without usable credentials', async () => {
   } finally {
     if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lists a keyless custom OpenAI-compatible provider', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lf-pi-custom-'));
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({}));
+  writeFileSync(join(dir, 'auth.json'), JSON.stringify({}));
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({
+    providers: {
+      'custom-local': {
+        baseUrl: 'http://127.0.0.1:1234/v1',
+        api: 'openai-completions',
+        apiKey: 'no-key',
+        models: [{ id: 'stub-chat' }],
+      },
+    },
+  }));
+  try {
+    const listing = await listAvailableModels({ agentDir: dir });
+    assert.deepEqual(listing.models.map((model) => [model.provider_id, model.model_id]), [
+      ['custom-local', 'stub-chat'],
+    ]);
+    const resolved = await resolveDefaultModel({ agentDir: dir });
+    assert.equal(resolved.providerId, 'custom-local');
+    assert.equal(resolved.modelId, 'stub-chat');
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

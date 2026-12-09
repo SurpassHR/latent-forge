@@ -3,6 +3,7 @@ import type {
   AgentMcpCatalog,
   AgentModelCatalog,
   AgentAuthConfig,
+  AgentAuthInput,
   AgentSession,
   AgentSessionSummary,
   AgentStatus,
@@ -284,7 +285,7 @@ export interface StudioDataSource {
   listAgentMcp(): Promise<AgentMcpCatalog>;
   listAgentModels(): Promise<AgentModelCatalog>;
   getAgentAuth(): Promise<AgentAuthConfig>;
-  saveAgentAuth(input: { provider_id: string; method: 'api_key' | 'oauth'; api_key?: string }): Promise<AgentAuthConfig>;
+  saveAgentAuth(input: AgentAuthInput): Promise<AgentAuthConfig>;
   clearAgentAuth(providerId: string): Promise<AgentAuthConfig>;
   saveAgentModel(selection: ModelSelection): Promise<AgentModelCatalog>;
   clearAgentModel(): Promise<AgentModelCatalog>;

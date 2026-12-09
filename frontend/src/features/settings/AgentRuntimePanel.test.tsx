@@ -62,4 +62,49 @@ describe('AgentRuntimePanel', () => {
     expect(await screen.findByText(/API Key 已写入 Studio 独立配置/)).toBeInTheDocument();
     expect(screen.getByText('api_key')).toBeInTheDocument();
   });
+
+  it('saves a keyless custom provider with a Base URL', async () => {
+    const user = userEvent.setup();
+    const source = renderPanel();
+    const save = vi.spyOn(source, 'saveAgentAuth');
+
+    await screen.findByRole('heading', { name: 'Pi Agent 运行时' });
+    const provider = await screen.findByLabelText('Pi Agent Provider');
+    await user.selectOptions(provider, '__custom_provider__');
+    await user.type(screen.getByLabelText('Custom Provider ID'), 'custom-local');
+    await user.type(
+      screen.getByLabelText('Custom Provider Base URL'),
+      'http://127.0.0.1:1234/v1',
+    );
+    await user.click(screen.getByRole('button', { name: '保存 Custom Provider' }));
+
+    expect(save).toHaveBeenCalledWith({
+      provider_id: 'custom-local',
+      method: 'api_key',
+      api_key: '',
+      base_url: 'http://127.0.0.1:1234/v1',
+    });
+    expect(await screen.findByText(/custom-local 已写入 Studio 独立 Pi 配置/)).toBeInTheDocument();
+    const auth = await source.getAgentAuth();
+    expect(auth.providers.find((item) => item.provider_id === 'custom-local')).toMatchObject({
+      custom: true,
+      keyless: true,
+      base_url: 'http://127.0.0.1:1234/v1',
+    });
+  });
+
+  it('validates a custom provider Base URL before saving', async () => {
+    const user = userEvent.setup();
+    const source = renderPanel();
+    const save = vi.spyOn(source, 'saveAgentAuth');
+
+    await screen.findByRole('heading', { name: 'Pi Agent 运行时' });
+    await user.selectOptions(await screen.findByLabelText('Pi Agent Provider'), '__custom_provider__');
+    await user.type(screen.getByLabelText('Custom Provider ID'), 'custom-local');
+    await user.type(screen.getByLabelText('Custom Provider Base URL'), 'ftp://127.0.0.1/v1');
+    await user.click(screen.getByRole('button', { name: '保存 Custom Provider' }));
+
+    expect(await screen.findByText('Base URL 必须是合法的 http:// 或 https:// 地址')).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+  });
 });

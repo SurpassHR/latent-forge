@@ -16,6 +16,17 @@ Studio 的 Web Agent 由项目内锁定的 Pi Agent sidecar 执行，不再启�
 - 「设置 → Pi Agent」支持逐 Provider 配置认证方式：
   - **API Key**：只写不读，保存到自己的 `auth.json`；
   - **OAuth**：可从全局 Pi 显式导入一次该 Provider 的 OAuth 凭据，之后由本目录独立持有。
+- 「设置 → Pi Agent」新增 **Custom Provider**：填写 provider id、必填的 http/https
+  Base URL 和可选 API Key。保存时会读取该端点的 `/models` 并写入 runtime
+  `models.json`，因此 OpenAI-compatible 本地服务可以直接出现在 Pi 模型目录；
+  无法发现模型时保存仍成功，但会在设置页显示可读 warning。
+- Custom Provider 的空 API Key 表示端点不需要密钥：Studio 在 `models.json` 使用
+  Pi 文档要求的非秘密占位 Key，让模型在无真实凭据时保持可选；非空 Key 只写入
+  `auth.json`（`0600`），不会进入 `models.json`、响应或日志。编辑已有 Custom
+  Provider 时留空 Key 会保持原 Key，不会意外清除；需要改为无 Key 端点时先点
+  「清除运行时凭据」。
+- 同目录的 `custom-providers.json` 只保存 Custom Provider 的非秘密元数据
+  （Base URL、无 Key 标记与最近一次模型发现 warning），不会保存身份凭据。
 - 默认模型由 Studio 选择覆盖新建对话；未覆盖时取运行时自己的 `settings.json`，
   再回退到当前已认证的第一个模型。指定模型不存在或没有凭据时不会静默换成别的 Provider。
   已有对话继续使用创建时保存的模型。

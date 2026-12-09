@@ -4310,9 +4310,10 @@ class AgentModelBody(BaseModel):
 
 
 class AgentAuthBody(BaseModel):
-    provider_id: str = Field(min_length=1, max_length=80)
+    provider_id: str = ""
     method: str = Field(default="api_key", max_length=20)
     api_key: str = Field(default="", max_length=4096)
+    base_url: str | None = None
 
 
 class ModelProviderBody(BaseModel):
@@ -4400,7 +4401,8 @@ def save_agent_auth(body: AgentAuthBody, request: Request):
         return forbidden
     try:
         return agent_manager.save_agent_auth(
-            body.provider_id.strip(), body.method.strip().lower(), body.api_key)
+            body.provider_id.strip(), body.method.strip().lower(), body.api_key,
+            body.base_url)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:  # noqa: BLE001

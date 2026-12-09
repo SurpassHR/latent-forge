@@ -1320,6 +1320,16 @@ export interface AgentAuthProvider {
   provider_id: string;
   auth_type: 'api_key' | 'oauth' | '';
   configured: boolean;
+  custom?: boolean;
+  base_url?: string;
+  keyless?: boolean;
+}
+
+export interface AgentAuthInput {
+  provider_id: string;
+  method: 'api_key' | 'oauth' | 'custom';
+  api_key?: string;
+  base_url?: string;
 }
 
 export interface AgentAuthConfig {
@@ -1330,7 +1340,14 @@ export interface AgentAuthConfig {
   default_provider: string;
   default_model: string;
   providers: AgentAuthProvider[];
+  warnings?: string[];
   methods: Array<{ id: 'api_key' | 'oauth'; label: string }>;
+  custom_provider?: {
+    provider_id: string;
+    base_url: string;
+    keyless: boolean;
+    models: string[];
+  };
 }
 
 export interface AgentMcpTool {

@@ -1,7 +1,11 @@
 """HTTP and WebSocket surface for the Pi Agent task panel."""
 
 from fastapi.testclient import TestClient
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import stat
+import threading
 
 import server as server_mod
 from ldp.agent import AgentManager
@@ -54,6 +58,42 @@ def make_client(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(server_mod, "agent_manager", manager)
     return TestClient(server_mod.app), manager
+
+
+@contextmanager
+def models_stub(rows, *, expected_auth=""):
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.rstrip("/") != "/v1/models":
+                self.send_response(404)
+                self.end_headers()
+                return
+            seen.append(self.headers.get("Authorization", ""))
+            if expected_auth and self.headers.get("Authorization") != expected_auth:
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = json.dumps({"data": rows}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/v1", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_agent_session_crud_and_status(tmp_path, monkeypatch):
@@ -165,6 +205,129 @@ def test_agent_auth_is_studio_owned_and_never_returns_the_key(tmp_path, monkeypa
     cleared = client.delete("/api/agent/auth/opencode-go")
     assert cleared.status_code == 200
     assert cleared.json()["providers"][0]["configured"] is False
+
+
+def test_agent_custom_provider_without_key_round_trip(tmp_path, monkeypatch):
+    global_dir = tmp_path / "global-pi"
+    global_dir.mkdir()
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    client, _ = make_client(tmp_path, monkeypatch)
+
+    with models_stub([{"id": "stub-chat", "name": "Stub Chat"}]) as (base_url, seen):
+        saved = client.put("/api/agent/auth", json={
+            "provider_id": "custom-local",
+            "method": "api_key",
+            "base_url": base_url,
+            "api_key": "",
+        })
+
+    assert saved.status_code == 200, saved.text
+    assert seen == [""]
+    assert "no-key" not in saved.text
+    payload = saved.json()
+    row = next(item for item in payload["providers"] if item["provider_id"] == "custom-local")
+    assert row["custom"] is True
+    assert row["configured"] is True
+    assert row["keyless"] is True
+    assert row["base_url"] == base_url
+    assert payload["custom_provider"]["models"] == ["stub-chat"]
+
+    runtime = tmp_path / "data" / "agent" / "runtime"
+    own_models = json.loads((runtime / "models.json").read_text())
+    assert own_models["providers"]["custom-local"]["models"][0]["id"] == "stub-chat"
+    assert "custom-local" not in json.loads((runtime / "auth.json").read_text())
+    assert stat.S_IMODE((runtime / "models.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE((runtime / "auth.json").stat().st_mode) == 0o600
+
+    listed = client.get("/api/agent/auth")
+    assert listed.status_code == 200
+    assert "no-key" not in listed.text
+    listed_row = next(item for item in listed.json()["providers"]
+                      if item["provider_id"] == "custom-local")
+    assert listed_row["keyless"] is True
+
+
+def test_agent_custom_provider_key_is_never_echoed(tmp_path, monkeypatch):
+    global_dir = tmp_path / "global-pi"
+    global_dir.mkdir()
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    client, _ = make_client(tmp_path, monkeypatch)
+    secret = "custom-runtime-secret"
+
+    with models_stub([{"id": "stub-chat"}],
+                     expected_auth=f"Bearer {secret}") as (base_url, seen):
+        saved = client.put("/api/agent/auth", json={
+            "provider_id": "custom-local",
+            "method": "api_key",
+            "base_url": base_url,
+            "api_key": secret,
+        })
+
+    assert saved.status_code == 200, saved.text
+    assert seen == [f"Bearer {secret}"]
+    assert secret not in saved.text
+    runtime = tmp_path / "data" / "agent" / "runtime"
+    assert json.loads((runtime / "auth.json").read_text())["custom-local"]["key"] == secret
+    assert secret not in (runtime / "models.json").read_text()
+    assert secret not in client.get("/api/agent/auth").text
+    row = next(item for item in saved.json()["providers"]
+               if item["provider_id"] == "custom-local")
+    assert row["keyless"] is False
+    assert row["configured"] is True
+
+
+def test_agent_custom_provider_rejects_invalid_inputs(tmp_path, monkeypatch):
+    global_dir = tmp_path / "global-pi"
+    global_dir.mkdir()
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    client, _ = make_client(tmp_path, monkeypatch)
+
+    missing = client.put("/api/agent/auth", json={
+        "provider_id": "custom-local", "method": "custom",
+    })
+    assert missing.status_code == 400
+    invalid_url = client.put("/api/agent/auth", json={
+        "provider_id": "custom-local", "method": "api_key",
+        "base_url": "ftp://127.0.0.1/v1", "api_key": "",
+    })
+    assert invalid_url.status_code == 400
+    invalid_id = client.put("/api/agent/auth", json={
+        "provider_id": "../escape", "method": "api_key",
+        "base_url": "http://127.0.0.1:1234/v1", "api_key": "",
+    })
+    assert invalid_id.status_code == 400
+    empty_id = client.put("/api/agent/auth", json={
+        "provider_id": "", "method": "api_key",
+        "base_url": "http://127.0.0.1:1234/v1", "api_key": "",
+    })
+    assert empty_id.status_code == 400
+    empty_url = client.put("/api/agent/auth", json={
+        "provider_id": "custom-local", "method": "api_key",
+        "base_url": "", "api_key": "",
+    })
+    assert empty_url.status_code == 400
+
+
+def test_agent_custom_provider_discovery_warning_is_not_swallowed(tmp_path, monkeypatch):
+    global_dir = tmp_path / "global-pi"
+    global_dir.mkdir()
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    client, _ = make_client(tmp_path, monkeypatch)
+
+    saved = client.put("/api/agent/auth", json={
+        "provider_id": "custom-local", "method": "api_key",
+        "base_url": "http://127.0.0.1:9/v1", "api_key": "",
+    })
+    assert saved.status_code == 200, saved.text
+    assert any("模型发现失败" in warning for warning in saved.json()["warnings"])
+
+    auth = client.get("/api/agent/auth")
+    assert auth.status_code == 200
+    assert any("模型发现失败" in warning for warning in auth.json()["warnings"])
+
+    catalog = client.get("/api/agent/models")
+    assert catalog.status_code == 200
+    assert any("模型发现失败" in warning for warning in catalog.json()["warnings"])
 
 
 def test_agent_mcp_catalog_lists_current_tools(tmp_path, monkeypatch):

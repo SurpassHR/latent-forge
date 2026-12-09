@@ -9,6 +9,25 @@ import { queryKeys } from '../../app/query';
 import type { AgentModelInfo } from '../../api/types';
 import styles from './SettingsPage.module.css';
 
+const CUSTOM_PROVIDER = '__custom_provider__';
+const PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+
+function baseUrlError(value: string): string {
+  if (!value.trim()) return '请输入 Base URL';
+  if (/\s/.test(value)) return 'Base URL 不合法';
+  try {
+    const parsed = new URL(value.trim());
+    if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+      return 'Base URL 必须是合法的 http:// 或 https:// 地址';
+    }
+    if (parsed.username || parsed.password) return 'Base URL 不能包含用户名或密码';
+    if (parsed.search || parsed.hash) return 'Base URL 不能包含查询参数或片段';
+  } catch {
+    return 'Base URL 必须是合法的 http:// 或 https:// 地址';
+  }
+  return '';
+}
+
 function modelKey(model: Pick<AgentModelInfo, 'provider_id' | 'model_id'>): string {
   return `${encodeURIComponent(model.provider_id)}|${encodeURIComponent(model.model_id)}`;
 }
@@ -37,6 +56,9 @@ export function AgentRuntimePanel() {
   const [authProviderTouched, setAuthProviderTouched] = useState(false);
   const [authMethod, setAuthMethod] = useState<'api_key' | 'oauth'>('api_key');
   const [apiKey, setApiKey] = useState('');
+  const [customProviderId, setCustomProviderId] = useState('');
+  const [customBaseUrl, setCustomBaseUrl] = useState('');
+  const [authWarnings, setAuthWarnings] = useState<string[]>([]);
   const selectedKey = catalog?.selected ? modelKey(catalog.selected) : '';
   const effective = catalog?.effective || data?.model || null;
   const selectedInModels = Boolean(catalog?.selected && catalog.models.some((model) => (
@@ -46,6 +68,7 @@ export function AgentRuntimePanel() {
   const auth = authQuery.data;
   const authProviders = auth?.providers ?? [];
   const selectedAuth = authProviders.find((provider) => provider.provider_id === authProvider);
+  const isCustomProvider = authProvider === CUSTOM_PROVIDER || Boolean(selectedAuth?.custom);
 
   useEffect(() => {
     setDraftKey(selectedKey);
@@ -53,6 +76,7 @@ export function AgentRuntimePanel() {
 
   useEffect(() => {
     if (!authProviders.length) return;
+    if (authProvider === CUSTOM_PROVIDER) return;
     const preferred = effective?.provider_id || auth?.default_provider || '';
     if (!authProviderTouched) {
       setAuthProvider(authProviders.some((provider) => provider.provider_id === preferred)
@@ -66,6 +90,21 @@ export function AgentRuntimePanel() {
     setAuthMethod(selectedAuth?.auth_type === 'oauth' ? 'oauth' : 'api_key');
     setApiKey('');
   }, [authProvider, selectedAuth?.auth_type]);
+
+  useEffect(() => {
+    if (authProvider === CUSTOM_PROVIDER) {
+      setCustomProviderId('');
+      setCustomBaseUrl('');
+    } else if (selectedAuth?.custom) {
+      setCustomProviderId(selectedAuth.provider_id);
+      setCustomBaseUrl(selectedAuth.base_url || '');
+    }
+  }, [authProvider, selectedAuth?.custom, selectedAuth?.base_url, selectedAuth?.provider_id]);
+
+  useEffect(() => {
+    setAuthWarnings([]);
+    setAuthError('');
+  }, [authProvider]);
 
   const refresh = async () => {
     await Promise.all([status.refetch(), modelsQuery.refetch()]);
@@ -100,20 +139,60 @@ export function AgentRuntimePanel() {
   };
 
   const saveAuth = async () => {
+    setAuthError('');
+    setAuthWarnings([]);
+    if (isCustomProvider) {
+      const providerId = customProviderId.trim();
+      const baseUrl = customBaseUrl.trim();
+      if (!providerId) {
+        setAuthError('请输入 Provider ID');
+        return;
+      }
+      if (!PROVIDER_ID_RE.test(providerId)) {
+        setAuthError('Provider ID 只能包含字母、数字、点、下划线和短横线（1–80 字符）');
+        return;
+      }
+      const invalidUrl = baseUrlError(baseUrl);
+      if (invalidUrl) {
+        setAuthError(invalidUrl);
+        return;
+      }
+      setAuthBusy(true);
+      try {
+        const result = await source.saveAgentAuth({
+          provider_id: providerId,
+          method: 'api_key',
+          api_key: apiKey.trim(),
+          base_url: baseUrl,
+        });
+        setApiKey('');
+        setAuthWarnings(result.warnings ?? []);
+        await Promise.all([authQuery.refetch(), modelsQuery.refetch(), status.refetch()]);
+        pushToast({
+          message: `${providerId} 已写入 Studio 独立 Pi 配置`,
+          tone: 'success',
+        });
+      } catch (reason) {
+        setAuthError(reason instanceof Error ? reason.message : '保存 Custom Provider 失败');
+      } finally {
+        setAuthBusy(false);
+      }
+      return;
+    }
     if (!authProvider) return;
     if (authMethod === 'api_key' && !apiKey.trim()) {
       setAuthError('请输入 API Key');
       return;
     }
     setAuthBusy(true);
-    setAuthError('');
     try {
-      await source.saveAgentAuth({
+      const result = await source.saveAgentAuth({
         provider_id: authProvider,
         method: authMethod,
         api_key: authMethod === 'api_key' ? apiKey.trim() : '',
       });
       setApiKey('');
+      setAuthWarnings(result.warnings ?? []);
       await Promise.all([
         authQuery.refetch(),
         modelsQuery.refetch(),
@@ -133,9 +212,10 @@ export function AgentRuntimePanel() {
   };
 
   const clearAuth = async () => {
-    if (!authProvider) return;
+    if (!authProvider || authProvider === CUSTOM_PROVIDER) return;
     setAuthBusy(true);
     setAuthError('');
+    setAuthWarnings([]);
     try {
       await source.clearAgentAuth(authProvider);
       setApiKey('');
@@ -335,7 +415,7 @@ export function AgentRuntimePanel() {
         ) : (
           <div className={styles.authBody}>
             <div className={styles.authGrid}>
-              <Field label="Provider" hint="凭据只写入 Studio 的 data/agent/runtime/auth.json。">
+              <Field label="Provider" hint="内置 Provider 只写认证；Custom Provider 会写入独立的 Base URL 与模型目录。">
                 <Select
                   aria-label="Pi Agent Provider"
                   value={authProvider}
@@ -343,43 +423,80 @@ export function AgentRuntimePanel() {
                     setAuthProviderTouched(true);
                     setAuthProvider(event.target.value);
                   }}
-                  disabled={authBusy || authProviders.length === 0}
+                  disabled={authBusy}
                 >
                   {authProviders.length === 0 && <option value="">没有可用 Provider</option>}
                   {authProviders.map((provider) => (
                     <option key={provider.provider_id} value={provider.provider_id}>
                       {provider.provider_id}{provider.configured ? ' · 已配置' : ''}
+                      {provider.custom ? ' · Custom' : ''}
                     </option>
                   ))}
+                  <option value={CUSTOM_PROVIDER}>Custom Provider（自定义端点）</option>
                 </Select>
               </Field>
-              <Field label="认证方式">
-                <Select
-                  aria-label="Pi Agent 认证方式"
-                  value={authMethod}
-                  onChange={(event) => setAuthMethod(event.target.value as 'api_key' | 'oauth')}
-                  disabled={authBusy || !authProvider}
-                >
-                  <option value="api_key">API Key</option>
-                  <option value="oauth">OAuth / 从全局 Pi 导入</option>
-                </Select>
-              </Field>
+              {isCustomProvider ? (
+                <Field label="Provider ID" hint="1–80 个字母、数字、点、下划线或短横线。">
+                  <Input
+                    aria-label="Custom Provider ID"
+                    value={customProviderId}
+                    placeholder="custom-local"
+                    readOnly={Boolean(selectedAuth?.custom)}
+                    onChange={(event) => setCustomProviderId(event.target.value)}
+                    disabled={authBusy}
+                  />
+                </Field>
+              ) : (
+                <Field label="认证方式">
+                  <Select
+                    aria-label="Pi Agent 认证方式"
+                    value={authMethod}
+                    onChange={(event) => setAuthMethod(event.target.value as 'api_key' | 'oauth')}
+                    disabled={authBusy || !authProvider}
+                  >
+                    <option value="api_key">API Key</option>
+                    <option value="oauth">OAuth / 从全局 Pi 导入</option>
+                  </Select>
+                </Field>
+              )}
             </div>
-            {authMethod === 'api_key' ? (
+            {isCustomProvider && (
+              <Field
+                label="Base URL"
+                hint="仅接受合法的 http/https 地址；保存时会读取 /models 并写入 Pi 模型目录。"
+              >
+                <Input
+                  aria-label="Custom Provider Base URL"
+                  value={customBaseUrl}
+                  placeholder="http://127.0.0.1:1234/v1"
+                  onChange={(event) => setCustomBaseUrl(event.target.value)}
+                  disabled={authBusy}
+                />
+              </Field>
+            )}
+            {isCustomProvider || authMethod === 'api_key' ? (
               <Field
                 label="API Key"
-                hint={selectedAuth?.configured
-                  ? `当前已配置 ${selectedAuth.auth_type || '凭据'}；输入新 Key 会覆盖，读取接口不会返回旧值。`
-                  : '只写不读；保存后 Pi 运行时从 Studio 独立配置读取。'}
+                hint={isCustomProvider
+                  ? selectedAuth?.keyless
+                    ? '该端点不需要密钥；留空保存不会写入凭据。'
+                    : selectedAuth?.configured
+                      ? '当前已配置 Key；留空会保持现有 Key，不会清除。要改为无 Key 端点，请先清除运行时凭据。'
+                      : '可留空，表示该端点不需要密钥；非空 Key 只写入 Studio 的 auth.json。'
+                  : selectedAuth?.configured
+                    ? `当前已配置 ${selectedAuth.auth_type || '凭据'}；输入新 Key 会覆盖，读取接口不会返回旧值。`
+                    : '只写不读；保存后 Pi 运行时从 Studio 独立配置读取。'}
               >
                 <Input
                   aria-label="Pi Agent API Key"
                   type="password"
                   autoComplete="new-password"
                   value={apiKey}
-                  placeholder={selectedAuth?.configured ? '已配置；输入新 Key 覆盖' : '粘贴 API Key'}
+                  placeholder={selectedAuth?.keyless
+                    ? '无 Key 端点；可留空'
+                    : selectedAuth?.configured ? '已配置；留空保持现有 Key' : '可留空；或粘贴 API Key'}
                   onChange={(event) => setApiKey(event.target.value)}
-                  disabled={authBusy || !authProvider}
+                  disabled={authBusy || (!isCustomProvider && !authProvider)}
                 />
               </Field>
             ) : (
@@ -393,25 +510,43 @@ export function AgentRuntimePanel() {
                 variant="accent"
                 icon="check"
                 onClick={() => void saveAuth()}
-                disabled={authBusy || !authProvider || (authMethod === 'api_key' && !apiKey.trim())}
+                disabled={authBusy || (isCustomProvider
+                  ? !customProviderId.trim() || !customBaseUrl.trim()
+                  : !authProvider || (authMethod === 'api_key' && !apiKey.trim()))}
               >
-                {authBusy ? '保存中…' : authMethod === 'api_key' ? '保存 API Key' : '导入 OAuth 凭据'}
+                {authBusy
+                  ? '保存中…'
+                  : isCustomProvider
+                    ? '保存 Custom Provider'
+                    : authMethod === 'api_key' ? '保存 API Key' : '导入 OAuth 凭据'}
               </Button>
               <Button
                 icon="trash"
                 onClick={() => void clearAuth()}
-                disabled={authBusy || !authProvider || !selectedAuth?.configured}
+                disabled={authBusy || !authProvider || authProvider === CUSTOM_PROVIDER
+                  || !selectedAuth?.configured || selectedAuth?.keyless}
               >
                 清除运行时凭据
               </Button>
               {selectedAuth?.configured && (
-                <Badge tone="accent">{selectedAuth.auth_type || '已配置'}</Badge>
+                <Badge tone="accent">{selectedAuth.keyless ? '无 Key' : selectedAuth.auth_type || '已配置'}</Badge>
               )}
+              {selectedAuth?.custom && <Badge tone="default">Custom Provider</Badge>}
             </div>
+            {authWarnings.length > 0 && (
+              <div className={styles.warning}>
+                <Icon name="warning" size={15} />
+                <div>
+                  <strong>模型发现警告</strong>
+                  {authWarnings.map((warning) => <span key={warning}>{warning}</span>)}
+                </div>
+              </div>
+            )}
             {authError && <p className={styles.error}>{authError}</p>}
             <p className={styles.hint}>
-              配置目录：<code>{auth.agent_dir}</code> · 认证文件：
-              <code>{auth.auth_path}</code>（权限 0600）。
+              Custom Provider 的 Base URL 与模型目录写入 <code>models.json</code>；
+              非空 API Key 只写入 <code>auth.json</code>（0600），读取接口不会回显。
+              配置目录：<code>{auth.agent_dir}</code> · 认证文件：<code>{auth.auth_path}</code>。
             </p>
           </div>
         )}

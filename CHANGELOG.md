@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Pi Agent Custom Provider 认证
+
+- 「设置 → Pi Agent → 运行时认证」新增 Custom Provider：支持 provider id、必填 http/https Base URL 与可选 API Key；Base URL 会校验，provider id 继续使用安全字符规则。
+- 保存时读取 OpenAI-compatible 端点的 `/models`，把发现的模型写入 Studio 自己的 `data/agent/runtime/models.json`；无法发现时保存成功并返回可读 warning，不静默吞掉。
+- 空 API Key 按无 Key 端点保存（使用 Pi 要求的非秘密占位 Key），非空 Key 只写入 `auth.json`（`0600`）；响应、日志和 `models.json` 不含真实 Key。编辑已有 Custom Provider 时留空 Key 保持原 Key。
+- 新增后端、Pi runtime 与 AgentRuntimePanel 的 custom provider 覆盖，保持现有 API Key、OAuth、清除凭据和模型选择流程。
+
 ### 数据集内容指纹与远端上传缓存
 
 - 新增 `sha256-tree-v1` 数据集指纹：覆盖 Fizgig 上传包内每个图片/`.txt` 的相对路径、大小和内容 SHA-256；mtime 不参与，改一条 caption 或替换同大小图片都会失效。

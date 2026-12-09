@@ -183,7 +183,9 @@ npm --prefix frontend run test:ui:visual
 - 需要 Node.js 22.19+；`./start.sh setup` 会安装锁定版本的 `pi_runtime/` 依赖。
   Studio 在 `data/agent/runtime/` 维护自己的 `settings.json`、`models.json`、
   `models-store.json` 与 `auth.json`；认证不读写 `~/.pi/agent`，API Key 只在
-  「设置 → Pi Agent」写入，接口不会回传旧 Key。
+  「设置 → Pi Agent」写入，接口不会回传旧 Key。该页也支持添加 Custom Provider：
+  填写 http/https Base URL 和可选 API Key，保存时读取兼容端点的 `/models` 并写入
+  Studio 自己的 Pi 模型目录；空 Key 按无 Key 端点处理。
 - Studio 模型选择写入 `data/agent_model.json`，只影响新建对话；已有对话保持创建时保存的模型。
   「跟随 Pi 默认」使用 Studio 运行时自己的默认模型。模型或鉴权错误会在
   Agent 面板提示，可在设置页直接修正认证。
@@ -454,7 +456,8 @@ latent-forge/
   `GET/PATCH/DELETE /api/agent/sessions/{id}` · `POST .../messages` · `POST .../cancel` ·
   `GET /api/agent/mcp` ·
   `GET /api/agent/models` · `PUT/DELETE /api/agent/model` ·
-  `GET/PUT /api/agent/auth` · `DELETE /api/agent/auth/{provider_id}`（独立运行时认证，Key 只写不读） ·
+  `GET/PUT /api/agent/auth` · `DELETE /api/agent/auth/{provider_id}`（独立运行时认证；
+  `PUT` 带 `base_url` 时保存 Custom Provider，Key 只写不读、可留空表示无 Key） ·
   `WS /ws/agent/{id}`（仅本机；消息与工具事件持久化在 `data/agent/`）
   · **辅助模型**：`GET/PUT /api/model-settings` · `GET/POST /api/model-providers` ·
   `PUT/DELETE /api/model-providers/{id}` · `GET .../models?refresh=` · `POST .../test`

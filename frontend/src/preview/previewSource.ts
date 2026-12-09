@@ -3,6 +3,7 @@ import type {
   AgentMcpCatalog,
   AgentModelCatalog,
   AgentAuthConfig,
+  AgentAuthInput,
   AgentModelInfo,
   AgentMessage,
   AgentRuntimeModel,
@@ -404,6 +405,7 @@ class PreviewDataSource implements StudioDataSource {
     ['opencode-go', 'api_key'],
     ['deepseek', 'api_key'],
   ]);
+  private agentCustom = new Map<string, { base_url: string; keyless: boolean }>();
   private agentSubscribers = new Map<string, Set<(event: AgentStreamEvent) => void>>();
   private agentTimers = new Map<string, number[]>();
   private fizgig: FizgigState = {
@@ -1438,11 +1440,19 @@ class PreviewDataSource implements StudioDataSource {
   }
 
   async getAgentAuth(): Promise<AgentAuthConfig> {
-    const providers = ['deepseek', 'opencode-go'].map((provider_id) => ({
-      provider_id,
-      auth_type: (this.agentAuth.get(provider_id) || '') as 'api_key' | 'oauth' | '',
-      configured: this.agentAuth.has(provider_id),
-    }));
+    const providerIds = new Set(['deepseek', 'opencode-go', ...this.agentCustom.keys()]);
+    const providers = [...providerIds].map((provider_id) => {
+      const custom = this.agentCustom.get(provider_id);
+      const keyless = Boolean(custom?.keyless);
+      return {
+        provider_id,
+        auth_type: (this.agentAuth.get(provider_id) || '') as 'api_key' | 'oauth' | '',
+        configured: this.agentAuth.has(provider_id) || keyless,
+        custom: Boolean(custom),
+        base_url: custom?.base_url || '',
+        keyless,
+      };
+    });
     return {
       ok: true,
       agent_dir: 'data/agent/runtime',
@@ -1451,6 +1461,7 @@ class PreviewDataSource implements StudioDataSource {
       default_provider: 'deepseek',
       default_model: 'deepseek-v4-pro',
       providers,
+      warnings: [],
       methods: [
         { id: 'api_key', label: 'API Key' },
         { id: 'oauth', label: 'OAuth / 从全局 Pi 导入' },
@@ -1458,14 +1469,37 @@ class PreviewDataSource implements StudioDataSource {
     };
   }
 
-  async saveAgentAuth(input: { provider_id: string; method: 'api_key' | 'oauth'; api_key?: string }): Promise<AgentAuthConfig> {
+  async saveAgentAuth(input: AgentAuthInput): Promise<AgentAuthConfig> {
+    if (input.base_url !== undefined) {
+      if (!input.base_url.trim()) throw new Error('Base URL 不能为空');
+      let parsed: URL;
+      try {
+        parsed = new URL(input.base_url.trim());
+      } catch {
+        throw new Error('Base URL 必须是合法的 http:// 或 https:// 地址');
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+        throw new Error('Base URL 必须是合法的 http:// 或 https:// 地址');
+      }
+      const existing = this.agentCustom.get(input.provider_id);
+      const keyless = input.api_key?.trim()
+        ? false
+        : this.agentAuth.has(input.provider_id) ? false : (existing?.keyless ?? true);
+      this.agentCustom.set(input.provider_id, {
+        base_url: input.base_url.trim().replace(/\/+$/, ''),
+        keyless,
+      });
+      if (!input.api_key?.trim()) return this.getAgentAuth();
+    }
     if (input.method === 'api_key' && !input.api_key?.trim()) throw new Error('API Key 不能为空');
-    this.agentAuth.set(input.provider_id, input.method);
+    this.agentAuth.set(input.provider_id, input.method === 'custom' ? 'api_key' : input.method);
     return this.getAgentAuth();
   }
 
   async clearAgentAuth(providerId: string): Promise<AgentAuthConfig> {
     this.agentAuth.delete(providerId);
+    const custom = this.agentCustom.get(providerId);
+    if (custom) this.agentCustom.set(providerId, { ...custom, keyless: true });
     return this.getAgentAuth();
   }
 

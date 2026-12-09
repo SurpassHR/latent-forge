@@ -171,14 +171,20 @@ class AgentManager:
         return pi_config.public_config(self._root())
 
     def save_agent_auth(self, provider_id: str, method: str,
-                        api_key: str = "") -> dict:
-        if method == "api_key":
-            result = pi_config.save_api_key(self._root(), provider_id, api_key)
+                        api_key: str = "", base_url: str | None = None) -> dict:
+        if method in {"api_key", "custom"}:
+            if base_url is not None:
+                result = pi_config.save_custom_provider(
+                    self._root(), provider_id, base_url, api_key)
+            elif method == "custom":
+                raise ValueError("Custom Provider 必须填写 Base URL")
+            else:
+                result = pi_config.save_api_key(self._root(), provider_id, api_key)
         elif method == "oauth":
             result = pi_config.import_global_credential(
                 self._root(), provider_id, method="oauth")
         else:
-            raise ValueError("认证方式只能是 api_key 或 oauth")
+            raise ValueError("认证方式只能是 api_key、custom 或 oauth")
         self._invalidate_agent_caches()
         return result
 
@@ -376,7 +382,9 @@ class AgentManager:
             ) if listing.get("ok") else None
         effective = (selected if valid is not False else pi_default) if selected else pi_default
         warnings = []
-        for item in (listing.get("warnings") or []) + (probe.get("warnings") or []):
+        for item in (pi_config.custom_warnings(self._root())
+                     + list(listing.get("warnings") or [])
+                     + list(probe.get("warnings") or [])):
             clean = redact(item).strip()
             if clean and clean not in warnings:
                 warnings.append(clean)

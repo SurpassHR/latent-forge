@@ -47,7 +47,6 @@ import type {
   ServerInfo,
   I2iCaptionResponse,
   I2iImportResult,
-  I2iCaptionResponse,
   I2iFromCollectionsInput,
   JobEvent,
   JobSnapshot,

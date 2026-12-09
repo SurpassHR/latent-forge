@@ -33,7 +33,6 @@ import type {
   DatasetSyncResult,
   I2iCaptionResponse,
   I2iImportResult,
-  I2iCaptionResponse,
   I2iFromCollectionsInput,
   DatasetConfigInput,
   DatasetConfigResult,

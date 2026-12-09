@@ -73,6 +73,121 @@ def test_import_can_copy_same_stem_captions(tmp_path):
     assert not (other / "a.txt").exists()
 
 
+def test_import_include_txt_ignores_orphans_and_rejected_images(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "ok.jpg")
+    (src / "ok.txt").write_text("keep me\n", encoding="utf-8")
+    (src / "tiny.jpg").write_bytes(b"x" * 10)
+    (src / "tiny.txt").write_text("too small\n", encoding="utf-8")
+    (src / "orphan.txt").write_text("no image\n", encoding="utf-8")
+    make(src / "zz_copy.jpg")  # identical bytes to ok.jpg -> deduped
+    (src / "zz_copy.txt").write_text("duplicate\n", encoding="utf-8")
+
+    raw = tmp_path / "raw"
+    out = import_dir(src, raw, include_txt=True)
+
+    assert out["imported"] == 1 and out["files"] == ["ok.jpg"]
+    assert out["txt_files"] == 1
+    assert (raw / "ok.txt").read_text(encoding="utf-8") == "keep me\n"
+    for name in ("tiny.txt", "orphan.txt", "zz_copy.txt"):
+        assert not (raw / name).exists(), name
+
+
+def test_import_include_txt_preserves_caption_bytes(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "a.jpg")
+    payload = "原始编码，不重写\r\n".encode("gb18030")
+    (src / "a.txt").write_bytes(payload)
+
+    raw = tmp_path / "raw"
+    import_dir(src, raw, include_txt=True)
+
+    assert (raw / "a.txt").read_bytes() == payload
+
+
+def test_import_include_txt_does_not_overwrite_an_existing_caption(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "a.jpg")
+    (src / "a.txt").write_text("new caption\n", encoding="utf-8")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("old caption\n", encoding="utf-8")
+
+    out = import_dir(src, raw, include_txt=True)
+
+    assert out["imported"] == 1 and out["files"] == ["a_1.jpg"]
+    assert out["txt_files"] == 1
+    assert (raw / "a.txt").read_text(encoding="utf-8") == "old caption\n"
+    assert (raw / "a_1.txt").read_text(encoding="utf-8") == "new caption\n"
+
+
+def test_import_include_txt_renames_an_image_that_would_overwrite(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "a.jpg", variant=0)
+    (src / "a.txt").write_text("new pair\n", encoding="utf-8")
+    raw = tmp_path / "raw"
+    make(raw / "a.jpg", variant=1)
+    original = (raw / "a.jpg").read_bytes()
+
+    out = import_dir(src, raw, include_txt=True)
+
+    assert out["files"] == ["a_1.jpg"] and out["txt_files"] == 1
+    assert (raw / "a.jpg").read_bytes() == original
+    assert (raw / "a_1.txt").read_text(encoding="utf-8") == "new pair\n"
+
+
+def test_import_include_txt_keeps_pairs_when_source_names_collide(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "one" / "1.jpg", variant=0)
+    (src / "one" / "1.txt").write_text("first\n", encoding="utf-8")
+    make(src / "two" / "1.jpg", variant=1)
+    (src / "two" / "1.txt").write_text("second\n", encoding="utf-8")
+
+    raw = tmp_path / "raw"
+    out = import_dir(src, raw, include_txt=True)
+
+    assert out["imported"] == 2 and out["files"] == ["1.jpg", "1_1.jpg"]
+    assert out["txt_files"] == 2
+    assert (raw / "1.txt").read_text(encoding="utf-8") == "first\n"
+    assert (raw / "1_1.txt").read_text(encoding="utf-8") == "second\n"
+
+
+def test_import_include_txt_backfills_caption_on_exact_reimport(tmp_path):
+    src = tmp_path / "picked"
+    make(src / "a.jpg")
+    raw = tmp_path / "raw"
+    first = import_dir(src, raw)
+    assert first["imported"] == 1 and not (raw / "a.txt").exists()
+
+    (src / "a.txt").write_text("late caption\n", encoding="utf-8")
+    second = import_dir(src, raw, include_txt=True)
+
+    assert second["imported"] == 0 and second["txt_files"] == 1
+    assert second["skipped"]["md5 duplicate"] == 1
+    assert (raw / "a.txt").read_text(encoding="utf-8") == "late caption\n"
+
+    (src / "a.txt").write_text("newer caption\n", encoding="utf-8")
+    third = import_dir(src, raw, include_txt=True)
+    assert third["txt_files"] == 0
+    assert (raw / "a.txt").read_text(encoding="utf-8") == "late caption\n"
+
+
+def test_import_include_txt_does_not_attach_a_duplicate_to_another_name(tmp_path):
+    first = tmp_path / "first"
+    make(first / "ok.jpg")
+    raw = tmp_path / "raw"
+    import_dir(first, raw)
+
+    second = tmp_path / "second"
+    make(second / "copy.jpg")  # identical bytes, different basename
+    (second / "copy.txt").write_text("wrong image\n", encoding="utf-8")
+    out = import_dir(second, raw, include_txt=True)
+
+    assert out["imported"] == 0 and out["txt_files"] == 0
+    assert not (raw / "copy.txt").exists()
+    assert not (raw / "ok.txt").exists()
+
+
 # ------------------------------------------------ kohya pair folders (a whole
 # dataset handed over as 01.jpg + 01.txt): copy in, keep the captions, assemble.
 

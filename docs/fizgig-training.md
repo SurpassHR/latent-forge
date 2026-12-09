@@ -151,6 +151,8 @@ studio_train_enqueue(
 - `one_to_one` 按第 i 张图配第 i 条 prompt；`matrix` 做笛卡尔积并受 `sample_max_outputs` 限制；
   `first_only` 保持旧行为。
 - `sample_use_ref_captions=true` 时优先读同名 `.txt`，缺失会回退到对应 prompt 并给 warning。
+- 本地参考图先用 `ldp_import(name="decensor_sample_refs", source_dir=..., include_txt=true)`
+  导入，才会把已接受图片的同名 `.txt` 一起带进 `data/raw/<name>/`；孤立 txt 不导入。
 - 参考图（含同名 `.txt`）上传到 `/mnt/fizgig/datasets/sample_refs/<dataset>/`；同一内容哈希
   第二次入队跳过上传并返回 `cached: true`。
 - 返回 `resolved_sample_references`、`sample_outputs_per_epoch`、`sample_warnings`；

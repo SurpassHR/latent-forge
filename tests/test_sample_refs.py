@@ -2,6 +2,7 @@
 
 import zipfile
 
+from ldp.ingest import import_dir
 from ldp.sample_refs import build_zip, resolve
 from tests.test_filters import make_png
 
@@ -119,6 +120,36 @@ def test_dataset_source_and_zip_keep_caption_files(tmp_path):
     build_zip(result["upload_paths"], archive)
     with zipfile.ZipFile(archive) as zipped:
         assert sorted(zipped.namelist()) == ["1.png", "1.txt"]
+
+
+def test_imported_include_txt_captions_feed_sample_references(tmp_path):
+    source = tmp_path / "sampling"
+    source.mkdir()
+    (source / "1.png").write_bytes(make_png())
+    (source / "1.txt").write_text("first edit\n", encoding="utf-8")
+    (source / "2.png").write_bytes(make_png(color=(20, 80, 40)))
+    (source / "2.txt").write_text("second edit\n", encoding="utf-8")
+    (source / "orphan.txt").write_text("not imported\n", encoding="utf-8")
+
+    summary = import_dir(source, tmp_path / "raw" / "refs", include_txt=True)
+    assert summary["imported"] == 2 and summary["txt_files"] == 2
+
+    result = resolve(
+        tmp_path,
+        name="demo",
+        sample_reference_dataset="refs",
+        sample_pairing="one_to_one",
+        sample_use_ref_captions=True,
+    )
+
+    assert [item["ref"] for item in result["resolved_sample_references"]] == [
+        "1.png", "2.png",
+    ]
+    assert [item["prompt"] for item in result["resolved_sample_references"]] == [
+        "first edit", "second edit",
+    ]
+    assert not any("missing same-name .txt" in warning
+                   for warning in result["sample_warnings"])
 
 
 def test_training_dataset_control_folder_can_be_the_reference_source(tmp_path):

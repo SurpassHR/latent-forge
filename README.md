@@ -271,7 +271,8 @@ Web 界面默认带人工审核。
   黑屏剔除 + 近重复合并，`probe_only` 先出每集 12 帧探测条看字幕/台标/OP-ED）、
   `ldp_label` 逐张写审核结论、`ldp_contact_sheet` 12 张一屏审图、`ldp_curate` 按
   构图/角度/背景配额挑选（废图 `_rejected/`、落选 `_reserve/`）、`ldp_import` 导入
-  本地截图或官方版权绘、`ldp_import_dataset` 导入现成的 jpg + txt 成对数据集
+  本地截图或官方版权绘（`include_txt=true` 连同已接受图片的同名 txt，不覆盖已有 txt）、
+  `ldp_import_dataset` 导入现成的 jpg + txt 成对数据集
   （导入即组装，可继续裁剪/放大/重打标/打包）——动漫角色的训练集不必再依赖 booru 标签
 - **`studio_*`**：驱动正在运行的 web 后端（`studio_create_job`、`studio_job_status`、
   `studio_review`、`studio_reject_review`、`studio_restore_review`、`studio_refetch_review`、

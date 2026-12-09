@@ -45,14 +45,34 @@ def _safe_stem(name: str) -> str:
     return re.sub(r"[^\w\-]+", "_", name).strip("_") or "image"
 
 
+def _copy_caption(caption: Path, destination: Path, skipped: dict) -> int:
+    """Copy ``caption`` bytes to ``destination`` unless it already exists."""
+    if destination.exists():
+        return 0
+    try:
+        shutil.copyfile(caption, destination)
+        return 1
+    except OSError:
+        skipped["txt_unreadable"] = skipped.get("txt_unreadable", 0) + 1
+        return 0
+
+
 def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
                min_short: int = 0, dedupe: int = 4, origin: str = "",
                include_txt: bool = False) -> dict:
     """Copy images in, one meta row each; returns counts and the kept names."""
     raw_dir.mkdir(parents=True, exist_ok=True)
     deduper = Deduper(threshold=dedupe)
-    for row in _existing(raw_dir):
+    existing_rows = _existing(raw_dir)
+    for row in existing_rows:
         deduper.register(row.get("md5", ""), row.get("dhash", ""))
+    # Exact re-imports may add a caption that the first import did not ask for.
+    # Only trust an existing row when its basename matches the source image.
+    existing_by_md5: dict[str, str] = {}
+    for row in existing_rows:
+        md5, saved = str(row.get("md5") or ""), Path(str(row.get("file") or "")).name
+        if md5 and saved:
+            existing_by_md5.setdefault(md5, saved)
 
     kept, skipped = [], {}
     copied_txt = 0
@@ -79,26 +99,33 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
         duplicate = deduper.is_duplicate(digest, hash_hex)
         if duplicate:
             skipped[duplicate] = skipped.get(duplicate, 0) + 1
+            saved = existing_by_md5.get(digest, "")
+            saved_path = raw_dir / saved if saved else None
+            caption = path.with_suffix(".txt")
+            if (include_txt and duplicate == "md5 duplicate" and saved_path
+                    and saved_path.is_file()
+                    and Path(saved).stem == _safe_stem(path.stem)
+                    and caption.is_file()):
+                copied_txt += _copy_caption(
+                    caption, saved_path.with_suffix(".txt"), skipped)
             continue
 
-        target = raw_dir / f"{_safe_stem(path.stem)}{path.suffix.lower()}"
+        # A same-stem caption is part of the accepted pair. When it is being
+        # imported, pick a free *pair* name: an existing ``a.txt`` must not be
+        # overwritten, and the new image must not silently adopt that caption.
+        caption = path.with_suffix(".txt") if include_txt else None
+        if caption is not None and not caption.is_file():
+            caption = None
+        stem, suffix = _safe_stem(path.stem), path.suffix.lower()
+        target = raw_dir / f"{stem}{suffix}"
         n = 1
-        while target.exists():
-            target = raw_dir / f"{_safe_stem(path.stem)}_{n}{path.suffix.lower()}"
+        while target.exists() or (caption is not None
+                                  and target.with_suffix(".txt").exists()):
+            target = raw_dir / f"{stem}_{n}{suffix}"
             n += 1
         shutil.copyfile(path, target)
-        if include_txt:
-            caption = path.with_suffix(".txt")
-            if caption.is_file():
-                caption_target = target.with_suffix(".txt")
-                try:
-                    if caption_target.exists():
-                        skipped["txt_exists"] = skipped.get("txt_exists", 0) + 1
-                    else:
-                        shutil.copyfile(caption, caption_target)
-                        copied_txt += 1
-                except OSError:
-                    skipped["txt_unreadable"] = skipped.get("txt_unreadable", 0) + 1
+        if caption is not None:
+            copied_txt += _copy_caption(caption, target.with_suffix(".txt"), skipped)
         with (raw_dir / "meta.jsonl").open("a") as meta:
             meta.write(json.dumps({
                 "post_id": f"import:{digest}", "file": target.name, "url": "",

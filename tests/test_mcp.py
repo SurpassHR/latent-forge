@@ -566,6 +566,14 @@ def test_ldp_import_include_txt_copies_captions(tmp_path):
     assert (data / "raw" / "refs" / "a.txt").read_text(encoding="utf-8") == "edit a"
 
 
+def test_ldp_import_schema_exposes_include_txt_default_false(server):
+    server.connect()
+    tools = {tool["name"]: tool for tool in server.tools()}
+    include_txt = tools["ldp_import"]["inputSchema"]["properties"]["include_txt"]
+    assert include_txt["type"] == "boolean"
+    assert include_txt["default"] is False
+
+
 def test_studio_tools_appear_when_the_api_answers(studio_server):
     studio_server.connect()
     names = set(studio_server.names())

@@ -136,7 +136,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_pack` | 生成 `train_network.toml`（含桶参数）与 `preflight.md/json` 自检报告 |
 | `ldp_upscale` | 等比放大：短边不足的图提交 ComfyUI/SeedVR2 → `_hr_src/`；裁剪由用户在 Crop 页完成；`plan_only` 只看计划不连 ComfyUI |
 | `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |
-| `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径）；`include_txt=true` 同时复制同名 `.txt` |
+| `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径）；`include_txt=true`（默认 `false`）只复制实际接受图片的同名 `.txt` |
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
 | `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
 | `ldp_crop` | 裁掉烧录字幕：`files` 里每张按 `bottom` 比例切掉底部一条（`0.11` = 底部 11%），或 `box=[x,y,w,h]` 指定裁剪框；原图备份进 `_original/`、记账到 `crops.json`、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
@@ -144,6 +144,12 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_restore` | 单步撤回误删：把 `_rejected/`（或 `_reserve/`）整目录/指定文件移回原图目录；不覆盖活动文件，恢复 rejected 时把已有 verdict 改回 keep |
 | `ldp_contact_sheet` | 联系表：`source` 取 `raw`/`probe`/`rejected`/`reserve`，12 张一屏带序号，写 `data/review/<名>/sheet-*.jpg` + `.html`；`inline=True` 会把 JPEG 作为 MCP image content 返回，供视觉模型实际看图 |
 | `ldp_curate` | 按配额挑选：读 `meta.jsonl` 标签与 `labels.json`，按构图/角度/背景配额挑到 `target` 张；废图移 `_rejected/`、落选的合法图移 `_reserve/`；`dry_run` 只看报告，报告写 `curate_report.md/json` |
+
+`ldp_import(include_txt=true)` 用于给多参考图采样补 caption：`.txt` 按字节原样复制，不改编码或内容；
+只配对本次实际导入的图片，孤立 `.txt` 以及被尺寸过滤、去重或读取失败跳过的图片的 `.txt` 不会进入
+`data/raw/<name>/`。目标已有同名 `.txt` 时不覆盖，图片与本次 `.txt` 会一起改用 `_1`、`_2` 后缀；
+默认 `include_txt=false` 保持旧导入与去重行为。之前未带 txt 导入、但目标里已有同 basename 图片时，
+再跑一次 `include_txt=true` 会只补缺失的同名 txt（md5 完全相同的重复图）；已有 txt 仍不覆盖。
 
 ### Studio（web 后端在运行时才注册）
 

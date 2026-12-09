@@ -538,7 +538,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
 
     @tool("导入本地图片目录（官方动画版权绘 / 手工截图）：md5 + dhash 去重后复制进 "
                              "data/raw/<name> 并写 meta.jsonl（尺寸、哈希、来源路径）。"
-                             "include_txt=true 会同时复制同名 .txt，供多参考图采样读取。")
+                             "include_txt=true 只把实际接受图片的同名 .txt 原样复制过去，"
+                             "供多参考图采样读取；孤立 txt 和不接受的图片不会带入，"
+                             "已有同名 txt 不覆盖（冲突时图片与 txt 一起改用 _1 后缀）；"
+                             "之前漏掉 txt 的同 basename 图片可在重导时补齐。")
     def ldp_import(name: str, source_dir: str, recursive: bool = True,
                    min_short: int = 0, include_txt: bool = False) -> dict:
         raw = raw_of(name, create=True)

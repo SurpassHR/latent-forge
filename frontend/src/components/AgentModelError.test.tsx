@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { AgentMessageView } from './AgentPanel';
+import { AgentMessageView } from './AgentTranscript';
 
 describe('Agent model error', () => {
   it('shows suggestions and a model settings action without the raw provider retry noise', async () => {

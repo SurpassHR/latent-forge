@@ -1,24 +1,28 @@
+import { lazy } from 'react';
 import { Navigate, createHashRouter, useParams } from 'react-router-dom';
-import { LibraryPage } from '../features/library/LibraryPage';
-import { CollectPage } from '../features/collect/CollectPage';
-import { CuratePage } from '../features/curate/CuratePage';
-import { CaptionPage } from '../features/caption/CaptionPage';
-import { UpscalePage } from '../features/upscale/UpscalePage';
-import { CropPage } from '../features/crop/CropPage';
-import { PackagePage } from '../features/package/PackagePage';
-import { TrainPage } from '../features/train/TrainPage';
-import { I2iPairingPage } from '../features/i2i/I2iPairingPage';
-import { DatasetStartPage } from '../features/i2i/DatasetStartPage';
-import { TrainingQueuePage } from '../features/train/TrainingQueuePage';
-import { WorkflowsPage } from '../features/workflows/WorkflowsPage';
-import { WorkflowDetailPage } from '../features/workflows/WorkflowDetailPage';
-import { RuntimesPage } from '../features/runtimes/RuntimesPage';
-import { AgentPage } from '../features/agent/AgentPage';
+import { Loading } from '@xmsthc/studio-ui';
 import { PreviewPage } from '../preview/PreviewPage';
 import { ApiLayout } from './ApiLayout';
 import { useDatasets, useJobs } from '../api/hooks';
 import { nextProjectStage } from '../lib/project';
-import { Loading } from '@xmsthc/studio-ui';
+
+// Each page owns its own chunk. The persistent API layout (and the agent dock)
+// stays outside these lazy boundaries, so navigation only swaps the page body.
+const LibraryPage = lazy(() => import('../features/library/LibraryPage').then((module) => ({ default: module.LibraryPage })));
+const CollectPage = lazy(() => import('../features/collect/CollectPage').then((module) => ({ default: module.CollectPage })));
+const CuratePage = lazy(() => import('../features/curate/CuratePage').then((module) => ({ default: module.CuratePage })));
+const CaptionPage = lazy(() => import('../features/caption/CaptionPage').then((module) => ({ default: module.CaptionPage })));
+const UpscalePage = lazy(() => import('../features/upscale/UpscalePage').then((module) => ({ default: module.UpscalePage })));
+const CropPage = lazy(() => import('../features/crop/CropPage').then((module) => ({ default: module.CropPage })));
+const PackagePage = lazy(() => import('../features/package/PackagePage').then((module) => ({ default: module.PackagePage })));
+const TrainPage = lazy(() => import('../features/train/TrainPage').then((module) => ({ default: module.TrainPage })));
+const I2iPairingPage = lazy(() => import('../features/i2i/I2iPairingPage').then((module) => ({ default: module.I2iPairingPage })));
+const DatasetStartPage = lazy(() => import('../features/i2i/DatasetStartPage').then((module) => ({ default: module.DatasetStartPage })));
+const TrainingQueuePage = lazy(() => import('../features/train/TrainingQueuePage').then((module) => ({ default: module.TrainingQueuePage })));
+const WorkflowsPage = lazy(() => import('../features/workflows/WorkflowsPage').then((module) => ({ default: module.WorkflowsPage })));
+const WorkflowDetailPage = lazy(() => import('../features/workflows/WorkflowDetailPage').then((module) => ({ default: module.WorkflowDetailPage })));
+const RuntimesPage = lazy(() => import('../features/runtimes/RuntimesPage').then((module) => ({ default: module.RuntimesPage })));
+const AgentPage = lazy(() => import('../features/agent/AgentPage').then((module) => ({ default: module.AgentPage })));
 
 function ProjectRedirect() {
   const { name = '' } = useParams();

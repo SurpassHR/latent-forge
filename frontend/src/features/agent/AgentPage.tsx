@@ -16,7 +16,7 @@ import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import { nextProjectStage } from '../../lib/project';
 import { markdownPreview } from '../../lib/markdownPreview';
 import { AppShell } from '../../components/AppShell';
-import { AgentCommandGroup, AgentMessageView } from '../../components/AgentPanel';
+import { AgentCommandGroup, AgentMessageView } from '../../components/AgentTranscript';
 import styles from './AgentPage.module.css';
 
 function formatWhen(ts: number): string {

@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { Suspense, useMemo } from 'react';
 import { Outlet } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Loading } from '@xmsthc/studio-ui';
 import { DataSourceProvider } from '../app/DataSourceContext';
 import { PreviewProvider } from '../app/PreviewContext';
 import { AgentDock } from '../components/AgentDock';
@@ -18,7 +19,9 @@ export function PreviewPage() {
     <DataSourceProvider source={source}>
       <QueryClientProvider client={client}>
         <PreviewProvider value>
-          <Outlet />
+          <Suspense fallback={<Loading label="正在加载页面…" />}>
+            <Outlet />
+          </Suspense>
           <AgentDock />
         </PreviewProvider>
       </QueryClientProvider>

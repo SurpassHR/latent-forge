@@ -157,8 +157,24 @@ def resolve(
     if not explicit:
         pairing = "first_only"
 
+    # Fizgig reads ``--sample_reference_dir`` with ``sorted(os.listdir(...))``.
+    # Keep the local pairs in the same order; an explicit list may arrive in
+    # another order, and pairing prompts by its positions would otherwise
+    # drift from the remote run.
+    requested_refs = list(refs) if sample_references else []
+    refs = sorted(refs, key=lambda path: path.name)
+
     prompts = [_one_line(prompt) for prompt in (sample_prompts or [])
                if _one_line(prompt)]
+    if pairing == "one_to_one" and requested_refs and prompts:
+        # Prompts supplied alongside an explicit reference list are positional:
+        # move them with their reference instead of re-pairing them after the
+        # folder-order sort above.
+        by_ref = {
+            ref.name: prompts[index]
+            for index, ref in enumerate(requested_refs[:len(prompts)])
+        }
+        prompts = [by_ref[ref.name] for ref in refs if ref.name in by_ref]
     if sample_use_ref_captions and explicit:
         captions: list[str] = []
         for index, ref in enumerate(refs):

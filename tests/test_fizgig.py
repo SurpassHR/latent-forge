@@ -104,6 +104,24 @@ def fake_train_cmd(values: dict) -> list[str]:
     cmd += ["--precision", _FAKE_PRECISION.get(str(values.get("FAMILY_PRECISION") or ""), "auto")]
     if values.get("MASKED_TRAINING") is True:
         cmd.append("--masked_training")
+    reference_dir = str(values.get("SAMPLE_REFERENCE_DIR") or "").strip()
+    if reference_dir:
+        pairing = str(values.get("SAMPLE_PAIRING") or "first_only").strip()
+        if pairing not in {"first_only", "one_to_one", "matrix"}:
+            pairing = "first_only"
+        max_outputs = str(values.get("SAMPLE_MAX_OUTPUTS") or "12").strip()
+        if not (max_outputs.isdigit() and int(max_outputs) > 0):
+            max_outputs = "12"
+        lora = re.sub(r'[\\/:*?"<>|]+', "_",
+                      str(values.get("LORA_NAME") or "lora")).strip(". ") or "lora"
+        cmd += ["--sample_reference_dir", reference_dir,
+                "--sample_pairing", pairing,
+                "--sample_max_outputs", max_outputs,
+                # Fizgig's per-run prompt file: keyed by the run's LORA_NAME,
+                # never the shared sample/<family>_edit_prompt.txt file.
+                "--sample_prompts", f"/out/sample/{lora}_prompts.txt"]
+    elif values.get("SAMPLE_REFERENCE"):
+        cmd += ["--sample_reference", str(values["SAMPLE_REFERENCE"])]
     return cmd
 
 
@@ -1744,6 +1762,174 @@ def test_queue_start_sends_the_sample_reference_values(queue_api, tmp_path):
     assert fake.plan_values["SAMPLE_PAIRING"] == "one_to_one"
     assert fake.plan_values["SAMPLE_MAX_OUTPUTS"] == "12"
     assert fake.plan_values["SAMPLE_PROMPT"] == "first edit\nsecond edit"
+
+
+def _write_sample_refs(root: Path, captions: list[str]) -> Path:
+    refs = root / "raw" / "sample_refs"
+    refs.mkdir(parents=True)
+    for index, caption in enumerate(captions, start=1):
+        (refs / f"{index}.png").write_bytes(make_png(size=(640, 640)))
+        (refs / f"{index}.txt").write_text(caption)
+    return refs
+
+
+def test_dry_run_plan_forwards_multi_reference_flags_and_a_run_prompt_file(
+        queue_api, tmp_path):
+    client, _queue, fake = queue_api
+    _write_sample_refs(tmp_path, ["first edit", "second edit", "third edit"])
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+        "sample_reference_dataset": "sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+        "sample_max_outputs": 12,
+    }).json()
+
+    assert response["ok"] is True
+    assert fake.plan_values["SAMPLE_REFERENCE_DIR"] == (
+        "/mnt/fizgig/datasets/sample_refs/demo")
+    assert fake.plan_values["SAMPLE_PAIRING"] == "one_to_one"
+    assert fake.plan_values["SAMPLE_MAX_OUTPUTS"] == "12"
+    assert fake.plan_values["SAMPLE_PROMPT"] == (
+        "first edit\nsecond edit\nthird edit")
+
+    stages = {stage["name"]: stage for stage in response["plan"]["stages"]}
+    command = stages["Training"]["cmd"]
+    assert command[command.index("--sample_reference_dir") + 1] == (
+        "/mnt/fizgig/datasets/sample_refs/demo")
+    assert command[command.index("--sample_pairing") + 1] == "one_to_one"
+    assert command[command.index("--sample_max_outputs") + 1] == "12"
+    prompts_file = command[command.index("--sample_prompts") + 1]
+    assert prompts_file == "/out/sample/demo_prompts.txt"
+    assert "moss_image_edit_prompt" not in prompts_file
+    assert response["train_cmd"] == plan_train_cmd(response["plan"])
+
+
+def test_queue_plan_uses_the_uploaded_reference_dir_without_the_shared_prompt(
+        queue_api, tmp_path):
+    client, queue, _fake = queue_api
+    _write_sample_refs(tmp_path, ["first edit", "second edit", "third edit"])
+    client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo",
+        "sample_reference_dataset": "sample_refs",
+        "sample_pairing": "one_to_one", "sample_use_ref_captions": True,
+    })
+    queue.tick()
+
+    running = queue.list()[0]
+    assert running["status"] == "running"
+    command = running["plan"]["stages"][1]["cmd"]
+    assert command[command.index("--sample_reference_dir") + 1] == (
+        "/uploads/sample_refs/demo")
+    prompts_file = command[command.index("--sample_prompts") + 1]
+    assert prompts_file == "/out/sample/demo_prompts.txt"
+    assert "moss_image_edit_prompt" not in prompts_file
+    assert [item["remote"] for item in running["resolved_sample_references"]] == [
+        "/uploads/sample_refs/demo/1.png",
+        "/uploads/sample_refs/demo/2.png",
+        "/uploads/sample_refs/demo/3.png",
+    ]
+
+
+@pytest.mark.parametrize("pairing, outputs", [
+    ("one_to_one", 3),
+    ("matrix", 9),
+    ("first_only", 3),
+])
+def test_plan_keeps_pairing_reference_and_prompt_order(
+        queue_api, tmp_path, pairing, outputs):
+    client, _queue, fake = queue_api
+    _write_sample_refs(tmp_path, ["one", "two", "three"])
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+        "sample_reference_dataset": "sample_refs",
+        "sample_pairing": pairing, "sample_use_ref_captions": True,
+        "sample_max_outputs": 12,
+    }).json()
+
+    assert response["sample_pairing"] == pairing
+    assert response["sample_outputs_per_epoch"] == outputs
+    if pairing == "matrix":
+        expected_refs = [name for name in ("1.png", "2.png", "3.png")
+                         for _prompt in ("one", "two", "three")]
+    elif pairing == "one_to_one":
+        expected_refs = ["1.png", "2.png", "3.png"]
+    else:
+        expected_refs = ["1.png"] * 3
+    assert [item["ref"] for item in response["resolved_sample_references"]] == (
+        expected_refs)
+    assert fake.plan_values["SAMPLE_PAIRING"] == pairing
+    assert fake.plan_values["SAMPLE_MAX_OUTPUTS"] == "12"
+    assert fake.plan_values["SAMPLE_PROMPT"] == "one\ntwo\nthree"
+
+
+def test_explicit_reference_order_is_canonicalised_with_its_prompts(
+        queue_api, tmp_path):
+    client, _queue, fake = queue_api
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    (refs / "b.png").write_bytes(make_png(size=(640, 640)))
+    (refs / "a.png").write_bytes(make_png(size=(640, 640)))
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+        "sample_references": [str(refs / "b.png"), str(refs / "a.png")],
+        "sample_prompts": ["B edit", "A edit"],
+        "sample_pairing": "one_to_one",
+    }).json()
+
+    assert [item["ref"] for item in response["resolved_sample_references"]] == [
+        "a.png", "b.png"]
+    assert [item["prompt"] for item in response["resolved_sample_references"]] == [
+        "A edit", "B edit"]
+    assert fake.plan_values["SAMPLE_PROMPT"] == "A edit\nB edit"
+
+
+def test_plan_matrix_truncates_to_sample_max_outputs(queue_api, tmp_path):
+    client, _queue, fake = queue_api
+    _write_sample_refs(tmp_path, ["one", "two", "three"])
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+        "sample_reference_dataset": "sample_refs",
+        "sample_pairing": "matrix", "sample_use_ref_captions": True,
+        "sample_max_outputs": 5,
+    }).json()
+
+    assert response["sample_outputs_per_epoch"] == 5
+    assert [item["ref"] for item in response["resolved_sample_references"]] == [
+        "1.png", "1.png", "1.png", "2.png", "2.png"]
+    assert [item["prompt"] for item in response["resolved_sample_references"]] == [
+        "one", "two", "three", "one", "two"]
+    assert fake.plan_values["SAMPLE_MAX_OUTPUTS"] == "5"
+    assert any("sample_max_outputs=5" in warning
+               for warning in response["sample_warnings"])
+
+
+def test_plan_without_explicit_references_keeps_the_legacy_single_reference(
+        queue_api, tmp_path):
+    client, _queue, fake = queue_api
+    dataset = tmp_path / "dataset" / "demo"
+    (dataset / "_control").mkdir(parents=True)
+    (dataset / "_control" / "0000.png").write_bytes(make_png(size=(640, 640)))
+
+    response = client.post("/api/train/queue", json={
+        "name": "demo", "strategy": "formal", "family": "krea2",
+        "lora_name": "demo", "dry_run": True,
+        "sample_prompts": ["portrait"],
+    }).json()
+
+    command = response["plan"]["stages"][1]["cmd"]
+    assert "--sample_reference_dir" not in command
+    assert "--sample_pairing" not in command
+    assert "--sample_max_outputs" not in command
+    assert "SAMPLE_REFERENCE_DIR" not in fake.plan_values
 
 
 def test_enqueue_dry_run_does_not_create_a_job_or_upload(queue_api):

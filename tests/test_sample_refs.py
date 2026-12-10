@@ -122,6 +122,31 @@ def test_dataset_source_and_zip_keep_caption_files(tmp_path):
         assert sorted(zipped.namelist()) == ["1.png", "1.txt"]
 
 
+def test_explicit_reference_order_matches_fizgig_sorted_folder_scan(tmp_path):
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    _ref(refs, "b.png")
+    _ref(refs, "a.png")
+
+    result = resolve(
+        tmp_path,
+        name="demo",
+        sample_references=[str(refs / "b.png"), str(refs / "a.png")],
+        sample_prompts=["B edit", "A edit"],
+        sample_pairing="one_to_one",
+    )
+
+    # Fizgig scans --sample_reference_dir with sorted(os.listdir()).  Keep the
+    # positional prompt attached to its reference while moving both into that
+    # order, so remote pairing cannot cross over.
+    assert [item["ref"] for item in result["resolved_sample_references"]] == [
+        "a.png", "b.png"]
+    assert [item["prompt"] for item in result["resolved_sample_references"]] == [
+        "A edit", "B edit"]
+    assert result["prompts"] == ["A edit", "B edit"]
+    assert result["sample_references"] == [str(refs / "a.png"), str(refs / "b.png")]
+
+
 def test_imported_include_txt_captions_feed_sample_references(tmp_path):
     source = tmp_path / "sampling"
     source.mkdir()

@@ -346,6 +346,11 @@ LoRA 冲突；`on_conflict=fail` 时 `would_queue=false` 并保留冲突明细�
 `sample_use_ref_captions=true` 时优先读参考图同名 `.txt`。返回的 `resolved_sample_references`
 包含每对参考图 / prompt / 远端路径，`sample_warnings` 会报告数量不匹配、缺 txt、短边过小和
 matrix 截断；参考图会上传到远端 `sample_refs/<dataset>/`，同一内容哈希第二次入队返回 `cached: true`。
+解析出的参考图按 basename 排序，与 Fizgig 扫描 `--sample_reference_dir` 的顺序一致；
+`one_to_one` 的 prompt 会随参考图一起排序。多参考 plan 使用
+`--sample_reference_dir` / `--sample_pairing` / `--sample_max_outputs` /
+`--sample_prompts <本次 run 的 prompt 文件>`，prompt 文件按 run 的 `LORA_NAME` 生成，
+不会指向全局共享的 `moss_image_edit_prompt.txt`；无显式参考图时保持旧的单参考行为。
 需要多条采样 prompt 时，先调 `studio_train_sample_prompts`（按数据集内容线索生成），
 把返回的 `prompts` 作为 `sample_prompts` 传给 `studio_train_enqueue` 或工作流。
 `instruction_mode` 的 i2i 数据集只使用显式 trigger、tags 和真正的 caption：逐对编辑指令

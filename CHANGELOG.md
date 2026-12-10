@@ -44,6 +44,9 @@
 - `studio_train_enqueue` 新增 `sample_reference_dataset` / `sample_reference_dir` / `sample_references`、`sample_pairing`（`one_to_one` / `matrix` / `first_only`）、`sample_use_ref_captions` 与 `sample_max_outputs`；返回 `resolved_sample_references`、`sample_outputs_per_epoch` 和 `sample_warnings`。
 - 参考图与同名 `.txt` 上传到 `/mnt/fizgig/datasets/sample_refs/<dataset>/`，按内容哈希缓存；第二次入队返回 `cached: true`。
 - 训练端新增 `--sample_reference_dir` / `--sample_pairing` / `--sample_max_outputs`，按参考图与 prompt 配对渲染，采样文件名带 `_r{ref_idx}`；不传新参数时保持原有单参考图行为。
+- 多参考 plan 固定发送 `--sample_reference_dir` / `--sample_pairing` / `--sample_max_outputs` / `--sample_prompts <run prompt>`；prompt 文件按本次 run 的 `LORA_NAME` 生成，不再指向全局共享的 `moss_image_edit_prompt.txt`。
+- `resolved_sample_references` 按参考图 basename 排序，与 Fizgig 的目录扫描顺序一致；`one_to_one` 的 prompt 会随自己的参考图移动，显式 `sample_references` 与 prompt 顺序不再交叉。
+- 补充 dry-run / 实际队列 plan 对 one_to_one、matrix、first_only、无参考图回归及 run 专属 prompt 文件的集成测试。
 - `ldp_import` 新增 `include_txt=true`（默认 `false`）：只把实际接受图片的同名 `.txt` 按原字节复制进 `data/raw/<name>/`，供 `sample_use_ref_captions` 直接读取；孤立 txt 和被过滤图片的 txt 不带入，已有同名 txt 不覆盖，冲突时图片与 txt 成对改用 `_1` 后缀；同 basename 的精确重导可补齐之前漏掉的 txt。
 - `studio_train_enqueue` 的 `dry_run=true` 现在只返回解析结果、`resolved_sample_references`、override 回显、`resource_plan`、`estimate`、可用的 Fizgig `plan` 与 `dataset_toml`，不会创建队列项、启动队列 worker、启动 GPU 或上传参考图。
 - dry-run 用 `conflicts` / `conflict_details` 报告队列内或 Fizgig 输出中的同名 LoRA 冲突；数据集未组装等失败返回 `{ok:false, dry_run:true, error}`，不会先建 job 再报错。

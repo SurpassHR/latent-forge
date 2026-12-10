@@ -175,6 +175,16 @@ studio_train_enqueue(
   第二次入队跳过上传并返回 `cached: true`。
 - 返回 `resolved_sample_references`、`sample_outputs_per_epoch`、`sample_warnings`；
   训练端按 `--sample_reference_dir` / `--sample_pairing` 配对，采样图文件名带 `_r{ref_idx}`。
+- 多参考 plan 的文件名必须与 Fizgig 的参数契约一致：`--sample_reference_dir <remote>`、
+  `--sample_pairing one_to_one|matrix|first_only`、`--sample_max_outputs <N>`，
+  `--sample_prompts <本次 run 的 prompt 文件>`。prompt 文件按 `LORA_NAME` 生成（例如
+  `sample/<LORA_NAME>_prompts.txt`），不得复用全局共享的
+  `output_loras/sample/moss_image_edit_prompt.txt`。
+- 本地参考图按 basename 排序后再写入 `resolved_sample_references`，与 Fizgig 的
+  `sorted(os.listdir(--sample_reference_dir))` 一致；`one_to_one` 的 prompt 会跟随自己的
+  参考图移动，避免远端把第 i 张图配到另一条 prompt。显式 `sample_references` 的输入顺序
+  因此会被规范化，和上传目录的顺序相同。
+- 没有显式参考图时仍沿用旧行为：不发送上述四个多参考参数，单参考 / 默认采样路径不变。
 
 ## 训练 overrides
 

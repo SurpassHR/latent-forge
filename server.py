@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import io
@@ -28,7 +30,7 @@ import uuid
 import zipfile
 
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -7391,6 +7393,109 @@ def _upload_dataset_name(files: list[UploadFile]) -> str:
     return _sanitize_dataset_name(parts[0] if len(parts) > 1 else Path(first).stem)
 
 
+class _UploadStageError(ValueError):
+    """A browser upload payload that cannot be staged for dataset import."""
+
+
+@dataclass
+class _StagedUpload:
+    root: Path
+    origin: str
+    pre_skipped: dict[str, int]
+    picked: list[UploadFile]
+
+
+def _upload_basename(filename: str | None) -> str:
+    """Flatten a folder/zip path to one safe basename, or ``""`` to ignore it.
+
+    Browser uploads include the picked folder path; zip archives may contain
+    Unix or Windows separators and traversal components. Nothing outside the
+    staging directory is ever addressed: only this single final component is
+    kept, and hidden/directory entries are rejected.
+    """
+    inner = (filename or "").replace("\\", "/")
+    if "\x00" in inner:
+        return ""
+    base = Path(inner).name
+    if not base or base.startswith("."):
+        return ""
+    return base
+
+
+@asynccontextmanager
+async def _temporary_upload_dir(prefix: str) -> AsyncIterator[Path]:
+    staged = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield staged
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+
+
+def _folder_upload_origin(files: list[UploadFile]) -> str:
+    first = (files[0].filename or "").replace("\\", "/")
+    parts = Path(first).parts
+    root = parts[0] if len(parts) > 1 and parts[0] not in {".", "..", "/"} else ""
+    return f"upload:{root}" if root else "upload"
+
+
+@asynccontextmanager
+async def _stage_upload_payload(files: list[UploadFile]) -> AsyncIterator[_StagedUpload]:
+    """Stage one browser upload (a zip or picked folder) for dataset import.
+
+    The context manager owns the temporary directory and always removes it on
+    success, validation failure or an error from the import step. Both upload
+    endpoints share the same flattening, ignore rules, duplicate-name counter,
+    origin labels and user-facing validation errors.
+    """
+    picked = [file for file in files if _upload_basename(file.filename)]
+    if not picked:
+        raise _UploadStageError("没有收到文件")
+
+    async with _temporary_upload_dir("lds-import-") as staged:
+        pre_skipped: dict[str, int] = {}
+        if len(picked) == 1 and picked[0].filename.lower().endswith(".zip"):
+            upload = picked[0]
+            origin = f"zip:{_upload_basename(upload.filename)}"
+            try:
+                with zipfile.ZipFile(io.BytesIO(await upload.read())) as archive:
+                    for info in archive.infolist():
+                        inner = info.filename.replace("\\", "/")
+                        if info.is_dir() or inner.endswith("/") or "__MACOSX" in Path(inner).parts:
+                            continue
+                        base = _upload_basename(info.filename)
+                        if not base:
+                            continue
+                        target = staged / base
+                        if target.exists():
+                            pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                            continue
+                        target.write_bytes(archive.read(info))
+            except zipfile.BadZipFile as exc:
+                raise _UploadStageError("这个 .zip 打不开（文件损坏或不是压缩包）") from exc
+        else:
+            origin = _folder_upload_origin(picked)
+            for upload in picked:
+                base = _upload_basename(upload.filename)
+                if not base:
+                    continue
+                target = staged / base
+                if target.exists():
+                    pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
+                    continue
+                target.write_bytes(await upload.read())
+
+        if not any(path.is_file() and path.suffix.lower() in IMAGE_EXTS
+                   for path in staged.iterdir()):
+            raise _UploadStageError(
+                f"选中的内容里没有图片（支持 {IMAGE_FORMAT_LABEL}，并与同名 .txt 成对）")
+        yield _StagedUpload(staged, origin, pre_skipped, picked)
+
+
+def _merge_pre_skipped(summary: dict, pre_skipped: dict[str, int]) -> None:
+    for reason, count in pre_skipped.items():
+        summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+
+
 @app.post("/api/datasets/import/upload")
 async def import_dataset_upload(files: list[UploadFile] = File(...),
                                 name: str = Form(""), trigger: str = Form("")):
@@ -7401,69 +7506,25 @@ async def import_dataset_upload(files: list[UploadFile] = File(...),
     assemble. Nothing server-side is addressed by path, so the browser's own
     folder/archive pickers are enough.
     """
-    picked = [f for f in files
-              if f.filename and not Path(f.filename).name.startswith(".")]
-    if not picked:
-        return JSONResponse({"error": "没有收到文件"}, status_code=400)
-    staged = Path(tempfile.mkdtemp(prefix="lds-import-"))
-    pre_skipped: dict[str, int] = {}
-    origin = ""
     try:
-        if len(picked) == 1 and picked[0].filename.lower().endswith(".zip"):
-            upload = picked[0]
-            origin = f"zip:{Path(upload.filename).name}"
-            try:
-                with zipfile.ZipFile(io.BytesIO(await upload.read())) as z:
-                    for info in z.infolist():
-                        # windows-made archives write backslashes in the paths
-                        inner = info.filename.replace("\\", "/")
-                        base = Path(inner).name
-                        if (info.is_dir() or not base or base.startswith(".")
-                                or "__MACOSX" in Path(inner).parts):
-                            continue
-                        target = staged / base
-                        if target.exists():
-                            pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
-                            continue
-                        target.write_bytes(z.read(info))
-            except zipfile.BadZipFile:
+        async with _stage_upload_payload(files) as staged:
+            name = (name or "").strip() or _upload_dataset_name(staged.picked)
+            if not _NAME_RE.match(name):
                 return JSONResponse(
-                    {"error": "这个 .zip 打不开（文件损坏或不是压缩包）"}, status_code=400)
-        else:
-            root = Path((picked[0].filename or "").replace("\\", "/")).parts
-            origin = f"upload:{root[0]}" if len(root) > 1 else "upload"
-            for upload in picked:
-                base = Path((upload.filename or "").replace("\\", "/")).name
-                if not base or base.startswith("."):
-                    continue
-                target = staged / base
-                if target.exists():
-                    pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
-                    continue
-                target.write_bytes(await upload.read())
-        if not any(p.suffix.lower() in IMAGE_EXTS for p in staged.iterdir()):
-            return JSONResponse(
-                {"error": f"选中的内容里没有图片（支持 {IMAGE_FORMAT_LABEL}，"
-                          "并与同名 .txt 成对）"}, status_code=400)
-
-        name = (name or "").strip() or _upload_dataset_name(picked)
-        if not _NAME_RE.match(name):
-            return JSONResponse(
-                {"error": f"非法数据集名 {name!r}：只允许字母、数字、下划线、连字符与中文"},
-                status_code=400)
-        raw_dir = DATA_DIR / "raw" / name
-        out_dir = DATA_DIR / "dataset" / name
-        if any(d.is_dir() and any(d.iterdir()) for d in (raw_dir, out_dir)):
-            return JSONResponse({"error": f"数据集「{name}」已存在，不覆盖"}, status_code=409)
-        summary = import_dataset_dir(staged, raw_dir, out_dir,
-                                     trigger=trigger, origin=origin)
-        for reason, count in pre_skipped.items():
-            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
-        return {"ok": True, "name": name, **summary}
+                    {"error": f"非法数据集名 {name!r}：只允许字母、数字、下划线、连字符与中文"},
+                    status_code=400)
+            raw_dir = DATA_DIR / "raw" / name
+            out_dir = DATA_DIR / "dataset" / name
+            if any(d.is_dir() and any(d.iterdir()) for d in (raw_dir, out_dir)):
+                return JSONResponse({"error": f"数据集「{name}」已存在，不覆盖"}, status_code=409)
+            summary = import_dataset_dir(staged.root, raw_dir, out_dir,
+                                         trigger=trigger, origin=staged.origin)
+            _merge_pre_skipped(summary, staged.pre_skipped)
+            return {"ok": True, "name": name, **summary}
+    except _UploadStageError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": f"导入失败：{exc}"}, status_code=400)
-    finally:
-        shutil.rmtree(staged, ignore_errors=True)
 
 
 @app.post("/api/datasets")
@@ -7584,54 +7645,16 @@ async def import_into_dataset(name: str, files: list[UploadFile] = File(...),
     raw = DATA_DIR / "raw" / name
     if not (raw / "t2i.json").is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
-    picked = [f for f in files
-              if f.filename and not Path(f.filename).name.startswith(".")]
-    if not picked:
-        return JSONResponse({"error": "没有收到文件"}, status_code=400)
-    staged = Path(tempfile.mkdtemp(prefix="lds-import-"))
-    pre_skipped: dict[str, int] = {}
-    origin = "upload"
     try:
-        if len(picked) == 1 and picked[0].filename.lower().endswith(".zip"):
-            upload = picked[0]
-            origin = f"zip:{Path(upload.filename).name}"
-            try:
-                with zipfile.ZipFile(io.BytesIO(await upload.read())) as z:
-                    for info in z.infolist():
-                        inner = info.filename.replace("\\", "/")
-                        base = Path(inner).name
-                        if (info.is_dir() or not base or base.startswith(".")
-                                or "__MACOSX" in Path(inner).parts):
-                            continue
-                        target = staged / base
-                        if target.exists():
-                            pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
-                            continue
-                        target.write_bytes(z.read(info))
-            except zipfile.BadZipFile:
-                return JSONResponse({"error": "这个 .zip 打不开"}, status_code=400)
-        else:
-            for upload in picked:
-                base = Path((upload.filename or "").replace("\\", "/")).name
-                if not base or base.startswith("."):
-                    continue
-                target = staged / base
-                if target.exists():
-                    pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
-                    continue
-                target.write_bytes(await upload.read())
-        if not any(p.suffix.lower() in IMAGE_EXTS for p in staged.iterdir()):
-            return JSONResponse(
-                {"error": f"没有图片（支持 {IMAGE_FORMAT_LABEL}）"}, status_code=400)
-        summary = import_dataset_dir(staged, raw, DATA_DIR / "dataset" / name,
-                                     trigger=trigger, origin=origin, append=True)
-        for reason, count in pre_skipped.items():
-            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
-        return {"ok": True, "name": name, **summary}
+        async with _stage_upload_payload(files) as staged:
+            summary = import_dataset_dir(staged.root, raw, DATA_DIR / "dataset" / name,
+                                         trigger=trigger, origin=staged.origin, append=True)
+            _merge_pre_skipped(summary, staged.pre_skipped)
+            return {"ok": True, "name": name, **summary}
+    except _UploadStageError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    finally:
-        shutil.rmtree(staged, ignore_errors=True)
 
 
 @app.delete("/api/datasets/{name}/i2i/inbox/{side}/{file}")
@@ -8740,36 +8763,32 @@ async def import_raw_images(name: str, files: list[UploadFile] = File(...),
     if not _NAME_RE.match(name or "") or not raw.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
     picked = [f for f in files
-              if f.filename and Path(f.filename).suffix.lower() in IMAGE_EXTS]
+              if _upload_basename(f.filename)
+              and Path(_upload_basename(f.filename)).suffix.lower() in IMAGE_EXTS]
     if not picked:
         return JSONResponse({"error": f"没有收到图片（支持 {IMAGE_FORMAT_LABEL}）"},
                             status_code=400)
-    staged = Path(tempfile.mkdtemp(prefix="lds-raw-import-"))
     pre_skipped: dict[str, int] = {}
     label = (origin or "upload").strip()[:40] or "upload"
     try:
-        for upload in picked:
-            base = Path((upload.filename or "").replace("\\", "/")).name
-            if not base or base.startswith("."):
-                continue
-            target = staged / base
-            n = 1
-            while target.exists():
-                target = staged / f"{Path(base).stem}_{n}{Path(base).suffix}"
-                n += 1
-            try:
-                target.write_bytes(await upload.read())
-            except OSError:
-                pre_skipped["unreadable"] = pre_skipped.get("unreadable", 0) + 1
-        summary = import_raw_dir(staged, raw, recursive=False, origin=label)
-        for reason, count in pre_skipped.items():
-            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
-        added = _attach_imports_to_review(name, summary.get("files") or [])
-        return {"ok": True, "name": name, **summary, "review_added": added}
+        async with _temporary_upload_dir("lds-raw-import-") as staged:
+            for upload in picked:
+                base = _upload_basename(upload.filename)
+                target = staged / base
+                n = 1
+                while target.exists():
+                    target = staged / f"{Path(base).stem}_{n}{Path(base).suffix}"
+                    n += 1
+                try:
+                    target.write_bytes(await upload.read())
+                except OSError:
+                    pre_skipped["unreadable"] = pre_skipped.get("unreadable", 0) + 1
+            summary = import_raw_dir(staged, raw, recursive=False, origin=label)
+            _merge_pre_skipped(summary, pre_skipped)
+            added = _attach_imports_to_review(name, summary.get("files") or [])
+            return {"ok": True, "name": name, **summary, "review_added": added}
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    finally:
-        shutil.rmtree(staged, ignore_errors=True)
 
 
 @app.post("/api/raw/{name}/{file}/crop")

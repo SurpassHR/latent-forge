@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppShell } from '../../components/AppShell';
 import { Badge, Button, Checkbox, EmptyState, Field, FilterTabs, IconButton, Input, Loading, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
@@ -15,6 +15,7 @@ import { queryKeys } from '../../app/query';
 import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabel } from '../../lib/project';
 import type { DatasetSummary } from '../../api/types';
 import { DatasetConfigModal } from '../../components/DatasetConfigModal';
+import { ImportPicker } from '../../components/ImportPicker';
 import styles from './LibraryPage.module.css';
 
 type LibraryFilter = 'all' | 'active' | 'review' | 'ready' | 'orphan';
@@ -65,8 +66,6 @@ export function LibraryPage() {
   const [mergeOverwrite, setMergeOverwrite] = useState(false);
   const [mergeDeleteSources, setMergeDeleteSources] = useState(true);
   const [createError, setCreateError] = useState<string | null>(null);
-  const folderInput = useRef<HTMLInputElement>(null);
-  const zipInput = useRef<HTMLInputElement>(null);
   const datasets = datasetsQuery.data ?? [];
   const jobs = jobsQuery.data ?? [];
   const selectedDatasets = datasets.filter((dataset) => selectedNames.includes(dataset.name));
@@ -283,11 +282,12 @@ export function LibraryPage() {
             description="所有采集、审核中的批次和已完成数据集都在同一张桌面。"
             actions={
               <div className={styles.headerActions}>
-              <label className={styles.searchBox}>
-                <Icon name="search" size={14} />
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名" />
-              </label>
-              <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
+                <label className={styles.searchBox}>
+                  <Icon name="search" size={14} />
+                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名" />
+                </label>
+                <Button icon="upload" onClick={() => setImportOpen(true)}>导入 kohya</Button>
+                <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
               </div>
             }
           />
@@ -353,21 +353,7 @@ export function LibraryPage() {
       >
         <div className={styles.importForm}>
           <p>选择成对图片与同名 `.txt` 的文件夹，或本站导出的 `.zip`。导入后可继续裁剪、打标、放大和导出。</p>
-          <div className={styles.importPick}>
-            <input
-              ref={folderInput}
-              type="file"
-              multiple
-              hidden
-              // React does not type webkitdirectory; the HTML attribute is still required by browsers.
-              {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-              onChange={(event) => setImportFiles([...(event.target.files || [])])}
-            />
-            <input ref={zipInput} type="file" accept=".zip" hidden onChange={(event) => setImportFiles(event.target.files ? [event.target.files[0]] : [])} />
-            <Button icon="folder" onClick={() => folderInput.current?.click()}>选择文件夹</Button>
-            <Button icon="package" onClick={() => zipInput.current?.click()}>选择 .zip</Button>
-            <span>{importFiles.length ? `已选择 ${importFiles.length} 个文件` : '尚未选择'}</span>
-          </div>
+          <ImportPicker files={importFiles} onChange={setImportFiles} />
           <Field label="数据集名" hint="留空则使用文件夹名">
             <Input value={importName} onChange={(event) => setImportName(event.target.value)} placeholder="例如 miku_v1" />
           </Field>

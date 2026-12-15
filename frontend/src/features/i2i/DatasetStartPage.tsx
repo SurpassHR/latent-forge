@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDataset, useSchemes } from '../../api/hooks';
@@ -6,6 +6,7 @@ import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
+import { ImportPicker } from '../../components/ImportPicker';
 import { Button, Field, Input, InspectorSection, Modal, Page, PageHeader, useToast } from '@xmsthc/studio-ui';
 import styles from './I2iStages.module.css';
 
@@ -25,8 +26,6 @@ export function DatasetStartPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [trigger, setTrigger] = useState('');
   const [importing, setImporting] = useState(false);
-  const folderInput = useRef<HTMLInputElement>(null);
-  const zipInput = useRef<HTMLInputElement>(null);
 
   const refresh = async () => {
     await Promise.all([
@@ -128,13 +127,7 @@ export function DatasetStartPage() {
         }
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input ref={folderInput} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => setFiles([...(event.target.files || [])])} />
-            <input ref={zipInput} type="file" accept=".zip" hidden onChange={(event) => setFiles(event.target.files ? [event.target.files[0]] : [])} />
-            <Button icon="folder" onClick={() => folderInput.current?.click()}>选择文件夹</Button>
-            <Button icon="package" onClick={() => zipInput.current?.click()}>选择 .zip</Button>
-            <span className={styles.text}>{files.length ? `已选择 ${files.length} 个文件` : '尚未选择'}</span>
-          </div>
+          <ImportPicker files={files} onChange={setFiles} />
           <Field label="触发词" hint="可选；写入导入数据集的 caption">
             <Input value={trigger} onChange={(event) => setTrigger(event.target.value)} placeholder="例如 miku" />
           </Field>

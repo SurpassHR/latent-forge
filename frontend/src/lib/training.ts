@@ -1,4 +1,76 @@
-import type { FizgigSchemaFamily } from '../api/types';
+import type {
+  FizgigSchemaFamily,
+  TrainingJobStrategy,
+  TrainingQueueStatus,
+} from '../api/types';
+import { formatDate as formatProjectDate } from './project';
+
+export type TrainingStatusTone = 'accent' | 'warn' | 'danger' | 'default';
+
+const TRAINING_STATUS_LABELS: Record<TrainingQueueStatus, string> = {
+  queued: '排队中',
+  uploading: '上传中',
+  starting: '启动中',
+  running: '训练中',
+  waiting_approval: '测试完成 · 待确认',
+  completed: '已完成',
+  approved: '测试已通过',
+  failed: '失败',
+  blocked: '待处理',
+  stopped: '已停止',
+  canceled: '已取消',
+  paused: '已暂停',
+  interrupted: '已中断',
+};
+
+const TRAINING_STRATEGY_LABELS: Record<TrainingJobStrategy, string> = {
+  test: '测试训练',
+  continue: '续训',
+  formal: '正式训练',
+};
+
+const ACCENT_STATUSES = new Set<string>(['running', 'starting', 'uploading', 'completed']);
+const DANGER_STATUSES = new Set<string>(['failed', 'blocked', 'interrupted']);
+
+export function trainingStatusLabel(status?: TrainingQueueStatus | string | null): string {
+  if (!status) return '未知状态';
+  return TRAINING_STATUS_LABELS[status as TrainingQueueStatus] ?? '未知状态';
+}
+
+export function trainingStrategyLabel(strategy?: TrainingJobStrategy | string | null): string {
+  if (!strategy) return '未知策略';
+  return TRAINING_STRATEGY_LABELS[strategy as TrainingJobStrategy] ?? '未知策略';
+}
+
+export function trainingStatusTone(status?: TrainingQueueStatus | string | null): TrainingStatusTone {
+  if (status && ACCENT_STATUSES.has(status)) return 'accent';
+  if (status === 'waiting_approval') return 'warn';
+  if (status && DANGER_STATUSES.has(status)) return 'danger';
+  return 'default';
+}
+
+export function formatBytes(value?: number | null): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return '—';
+  if (value >= 1 << 30) return `${(value / (1 << 30)).toFixed(1)} GB`;
+  if (value >= 1 << 20) return `${(value / (1 << 20)).toFixed(0)} MB`;
+  if (value >= 1 << 10) return `${Math.round(value / (1 << 10))} KB`;
+  return `${Math.max(1, Math.round(value))} B`;
+}
+
+export function formatTrainingDate(
+  seconds?: number | null,
+  options: { seconds?: boolean } = {},
+): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '—';
+  if (!options.seconds) return formatProjectDate(seconds);
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(seconds * 1000));
+}
 
 const FAMILY_LABELS: Record<string, string> = {
   krea2: 'Krea 2',

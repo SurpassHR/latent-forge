@@ -11,7 +11,7 @@ import { Badge, Button, Field, Input, MetricGrid, Page, PageHeader, Progress, Se
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { Icon } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
-import { TRAIN_MEGAPIXELS, megapixelLabel, trainingFamilyOptions } from '../../lib/training';
+import { TRAIN_MEGAPIXELS, formatBytes, megapixelLabel, trainingFamilyOptions } from '../../lib/training';
 import type { FizgigRun, TrainingStrategy } from '../../api/types';
 import { SamplePromptEditor } from './SamplePromptEditor';
 import { appendPrompts, parsePrompts } from './samplePromptText';
@@ -20,13 +20,6 @@ import styles from './TrainPage.module.css';
 function isRunning(run?: FizgigRun | null) {
   return Boolean(run && (run.running || ['starting', 'running'].includes(run.state)));
 }
-function formatBytes(value?: number) {
-  if (!value) return '—';
-  if (value > 1 << 30) return `${(value / (1 << 30)).toFixed(1)} GB`;
-  if (value > 1 << 20) return `${(value / (1 << 20)).toFixed(0)} MB`;
-  return `${Math.round(value / 1024)} KB`;
-}
-
 export function TrainPage() {
   const { name = '' } = useParams();
   const navigate = useWorkspaceNavigate();

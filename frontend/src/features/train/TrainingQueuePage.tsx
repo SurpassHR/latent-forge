@@ -11,8 +11,16 @@ import { Badge, Button, EmptyState, Field, Icon, Input, MetricGrid, Page, PageHe
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
-import { formatDate, nextProjectStage } from '../../lib/project';
-import { TRAIN_MEGAPIXELS, megapixelLabel } from '../../lib/training';
+import { nextProjectStage } from '../../lib/project';
+import {
+  TRAIN_MEGAPIXELS,
+  formatBytes,
+  formatTrainingDate,
+  megapixelLabel,
+  trainingStatusLabel,
+  trainingStatusTone,
+  trainingStrategyLabel,
+} from '../../lib/training';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import type {
   TrainingQueueJob, TrainingQueueStatus, TrainingSample,
@@ -21,13 +29,6 @@ import styles from './TrainingQueuePage.module.css';
 import { groupSamplesByPrompt } from './samplePrompt';
 import { TrainingJobDetailModal } from './TrainingJobDetailModal';
 import { SampleImageModal } from './SampleImageModal';
-
-const STATUS_LABEL: Record<TrainingQueueStatus, string> = {
-  queued: '排队中', uploading: '上传中', starting: '启动中', running: '训练中',
-  waiting_approval: '测试完成 · 待确认', completed: '已完成', approved: '测试已通过',
-  failed: '失败', blocked: '待处理', stopped: '已停止', canceled: '已取消',
-  paused: '已暂停', interrupted: '已中断',
-};
 
 const ACTIVE_STATUS = ['uploading', 'starting', 'running'];
 const RANK: Record<string, number> = {
@@ -54,28 +55,8 @@ function compareQueueJobs(a: TrainingQueueJob, b: TrainingQueueJob) {
   return (RANK[a.status] ?? 99) - (RANK[b.status] ?? 99) || b.created - a.created;
 }
 
-function toneFor(status: TrainingQueueStatus) {
-  if (['running', 'starting', 'uploading', 'completed'].includes(status)) return 'accent' as const;
-  if (status === 'waiting_approval') return 'warn' as const;
-  if (['failed', 'blocked', 'interrupted'].includes(status)) return 'danger' as const;
-  return 'default' as const;
-}
-
-function strategyLabel(strategy: TrainingQueueJob['strategy']) {
-  if (strategy === 'test') return '测试';
-  if (strategy === 'continue') return '续训';
-  return '正式';
-}
-
 function percent(job: TrainingQueueJob) {
   return Math.min(1, Math.max(0, (job.progress?.percent ?? 0) / 100));
-}
-
-function formatBytes(value: number) {
-  if (!value) return '—';
-  if (value > 1 << 30) return `${(value / (1 << 30)).toFixed(1)} GB`;
-  if (value > 1 << 20) return `${(value / (1 << 20)).toFixed(0)} MB`;
-  return `${Math.round(value / 1024)} KB`;
 }
 
 export function TrainingQueuePage() {
@@ -350,7 +331,7 @@ export function TrainingQueuePage() {
             left={<span className={styles.barMeta}>
               {focused ? `${focused.dataset} · ${focusedJobs.length} 个队列项` : `${jobs.length} 个队列项 · ${groups.length} 个数据集`}
             </span>}
-            center={<span>{barJob ? `${barJob.name} · ${STATUS_LABEL[barJob.status]}` : '队列空闲'}</span>}
+            center={<span>{barJob ? `${barJob.name} · ${trainingStatusLabel(barJob.status)}` : '队列空闲'}</span>}
             progress={barJob ? percent(barJob) : undefined}
             actions={
               <>
@@ -366,7 +347,7 @@ export function TrainingQueuePage() {
             kicker={focusedName ? 'DATASET TRAINING HISTORY' : 'GLOBAL TRAINING QUEUE'}
             title={focusedName || '训练队列'}
             description={focusedName
-              ? `${focusedJobs.length} 个队列项 · ${focusedDone} 个已完成 · ${focusedActive ? `正在训练 ${STATUS_LABEL[focusedActive.status]}` : '当前空闲'}`
+              ? `${focusedJobs.length} 个队列项 · ${focusedDone} 个已完成 · ${focusedActive ? `正在训练 ${trainingStatusLabel(focusedActive.status)}` : '当前空闲'}`
               : '所有数据集的测试与正式训练共享一个 GPU 队列。先低分辨率看样例，确认后再排正式训练。'}
             actions={
               <div className={styles.headerStatus}>
@@ -627,10 +608,10 @@ function DatasetGroupCard({ group, onOpen }: { group: TrainingGroup; onOpen: () 
       <GroupHead group={group} />
       <div className={styles.datasetBody}>
         <div className={styles.datasetLead}>
-          <Badge tone={lead.strategy === 'test' ? 'warn' : 'accent'}>{strategyLabel(lead.strategy)}</Badge>
+          <Badge tone={lead.strategy === 'test' ? 'warn' : 'accent'}>{trainingStrategyLabel(lead.strategy)}</Badge>
           <strong>{lead.lora_name || lead.name}</strong>
           <span>{lead.epochs} epochs · {lead.megapixels} MP</span>
-          <Badge tone={toneFor(lead.status)} dot>{STATUS_LABEL[lead.status]}</Badge>
+          <Badge tone={trainingStatusTone(lead.status)} dot>{trainingStatusLabel(lead.status)}</Badge>
         </div>
         {active && <Progress value={percent(lead)} />}
         <div className={styles.datasetFoot}>
@@ -789,11 +770,11 @@ function QueueCard({
     >
       <div className={styles.jobHead}>
         <div className={styles.jobTitle}>
-          <Badge tone={job.strategy === 'test' ? 'warn' : 'accent'}>{strategyLabel(job.strategy)}</Badge>
+          <Badge tone={job.strategy === 'test' ? 'warn' : 'accent'}>{trainingStrategyLabel(job.strategy)}</Badge>
           <strong>{job.name}</strong>
           <span>{job.lora_name}</span>
         </div>
-        <Badge tone={toneFor(job.status)} dot>{STATUS_LABEL[job.status]}</Badge>
+        <Badge tone={trainingStatusTone(job.status)} dot>{trainingStatusLabel(job.status)}</Badge>
       </div>
       <div className={styles.jobMeta}>
         <span>{job.family}</span><i />
@@ -820,7 +801,7 @@ function QueueCard({
           </>
         )}
         {promptCount ? <><span title={job.sample_prompts?.join('\n') || job.sample_prompt}>{promptCount} prompts</span><i /></> : null}
-        <span>{formatDate(job.created)}</span>
+        <span>{formatTrainingDate(job.created, { seconds: true })}</span>
         {job.parent_test && <><i /><span>测试通过后的正式训练</span></>}
         {job.strategy === 'continue' && <><i /><span>从上一 run 续训到 {job.epochs} epochs</span></>}
       </div>

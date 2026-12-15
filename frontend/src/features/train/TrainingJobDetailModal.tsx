@@ -1,14 +1,14 @@
 import { Badge, Button, Icon, Modal, Progress } from '@xmsthc/studio-ui';
 import type { ModalRuntimeStatus, TrainingQueueJob, TrainingSample } from '../../api/types';
+import {
+  formatBytes,
+  formatTrainingDate,
+  trainingStatusLabel,
+  trainingStatusTone,
+  trainingStrategyLabel,
+} from '../../lib/training';
 import { groupSamplesByPrompt } from './samplePrompt';
 import styles from './TrainingJobDetailModal.module.css';
-
-function formatDate(ts?: number | null) {
-  if (!ts) return '—';
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).format(new Date(ts * 1000));
-}
 
 function formatDuration(seconds?: number | null) {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—';
@@ -37,33 +37,11 @@ function speedText(speed?: string) {
   return raw;
 }
 
-function strategyLabel(strategy: TrainingQueueJob['strategy']) {
-  if (strategy === 'test') return '测试训练';
-  if (strategy === 'continue') return '续训';
-  return '正式训练';
-}
-
-function statusLabel(status: TrainingQueueJob['status']) {
-  return ({
-    queued: '排队中', uploading: '上传中', starting: '启动中', running: '训练中',
-    waiting_approval: '待确认', completed: '已完成', approved: '已通过',
-    failed: '失败', blocked: '待处理', stopped: '已停止', canceled: '已取消',
-    paused: '已暂停', interrupted: '已中断',
-  } as const)[status] || status;
-}
-
 function modalPhaseLabel(phase?: string) {
   return ({
     unconfigured: '未配置', stopped: '已停止', preparing: '准备中', deploying: '部署中',
     starting_fizgig: '启动 Fizgig', ready: '已就绪', stopping: '停止中', error: '错误',
   } as Record<string, string>)[phase || ''] || phase || '状态未知';
-}
-
-function badgeTone(job: TrainingQueueJob): 'accent' | 'warn' | 'danger' | 'default' {
-  if (['running', 'starting', 'uploading', 'completed'].includes(job.status)) return 'accent';
-  if (job.status === 'waiting_approval') return 'warn';
-  if (['failed', 'blocked', 'interrupted'].includes(job.status)) return 'danger';
-  return 'default';
 }
 
 export function TrainingJobDetailModal({
@@ -118,12 +96,12 @@ export function TrainingJobDetailModal({
       <div className={styles.detail}>
         <header className={styles.hero}>
           <div>
-            <span className={styles.kicker}>{strategyLabel(job.strategy)} · {job.family}</span>
+            <span className={styles.kicker}>{trainingStrategyLabel(job.strategy)} · {job.family}</span>
             <h3>{job.name}</h3>
             <p><Icon name="sparkles" size={13} /> {job.lora_name}</p>
           </div>
           <div className={styles.heroBadges}>
-            <Badge tone={badgeTone(job)} dot>{statusLabel(job.status)}</Badge>
+            <Badge tone={trainingStatusTone(job.status)} dot>{trainingStatusLabel(job.status)}</Badge>
             <span>{job.epochs} epochs · {job.megapixels} MP</span>
           </div>
         </header>
@@ -145,12 +123,12 @@ export function TrainingJobDetailModal({
         </section>
 
         <section className={styles.timelineBox}>
-          <div className={styles.sectionHead}><span>时间线</span><span>{running ? '实时更新' : statusLabel(job.status)}</span></div>
+          <div className={styles.sectionHead}><span>时间线</span><span>{running ? '实时更新' : trainingStatusLabel(job.status)}</span></div>
           <div className={styles.timelineGrid}>
-            <TimelineItem label="加入队列" value={formatDate(job.created)} />
-            <TimelineItem label="Fizgig run 开始" value={formatDate(runStarted)} />
-            <TimelineItem label="训练开始" value={formatDate(trainStarted)} />
-            <TimelineItem label={running ? '已运行' : '结束'} value={running ? formatDuration(trainDuration) : formatDate(ended)} />
+            <TimelineItem label="加入队列" value={formatTrainingDate(job.created, { seconds: true })} />
+            <TimelineItem label="Fizgig run 开始" value={formatTrainingDate(runStarted, { seconds: true })} />
+            <TimelineItem label="训练开始" value={formatTrainingDate(trainStarted, { seconds: true })} />
+            <TimelineItem label={running ? '已运行' : '结束'} value={running ? formatDuration(trainDuration) : formatTrainingDate(ended, { seconds: true })} />
             <TimelineItem label="训练耗时" value={formatDuration(trainDuration)} />
             <TimelineItem label="总耗时" value={formatDuration(totalDuration)} />
             <TimelineItem label="启动到训练" value={formatDuration(setupDuration)} />
@@ -165,7 +143,7 @@ export function TrainingJobDetailModal({
           </div>
           <div className={styles.metaGrid}>
             <Fact label="Modal 最近启动耗时" value={formatDuration(modalBoot)} wide />
-            <Fact label="Modal 就绪时间" value={formatDate(runtime?.ready_at)} wide />
+            <Fact label="Modal 就绪时间" value={formatTrainingDate(runtime?.ready_at, { seconds: true })} wide />
             <Fact label="Fizgig run ID" value={run?.history_id || job.fizgig_run_id || '—'} wide />
             <Fact label="训练系列" value={job.family} />
             <Fact label="目标 LoRA" value={job.target_lora || job.lora_name} />
@@ -231,7 +209,7 @@ export function TrainingJobDetailModal({
                   <a key={artifact.path} href={artifact.url} download={artifact.name}>
                     <Icon name="download" size={13} />
                     <span>{artifact.name}</span>
-                    <small>{artifact.size ? `${(artifact.size / (1 << 20)).toFixed(0)} MB` : ''}</small>
+                    <small>{formatBytes(artifact.size)}</small>
                   </a>
                 ))}
               </div>

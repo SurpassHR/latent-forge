@@ -2445,20 +2445,16 @@ def _duplicate_review_image(job: Job, file: str) -> tuple[dict, dict | None]:
         if job.review_files is not None and file not in job.review_files:
             raise FileNotFoundError(file)
 
-        index = _next_numbered_index(raw_dir, extra_dirs=tuple(
-            raw_dir / folder for folder in
-            ("_rejected", "_original", "_norm", "_hr", "_hr_src")
-        ))
-        dest = raw_dir / f"{index:04d}{source.suffix.lower()}"
-        while dest.exists():
-            index += 1
-            dest = raw_dir / f"{index:04d}{source.suffix.lower()}"
+        _, dest = _allocate_numbered_copy(
+            raw_dir, source.suffix.lower(),
+            extra_dirs=tuple(raw_dir / folder for folder in
+                             ("_rejected", "_original", "_norm", "_hr", "_hr_src")),
+        )
         meta_path = raw_dir / "meta.jsonl"
         old_meta = meta_path.read_text() if meta_path.is_file() else None
         caps_path = raw_dir / "captions.json"
         old_caps = caps_path.read_text() if caps_path.is_file() else None
         crops_path = raw_dir / "crops.json"
-        old_crops = crops_path.read_text() if crops_path.is_file() else None
         row = next((entry for entry in _meta_rows(raw_dir)
                     if entry.get("file") == file), {})
         crops = read_crops(raw_dir)
@@ -2499,54 +2495,24 @@ def _duplicate_review_image(job: Job, file: str) -> tuple[dict, dict | None]:
                 original_source = source_backup
                 original_dest = raw_dir / "_original" / dest.name
 
-        parts: list[Path] = []
         dataset_item = None
-        image_published = original_published = False
-        meta_published = caps_published = crops_published = False
-        try:
-            meta_part = _stage_text(meta_path, meta_text)
-            parts.append(meta_part)
-            caps_part = _stage_text(caps_path, caps_text) if caps_text is not None else None
-            if caps_part is not None:
-                parts.append(caps_part)
-            crops_part = _stage_text(crops_path, crops_text) if crops_text is not None else None
-            if crops_part is not None:
-                parts.append(crops_part)
-            _copy_new_file(source, dest)
-            image_published = True
+        with _FileTransaction() as tx:
+            tx.replace_text(meta_path, meta_text)
+            if caps_text is not None:
+                tx.replace_text(caps_path, caps_text)
+            if crops_text is not None:
+                tx.replace_text(crops_path, crops_text)
+            tx.copy_new(source, dest)
             if original_source is not None and original_dest is not None:
                 original_dest.parent.mkdir(parents=True, exist_ok=True)
-                _copy_new_file(original_source, original_dest)
-                original_published = True
-            os.replace(meta_part, meta_path)
-            meta_published = True
-            if caps_part is not None:
-                os.replace(caps_part, caps_path)
-                caps_published = True
-            if crops_part is not None:
-                os.replace(crops_part, crops_path)
-                crops_published = True
+                tx.copy_new(original_source, original_dest)
+            tx.publish()
             out_dir = DATA_DIR / "dataset" / job.name
             if out_dir.is_dir():
                 dataset_item = _clone_review_into_dataset(
                     out_dir, raw_dir, dest.name, new_row,
                     str((caption_row or {}).get("caption") or ""),
                 )
-        except Exception:
-            if meta_published:
-                _restore_text(meta_path, old_meta)
-            if caps_published:
-                _restore_text(caps_path, old_caps)
-            if crops_published:
-                _restore_text(crops_path, old_crops)
-            if original_published and original_dest is not None:
-                original_dest.unlink(missing_ok=True)
-            if image_published:
-                dest.unlink(missing_ok=True)
-            raise
-        finally:
-            for part in parts:
-                part.unlink(missing_ok=True)
 
         if job.review_files is not None:
             job.review_files.append(dest.name)
@@ -3632,7 +3598,14 @@ def _upload_sample_refs(name: str, sample: dict) -> dict:
 
 
 def _save_items(d: Path, items: list[dict]):
-    (d / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
+    with _DATASET_WRITE_LOCK:
+        tx = getattr(_SAVE_ITEMS_TX, "current", None)
+        if tx is not None:
+            _stage_items(tx, d, items)
+            return
+        with _FileTransaction() as own:
+            _stage_items(own, d, items)
+            own.publish()
 
 
 def _copy_new_file(src: Path, dest: Path):
@@ -3659,6 +3632,109 @@ def _copy_new_file(src: Path, dest: Path):
             os.replace(part, dest)
     finally:
         part.unlink(missing_ok=True)
+
+
+class _FileTransaction:
+    """Publish new files and manifest replacements as one unit.
+
+    Callers serialize with ``_DATASET_WRITE_LOCK``. Text replacements are
+    staged (and fsynced) as sibling ``.part`` files before any copy is
+    published; new files then go through ``_copy_new_file`` (no overwrite) and
+    text files are swapped with ``os.replace``. Any failure restores replaced
+    manifests to their exact prior contents (or removes them if they did not
+    exist), deletes published new files and cleans every staged ``.part``.
+    """
+
+    def __init__(self) -> None:
+        self._text_ops: list[dict] = []
+        self._copy_ops: list[tuple[Path, Path]] = []
+        self._published_texts: list[dict] = []
+        self._published_copies: list[Path] = []
+
+    def __enter__(self) -> "_FileTransaction":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        try:
+            if exc_type is not None:
+                self.rollback()
+        finally:
+            self.cleanup()
+        return False
+
+    def replace_text(self, path: Path, text: str) -> None:
+        """Stage a text write, remembering the prior contents for rollback."""
+        if any(op["path"] == path for op in self._text_ops):
+            raise ValueError(f"重复的事务目标: {path.name}")
+        old_text = (path.read_bytes().decode("utf-8")
+                    if path.is_file() else None)
+        self._text_ops.append({"path": path, "text": text,
+                               "old": old_text, "part": None})
+
+    def copy_new(self, source: Path, destination: Path) -> None:
+        """Schedule a no-overwrite copy that is removed again on rollback."""
+        if any(dest == destination for _, dest in self._copy_ops):
+            raise ValueError(f"重复的事务目标: {destination.name}")
+        self._copy_ops.append((source, destination))
+
+    def publish(self) -> None:
+        try:
+            for op in self._text_ops:
+                op["part"] = _stage_text(op["path"], op["text"])
+            for source, destination in self._copy_ops:
+                existed = destination.exists()
+                try:
+                    _copy_new_file(source, destination)
+                except Exception:
+                    if not existed and destination.exists():
+                        try:
+                            destination.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    raise
+                self._published_copies.append(destination)
+            for op in self._text_ops:
+                self._published_texts.append(op)
+                os.replace(op["part"], op["path"])
+        except Exception:
+            self.rollback()
+            self.cleanup()
+            raise
+
+    def rollback(self) -> None:
+        """Undo every published operation, continuing past individual errors."""
+        for op in reversed(self._published_texts):
+            path, old_text = op["path"], op["old"]
+            try:
+                _restore_text(path, old_text)
+            except Exception:
+                try:
+                    if old_text is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_text(old_text, encoding="utf-8")
+                except Exception:
+                    pass
+        self._published_texts.clear()
+        for destination in reversed(self._published_copies):
+            try:
+                destination.unlink(missing_ok=True)
+            except Exception:
+                pass
+        self._published_copies.clear()
+
+    def cleanup(self) -> None:
+        for op in self._text_ops:
+            part = op.get("part")
+            if part is not None:
+                try:
+                    part.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                op["part"] = None
+
+
+_SAVE_ITEMS_TX = threading.local()
 
 
 def _is_direct_child_file(path: Path, directory: Path) -> bool:
@@ -3694,6 +3770,49 @@ def _next_numbered_index(directory: Path, items: list[dict] | None = None,
     if index > 9999:
         raise ValueError("四位编号已用尽")
     return index
+
+
+def _allocate_numbered_copy(
+    directory: Path,
+    suffix: str,
+    *,
+    items: list[dict] | None = None,
+    extra_dirs: tuple[Path, ...] = (),
+    check_caption: bool = False,
+) -> tuple[int, Path]:
+    """Lowest unused ``NNNN`` and its destination path for a copied entry."""
+    index = _next_numbered_index(directory, items, extra_dirs=extra_dirs)
+    dest = directory / f"{index:04d}{suffix}"
+    while dest.exists() or (check_caption and dest.with_suffix(".txt").exists()):
+        index += 1
+        dest = directory / f"{index:04d}{suffix}"
+    return index, dest
+
+
+def _load_dataset_info_file(path: Path) -> dict:
+    """Read ``dataset_info.json`` for a copy transaction (malformed -> {})."""
+    text = path.read_text() if path.is_file() else None
+    try:
+        info = json.loads(text) if text else {}
+    except (TypeError, ValueError):
+        info = {}
+    return info if isinstance(info, dict) else {}
+
+
+def _stage_dataset_manifest(tx: _FileTransaction, d: Path,
+                            items: list[dict], info: dict) -> None:
+    """Refresh image counts and stage items.json + dataset_info.json."""
+    captioned = sum(1 for item in items if item.get("captioned"))
+    info.update({"images": len(items), "captioned": captioned,
+                 "uncaptioned": len(items) - captioned})
+    _stage_items(tx, d, items)
+    tx.replace_text(d / "dataset_info.json",
+                    json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+
+
+def _stage_items(tx: _FileTransaction, d: Path, items: list[dict]) -> None:
+    tx.replace_text(d / "items.json",
+                    json.dumps(items, ensure_ascii=False, indent=1))
 
 
 def _dataset_item_from_disk(d: Path, file: str) -> dict | None:
@@ -3735,63 +3854,25 @@ def _duplicate_dataset_item(d: Path, file: str) -> dict:
         if source_item is None:
             raise FileNotFoundError(file)
 
-        index = _next_numbered_index(d, items)
-        dest = d / f"{index:04d}{source.suffix.lower()}"
-        while dest.exists() or dest.with_suffix(".txt").exists():
-            index += 1
-            dest = d / f"{index:04d}{source.suffix.lower()}"
+        _, dest = _allocate_numbered_copy(
+            d, source.suffix.lower(), items=items, check_caption=True)
         new_item = {**source_item, "file": dest.name}
         new_items = [*items, new_item]
 
         info_path = d / "dataset_info.json"
-        old_items_text = (d / "items.json").read_text() \
-            if (d / "items.json").is_file() else None
-        old_info_text = info_path.read_text() if info_path.is_file() else None
-        try:
-            info = json.loads(old_info_text) if old_info_text else {}
-        except (TypeError, ValueError):
-            info = {}
-        if not isinstance(info, dict):
-            info = {}
-        captioned = sum(1 for item in new_items if item.get("captioned"))
-        info.update({"images": len(new_items), "captioned": captioned,
-                     "uncaptioned": len(new_items) - captioned})
-        info_text = json.dumps(info, ensure_ascii=False, indent=2) + "\n"
-        items_text = json.dumps(new_items, ensure_ascii=False, indent=1)
-
-        items_part = info_part = None
-        image_published = caption_published = items_published = info_published = False
-        try:
-            items_part = _stage_text(d / "items.json", items_text)
-            info_part = _stage_text(info_path, info_text)
-            _copy_new_file(source, dest)
-            image_published = True
+        info = _load_dataset_info_file(info_path)
+        with _FileTransaction() as tx:
+            tx.copy_new(source, dest)
             caption = source.with_suffix(".txt")
             if _is_direct_child_file(caption, d):
-                _copy_new_file(caption, dest.with_suffix(".txt"))
+                tx.copy_new(caption, dest.with_suffix(".txt"))
             else:
-                _write_text_atomic(dest.with_suffix(".txt"),
-                                   _compose_txt(new_item, info.get("trigger", "")) + "\n")
-            caption_published = True
-            os.replace(items_part, d / "items.json")
-            items_published = True
-            os.replace(info_part, info_path)
-            info_published = True
-        except Exception:
-            if items_published:
-                _restore_text(d / "items.json", old_items_text)
-            if info_published:
-                _restore_text(info_path, old_info_text)
-            if caption_published:
-                dest.with_suffix(".txt").unlink(missing_ok=True)
-            if image_published:
-                dest.unlink(missing_ok=True)
-            raise
-        finally:
-            if items_part is not None:
-                items_part.unlink(missing_ok=True)
-            if info_part is not None:
-                info_part.unlink(missing_ok=True)
+                tx.replace_text(
+                    dest.with_suffix(".txt"),
+                    _compose_txt(new_item, info.get("trigger", "")) + "\n",
+                )
+            _stage_dataset_manifest(tx, d, new_items, info)
+            tx.publish()
         try:
             _copy_review_folder_assignment(d.name, file, dest.name)
         except OSError:
@@ -3817,20 +3898,9 @@ def _clone_review_into_dataset(d: Path, raw_dir: Path, raw_name: str,
         if not _is_direct_child_file(source, raw_dir):
             return None
         info_path = d / "dataset_info.json"
-        old_items_text = (d / "items.json").read_text() \
-            if (d / "items.json").is_file() else None
-        old_info_text = info_path.read_text() if info_path.is_file() else None
-        try:
-            info = json.loads(old_info_text) if old_info_text else {}
-        except (TypeError, ValueError):
-            info = {}
-        if not isinstance(info, dict):
-            info = {}
-        index = _next_numbered_index(d, items)
-        dest = d / f"{index:04d}{source.suffix.lower()}"
-        while dest.exists() or dest.with_suffix(".txt").exists():
-            index += 1
-            dest = d / f"{index:04d}{source.suffix.lower()}"
+        info = _load_dataset_info_file(info_path)
+        _, dest = _allocate_numbered_copy(
+            d, source.suffix.lower(), items=items, check_caption=True)
         try:
             with Image.open(source) as image:
                 width, height = image.width, image.height
@@ -3848,45 +3918,16 @@ def _clone_review_into_dataset(d: Path, raw_dir: Path, raw_name: str,
             "captioned": bool(caption.strip()),
         }
         new_items = [*items, new_item]
-        captioned = sum(1 for item in new_items if item.get("captioned"))
-        info.update({"images": len(new_items), "captioned": captioned,
-                     "uncaptioned": len(new_items) - captioned})
-        items_text = json.dumps(new_items, ensure_ascii=False, indent=1)
-        info_text = json.dumps(info, ensure_ascii=False, indent=2) + "\n"
         scheme = scheme_mod.normalize(
             str(info.get("scheme") or (info.get("cfg") or {}).get("scheme") or ""))
         trigger = scheme_mod.effective_trigger(scheme, info.get("trigger", ""))
         caption_text = _compose_txt(new_item, trigger) + "\n"
 
-        items_part = info_part = None
-        image_published = caption_published = False
-        items_published = info_published = False
-        try:
-            items_part = _stage_text(d / "items.json", items_text)
-            info_part = _stage_text(info_path, info_text)
-            _copy_new_file(source, dest)
-            image_published = True
-            _write_text_atomic(dest.with_suffix(".txt"), caption_text)
-            caption_published = True
-            os.replace(items_part, d / "items.json")
-            items_published = True
-            os.replace(info_part, info_path)
-            info_published = True
-        except Exception:
-            if items_published:
-                _restore_text(d / "items.json", old_items_text)
-            if info_published:
-                _restore_text(info_path, old_info_text)
-            if caption_published:
-                dest.with_suffix(".txt").unlink(missing_ok=True)
-            if image_published:
-                dest.unlink(missing_ok=True)
-            raise
-        finally:
-            if items_part is not None:
-                items_part.unlink(missing_ok=True)
-            if info_part is not None:
-                info_part.unlink(missing_ok=True)
+        with _FileTransaction() as tx:
+            tx.copy_new(source, dest)
+            tx.replace_text(dest.with_suffix(".txt"), caption_text)
+            _stage_dataset_manifest(tx, d, new_items, info)
+            tx.publish()
         return new_item
 
 
@@ -3896,15 +3937,26 @@ def _compose_txt(item: dict, trigger: str) -> str:
 
 
 def _store_item(d: Path, item: dict, items: list[dict], trigger: str):
-    try:
-        info = json.loads((d / "dataset_info.json").read_text())
-    except (OSError, ValueError):
-        info = {}
-    scheme = scheme_mod.normalize(
-        str(info.get("scheme") or "") if isinstance(info, dict) else "")
-    trigger = scheme_mod.effective_trigger(scheme, trigger)
-    (d / item["file"]).with_suffix(".txt").write_text(_compose_txt(item, trigger) + "\n")
-    _save_items(d, items)
+    with _DATASET_WRITE_LOCK:
+        try:
+            info = json.loads((d / "dataset_info.json").read_text())
+        except (OSError, ValueError):
+            info = {}
+        scheme = scheme_mod.normalize(
+            str(info.get("scheme") or "") if isinstance(info, dict) else "")
+        trigger = scheme_mod.effective_trigger(scheme, trigger)
+        with _FileTransaction() as tx:
+            tx.replace_text((d / item["file"]).with_suffix(".txt"),
+                            _compose_txt(item, trigger) + "\n")
+            # Keep the existing _save_items seam so a failure there rolls the
+            # caption back too, while both writes publish as one transaction.
+            previous_tx = getattr(_SAVE_ITEMS_TX, "current", None)
+            _SAVE_ITEMS_TX.current = tx
+            try:
+                _save_items(d, items)
+            finally:
+                _SAVE_ITEMS_TX.current = previous_tx
+            tx.publish()
 
 
 def _recapture_file(d: Path, item: dict, items: list[dict], mode: str = "long") -> dict:

@@ -297,3 +297,63 @@ def test_folder_api_rejects_paths_and_unknown_items(client, tmp_path):
         "folder_id": "vf_missing", "files": ["a.jpg"],
     }).status_code == 404
 
+
+def test_failed_dataset_duplicate_does_not_copy_folder_membership(
+        client, tmp_path, monkeypatch):
+    ds = make_dataset(tmp_path)
+    make_raw(tmp_path)
+    folder = create_folder(client, "demo", "Portrait")["folders"][0]
+    assert client.post("/api/review/demo/folders/move", json={
+        "folder_id": folder["id"], "files": ["0000.jpg"],
+    }).status_code == 200
+    before_state = folders(client)
+    before_items = (ds / "items.json").read_bytes()
+    before_info = (ds / "dataset_info.json").read_bytes()
+    real_replace = server_mod.os.replace
+    failed = False
+
+    def fail_dataset_info(src, dst):
+        nonlocal failed
+        if Path(dst) == ds / "dataset_info.json" and not failed:
+            failed = True
+            raise OSError("injected dataset manifest failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(server_mod.os, "replace", fail_dataset_info)
+    response = client.post("/api/datasets/demo/items/0000.jpg/duplicate")
+
+    assert response.status_code == 400, response.text
+    assert (ds / "items.json").read_bytes() == before_items
+    assert (ds / "dataset_info.json").read_bytes() == before_info
+    assert not (ds / "0002.jpg").exists()
+    assert not (ds / "0002.txt").exists()
+    assert folders(client) == before_state
+    assert not list(ds.rglob("*.part"))
+    assert not list((tmp_path / "review" / "demo").rglob("*.part"))
+
+
+def test_concurrent_dataset_duplicates_all_carry_folder_membership(client, tmp_path):
+    ds = make_dataset(tmp_path)
+    folder = create_folder(client, "demo", "Portrait")["folders"][0]
+    assert client.post("/api/review/demo/folders/move", json={
+        "folder_id": folder["id"], "files": ["0000.jpg"],
+    }).status_code == 200
+
+    def duplicate(_index):
+        return TestClient(server_mod.app).post(
+            "/api/datasets/demo/items/0000.jpg/duplicate")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        responses = list(pool.map(duplicate, range(6)))
+    assert all(response.status_code == 200 for response in responses), \
+        [response.text for response in responses if response.status_code != 200]
+
+    new_files = sorted(response.json()["item"]["file"] for response in responses)
+    assert len(new_files) == len(set(new_files)) == 6
+    assert all((ds / name).is_file() for name in new_files)
+    state = folders(client)
+    assert state["assignments"]["0000.jpg"] == folder["id"]
+    assert all(state["assignments"].get(name) == folder["id"] for name in new_files)
+    assert not list(ds.rglob("*.part"))
+    assert not list((tmp_path / "review" / "demo").rglob("*.part"))
+

@@ -106,6 +106,38 @@ class TestPendingSync:
         assert len(items) == 3
         assert len({item["src"] for item in items}) == 3
 
+    def test_concurrent_sync_and_duplicate_share_unique_numbering(self, client, tmp_path):
+        raw, out = assembled(tmp_path)
+        add_raw(raw)
+
+        def sync():
+            return TestClient(server_mod.app).post("/api/datasets/demo/sync-pending")
+
+        def duplicate():
+            return TestClient(server_mod.app).post(
+                "/api/datasets/demo/items/0000.jpg/duplicate")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = ([pool.submit(sync) for _ in range(4)]
+                       + [pool.submit(duplicate) for _ in range(4)])
+            responses = [future.result() for future in futures]
+        assert all(response.status_code == 200 for response in responses), \
+            [response.text for response in responses if response.status_code != 200]
+        assert sum(response.json().get("appended_count", 0)
+                   for response in responses) == 1
+
+        items = json.loads((out / "items.json").read_text())
+        info = json.loads((out / "dataset_info.json").read_text())
+        assert len(items) == 7 == info["images"]
+        assert len({item["file"] for item in items}) == 7
+        assert [item["file"] for item in items[:2]] == ["0000.jpg", "0001.png"]
+        assert all((out / item["file"]).is_file() for item in items)
+        assert all((out / item["file"]).with_suffix(".txt").is_file()
+                   for item in items)
+        assert (info["captioned"], info["uncaptioned"]) == (5, 2)
+        assert client.get("/api/datasets/demo").json()["pending_sync"]["count"] == 0
+        assert not list(out.rglob("*.part"))
+
     def test_export_after_sync_contains_the_new_pair(self, client, tmp_path):
         raw, _ = assembled(tmp_path)
         add_raw(raw)

@@ -4,6 +4,8 @@ import io
 import json
 import os
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -138,6 +140,122 @@ class TestUpdate:
     def test_patch_unknown_file_404(self, client, dataset):
         assert client.patch("/api/datasets/demo/items/9999.jpg",
                             json={"caption": "x"}).status_code == 404
+
+
+class TestAtomicManifestPublication:
+    def test_store_item_restores_caption_and_items_when_manifest_publish_fails(
+            self, client, dataset, monkeypatch):
+        items = server_mod._load_items(dataset)
+        item = items[1]
+        item["caption"] = "new caption"
+        item["captioned"] = True
+        before_items = (dataset / "items.json").read_bytes()
+        before_txt = (dataset / "0001.txt").read_bytes()
+        before_info = (dataset / "dataset_info.json").read_bytes()
+        real_replace = server_mod.os.replace
+        failed = False
+
+        def fail_items_publish(src, dst):
+            nonlocal failed
+            if Path(dst).name == "items.json" and not failed:
+                failed = True
+                raise OSError("injected manifest publish failure")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(server_mod.os, "replace", fail_items_publish)
+        with pytest.raises(OSError, match="injected manifest publish failure"):
+            server_mod._store_item(dataset, item, items, "miku")
+
+        assert (dataset / "items.json").read_bytes() == before_items
+        assert (dataset / "0001.txt").read_bytes() == before_txt
+        assert (dataset / "dataset_info.json").read_bytes() == before_info
+        assert not list(dataset.rglob("*.part"))
+
+    def test_store_item_removes_new_caption_when_manifest_publish_fails(
+            self, client, dataset, monkeypatch):
+        (dataset / "0002.jpg").write_bytes(make_png(color=(4, 5, 6)))
+        items = server_mod._load_items(dataset)
+        item = {"file": "0002.jpg", "src": None, "tags": [],
+                "caption": "fresh caption", "captioned": True}
+        items.append(item)
+        before_items = (dataset / "items.json").read_bytes()
+        real_replace = server_mod.os.replace
+
+        def fail_every_items_publish(src, dst):
+            if Path(dst).name == "items.json":
+                raise OSError("items.json unavailable")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(server_mod.os, "replace", fail_every_items_publish)
+        with pytest.raises(OSError, match="items.json unavailable"):
+            server_mod._store_item(dataset, item, items, "miku")
+
+        assert not (dataset / "0002.txt").exists()
+        assert (dataset / "items.json").read_bytes() == before_items
+        assert not list(dataset.rglob("*.part"))
+
+    def test_save_items_publish_failure_keeps_old_manifest_without_parts(
+            self, client, dataset, monkeypatch):
+        before_items = (dataset / "items.json").read_bytes()
+        real_replace = server_mod.os.replace
+        failed = False
+
+        def fail_save(src, dst):
+            nonlocal failed
+            if Path(dst).name == "items.json" and not failed:
+                failed = True
+                raise OSError("save failed")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(server_mod.os, "replace", fail_save)
+        with pytest.raises(OSError, match="save failed"):
+            server_mod._save_items(dataset, [])
+
+        assert (dataset / "items.json").read_bytes() == before_items
+        assert not list(dataset.rglob("*.part"))
+
+    def test_store_item_rolls_back_caption_when_save_items_raises(
+            self, client, dataset, monkeypatch):
+        items = server_mod._load_items(dataset)
+        item = items[1]
+        item["caption"] = "must not leak"
+        item["captioned"] = True
+        before_items = (dataset / "items.json").read_bytes()
+        before_txt = (dataset / "0001.txt").read_bytes()
+
+        def fail_save_items(_d, _items):
+            raise OSError("injected _save_items failure")
+
+        monkeypatch.setattr(server_mod, "_save_items", fail_save_items)
+        with pytest.raises(OSError, match="injected _save_items failure"):
+            server_mod._store_item(dataset, item, items, "miku")
+
+        assert (dataset / "0001.txt").read_bytes() == before_txt
+        assert (dataset / "items.json").read_bytes() == before_items
+        assert not list(dataset.rglob("*.part"))
+
+    def test_concurrent_caption_updates_keep_manifests_consistent(self, client, dataset):
+        before_info = (dataset / "dataset_info.json").read_bytes()
+
+        def patch(index):
+            file = "0000.jpg" if index % 2 == 0 else "0001.png"
+            response = TestClient(server_mod.app).patch(
+                f"/api/datasets/demo/items/{file}",
+                json={"caption": f"concurrent caption {index}"})
+            return response
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            responses = list(pool.map(patch, range(12)))
+        assert all(response.status_code == 200 for response in responses), \
+            [response.text for response in responses if response.status_code != 200]
+
+        items = json.loads((dataset / "items.json").read_text())
+        assert [item["file"] for item in items] == ["0000.jpg", "0001.png"]
+        assert (dataset / "dataset_info.json").read_bytes() == before_info
+        for item in items:
+            txt = (dataset / item["file"]).with_suffix(".txt").read_text().strip()
+            assert txt == f"miku, {item['caption']}"
+        assert not list(dataset.rglob("*.part"))
 
 
 class TestDelete:

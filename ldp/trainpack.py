@@ -22,6 +22,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .media import IMAGE_EXTS
 from . import presets as preset_mod
 from . import schemes as scheme_mod
 
@@ -107,7 +108,7 @@ def _toml_bool(value: bool) -> str:
 
 def _dataset_images(dataset_dir: Path) -> list[Path]:
     return sorted(p for p in dataset_dir.iterdir()
-                  if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
+                  if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
 
 
 def _md5(path: Path, chunk: int = 1 << 20) -> str:

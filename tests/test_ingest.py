@@ -51,6 +51,38 @@ def test_import_skips_tiny_files_and_reports_reasons(tmp_path):
     assert out["skipped"]["too_small"] == 1
 
 
+def test_import_rejects_unsupported_real_format_and_corrupt_files(tmp_path):
+    src = tmp_path / "picked"
+    src.mkdir(parents=True)
+    Image.effect_noise((700, 900), 64).convert("RGB").save(
+        src / "animated.jpg", format="GIF")
+    (src / "broken.jpg").write_bytes(b"<html>not an image</html>" * 100)
+
+    raw = tmp_path / "raw"
+    out = import_dir(src, raw)
+
+    assert out["imported"] == 0
+    assert out["skipped"]["unreadable"] == 2
+    assert not (raw / "animated.jpg").exists()
+    assert not (raw / "broken.jpg").exists()
+
+
+def test_import_dataset_rejects_unsupported_real_format(tmp_path):
+    src = tmp_path / "pairs"
+    src.mkdir(parents=True)
+    Image.effect_noise((700, 900), 64).convert("RGB").save(
+        src / "animated.jpg", format="GIF")
+    (src / "broken.jpg").write_bytes(b"<html>not an image</html>" * 100)
+
+    raw, out = tmp_path / "raw", tmp_path / "dataset"
+    summary = import_dataset(src, raw, out)
+
+    assert summary["imported"] == 0
+    assert summary["skipped"]["unreadable"] == 2
+    assert not (raw / "animated.jpg").exists()
+    assert not (raw / "broken.jpg").exists()
+
+
 def test_import_honours_min_short(tmp_path):
     src = tmp_path / "picked"
     make(src / "small.jpg", size=(300, 400))

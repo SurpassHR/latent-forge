@@ -41,6 +41,7 @@ import requests
 from PIL import Image
 
 from .crop import read_crop_state
+from .media import IMAGE_SUFFIXES
 from .presets import BasePreset, upscale_decision
 
 DEFAULT_COMFYUI_URL = os.environ.get("COMFYUI_BASE_URL", "http://127.0.0.1:8188")
@@ -48,7 +49,6 @@ DEFAULT_DIT_MODEL = os.environ.get("SEEDVR2_DIT_MODEL", "seedvr2_ema_3b_fp8_e4m3
 DEFAULT_VAE_MODEL = os.environ.get("SEEDVR2_VAE_MODEL", "ema_vae_fp16.safetensors")
 DEFAULT_DEVICE = os.environ.get("SEEDVR2_DEVICE", "cuda:0")
 DEFAULT_OFFLOAD = os.environ.get("SEEDVR2_OFFLOAD_DEVICE", "cpu")
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 # terminal nodes that make ComfyUI publish an image in /history (and therefore
 # something we can download); SaveImage writes to the output dir, PreviewImage
 # to the temp dir — both land in the same history payload

@@ -21,8 +21,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import labels as labels_mod
-
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+from .media import IMAGE_EXTS
 
 DEFAULT_QUOTAS = {
     "framing": {"full_body": 0.35, "upper_body": 0.35, "close_up": 0.20, "back": 0.10},

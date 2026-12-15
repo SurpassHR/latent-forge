@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import labels as labels_mod
+from .media import IMAGE_EXTS
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 SOURCE_DIRS = {"rejected": "_rejected", "reserve": "_reserve"}
 
 

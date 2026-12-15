@@ -15,19 +15,15 @@ Two entrances:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import shutil
 
 from pathlib import Path
 
-from PIL import Image
-
 from .build import build_dataset
-from .filters import DHASH_THRESHOLD, Deduper, dhash, hamming
-
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+from .filters import DHASH_THRESHOLD, Deduper, hamming
+from .media import IMAGE_EXTS, ImageValidationError, probe_image
 
 
 def _collect(source: Path, recursive: bool) -> list[Path]:
@@ -78,24 +74,23 @@ def import_dir(source: Path, raw_dir: Path, *, recursive: bool = True,
     copied_txt = 0
     for path in _collect(Path(source).expanduser(), recursive):
         try:
-            blob = path.read_bytes()
-        except OSError:
-            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+            info = probe_image(
+                path,
+                min_bytes=1024,
+                min_short=min_short,
+                with_md5=True,
+                with_dhash=True,
+            )
+        except ImageValidationError as exc:
+            reason = (
+                "too_small"
+                if exc.code in {"empty", "too_small_bytes", "too_small_px"}
+                else "unreadable"
+            )
+            skipped[reason] = skipped.get(reason, 0) + 1
             continue
-        if len(blob) < 1024:
-            skipped["too_small"] = skipped.get("too_small", 0) + 1
-            continue
-        digest = hashlib.md5(blob).hexdigest()
-        try:
-            with Image.open(path) as im:
-                width, height = im.size
-                hash_hex = dhash(im)
-        except Exception:  # noqa: BLE001
-            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
-            continue
-        if min_short and min(width, height) < min_short:
-            skipped["too_small"] = skipped.get("too_small", 0) + 1
-            continue
+        digest, width, height, hash_hex = (
+            info.md5, info.width, info.height, info.dhash)
         duplicate = deduper.is_duplicate(digest, hash_hex)
         if duplicate:
             skipped[duplicate] = skipped.get(duplicate, 0) + 1
@@ -238,24 +233,23 @@ def import_dataset(
 
     for path in _collect(source, recursive=False):
         try:
-            blob = path.read_bytes()
-        except OSError:
-            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+            info = probe_image(
+                path,
+                min_bytes=1024,
+                min_short=min_short,
+                with_md5=True,
+                with_dhash=True,
+            )
+        except ImageValidationError as exc:
+            reason = (
+                "too_small"
+                if exc.code in {"empty", "too_small_bytes", "too_small_px"}
+                else "unreadable"
+            )
+            skipped[reason] = skipped.get(reason, 0) + 1
             continue
-        if len(blob) < 1024:
-            skipped["too_small"] = skipped.get("too_small", 0) + 1
-            continue
-        try:
-            with Image.open(path) as im:
-                width, height = im.size
-                hash_hex = dhash(im)
-        except Exception:  # noqa: BLE001
-            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
-            continue
-        if min_short and min(width, height) < min_short:
-            skipped["too_small"] = skipped.get("too_small", 0) + 1
-            continue
-        digest = hashlib.md5(blob).hexdigest()
+        digest, width, height, hash_hex = (
+            info.md5, info.width, info.height, info.dhash)
         if deduper.md5_seen(digest):
             skipped["md5_duplicate"] = skipped.get("md5_duplicate", 0) + 1
             continue

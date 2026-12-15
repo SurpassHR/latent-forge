@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import shutil
 import subprocess
@@ -13,13 +12,11 @@ import time
 
 from pathlib import Path
 
-from PIL import Image
-
-from .filters import Deduper, dhash
+from .filters import Deduper
+from .media import IMAGE_EXTS, ImageValidationError, probe_image
 from .sources import get_source
 from .sources.base import ALLOWED_EXTS, VIDEO_EXTS as _VIDEO_EXTS_NO_DOT
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTS = {f".{e}" for e in _VIDEO_EXTS_NO_DOT}
 MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
 
@@ -40,13 +37,6 @@ WEB_REFERERS = {
 
 # serializes meta.jsonl appends across parallel source threads
 _META_LOCK = threading.Lock()
-
-
-def _save_image(img_bytes: bytes) -> Image.Image | None:
-    try:
-        return Image.open(io.BytesIO(img_bytes))
-    except Exception:
-        return None
 
 
 def _faststart(path: Path) -> None:
@@ -178,19 +168,28 @@ def fetch(
                 continue
 
             is_video = post.ext in _VIDEO_EXTS_NO_DOT
-            digest = hashlib.md5(img_bytes).hexdigest()
             if is_video:
                 # videos skip image validation/size/dhash: they are kept as
                 # source material for the review stage's frame extraction
+                digest = hashlib.md5(img_bytes).hexdigest()
                 hash_hex = ""
+                width, height = post.width, post.height
             else:
-                img = _save_image(img_bytes)
-                if img is None or img.width < min_size or img.height < min_size:
+                try:
+                    info = probe_image(
+                        img_bytes,
+                        min_short=min_size,
+                        with_md5=True,
+                        with_dhash=True,
+                        require_extension=False,
+                    )
+                except ImageValidationError:
                     print(f"  [skip] {post_key}: invalid or below {min_size}px", file=sys.stderr)
                     skip("min_size")
                     time.sleep(0.3)
                     continue
-                hash_hex = dhash(img)
+                digest, hash_hex = info.md5, info.dhash
+                width, height = info.width, info.height
 
             dup = deduper.is_duplicate(digest, hash_hex)
             if dup:
@@ -213,8 +212,8 @@ def fetch(
                             "rating": post.rating,
                             "md5": digest,
                             "dhash": hash_hex,
-                            "width": img.width if not is_video else post.width,
-                            "height": img.height if not is_video else post.height,
+                            "width": width,
+                            "height": height,
                             "source": post.source,
                             "media": "video" if is_video else "image",
                         }
@@ -223,7 +222,7 @@ def fetch(
                 )
                 meta_fh.flush()
             kept += 1
-            kind = "video" if is_video else f"{img.width}x{img.height}"
+            kind = "video" if is_video else f"{width}x{height}"
             print(f"  [ok] {name} {kind} tags={len(post.tags)}")
             if progress:
                 progress({"type": "fetch_image", "kept": kept, "limit": limit,

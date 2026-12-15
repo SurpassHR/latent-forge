@@ -99,6 +99,8 @@ from ldp.modal_runtime import (ModalRuntime, ModalRuntimeError,
                                update_instance as update_modal_instance)
 from ldp.ingest import import_dataset as import_dataset_dir, import_dir as import_raw_dir
 from ldp.ingest import TRIGGER_SEPARATORS, strip_trigger
+from ldp.media import (FORMAT_EXTENSIONS, IMAGE_EXTS, IMAGE_FORMAT_LABEL,
+                       ImageValidationError, probe_image)
 from ldp.normalize import normalize_dir, variant_counts, variant_for
 from ldp.presets import DEFAULT_PRESET, is_known as preset_is_known
 from ldp.presets import preset_list, resolve as resolve_preset
@@ -114,8 +116,7 @@ from ldp.workflows import WorkflowManager
 from ldp.node_workflows import NodeWorkflowError, NodeWorkflowManager
 from ldp.upscale import (ComfyUIClient, ComfyUIError, UpscaleOptions,
                          WorkflowTemplate)
-from ldp.upscale import (DEFAULT_COMFYUI_URL, IMAGE_SUFFIXES, plan_upscale,
-                         upscale_dir)
+from ldp.upscale import DEFAULT_COMFYUI_URL, plan_upscale, upscale_dir
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -287,7 +288,7 @@ def _raw_image_names(raw_dir: Path) -> set[str]:
     if not raw_dir.is_dir():
         return set()
     return {p.name for p in raw_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in fetch.IMAGE_EXTS}
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTS}
 
 
 def _media_names(raw_dir: Path) -> set[str]:
@@ -892,7 +893,7 @@ class JobManager:
         if not isinstance(captions, dict):
             captions = {}
         return [p.name for p in sorted(folder.iterdir())
-                if p.is_file() and p.suffix.lower() in fetch.IMAGE_EXTS
+                if p.is_file() and p.suffix.lower() in IMAGE_EXTS
                 and not str((captions.get(p.name) or {}).get("caption") or "").strip()]
 
     @staticmethod
@@ -1510,7 +1511,7 @@ def _review_existing_items(name: str) -> set[str]:
     if dataset.is_dir():
         found.update(
             path.name for path in dataset.iterdir()
-            if path.is_file() and path.suffix.lower() in _DATASET_EXTS
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTS
         )
     return found
 
@@ -1896,7 +1897,7 @@ def _review_export_paths(name: str, body: ReviewExportBody):
     for file in _unique_batch_files(body.files):
         if not _is_bare_media_name(file):
             return [], JSONResponse({"error": f"无效图片名: {file}"}, status_code=400)
-        if Path(file).suffix.lower() not in fetch.IMAGE_EXTS:
+        if Path(file).suffix.lower() not in IMAGE_EXTS:
             return [], JSONResponse({"error": f"只支持导出图片: {file}"}, status_code=400)
         if file in rejected:
             return [], JSONResponse({"error": f"已排除的图片不能导出: {file}"},
@@ -2374,7 +2375,7 @@ def duplicate_review_item(job_id: str, file: str):
                             status_code=400)
     if not file or Path(file).name != file:
         return JSONResponse({"error": "not found"}, status_code=404)
-    if Path(file).suffix.lower() not in fetch.IMAGE_EXTS:
+    if Path(file).suffix.lower() not in IMAGE_EXTS:
         return JSONResponse({"error": "只支持复制图片"}, status_code=400)
     try:
         item, dataset_item = _duplicate_review_image(job, file)
@@ -2413,7 +2414,7 @@ def _review_image(job: Job, file: str):
         return None, JSONResponse({"error": "not found"}, status_code=404)
     raw_dir = DATA_DIR / "raw" / job.name
     img = raw_dir / file
-    if not img.is_file() or img.suffix.lower() not in fetch.IMAGE_EXTS:
+    if not img.is_file() or img.suffix.lower() not in IMAGE_EXTS:
         return None, JSONResponse({"error": "not found"}, status_code=404)
     if job.review_files is not None and file not in job.review_files:
         return None, JSONResponse({"error": "not found"}, status_code=404)
@@ -2439,7 +2440,7 @@ def _duplicate_review_image(job: Job, file: str) -> tuple[dict, dict | None]:
         if file in job.deleted or (raw_dir / "_rejected" / file).is_file():
             raise PermissionError(file)
         if not _is_direct_child_file(source, raw_dir) \
-                or source.suffix.lower() not in fetch.IMAGE_EXTS:
+                or source.suffix.lower() not in IMAGE_EXTS:
             raise FileNotFoundError(file)
         if job.review_files is not None and file not in job.review_files:
             raise FileNotFoundError(file)
@@ -3037,8 +3038,9 @@ from ldp.caption import CaptionClient
 from ldp import __version__
 
 _NAME_RE = re.compile(r"^[\w\u4e00-\u9fff\-]+$")
-_FILE_RE = re.compile(r"^[\w\-]+\.(jpg|jpeg|png|webp)$", re.I)
-_DATASET_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+_IMAGE_EXT_ALTERNATION = "|".join(
+    re.escape(ext.lstrip(".")) for ext in sorted(IMAGE_EXTS))
+_FILE_RE = re.compile(rf"^[\w\-]+\.({_IMAGE_EXT_ALTERNATION})$", re.I)
 _NUMBERED_ITEM_RE = re.compile(r"^(\d{4})\.")
 _DATASET_WRITE_LOCK = threading.RLock()
 
@@ -3060,7 +3062,7 @@ def _load_items(d: Path) -> list[dict]:
             pass
     items = []
     for img in sorted(p for p in d.iterdir()
-                      if p.is_file() and p.suffix.lower() in _DATASET_EXTS):
+                      if p.is_file() and p.suffix.lower() in IMAGE_EXTS):
         txt = img.with_suffix(".txt")
         caption = txt.read_text().strip() if txt.exists() else ""
         items.append({"file": img.name, "src": None, "tags": [],
@@ -3082,7 +3084,7 @@ def _pending_raw_files(raw_dir: Path, items: list[dict]) -> list[str]:
     return sorted(
         path.name for path in raw_dir.iterdir()
         if path.is_file()
-        and path.suffix.lower() in _DATASET_EXTS
+        and path.suffix.lower() in IMAGE_EXTS
         and path.name not in known_src
     )
 
@@ -3724,7 +3726,7 @@ def _duplicate_dataset_item(d: Path, file: str) -> dict:
     with _DATASET_WRITE_LOCK:
         source = d / file
         if not _is_direct_child_file(source, d) \
-                or source.suffix.lower() not in _DATASET_EXTS:
+                or source.suffix.lower() not in IMAGE_EXTS:
             raise FileNotFoundError(file)
         items = _load_items(d)
         source_item = next((item for item in items if item.get("file") == file), None)
@@ -3974,7 +3976,7 @@ def thumbnail(path: str, w: int = 360):
     rel = PurePosixPath(path or "")
     if (not rel.parts or rel.is_absolute() or ".." in rel.parts
             or len(rel.parts) < 3 or rel.parts[0] not in {"dataset", "raw"}
-            or rel.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}):
+            or rel.suffix.lower() not in IMAGE_EXTS):
         return JSONResponse({"error": "not found"}, status_code=404)
     target = DATA_DIR.joinpath(*rel.parts)
     try:
@@ -6556,13 +6558,13 @@ def list_datasets():
                 cover = ""
                 if end_dir.is_dir():
                     cover_name = next((p.name for p in sorted(end_dir.iterdir())
-                                       if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                                       if p.is_file() and p.suffix.lower() in IMAGE_EXTS), "")
                     if cover_name:
                         cover = f"/data/raw/{d.name}/end/{cover_name}"
                 inbox_end = d / "_i2i" / "inbox" / "end"
                 if not cover and inbox_end.is_dir():
                     cover_name = next((p.name for p in sorted(inbox_end.iterdir())
-                                       if p.is_file() and p.suffix.lower() in _DATASET_EXTS), "")
+                                       if p.is_file() and p.suffix.lower() in IMAGE_EXTS), "")
                     if cover_name:
                         cover = f"/data/raw/{d.name}/_i2i/inbox/end/{cover_name}"
                 pairs = len(state.get("pairs") or [])
@@ -6643,7 +6645,7 @@ def _pipeline_counts(raw_dir: Path) -> dict:
     def count(sub: str) -> int:
         path = raw_dir / sub
         return sum(1 for p in path.iterdir()
-                   if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if path.is_dir() else 0
+                   if p.is_file() and p.suffix.lower() in IMAGE_EXTS) if path.is_dir() else 0
     reviewed = False
     try:
         job_data = json.loads((raw_dir / "job.json").read_text())
@@ -6696,7 +6698,7 @@ def _caption_gate(name: str, raw_dir: Path) -> JSONResponse | None:
         plan = plan_upscale(raw_dir, resolve_preset(preset_id))
         src = raw_dir / "_hr_src"
         ready = sum(1 for p in src.iterdir()
-                    if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+                    if p.is_file() and p.suffix.lower() in IMAGE_EXTS) if src.is_dir() else 0
         if plan["needed"] > ready:
             return JSONResponse(
                 {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
@@ -7248,22 +7250,20 @@ def _upload_items_locked(d: Path, uploads: list[tuple[str, bytes]],
             i["file"].startswith(f"{idx:04d}.") for i in items):
         idx += 1
 
-    import io as _io
-    from PIL import Image as _Image
     created, failed = [], []
     for filename, data in uploads:
         try:
-            img = _Image.open(_io.BytesIO(data))
-            img.verify()
-            img = _Image.open(_io.BytesIO(data))
-            img.load()
-            ext = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[img.format]
-        except Exception:
-            failed.append({"file": filename, "reason": "不是有效图片"})
+            info = probe_image(data, name=filename, min_short=256)
+        except ImageValidationError as exc:
+            if exc.code == "too_small_px":
+                reason = "分辨率低于 256px"
+            elif exc.code in {"invalid_image", "empty"}:
+                reason = "不是有效图片"
+            else:
+                reason = exc.message
+            failed.append({"file": filename, "reason": reason})
             continue
-        if img.width < 256 or img.height < 256:
-            failed.append({"file": filename, "reason": "分辨率低于 256px"})
-            continue
+        ext = FORMAT_EXTENSIONS[info.format]
         fname = f"{idx:04d}{ext}"
         idx += 1
         (d / fname).write_bytes(data)
@@ -7389,9 +7389,9 @@ async def import_dataset_upload(files: list[UploadFile] = File(...),
                     pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
                     continue
                 target.write_bytes(await upload.read())
-        if not any(p.suffix.lower() in _DATASET_EXTS for p in staged.iterdir()):
+        if not any(p.suffix.lower() in IMAGE_EXTS for p in staged.iterdir()):
             return JSONResponse(
-                {"error": "选中的内容里没有图片（支持 jpg / jpeg / png / webp，"
+                {"error": f"选中的内容里没有图片（支持 {IMAGE_FORMAT_LABEL}，"
                           "并与同名 .txt 成对）"}, status_code=400)
 
         name = (name or "").strip() or _upload_dataset_name(picked)
@@ -7568,8 +7568,9 @@ async def import_into_dataset(name: str, files: list[UploadFile] = File(...),
                     pre_skipped["duplicate_name"] = pre_skipped.get("duplicate_name", 0) + 1
                     continue
                 target.write_bytes(await upload.read())
-        if not any(p.suffix.lower() in _DATASET_EXTS for p in staged.iterdir()):
-            return JSONResponse({"error": "没有图片（支持 jpg / jpeg / png / webp）"}, status_code=400)
+        if not any(p.suffix.lower() in IMAGE_EXTS for p in staged.iterdir()):
+            return JSONResponse(
+                {"error": f"没有图片（支持 {IMAGE_FORMAT_LABEL}）"}, status_code=400)
         summary = import_dataset_dir(staged, raw, DATA_DIR / "dataset" / name,
                                      trigger=trigger, origin=origin, append=True)
         for reason, count in pre_skipped.items():
@@ -7724,7 +7725,7 @@ def export_dataset(name: str, trigger: str = ""):
     # resolve assignments here: every export kind stays a flat archive of
     # direct dataset children (and on-disk layout never has review folders).
     images = sorted(p for p in d.iterdir()
-                    if p.is_file() and p.suffix.lower() in _DATASET_EXTS)
+                    if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
     if not images:
         return JSONResponse({"error": "数据集里没有图片，无法导出"}, status_code=400)
     # a typed "miku," must not become "miku,, caption"
@@ -7898,7 +7899,7 @@ def merge_datasets(body: MergeDatasetsBody):
             for item in _load_items(src):
                 file = Path(str(item.get("file") or "")).name
                 image = src / file
-                if not image.is_file() or image.suffix.lower() not in _DATASET_EXTS:
+                if not image.is_file() or image.suffix.lower() not in IMAGE_EXTS:
                     continue
                 target_name = f"{index:04d}{image.suffix.lower()}"
                 shutil.copy2(image, staging / target_name)
@@ -8353,7 +8354,7 @@ def upscale_status(name: str):
         hr = legacy_hr
         hr_variant = "hr"
     done = [p.name for p in sorted(hr.iterdir())
-            if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES] if hr.is_dir() else []
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTS] if hr.is_dir() else []
     manifest: dict = {}
     mp = hr / "manifest.json"
     if not mp.is_file() and (legacy_hr / "manifest.json").is_file():
@@ -8377,7 +8378,7 @@ def upscale_status(name: str):
             "summary": manifest.get("summary"),
             "hr_variant": hr_variant,
             "hr_src_files": len(done), "hr_files": len([p for p in (raw / "_hr").iterdir()
-                                                       if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES]) if (raw / "_hr").is_dir() else 0,
+                                                       if p.is_file() and p.suffix.lower() in IMAGE_EXTS]) if (raw / "_hr").is_dir() else 0,
             "crop_done": bool(ensure_crop_layout(raw).get("done")),
             "total": plan["total"], "needed": plan["needed"],
             "pending": max(0, plan["needed"] - len(done)),
@@ -8483,7 +8484,7 @@ def crop_stage(name: str):
     plan_by_file = {entry["file"]: entry for entry in plan.get("entries", [])}
     src = raw / "_hr_src"
     ready = sum(1 for p in src.iterdir()
-                if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+                if p.is_file() and p.suffix.lower() in IMAGE_EXTS) if src.is_dir() else 0
     for item in status["items"]:
         entry = plan_by_file.get(item["file"], {})
         item["upscale_pending"] = bool(
@@ -8562,7 +8563,7 @@ def finish_crop_stage(name: str):
     _preset, plan = _crop_upscale_plan(name, raw, info)
     src = raw / "_hr_src"
     ready = sum(1 for p in src.iterdir()
-                if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if src.is_dir() else 0
+                if p.is_file() and p.suffix.lower() in IMAGE_EXTS) if src.is_dir() else 0
     if plan["needed"] > ready:
         return JSONResponse(
             {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
@@ -8687,9 +8688,9 @@ async def import_raw_images(name: str, files: list[UploadFile] = File(...),
     if not _NAME_RE.match(name or "") or not raw.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
     picked = [f for f in files
-              if f.filename and Path(f.filename).suffix.lower() in _DATASET_EXTS]
+              if f.filename and Path(f.filename).suffix.lower() in IMAGE_EXTS]
     if not picked:
-        return JSONResponse({"error": "没有收到图片（支持 jpg / jpeg / png / webp）"},
+        return JSONResponse({"error": f"没有收到图片（支持 {IMAGE_FORMAT_LABEL}）"},
                             status_code=400)
     staged = Path(tempfile.mkdtemp(prefix="lds-raw-import-"))
     pre_skipped: dict[str, int] = {}
@@ -8880,7 +8881,7 @@ def _workflow_stop_training(job_id: str) -> None:
     training_queue.stop(job_id)
 
 
-_SAMPLE_MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
+_SAMPLE_MEDIA_EXT = IMAGE_EXTS | {".gif", ".mp4", ".webm"}
 
 
 def _recover_job_from_volume(queue_job: dict, *, include_samples: bool = True,

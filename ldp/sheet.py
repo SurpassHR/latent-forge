@@ -14,7 +14,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+from .media import IMAGE_EXTS
+
 SOURCES = {"raw": "", "probe": "_probe", "rejected": "_rejected", "reserve": "_reserve"}
 CELL = 384
 COLS = 3

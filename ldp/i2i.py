@@ -19,20 +19,17 @@ start folder as its originals/control directory.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import shutil
 import time
 
 from pathlib import Path
 
-from PIL import Image
-
 from .atomicio import atomic_write_json, atomic_write_text, read_json
 from .build import compose_txt
+from .media import IMAGE_EXTS, ImageValidationError, probe_image
 from . import schemes as scheme_mod
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 SIDES = {"start", "end"}
 ASPECT_TOLERANCE = 0.02
 MIN_SHORT = 256
@@ -147,14 +144,14 @@ def _safe_filename(name: str) -> str:
     if not base:
         base = "image"
     stem, suffix = Path(base).stem, Path(base).suffix.lower()
-    if suffix not in IMAGE_EXTS:
-        suffix = ".jpg"
+    # Preserve an unsupported/missing suffix so import_side rejects it
+    # explicitly instead of silently writing it with a fabricated extension.
     return f"{stem[:96]}{suffix}"
 
 
 def _image_size(path: Path) -> tuple[int, int]:
-    with Image.open(path) as im:
-        return im.width, im.height
+    info = probe_image(path)
+    return info.width, info.height
 
 
 def import_side(raw_dir: Path, side: str, files: list[tuple[str, bytes]],
@@ -170,17 +167,29 @@ def import_side(raw_dir: Path, side: str, files: list[tuple[str, bytes]],
     skipped: dict[str, int] = {}
     errors: list[dict] = []
     for name, blob in files:
-        if not blob:
-            skipped["empty"] = skipped.get("empty", 0) + 1
+        filename = _safe_filename(name)
+        try:
+            info = probe_image(
+                blob,
+                name=filename,
+                min_bytes=1024,
+                min_short=min_short,
+                with_md5=True,
+            )
+        except ImageValidationError as exc:
+            if exc.code == "empty":
+                skipped["empty"] = skipped.get("empty", 0) + 1
+            elif exc.code == "too_small_bytes":
+                skipped["too_small"] = skipped.get("too_small", 0) + 1
+            elif exc.code == "too_small_px":
+                skipped["too_small_px"] = skipped.get("too_small_px", 0) + 1
+            else:
+                errors.append({"file": name, "error": exc.message})
             continue
-        if len(blob) < 1024:
-            skipped["too_small"] = skipped.get("too_small", 0) + 1
-            continue
-        digest = hashlib.md5(blob).hexdigest()
+        digest = info.md5
         if digest in known_md5:
             skipped["duplicate"] = skipped.get("duplicate", 0) + 1
             continue
-        filename = _safe_filename(name)
         stem, suffix = Path(filename).stem, Path(filename).suffix
         candidate = target_dir / filename
         n = 1
@@ -189,17 +198,12 @@ def import_side(raw_dir: Path, side: str, files: list[tuple[str, bytes]],
             n += 1
         try:
             candidate.write_bytes(blob)
-            width, height = _image_size(candidate)
-        except Exception as exc:  # noqa: BLE001 - one bad file must not sink the batch
+        except OSError as exc:
             candidate.unlink(missing_ok=True)
-            errors.append({"file": name, "error": str(exc)})
-            continue
-        if min(width, height) < min_short:
-            candidate.unlink(missing_ok=True)
-            skipped["too_small_px"] = skipped.get("too_small_px", 0) + 1
+            errors.append({"file": name, "error": f"写入失败：{exc}"})
             continue
         index[side][candidate.name] = {
-            "width": width, "height": height, "md5": digest,
+            "width": info.width, "height": info.height, "md5": digest,
             "added": time.time(),
         }
         known_md5.add(digest)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .media import IMAGE_EXTS
 from .normalize import variant_counts, variant_for
 from . import schemes as scheme_mod
 
@@ -99,7 +100,7 @@ def build_dataset(
     used_caption = 0
     items: list[dict] = []
     for image in sorted(raw_dir.iterdir()):
-        if image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"} or not image.is_file():
+        if image.suffix.lower() not in IMAGE_EXTS or not image.is_file():
             continue
         row = meta.get(image.name, {})
         # the fetched tags stay in items.json as provenance chips; the caption
@@ -181,7 +182,7 @@ def append_to_dataset(
     else:  # legacy dataset without a manifest: reconstruct from disk
         items = []
         for img in sorted(out_dir.iterdir()):
-            if img.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and img.is_file():
+            if img.suffix.lower() in IMAGE_EXTS and img.is_file():
                 txt = img.with_suffix(".txt")
                 caption = txt.read_text().strip() if txt.exists() else ""
                 items.append({"file": img.name, "src": None, "tags": [],
@@ -220,7 +221,7 @@ def append_to_dataset(
         if fname in known_src:
             continue
         image = raw_dir / fname
-        if not image.is_file() or image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
+        if not image.is_file() or image.suffix.lower() not in IMAGE_EXTS:
             continue
         row = meta.get(fname, {})
         # provenance chips only: the caption is trigger + description (compose_txt)

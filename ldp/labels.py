@@ -15,6 +15,8 @@ import json
 
 from pathlib import Path
 
+from .media import IMAGE_EXTS
+
 FRAMINGS = ("full_body", "upper_body", "close_up", "back")
 ANGLES = ("front", "three_quarter", "profile", "back")
 BACKGROUNDS = ("scene", "sky", "simple")
@@ -75,7 +77,7 @@ def coverage(raw_dir: Path, store: dict | None = None) -> dict:
     store = load(raw_dir) if store is None else store
     on_disk = sorted(
         p.name for p in raw_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
     counts = {field: {bucket: 0 for bucket in buckets} for field, buckets in ENUMS.items()}
     counts["verdict"].setdefault("uncertain", 0)
     for file, entry in store.items():

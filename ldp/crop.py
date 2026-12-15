@@ -29,6 +29,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from .media import IMAGE_SUFFIXES
+
 #: where the pre-crop originals live (never listed as media, like _rejected/)
 ORIGINAL_DIR = "_original"
 
@@ -42,7 +44,6 @@ HR_DIR = "_hr"
 CROP_STATE_NAME = "crop_state.json"
 
 MIN_SIDE = 8  # pixels; anything smaller is a misclick, not a crop
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def journal_path(raw_dir: Path) -> Path:

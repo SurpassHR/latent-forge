@@ -24,13 +24,14 @@ from typing import Any
 import requests
 
 from .atomicio import read_json, write_private_json
+from .media import IMAGE_EXTS
 from .sample_prompts import normalise_prompts
 from . import backend_instances
 
 
 CONFIG_FILE = "fizgig.json"
 DEFAULT_TIMEOUT = 30.0
-DATASET_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".txt"}
+DATASET_SUFFIXES = IMAGE_EXTS | {".txt"}
 
 
 class FizgigError(RuntimeError):

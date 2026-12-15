@@ -29,9 +29,9 @@ from pathlib import Path
 from PIL import Image, ImageStat
 
 from .filters import dhash, hamming
+from .media import IMAGE_EXTS
 
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".m4v", ".webm", ".avi", ".ts"}
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 MIN_VIDEO_BYTES = 2048  # a still-downloading .mp4 is a 0-byte placeholder
 MIN_SCENE_SPAN = 30.0  # shorter than this and skip_start/skip_end ate the episode
 

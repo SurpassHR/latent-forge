@@ -18,6 +18,12 @@ def blob(width=800, height=1000, color=(120, 80, 160)) -> bytes:
     return buf.getvalue()
 
 
+def gif_blob(width=800, height=1000) -> bytes:
+    buf = io.BytesIO()
+    Image.effect_noise((width, height), 64).convert("RGB").save(buf, format="GIF")
+    return buf.getvalue()
+
+
 def setup_pair(tmp_path, *, start_size=(800, 1000), end_size=(800, 1000)):
     raw = tmp_path / "pairs"
     i2i.create_i2i(raw, trigger="pair", edit_instruction="make it photo-real")
@@ -38,6 +44,42 @@ def test_import_dedupes_by_md5_and_keeps_side_names(tmp_path):
     assert result["skipped"] == {"duplicate": 1}
     assert i2i.is_i2i(raw)
     assert len(i2i.available(raw, "start")) == 2
+
+
+def test_import_side_rejects_unknown_extension_without_renaming(tmp_path):
+    raw = tmp_path / "pairs"
+    i2i.create_i2i(raw)
+
+    result = i2i.import_side(raw, "start", [("clip.gif", blob())])
+
+    assert i2i._safe_filename("clip.GIF") == "clip.gif"
+    assert result["imported"] == []
+    assert result["skipped"] == {}
+    assert len(result["errors"]) == 1
+    assert ".gif" in result["errors"][0]["error"]
+    assert "不支持" in result["errors"][0]["error"]
+    inbox = i2i.inbox_dir(raw, "start")
+    assert not list(inbox.iterdir())
+    assert not (inbox / "clip.jpg").exists()
+
+
+def test_import_side_rejects_unsupported_real_format_and_corrupt(tmp_path):
+    raw = tmp_path / "pairs"
+    i2i.create_i2i(raw)
+
+    result = i2i.import_side(raw, "start", [
+        ("animated.jpg", gif_blob()),
+        ("broken.png", b"<html>not an image</html>" * 100),
+    ])
+
+    assert result["imported"] == []
+    assert result["skipped"] == {}
+    assert len(result["errors"]) == 2
+    assert "GIF" in result["errors"][0]["error"]
+    assert "不支持" in result["errors"][0]["error"]
+    assert "不是有效图片" in result["errors"][1]["error"]
+    inbox = i2i.inbox_dir(raw, "start")
+    assert not list(inbox.iterdir())
 
 
 def test_pair_rejects_mismatched_aspect(tmp_path):

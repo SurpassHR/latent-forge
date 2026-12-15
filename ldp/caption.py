@@ -21,6 +21,7 @@ import requests
 from PIL import Image
 from tqdm import tqdm
 
+from .media import IMAGE_EXTS
 from .normalize import variant_for
 from .schemes import caption_prompt_for, short_style_caption
 
@@ -285,7 +286,7 @@ def caption_dir(
 
     raw_images = sorted(
         p for p in raw_dir.iterdir()
-        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+        if p.suffix.lower() in IMAGE_EXTS
     )
     images: list[tuple[str, Path]] = []
     for p in raw_images:

@@ -7,6 +7,8 @@ import requests
 
 from dataclasses import dataclass, field
 
+from ..media import IMAGE_EXTS
+
 # Honest UA for JSON APIs: danbooru/gelbooru block browser UAs on non-browser
 # TLS fingerprints, but allow identified tools.
 USER_AGENT = "ldp/0.1 (local LoRA dataset pipeline)"
@@ -15,7 +17,7 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
-ALLOWED_EXTS = {"jpg", "jpeg", "png", "webp"}
+ALLOWED_EXTS = {ext.lstrip(".") for ext in IMAGE_EXTS}
 VIDEO_EXTS = {"webm", "mp4", "mov", "m4v"}
 
 

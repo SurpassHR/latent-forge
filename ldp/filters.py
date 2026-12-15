@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import threading
 
-from PIL import Image, ImageFile
+from PIL import Image
 
-ImageFile.LOAD_TRUNCATED_IMAGES = False
+from .media import dhash, probe_image
 
 MIN_SIZE_DEFAULT = 512
 DHASH_THRESHOLD = 4  # hamming distance under which two images count as near-duplicates
@@ -14,34 +14,16 @@ DHASH_THRESHOLD = 4  # hamming distance under which two images count as near-dup
 
 def load_image(path: str, min_size: int = MIN_SIZE_DEFAULT) -> Image.Image | None:
     """Open and fully validate an image file; returns None if unusable/too small."""
+    image: Image.Image | None = None
     try:
-        with Image.open(path) as probe:
-            probe.verify()  # catches truncated/HTML-error-page files
-        img = Image.open(path)
-        img.load()
+        probe_image(path, min_short=min_size)
+        image = Image.open(path)
+        image.load()
     except Exception:
+        if image is not None:
+            image.close()
         return None
-    if img.width < min_size or img.height < min_size:
-        return None
-    if img.format not in ("JPEG", "PNG", "WEBP"):
-        return None
-    return img
-
-
-def dhash(img: Image.Image, size: int = 8) -> str:
-    """64-bit difference hash as 16-hex-char string."""
-    gray = img.convert("L").resize((size + 1, size), Image.LANCZOS)
-    px = list(gray.getdata())
-    bits = 0
-    idx = 0
-    for row in range(size):
-        for col in range(size):
-            left = px[row * (size + 1) + col]
-            right = px[row * (size + 1) + col + 1]
-            if left > right:
-                bits |= 1 << idx
-            idx += 1
-    return f"{bits:016x}"
+    return image
 
 
 def hamming(h1: str, h2: str) -> int:

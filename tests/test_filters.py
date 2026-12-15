@@ -90,6 +90,30 @@ class TestLoadImage:
         p.write_bytes(b"<html>not an image</html>")
         assert load_image(str(p)) is None
 
+    def test_rejects_corrupt_and_unsupported_format(self, tmp_path):
+        truncated = tmp_path / "truncated.png"
+        truncated.write_bytes(make_png()[:200])
+        assert load_image(str(truncated)) is None
+
+        gif_bytes = io.BytesIO()
+        Image.new("RGB", (640, 600), (20, 40, 60)).save(gif_bytes, format="GIF")
+        disguised = tmp_path / "animated.png"
+        disguised.write_bytes(gif_bytes.getvalue())
+        assert load_image(str(disguised)) is None
+
+        as_gif = tmp_path / "animated.gif"
+        as_gif.write_bytes(gif_bytes.getvalue())
+        assert load_image(str(as_gif)) is None
+
+    @pytest.mark.parametrize(("fmt", "ext"), [("JPEG", ".jpg"), ("PNG", ".png"),
+                                                ("WEBP", ".webp")])
+    def test_accepts_shared_supported_formats(self, tmp_path, fmt, ext):
+        p = tmp_path / f"valid{ext}"
+        Image.effect_noise((640, 600), 64).convert("RGB").save(p, format=fmt)
+        image = load_image(str(p))
+        assert image is not None and image.size == (640, 600)
+        image.close()
+
     def test_rejects_missing(self, tmp_path):
         assert load_image(str(tmp_path / "nope.png")) is None
 

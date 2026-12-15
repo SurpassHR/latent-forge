@@ -19,6 +19,12 @@ def blob(width=800, height=1000, color=(120, 80, 160)) -> bytes:
     return buf.getvalue()
 
 
+def gif_blob(width=800, height=1000) -> bytes:
+    buf = io.BytesIO()
+    Image.effect_noise((width, height), 64).convert("RGB").save(buf, format="GIF")
+    return buf.getvalue()
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
@@ -282,3 +288,50 @@ def test_add_existing_collections_into_empty_i2i(client):
     assert r.status_code == 200, r.text
     assert len(r.json()["pairs"]) == 2
     assert len(client.get("/api/datasets/pairs/i2i").json()["i2i"]["pairs"]) == 2
+
+
+def test_i2i_import_rejects_unknown_extension_and_real_gif(client):
+    create_dataset(client)
+    r = import_side(client, "pairs", "start", [
+        ("clip.gif", blob()),
+        ("animated.jpg", gif_blob()),
+    ])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["imported"] == []
+    assert body["skipped"] == {}
+    assert len(body["errors"]) == 2
+    assert ".gif" in body["errors"][0]["error"]
+    assert "不支持" in body["errors"][0]["error"]
+    assert "GIF" in body["errors"][1]["error"]
+    assert "不支持" in body["errors"][1]["error"]
+    inbox = server_mod.DATA_DIR / "raw" / "pairs" / "_i2i" / "inbox" / "start"
+    assert not any(path.is_file() for path in inbox.iterdir())
+    assert not (inbox / "clip.jpg").exists()
+    assert client.get("/api/datasets/pairs/i2i").json()["i2i"]["sides"]["start"]["total"] == 0
+
+
+def test_dataset_item_upload_uses_shared_image_validation(client):
+    ds = server_mod.DATA_DIR / "dataset" / "demo"
+    ds.mkdir(parents=True)
+    small = io.BytesIO()
+    Image.new("RGB", (100, 100), (10, 20, 30)).save(small, format="PNG")
+
+    r = client.post("/api/datasets/demo/items", files=[
+        ("files", ("ok.png", blob(), "image/png")),
+        ("files", ("clip.gif", blob(), "image/gif")),
+        ("files", ("animated.jpg", gif_blob(), "image/jpeg")),
+        ("files", ("broken.png", b"<html>nope</html>" * 100, "image/png")),
+        ("files", ("tiny.png", small.getvalue(), "image/png")),
+    ])
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [item["file"] for item in body["created"]] == ["0000.png"]
+    reasons = {item["file"]: item["reason"] for item in body["failed"]}
+    assert ".gif" in reasons["clip.gif"] and "不支持" in reasons["clip.gif"]
+    assert "GIF" in reasons["animated.jpg"] and "不支持" in reasons["animated.jpg"]
+    assert reasons["broken.png"] == "不是有效图片"
+    assert reasons["tiny.png"] == "分辨率低于 256px"
+    assert not (ds / "clip.jpg").exists()
+    assert not (ds / "animated.jpg").exists()

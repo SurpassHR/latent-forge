@@ -23,10 +23,10 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from . import presets as preset_mod
+from .media import IMAGE_SUFFIXES
 
 #: derivative directories, in preference order for the build stage
 VARIANT_DIRS = {"hr": "_hr", "norm": "_norm"}
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 def variant_dir(raw_dir: Path, tag: str) -> Path:

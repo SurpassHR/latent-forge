@@ -16,8 +16,12 @@ from typing import Any
 
 from PIL import Image
 
+from .media import IMAGE_EXTS
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".avif"}
+# Intentional exception to the pipeline's shared image set: sample reference
+# images also accept BMP and AVIF. Keep this explicit local whitelist instead
+# of widening ldp.media.IMAGE_EXTS for every ingest path.
+SAMPLE_REFERENCE_EXTS = IMAGE_EXTS | {".bmp", ".avif"}
 PAIRINGS = {"one_to_one", "matrix", "first_only"}
 
 
@@ -30,7 +34,7 @@ def _images(directory: Path) -> list[Path]:
         return []
     return sorted(
         path for path in directory.iterdir()
-        if path.is_file() and path.suffix.lower() in IMAGE_EXTS
+        if path.is_file() and path.suffix.lower() in SAMPLE_REFERENCE_EXTS
     )
 
 
@@ -129,7 +133,7 @@ def resolve(
             if not path.is_file():
                 warnings.append(f"{value}: reference image not found")
                 continue
-            if path.suffix.lower() not in IMAGE_EXTS:
+            if path.suffix.lower() not in SAMPLE_REFERENCE_EXTS:
                 warnings.append(f"{path.name}: not an image")
                 continue
             refs.append(path)

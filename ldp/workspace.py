@@ -13,8 +13,8 @@ import re
 from pathlib import Path
 
 from . import schemes as scheme_mod
+from .media import IMAGE_EXTS
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv"}
 NAME_RE = re.compile(r"^[\w\u4e00-\u9fff\-]+$")
 

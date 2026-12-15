@@ -8,7 +8,6 @@ on the server.
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 
@@ -18,6 +17,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from .atomicio import read_json as _read_json
 from . import schemes as scheme_mod
 
 
@@ -119,13 +119,6 @@ def retarget_trigger(prompt: str, old_trigger: str, new_trigger: str) -> str:
         prompt = pattern.sub("", prompt, count=1)
         prompt = re.sub(r"^[\s,\uff0c]+|[\s,\uff0c]+$", "", prompt).strip()
     return ensure_trigger(prompt, new_trigger)
-
-
-def _read_json(path: Path, fallback: Any) -> Any:
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return fallback
 
 
 def _truthy(value: Any) -> bool:

@@ -8,8 +8,6 @@ stage itself.
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 import threading
 import time
 
@@ -17,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from .atomicio import read_json, write_private_json
 from .model_providers import ModelProviderRegistry, WIRE_APIS
 
 from . import backend_instances
@@ -51,14 +50,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 def _path(data_dir: Path) -> Path:
     return Path(data_dir) / CONFIG_FILE
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
@@ -120,7 +111,7 @@ def _normalise(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _document(data_dir: Path) -> dict[str, Any]:
-    raw = _read_json(_path(data_dir))
+    raw = read_json(_path(data_dir), {}, expected_type=dict)
     legacy = raw if not isinstance(raw.get("instances"), list) else None
     return backend_instances.document(raw, prefix=INSTANCE_PREFIX,
                                       coerce=_normalise, legacy=legacy)
@@ -128,15 +119,8 @@ def _document(data_dir: Path) -> dict[str, Any]:
 
 def _write_document(data_dir: Path, document: dict[str, Any]) -> None:
     path = _path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"active_id": document["active_id"], "instances": document["instances"]}
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    temp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private_json(path, payload, indent=2)
 
 
 def load_config(data_dir: Path) -> dict[str, Any]:

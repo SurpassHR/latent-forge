@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ldp import atomicio
 from ldp import pi_config
 
 
@@ -46,6 +47,8 @@ def test_runtime_config_copies_only_non_secret_settings(tmp_path):
     assert (directory / "settings.json").is_file()
     assert json.loads((directory / "settings.json").read_text()) == {}
     assert (directory / "models-store.json").is_file()
+    assert (directory / "models-store.json").read_bytes() == (
+        global_dir / "models-store.json").read_bytes()
     assert json.loads((directory / "auth.json").read_text()) == {}
     assert stat.S_IMODE((directory / "auth.json").stat().st_mode) == 0o600
     assert "global-secret" not in (directory / "auth.json").read_text()
@@ -78,6 +81,33 @@ def test_api_key_is_written_to_the_runtime_and_never_returned(
     assert "opencode-go" not in json.loads(own.read_text())
     assert all(row["provider_id"] != "opencode-go" or not row["configured"]
                for row in cleared["providers"])
+
+
+def test_private_runtime_files_are_0600_before_publish(tmp_path, monkeypatch):
+    global_dir = seed_global(tmp_path)
+    monkeypatch.setattr(pi_config, "global_agent_dir", lambda: global_dir)
+    data = tmp_path / "data"
+    published: list[tuple[Path, int]] = []
+    real_replace = atomicio.os.replace
+
+    def inspect_replace(source, destination):
+        published.append((Path(destination),
+                          stat.S_IMODE(Path(source).stat().st_mode)))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(atomicio.os, "replace", inspect_replace)
+    pi_config.save_api_key(data, "opencode-go", "studio-secret-key")
+
+    auth = data / "agent" / "runtime" / "auth.json"
+    models_store = data / "agent" / "runtime" / "models-store.json"
+    assert published
+    assert all(mode == 0o600 for _path, mode in published)
+    assert stat.S_IMODE(auth.stat().st_mode) == 0o600
+    assert stat.S_IMODE(models_store.stat().st_mode) == 0o600
+    text = auth.read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    assert '\n  "opencode-go": {' in text
+    assert not list((data / "agent" / "runtime").glob(".*.part"))
 
 
 def test_global_oauth_import_is_opt_in_and_keeps_other_credentials(

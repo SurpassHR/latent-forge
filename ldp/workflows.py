@@ -9,8 +9,6 @@ server so a workflow can be inspected and resumed from either surface.
 from __future__ import annotations
 
 import copy
-import json
-import os
 import re
 import threading
 import time
@@ -20,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
+from .atomicio import read_json, write_private_json
 from .sample_prompts import normalise_prompts, retarget_trigger
 
 
@@ -118,10 +117,7 @@ class WorkflowManager:
         if str(path) == self._loaded_path:
             return
         self._loaded_path = str(path)
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            data = {}
+        data = read_json(path, {}, expected_type=dict)
         workflows = data.get("workflows") if isinstance(data, dict) else None
         self._workflows = workflows if isinstance(workflows, list) else []
         for flow in self._workflows:
@@ -151,15 +147,7 @@ class WorkflowManager:
 
     def _save_locked(self) -> None:
         path = self._path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text(json.dumps({"workflows": self._workflows},
-                                   ensure_ascii=False, indent=1) + "\n")
-        temp.replace(path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        write_private_json(path, {"workflows": self._workflows}, indent=1)
 
     @staticmethod
     def _new_step(key: str, label: str) -> dict:

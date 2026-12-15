@@ -14,7 +14,6 @@ server zips a built dataset and passes the archive here.
 from __future__ import annotations
 
 import json
-import os
 import re
 import tempfile
 import zipfile
@@ -24,6 +23,7 @@ from typing import Any
 
 import requests
 
+from .atomicio import read_json, write_private_json
 from .sample_prompts import normalise_prompts
 from . import backend_instances
 
@@ -46,14 +46,6 @@ LAUNCHER_KEYS = ("host", "workdir", "start_command", "stop_command", "health_url
 
 def _config_path(data_dir: Path) -> Path:
     return Path(data_dir) / CONFIG_FILE
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
@@ -92,7 +84,7 @@ def _legacy_instance(data_dir: Path, raw: dict[str, Any]) -> dict[str, Any]:
     """The old flat fizgig.json (plus the separate launcher file) as one instance."""
     launcher = {key: raw.get(key) for key in LAUNCHER_KEYS}
     if all(value in (None, "") for value in launcher.values()):
-        stored = _read_json(Path(data_dir) / PROCESS_FILE)
+        stored = read_json(Path(data_dir) / PROCESS_FILE, {}, expected_type=dict)
         launcher = {key: stored.get(key) for key in LAUNCHER_KEYS}
     return {
         "url": raw.get("url"),
@@ -103,7 +95,7 @@ def _legacy_instance(data_dir: Path, raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _document(data_dir: Path) -> dict[str, Any]:
-    raw = _read_json(_config_path(data_dir))
+    raw = read_json(_config_path(data_dir), {}, expected_type=dict)
     return backend_instances.document(raw, prefix=INSTANCE_PREFIX,
                                       coerce=_coerce_instance,
                                       legacy=_legacy_instance(data_dir, raw))
@@ -111,25 +103,20 @@ def _document(data_dir: Path) -> dict[str, Any]:
 
 def _write_document(data_dir: Path, document: dict[str, Any],
                     extra: dict[str, Any] | None = None) -> None:
-    raw = _read_json(_config_path(data_dir))
+    raw = read_json(_config_path(data_dir), {}, expected_type=dict)
     keep = {key: value for key, value in raw.items()
             if key not in {"active_id", "instances"}
             and key not in CONNECTION_KEYS and key not in LAUNCHER_KEYS}
     keep.update(extra or {})
     path = _config_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"active_id": document["active_id"],
                "instances": document["instances"], **keep}
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private_json(path, payload, indent=2)
 
 
 def load_config(data_dir: Path) -> dict[str, Any]:
     """The active instance plus the global training defaults, as flat keys."""
-    raw = _read_json(_config_path(data_dir))
+    raw = read_json(_config_path(data_dir), {}, expected_type=dict)
     instance = backend_instances.active(_document(data_dir))
     raw_prompts = raw.get("sample_prompts")
     if not isinstance(raw_prompts, list):

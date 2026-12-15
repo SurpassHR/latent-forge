@@ -12,8 +12,6 @@ case that Studio cannot otherwise start or close.
 
 from __future__ import annotations
 
-import json
-import os
 import shlex
 import subprocess
 import threading
@@ -22,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .atomicio import read_json, write_private_json
 from .fizgig import load_launcher, save_launcher
 
 
@@ -46,25 +45,6 @@ class FizgigProcessError(RuntimeError):
 
 def _state_path(data_dir: Path) -> Path:
     return Path(data_dir) / STATE_FILE
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    temp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
@@ -130,7 +110,7 @@ class FizgigProcessRuntime:
 
     # -- persistence ----------------------------------------------------
     def _load_state(self) -> None:
-        state = _read_json(_state_path(self._data_dir()))
+        state = read_json(_state_path(self._data_dir()), {}, expected_type=dict)
         phase = str(state.get("phase") or "stopped")
         self._phase = phase if phase in {"stopped", "starting", "ready", "stopping", "error"} else "stopped"
         self._detail = str(state.get("detail") or "")
@@ -142,7 +122,7 @@ class FizgigProcessRuntime:
         self._stopped_at = float(state["stopped_at"]) if state.get("stopped_at") else None
 
     def _save_state(self) -> None:
-        _write_json(_state_path(self._data_dir()), {
+        write_private_json(_state_path(self._data_dir()), {
             "phase": self._phase,
             "detail": self._detail,
             "error": self._error,
@@ -151,7 +131,7 @@ class FizgigProcessRuntime:
             "started_at": self._started_at,
             "ready_at": self._ready_at,
             "stopped_at": self._stopped_at,
-        })
+        }, indent=2)
 
     def _log(self, line: str) -> None:
         text = " ".join(str(line).split())

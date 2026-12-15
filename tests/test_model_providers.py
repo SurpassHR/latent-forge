@@ -2,11 +2,15 @@
 
 import json
 import os
+import stat
+
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 import server as server_mod
+from ldp import atomicio
 from ldp.model_providers import (ModelProviderRegistry, ModelUnavailableError,
                                  migrate_legacy_config)
 
@@ -105,6 +109,38 @@ def test_legacy_provider_and_settings_are_copied_without_deleting(tmp_path):
     assert migrated["providers"][0]["id"] == "studio_old"
     assert migrated["providers"][0]["wire_api"] == "responses"
     assert (data / "model_provider_settings.json").is_file()
+
+
+def test_provider_json_is_private_before_publish_and_keeps_format(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    observed: list[tuple[Path, int]] = []
+    real_replace = atomicio.os.replace
+
+    def inspect_replace(source, destination):
+        observed.append((Path(destination),
+                         stat.S_IMODE(Path(source).stat().st_mode)))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(atomicio.os, "replace", inspect_replace)
+    registry = ModelProviderRegistry(lambda: data, fetch_models=fetch_models)
+    created = registry.create_provider({
+        "name": "Stub",
+        "base_url": "http://127.0.0.1:12345/v1",
+        "wire_api": "responses",
+        "api_key": "secret-key",
+    })
+    registry.save_default(created["id"], "model-a")
+
+    providers_path = data / "model_providers.json"
+    settings_path = data / "model_provider_settings.json"
+    assert observed
+    assert all(mode == 0o600 for _path, mode in observed)
+    for path in (providers_path, settings_path):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        raw = path.read_text(encoding="utf-8")
+        assert raw.endswith("\n")
+        assert raw.startswith("{\n  ")
+    assert not list(data.glob(".*.part"))
 
 
 def test_model_settings_api_shape(tmp_path, monkeypatch):

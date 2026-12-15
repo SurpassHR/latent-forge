@@ -10,7 +10,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import re
 import threading
 import time
@@ -19,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from .atomicio import read_json, write_private_json
 from . import pi_config
 from .pi_runtime import (
     PiRuntimeError,
@@ -346,10 +346,7 @@ class NodeWorkflowManager:
         if str(path) == self._loaded_path:
             return
         self._loaded_path = str(path)
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            data = {}
+        data = read_json(path, {}, expected_type=dict)
         rows = data.get("workflows") if isinstance(data, dict) else None
         self._workflows = rows if isinstance(rows, list) else []
         for flow in self._workflows:
@@ -385,15 +382,8 @@ class NodeWorkflowManager:
 
     def _save_locked(self) -> None:
         path = self._path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text(json.dumps({"schema": 1, "workflows": self._workflows},
-                                   ensure_ascii=False, indent=1) + "\n")
-        temp.replace(path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        write_private_json(
+            path, {"schema": 1, "workflows": self._workflows}, indent=1)
 
     def _find(self, workflow_id: str) -> dict | None:
         return next((flow for flow in self._workflows

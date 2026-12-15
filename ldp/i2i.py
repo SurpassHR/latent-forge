@@ -20,7 +20,6 @@ start folder as its originals/control directory.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import shutil
 import time
@@ -29,6 +28,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .atomicio import atomic_write_json, atomic_write_text, read_json
 from .build import compose_txt
 from . import schemes as scheme_mod
 
@@ -53,11 +53,7 @@ def read_marker(raw_dir: Path) -> dict:
     path = marker_path(raw_dir)
     if not path.is_file():
         raise ValueError(f"不是 i2i 数据集：{raw_dir}")
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        data = {}
-    return data if isinstance(data, dict) else {}
+    return read_json(path, {}, expected_type=dict)
 
 
 def write_marker(raw_dir: Path, **patch) -> dict:
@@ -67,7 +63,7 @@ def write_marker(raw_dir: Path, **patch) -> dict:
     }
     data.update(patch)
     data["type"] = "i2i"
-    marker_path(raw_dir).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    atomic_write_json(marker_path(raw_dir), data, indent=2)
     return data
 
 
@@ -88,11 +84,11 @@ def create_i2i(raw_dir: Path, *, trigger: str = "", edit_instruction: str = "",
     (raw_dir / "_i2i" / "inbox" / "start").mkdir(parents=True, exist_ok=True)
     (raw_dir / "_i2i" / "inbox" / "end").mkdir(parents=True, exist_ok=True)
     if not marker_path(raw_dir).exists():
-        marker_path(raw_dir).write_text(json.dumps({
+        atomic_write_json(marker_path(raw_dir), {
             "type": "i2i", "version": 1, "created": time.time(),
             "trigger": trigger.strip(), "edit_instruction": edit_instruction.strip(),
             "caption_mode": caption_mode or "long", "scheme": scheme,
-        }, ensure_ascii=False, indent=2) + "\n")
+        }, indent=2)
     if not (raw_dir / "pairs.json").exists():
         _write_json(raw_dir / "pairs.json", {"pairs": [], "next": 1})
     if not (raw_dir / "_i2i" / "index.json").exists():
@@ -101,16 +97,7 @@ def create_i2i(raw_dir: Path, *, trigger: str = "", edit_instruction: str = "",
 
 
 def _write_json(path: Path, value) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n")
-
-
-def _read_json(path: Path, default):
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return default
-    return value if isinstance(value, type(default)) else default
+    atomic_write_json(path, value, indent=1)
 
 
 def inbox_dir(raw_dir: Path, side: str) -> Path:
@@ -124,7 +111,8 @@ def index_path(raw_dir: Path) -> Path:
 
 
 def load_index(raw_dir: Path) -> dict:
-    data = _read_json(index_path(raw_dir), {"start": {}, "end": {}})
+    data = read_json(index_path(raw_dir), {"start": {}, "end": {}},
+                     expected_type=dict)
     for side in SIDES:
         if not isinstance(data.get(side), dict):
             data[side] = {}
@@ -140,7 +128,8 @@ def pairs_path(raw_dir: Path) -> Path:
 
 
 def load_pairs(raw_dir: Path) -> dict:
-    data = _read_json(pairs_path(raw_dir), {"pairs": [], "next": 1})
+    data = read_json(pairs_path(raw_dir), {"pairs": [], "next": 1},
+                     expected_type=dict)
     if not isinstance(data.get("pairs"), list):
         data["pairs"] = []
     if not isinstance(data.get("next"), int) or data["next"] < 1:
@@ -302,11 +291,7 @@ def remove_pair(raw_dir: Path, pair_id: str) -> bool:
 
 def _captions(raw_dir: Path, side: str) -> dict:
     path = Path(raw_dir) / side / "captions.json"
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return read_json(path, {}, expected_type=dict)
 
 
 def _caption_lookup(directory: Path) -> dict[str, dict]:
@@ -316,11 +301,8 @@ def _caption_lookup(directory: Path) -> dict[str, dict]:
     if directory.name == "_hr":
         candidates.append(directory.parent / "captions.json")
     for path in candidates:
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
+        data = read_json(path, None, expected_type=dict)
+        if data is None:
             continue
         rows: dict[str, dict] = {}
         for name, row in data.items():
@@ -493,10 +475,10 @@ def build_i2i(raw_dir: Path, out_dir: Path, *, trigger: str = "") -> dict:
         else:
             caption = str(caps[pair["end"]].get("caption") or "").strip()
             shipped = compose_txt(caption_trigger, caption)
-        end_dest.with_suffix(".txt").write_text(shipped.rstrip() + "\n")
+        atomic_write_text(end_dest.with_suffix(".txt"), shipped.rstrip() + "\n")
         if pair_instruction:
             control_txt = control / f"{stem}.txt"
-            control_txt.write_text(pair_instruction.rstrip() + "\n")
+            atomic_write_text(control_txt, pair_instruction.rstrip() + "\n")
             control_expected.add(control_txt.name)
         width, height = _image_size(end_dest)
         expected.update({end_dest.name, end_dest.with_suffix(".txt").name})

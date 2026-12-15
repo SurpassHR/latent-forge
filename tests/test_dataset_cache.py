@@ -56,3 +56,12 @@ def test_upload_receipt_roundtrip_and_remote_matching(tmp_path):
     saved = json.loads((tmp_path / dataset_cache.CACHE_FILE).read_text())
     assert saved["schema"] == dataset_cache.SCHEMA
     assert "demo" in saved["datasets"]
+    raw = (tmp_path / dataset_cache.CACHE_FILE).read_text(encoding="utf-8")
+    assert raw.startswith('{\n  "schema": 1,\n  "datasets": {')
+    assert raw.endswith("\n")
+    assert not list(tmp_path.glob(".*.part"))
+
+
+def test_cache_read_falls_back_for_invalid_utf8(tmp_path):
+    (tmp_path / dataset_cache.CACHE_FILE).write_bytes(b"\xff\xfe")
+    assert dataset_cache.load_records(tmp_path) == {}

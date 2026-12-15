@@ -38,6 +38,10 @@ from pydantic import BaseModel, Field, ValidationError
 from PIL import Image, ImageOps
 
 from ldp import fetch
+from ldp.atomicio import (atomic_write_text as _write_text_atomic,
+                         read_json,
+                         stage_text as _stage_text,
+                         write_private_json)
 from ldp import dataset_cache
 from ldp import i2i as i2i_store
 from ldp import i2i_instruction
@@ -3629,28 +3633,6 @@ def _save_items(d: Path, items: list[dict]):
     (d / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
 
 
-def _stage_text(path: Path, text: str) -> Path:
-    """Write a sibling ``.part`` file and fsync it before it is published."""
-    part = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
-    try:
-        with part.open("x", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        return part
-    except Exception:
-        part.unlink(missing_ok=True)
-        raise
-
-
-def _write_text_atomic(path: Path, text: str):
-    part = _stage_text(path, text)
-    try:
-        os.replace(part, path)
-    finally:
-        part.unlink(missing_ok=True)
-
-
 def _copy_new_file(src: Path, dest: Path):
     """Stream a file through ``.part`` and publish it without overwriting."""
     if dest.exists():
@@ -4162,20 +4144,10 @@ def _comfy_legacy_document(data: dict) -> dict:
 
 def _load_comfyui_document() -> dict:
     path = _comfyui_path()
-    data: dict = {}
-    if path.exists():
-        try:
-            data = json.loads(path.read_text())
-        except ValueError:
-            data = {}
-    if not isinstance(data, dict):
-        data = {}
+    data = read_json(path, {}, expected_type=dict)
     if not data:
         # one-time migration from the old UI settings
-        try:
-            old = json.loads(_settings_path().read_text()) if _settings_path().exists() else {}
-        except ValueError:
-            old = {}
+        old = read_json(_settings_path(), {}, expected_type=dict)
         data = {
             "url": str(old.get("comfyuiUrl") or ""),
             # The v0.15 built-in graph intentionally replaced the old tiled
@@ -4190,13 +4162,8 @@ def _load_comfyui_document() -> dict:
 
 def _write_comfyui_document(document: dict) -> None:
     path = _comfyui_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"active_id": document["active_id"], "instances": document["instances"]}
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private_json(path, payload, indent=1)
 
 
 def _load_comfyui_config() -> dict:

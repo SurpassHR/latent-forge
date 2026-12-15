@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
 import queue
-import tempfile
 import threading
 import time
 import uuid
@@ -21,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from .atomicio import read_json, write_private_json
 from .agent_prompt import SYSTEM_PROMPT, user_prompt
 from . import pi_config
 from .pi_runtime import (
@@ -200,11 +199,8 @@ class AgentManager:
             self._models_cache = None
 
     def _read_model_selection(self) -> dict | None:
-        try:
-            data = json.loads(self._model_selection_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if not isinstance(data, dict):
+        data = read_json(self._model_selection_path(), None, expected_type=dict)
+        if data is None:
             return None
         provider = str(data.get("provider_id") or "").strip()
         model_id = str(data.get("model_id") or "").strip()
@@ -222,7 +218,6 @@ class AgentManager:
         if selection is None:
             path.unlink(missing_ok=True)
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema": 1,
             "provider_id": selection["provider_id"],
@@ -230,27 +225,7 @@ class AgentManager:
             "model_name": selection.get("model_name") or selection["model_id"],
             "updated_at": _now(),
         }
-        tmp_name = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent,
-                prefix=f".{path.stem}.", suffix=".tmp", delete=False,
-            ) as handle:
-                tmp_name = handle.name
-                json.dump(payload, handle, ensure_ascii=False, indent=2)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, path)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
-        finally:
-            if tmp_name:
-                try:
-                    Path(tmp_name).unlink(missing_ok=True)
-                except OSError:
-                    pass
+        write_private_json(path, payload, indent=2, trailing_newline=False)
 
     def _context_available(self, session_id: str, session: dict) -> bool:
         """Whether the Pi sidecar can continue this conversation's context.
@@ -622,24 +597,7 @@ class AgentManager:
     # ------------------------------------------------------------ persistence
     def _write_locked(self, session: dict) -> None:
         path = self._path(session["id"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_name = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent,
-                prefix=f".{path.stem}.", suffix=".tmp", delete=False,
-            ) as handle:
-                tmp_name = handle.name
-                json.dump(session, handle, ensure_ascii=False, indent=2)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, path)
-        finally:
-            if tmp_name:
-                try:
-                    Path(tmp_name).unlink(missing_ok=True)
-                except OSError:
-                    pass
+        write_private_json(path, session, indent=2, trailing_newline=False)
 
     def _save_locked(self, session: dict) -> None:
         session["updated"] = _now()

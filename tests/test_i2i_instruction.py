@@ -92,9 +92,14 @@ def test_instruction_writes_both_side_txt_idempotently_and_builds(tmp_path):
     assert (raw / "end" / "b.txt").read_text().strip() == instruction
     assert (raw / "start" / "a.txt").read_text().strip() == instruction
     assert not (raw / "end" / "same.txt").exists()
-    assert (raw / "_i2i" / "instruction.prev.json").is_file()
-    prev = json.loads((raw / "_i2i" / "instruction.prev.json").read_text())
+    prev_path = raw / "_i2i" / "instruction.prev.json"
+    assert prev_path.is_file()
+    prev_raw = prev_path.read_text(encoding="utf-8")
+    assert prev_raw.endswith("\n")
+    assert '\n "files": {' in prev_raw
+    prev = json.loads(prev_raw)
     assert prev["files"]["end/b.txt"] is None
+    assert not list(raw.rglob("*.part"))
     state = i2i.state(raw)
     assert state["sides"]["end"]["captioned"] == 2
     first_pair = next(pair for pair in state["pairs"] if pair["id"] == "0001")

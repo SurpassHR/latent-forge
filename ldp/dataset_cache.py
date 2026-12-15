@@ -15,13 +15,11 @@ against the previous upload without trusting mtimes or the remote path alone.
 from __future__ import annotations
 
 import hashlib
-import json
-import os
-import tempfile
 
 from pathlib import Path
 from typing import Any
 
+from .atomicio import atomic_write_json, read_json
 from .fizgig import DATASET_SUFFIXES
 
 
@@ -96,12 +94,7 @@ def _cache_path(data_dir: Path) -> Path:
 
 
 def load_records(data_dir: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(_cache_path(data_dir).read_text())
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
+    data = read_json(_cache_path(data_dir), {}, expected_type=dict)
     records = data.get("datasets")
     return records if isinstance(records, dict) else {}
 
@@ -150,20 +143,5 @@ def record_upload(data_dir: Path, name: str, fingerprint: dict[str, Any], *,
     }
     records[str(name)] = record
     path = _cache_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"schema": SCHEMA, "datasets": records},
-                         ensure_ascii=False, indent=2) + "\n"
-    handle = tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", prefix=f".{path.name}.", suffix=".part",
-        dir=path.parent, delete=False,
-    )
-    temp_path = Path(handle.name)
-    try:
-        with handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, path)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    atomic_write_json(path, {"schema": SCHEMA, "datasets": records}, indent=2)
     return record

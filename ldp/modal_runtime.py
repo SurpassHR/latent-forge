@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .atomicio import read_json, write_private_json
 from . import backend_instances
 from . import gpu_catalog
 
@@ -88,14 +89,6 @@ def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, number))
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
-
-
 def _allowed_gpus(values: Any) -> list[str]:
     """Known GPU ids, cheapest first; None/[] means the default set."""
     from . import gpu_catalog
@@ -139,7 +132,7 @@ def _coerce_instance(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _document(data_dir: Path) -> dict[str, Any]:
-    raw = _read_json(_config_path(data_dir))
+    raw = read_json(_config_path(data_dir), {}, expected_type=dict)
     legacy = raw if not isinstance(raw.get("instances"), list) else None
     return backend_instances.document(raw, prefix=INSTANCE_PREFIX,
                                       coerce=_coerce_instance, legacy=legacy)
@@ -147,15 +140,8 @@ def _document(data_dir: Path) -> dict[str, Any]:
 
 def _write_document(data_dir: Path, document: dict[str, Any]) -> None:
     path = _config_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"active_id": document["active_id"], "instances": document["instances"]}
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    temp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private_json(path, payload, indent=2)
 
 
 def load_config(data_dir: Path) -> dict[str, Any]:
@@ -394,11 +380,8 @@ def _extract_url(text: str, app_name: str) -> str:
 def _known_modal_url(data_dir: Path) -> str:
     """The last *.modal.run endpoint this machine used (backup or live config)."""
     for name in ("fizgig.modal.bak.json", "fizgig.json"):
-        try:
-            payload = json.loads((data_dir / name).read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(payload, dict):
+        payload = read_json(data_dir / name, None, expected_type=dict)
+        if payload is None:
             continue
         url = str(payload.get("url") or "")
         if ".modal.run" in url:
@@ -568,11 +551,7 @@ class ModalRuntime:
 
     # -- persistence ----------------------------------------------------
     def _read_state(self) -> dict[str, Any]:
-        try:
-            payload = json.loads(_state_path(self._data_dir()).read_text())
-        except (OSError, ValueError):
-            return {}
-        return payload if isinstance(payload, dict) else {}
+        return read_json(_state_path(self._data_dir()), {}, expected_type=dict)
 
     def _save_state_locked(self) -> None:
         payload = {
@@ -590,14 +569,7 @@ class ModalRuntime:
             "device": self._device,
         }
         path = _state_path(self._data_dir())
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
-        temp.replace(path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        write_private_json(path, payload, indent=1)
 
     def _config(self) -> dict[str, Any]:
         return public_config(self._data_dir(), load_config(self._data_dir()))

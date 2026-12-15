@@ -77,6 +77,32 @@ def test_pair_finalize_and_build(tmp_path):
     assert items[0]["src_start"] == "a.png"
 
 
+def test_json_writes_are_atomic_and_utf8_reads_fall_back(tmp_path):
+    raw = setup_pair(tmp_path)
+    marker_raw = (raw / "i2i.json").read_text(encoding="utf-8")
+    assert marker_raw.startswith('{\n  "type": "i2i",')
+    assert marker_raw.endswith("\n")
+
+    i2i.add_pair(raw, "a.png", "b.png")
+    pairs_raw = (raw / "pairs.json").read_text(encoding="utf-8")
+    assert pairs_raw.startswith('{\n "pairs": [')
+    assert pairs_raw.endswith("\n")
+
+    i2i.save_captions(raw, "end", {"b.png": {"caption": "中文 caption"}})
+    captions_raw = (raw / "end" / "captions.json").read_text(encoding="utf-8")
+    assert captions_raw.startswith('{\n "b.png": {')
+    assert "中文 caption" in captions_raw
+    assert captions_raw.endswith("\n")
+    assert not list(raw.rglob("*.part"))
+
+    (raw / "_i2i" / "index.json").write_bytes(b"\xff")
+    assert i2i.load_index(raw) == {"start": {}, "end": {}}
+    (raw / "pairs.json").write_text("[]", encoding="utf-8")
+    assert i2i.load_pairs(raw) == {"pairs": [], "next": 1}
+    (raw / "i2i.json").write_bytes(b"\xff")
+    assert i2i.read_marker(raw) == {}
+
+
 def test_build_refuses_uncaptioned_end(tmp_path):
     raw = setup_pair(tmp_path)
     i2i.add_pair(raw, "a.png", "b.png")

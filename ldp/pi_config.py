@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
-import tempfile
 import threading
 
 from pathlib import Path
@@ -19,6 +17,8 @@ from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+
+from .atomicio import atomic_write_secure, read_json, write_private_json
 
 
 _PROVIDER_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -53,26 +53,11 @@ def custom_providers_path(data_dir: Path) -> Path:
     return runtime_dir(data_dir) / _CUSTOM_PROVIDERS_FILE
 
 
-def _read_json(path: Path, default):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeError):
-        return default
-    return value if isinstance(value, type(default)) else default
-
-
 def _copy_private(source: Path, target: Path) -> None:
     """Copy one config file without ever publishing a world-readable secret."""
     if not source.is_file() or target.exists():
         return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(f".{target.name}.{os.getpid()}.part")
-    try:
-        shutil.copyfile(source, part)
-        os.chmod(part, 0o600)
-        os.replace(part, target)
-    finally:
-        part.unlink(missing_ok=True)
+    atomic_write_secure(target, source.read_bytes())
 
 
 def _write_secure(path: Path, value) -> None:
@@ -81,21 +66,7 @@ def _write_secure(path: Path, value) -> None:
         os.chmod(path.parent, 0o700)
     except OSError:
         pass
-    handle = tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent,
-        prefix=f".{path.name}.", suffix=".part", delete=False,
-    )
-    part = Path(handle.name)
-    try:
-        with handle:
-            json.dump(value, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(part, 0o600)
-        os.replace(part, path)
-    finally:
-        part.unlink(missing_ok=True)
+    write_private_json(path, value, indent=2)
 
 
 def ensure_runtime_config(data_dir: Path, *, global_dir: Path | None = None) -> Path:
@@ -130,13 +101,13 @@ def ensure_runtime_config(data_dir: Path, *, global_dir: Path | None = None) -> 
 
 def _auth(data_dir: Path) -> dict:
     path = auth_path(data_dir)
-    data = _read_json(path, {})
+    data = read_json(path, {}, expected_type=dict)
     return data if isinstance(data, dict) else {}
 
 
 def _model_providers(data_dir: Path) -> list[str]:
-    store = _read_json(runtime_dir(data_dir) / "models-store.json", {})
-    models = _read_json(models_path(data_dir), {})
+    store = read_json(runtime_dir(data_dir) / "models-store.json", {}, expected_type=dict)
+    models = read_json(models_path(data_dir), {}, expected_type=dict)
     providers = set()
     if isinstance(store, dict):
         providers.update(str(key) for key in store if str(key).strip())
@@ -147,7 +118,7 @@ def _model_providers(data_dir: Path) -> list[str]:
 
 
 def _model_provider_map(data_dir: Path) -> dict:
-    models = _read_json(models_path(data_dir), {})
+    models = read_json(models_path(data_dir), {}, expected_type=dict)
     if not isinstance(models, dict):
         return {}
     providers = models.get("providers")
@@ -155,7 +126,7 @@ def _model_provider_map(data_dir: Path) -> dict:
 
 
 def _custom_providers(data_dir: Path) -> dict:
-    data = _read_json(custom_providers_path(data_dir), {})
+    data = read_json(custom_providers_path(data_dir), {}, expected_type=dict)
     if not isinstance(data, dict):
         return {}
     providers = data.get("providers")
@@ -189,7 +160,7 @@ def custom_warnings(data_dir: Path) -> list[str]:
 
 def public_config(data_dir: Path, *, warnings: list[str] | None = None) -> dict:
     directory = ensure_runtime_config(data_dir)
-    settings = _read_json(directory / "settings.json", {})
+    settings = read_json(directory / "settings.json", {}, expected_type=dict)
     credentials = _auth(data_dir)
     model_providers = _model_provider_map(data_dir)
     custom = _custom_providers(data_dir)
@@ -383,7 +354,7 @@ def _set_custom_keyless(data_dir: Path, provider_id: str, keyless: bool) -> None
     else:
         entry.pop("apiKey", None)
     providers[provider_id] = entry
-    models = _read_json(models_path(data_dir), {})
+    models = read_json(models_path(data_dir), {}, expected_type=dict)
     models = models if isinstance(models, dict) else {}
     models["providers"] = providers
     _write_secure(models_path(data_dir), models)
@@ -455,7 +426,7 @@ def save_custom_provider(data_dir: Path, provider_id: str, base_url: str,
         else:
             entry.pop("apiKey", None)
         providers[provider] = entry
-        models = _read_json(models_path(data_dir), {})
+        models = read_json(models_path(data_dir), {}, expected_type=dict)
         models = models if isinstance(models, dict) else {}
         models["providers"] = providers
         _write_secure(models_path(data_dir), models)
@@ -502,7 +473,7 @@ def import_global_credential(data_dir: Path, provider_id: str,
         raise ValueError("认证方式只能是 api_key 或 oauth")
     with _LOCK:
         ensure_runtime_config(data_dir)
-        source = _read_json(global_agent_dir() / "auth.json", {})
+        source = read_json(global_agent_dir() / "auth.json", {}, expected_type=dict)
         credential = source.get(provider)
         if not isinstance(credential, dict):
             raise ValueError(f"全局 Pi 没有 {provider} 的凭据")

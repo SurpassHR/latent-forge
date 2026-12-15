@@ -11,7 +11,6 @@ import argparse
 import copy
 import hashlib
 import json
-import os
 import re
 import time
 import uuid
@@ -21,6 +20,9 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
+
+from .atomicio import read_json as _read_json
+from .atomicio import write_private_json as _write_private_json
 
 
 SETTINGS_FILE = "model_provider_settings.json"
@@ -59,24 +61,6 @@ class ModelUnavailableError(ModelProviderError):
 
 def _now() -> float:
     return round(time.time(), 3)
-
-
-def _read_json(path: Path, fallback: Any) -> Any:
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return fallback
-
-
-def _write_private_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    temp.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def _clean_id(value: Any) -> str:

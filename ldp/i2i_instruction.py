@@ -10,11 +10,9 @@ suggest the censoring type.
 from __future__ import annotations
 
 import io
-import json
 import os
 import random
 import re
-import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +21,7 @@ import numpy as np
 from PIL import Image, ImageCms, ImageOps
 
 from . import i2i
+from .atomicio import atomic_write_json, atomic_write_text, read_json
 
 
 _SRGB_PROFILE = ImageCms.createProfile("sRGB")
@@ -110,16 +109,7 @@ def _now() -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.part")
-    try:
-        with part.open("x", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(part, path)
-    finally:
-        part.unlink(missing_ok=True)
+    atomic_write_text(path, text)
 
 
 def _read_text(path: Path) -> str:
@@ -130,7 +120,7 @@ def _read_text(path: Path) -> str:
 
 
 def _atomic_json(path: Path, value) -> None:
-    _atomic_write(path, json.dumps(value, ensure_ascii=False, indent=1) + "\n")
+    atomic_write_json(path, value, indent=1)
 
 
 def _side_text(raw_dir: Path, side: str, filename: str) -> str:
@@ -411,12 +401,7 @@ def _prev_path(raw_dir: Path) -> Path:
 
 def _load_prev(raw_dir: Path) -> dict:
     path = _prev_path(raw_dir)
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+    data = read_json(path, {}, expected_type=dict)
     if not isinstance(data.get("files"), dict):
         data["files"] = {}
     return data

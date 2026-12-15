@@ -7,6 +7,7 @@ import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { Button, Checkbox, Field, InspectorSection, Page, PageHeader, Progress, Select, Textarea, useToast } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import type { DatasetDetail, I2iInstructionReport, JobEvent } from '../../api/types';
+import { Thumbnail } from '../../components/Thumbnail';
 import styles from './I2iStages.module.css';
 
 type SideChoice = 'both' | 'start' | 'end';
@@ -338,11 +339,12 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
                               rel="noreferrer"
                               title={`打开原图 ${file}`}
                             >
-                              <img
-                                src={source.thumbUrl(rawUrl(sideName, file), undefined, 420)}
+                              <Thumbnail
+                                src={rawUrl(sideName, file)}
+                                thumb={source.thumbUrl(rawUrl(sideName, file), undefined, 420)}
+                                copySrc={rawUrl(sideName, file)}
                                 alt={`${pair.id} ${sideName} ${file}`}
-                                loading="lazy"
-                                decoding="async"
+                                fit="contain"
                               />
                             </a>
                           </div>

@@ -9,6 +9,8 @@ import { Badge, Button, Field, InspectorSection, Loading, Modal, Page, PageHeade
 import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import type { I2iSideImage } from '../../api/types';
+import { MediaLightbox } from '../../components/MediaPreview';
+import { Thumbnail } from '../../components/Thumbnail';
 import styles from './I2iPairingPage.module.css';
 
 type Side = 'start' | 'end';
@@ -180,15 +182,6 @@ export function I2iPairingPage() {
   );
   const fullUrl = (side: Side, file: string) => inboxUrl(side, file);
 
-  useEffect(() => {
-    if (!preview) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPreview(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [preview]);
-
   const endCaptioned = state?.sides.end.captioned ?? 0;
   const pairCount = state?.pairs.length ?? 0;
   const canPair = Boolean(selected.start && selected.end) && !busy;
@@ -258,7 +251,13 @@ export function I2iPairingPage() {
                 }}
                 title={`${item.file} · ${item.width}×${item.height}`}
               >
-                <img src={thumb(side, item.file)} alt={item.file} loading="lazy" />
+                <Thumbnail
+                  src={fullUrl(side, item.file)}
+                  thumb={thumb(side, item.file)}
+                  copySrc={fullUrl(side, item.file)}
+                  alt={item.file}
+                  fit="cover"
+                />
                 <span className={styles.tileIndex}>{String(index + 1).padStart(2, '0')}</span>
                 {active && <span className={styles.check}>✓</span>}
                 {warn && <span className={styles.warn}>比例不符</span>}
@@ -360,9 +359,12 @@ export function I2iPairingPage() {
             ) : state.pairs.map((pair, index) => (
               <div className={styles.pairCard} key={pair.id}>
                 <span className={styles.pairIndex}>PAIR {String(index + 1).padStart(2, '0')}</span>
-                <img
-                  src={thumb('start', pair.start)}
+                <Thumbnail
+                  src={fullUrl('start', pair.start)}
+                  thumb={thumb('start', pair.start)}
+                  copySrc={fullUrl('start', pair.start)}
                   alt={pair.start}
+                  fit="cover"
                   title={`${pair.start} · 点击查看大图`}
                   role="button"
                   tabIndex={0}
@@ -376,9 +378,12 @@ export function I2iPairingPage() {
                   }}
                 />
                 <span className={styles.pairArrow}>→</span>
-                <img
-                  src={thumb('end', pair.end)}
+                <Thumbnail
+                  src={fullUrl('end', pair.end)}
+                  thumb={thumb('end', pair.end)}
+                  copySrc={fullUrl('end', pair.end)}
                   alt={pair.end}
+                  fit="cover"
                   title={`${pair.end} · 点击查看大图`}
                   role="button"
                   tabIndex={0}
@@ -400,23 +405,15 @@ export function I2iPairingPage() {
           <span>aspect 差 &gt; 2% 会被拒绝 · 未配对图可用右上角 × 移除</span>
           <span>Ctrl+V / 拖入 / 文件夹</span>
         </div>
-        {preview && (
-          <div
-            className={styles.lightbox}
-            role="dialog"
-            aria-modal="true"
-            aria-label={preview.alt}
-            onClick={() => setPreview(null)}
-          >
-            <button
-              type="button"
-              className={styles.lightboxClose}
-              aria-label="关闭预览"
-              onClick={() => setPreview(null)}
-            >×</button>
-            <img src={preview.src} alt={preview.alt} onClick={(event) => event.stopPropagation()} />
-          </div>
-        )}
+        <MediaLightbox
+          open={Boolean(preview)}
+          src={preview?.src || ''}
+          alt={preview?.alt || ''}
+          copySrc={preview?.src || ''}
+          variant="bare"
+          closeLabel="关闭预览"
+          onClose={() => setPreview(null)}
+        />
       </Page>
       <input ref={startFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('start', files); }} />
       <input ref={endFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('end', files); }} />

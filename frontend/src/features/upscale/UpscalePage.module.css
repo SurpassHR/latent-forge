@@ -13,7 +13,7 @@
 .queueGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 7px; max-height: 330px; overflow: auto; padding: 12px 14px; border-top: 1px solid var(--studio-line); }
 .queueCard { position: relative; margin: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-panel-sunken); transition: border-color .2s, transform .2s, box-shadow .2s; }
 .queueImage { position: relative; display: block; width: 100%; aspect-ratio: 1; overflow: hidden; padding: 0; border: 0; background: var(--studio-panel-sunken); cursor: zoom-in; }
-.queueCard img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.queueCard img { width: 100%; height: 100%; }
 .queueCard figcaption { position: relative; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 4px 5px; background: var(--studio-panel-sunken); }
 .queueCard figcaption span, .queueCard figcaption strong { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: 7.5px; font-weight: 500; }
 .queueActive { z-index: 2; border-color: var(--studio-accent); box-shadow: 0 0 0 1px var(--studio-accent), 0 8px 24px color-mix(in srgb, var(--studio-accent) 28%, transparent); transform: translateY(-2px); }
@@ -39,7 +39,7 @@
 .resultGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1px; background: var(--studio-line); }
 .resultCard { margin: 0; overflow: hidden; background: var(--studio-surface); }
 .resultCard a { display: block; aspect-ratio: 1; background: var(--studio-panel-sunken); }
-.resultCard img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.resultCard img { width: 100%; height: 100%; }
 .resultCard figcaption { display: flex; flex-direction: column; gap: 3px; padding: 7px 8px; }
 .resultCard strong { overflow: hidden; color: var(--studio-text); font-family: var(--studio-font-mono); font-size: 8px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .resultCard figcaption span { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: 7.5px; }

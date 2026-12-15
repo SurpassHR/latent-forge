@@ -15,6 +15,8 @@ import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { formatDate } from '../../lib/project';
 import { formatResolution, useImageSize } from '../../lib/image';
+import { MediaViewport } from '../../components/MediaPreview';
+import { Thumbnail } from '../../components/Thumbnail';
 import { I2iPackagePanel } from '../i2i/I2iPackagePanel';
 import styles from './PackagePage.module.css';
 
@@ -418,7 +420,13 @@ export function PackagePage() {
                   {items.map((item, index) => (
                     <button type="button" className={styles.item} key={item.file} onClick={() => openItem(item)}>
                       <div className={styles.itemImage}>
-                        <img src={source.thumbUrl(item.effective_url || item.url, dataset?.mtime)} alt={item.file} loading="lazy" decoding="async" />
+                        <Thumbnail
+                          src={item.effective_url || item.url}
+                          thumb={source.thumbUrl(item.effective_url || item.url, dataset?.mtime)}
+                          copySrc={item.effective_url || item.url}
+                          alt={item.file}
+                          fit="cover"
+                        />
                         <span className={styles.itemIndex}>{String(index + 1).padStart(3, '0')}</span>
                         {item.effective_width && item.effective_height && (
                           <span className={styles.itemSize}>{item.effective_width} × {item.effective_height}</span>
@@ -447,10 +455,17 @@ export function PackagePage() {
       >
         {editorItem && (
           <div className={styles.itemEditor}>
-            <div className={styles.editorImage}>
-              <img src={editorItem.effective_url || editorItem.url} alt={editorItem.file} onLoad={editorSize.onLoad} />
+            <MediaViewport
+              className={styles.editorImage}
+              imageClassName={styles.editorImageThumb}
+              src={editorItem.effective_url || editorItem.url}
+              copySrc={editorItem.effective_url || editorItem.url}
+              alt={editorItem.file}
+              fit="contain"
+              onLoad={editorSize.onLoad}
+            >
               <span className={styles.imageResolution}>{formatResolution(editorSize.size)}</span>
-            </div>
+            </MediaViewport>
             <div className={styles.editorForm}>
               <div className={styles.editorMeta}><Badge tone={editorItem.captioned ? 'accent' : 'warn'}>{editorItem.captioned ? '已打标' : '未打标'}</Badge>{editorItem.stale && <Badge tone="warn">高清图待重建</Badge>}<span>{editorItem.file}</span></div>
               <Field label="自然语言标注">

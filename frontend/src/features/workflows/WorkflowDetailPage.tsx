@@ -8,6 +8,7 @@ import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
 import { WorkflowGraph } from '../../components/WorkflowGraph';
+import { Thumbnail } from '../../components/Thumbnail';
 import { Icon } from '@xmsthc/studio-ui';
 import { Badge, Button, EmptyState, Page, PageHeader } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
@@ -330,7 +331,12 @@ export function WorkflowDetailPage() {
           <div className={styles.sampleGrid}>
             {samples.map((sample) => (
               <figure key={sample.path}>
-                <img src={source.trainingSampleUrl(testId || '', sample.path)} alt={sample.name} loading="lazy" />
+                <Thumbnail
+                  src={source.trainingSampleUrl(testId || '', sample.path)}
+                  copySrc={source.trainingSampleUrl(testId || '', sample.path)}
+                  alt={sample.name}
+                  fit="contain"
+                />
                 <figcaption>epoch {sample.epoch ?? '—'} · {sample.prompt || sample.name}</figcaption>
               </figure>
             ))}

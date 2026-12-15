@@ -12,6 +12,7 @@ import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
+import { Thumbnail } from '../../components/Thumbnail';
 import { useStudioStore } from '../../store/studio';
 import { aspectOfBox, bucketFit, maxCenteredBox, projectedSize, refitBoxAroundCenter, type CropBox } from '../../lib/crop';
 import styles from './CropPage.module.css';
@@ -268,13 +269,16 @@ export function CropPage() {
                 )}
               </div>
               <div className={styles.filmstrip}>
-                {items.map((item: CropItem) => (
-                  <button key={item.file} type="button" className={`${styles.film} ${item.file === activeItem?.file ? styles.filmActive : ''} ${item.upscale_pending ? styles.filmPending : ''}`} onClick={() => setActiveFile(item.file)}>
-                    <img src={(item.has_final ? item.final_url : item.source_url) + (item.cropV ? `?v=${item.cropV}` : '')} alt={item.file} loading="lazy" />
-                    <span>{item.file}</span>
-                    {item.upscale_pending ? <small>等待放大</small> : item.cropped ? <small>已裁剪</small> : item.skipped ? <small>已跳过</small> : null}
-                  </button>
-                ))}
+                {items.map((item: CropItem) => {
+                  const imageUrl = (item.has_final ? item.final_url : item.source_url) + (item.cropV ? `?v=${item.cropV}` : '');
+                  return (
+                    <button key={item.file} type="button" className={`${styles.film} ${item.file === activeItem?.file ? styles.filmActive : ''} ${item.upscale_pending ? styles.filmPending : ''}`} onClick={() => setActiveFile(item.file)}>
+                      <Thumbnail src={imageUrl} copySrc={imageUrl} alt={item.file} fit="cover" />
+                      <span>{item.file}</span>
+                      {item.upscale_pending ? <small>等待放大</small> : item.cropped ? <small>已裁剪</small> : item.skipped ? <small>已跳过</small> : null}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </>

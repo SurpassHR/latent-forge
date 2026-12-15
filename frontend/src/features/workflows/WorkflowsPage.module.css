@@ -49,7 +49,7 @@
 .events > div[data-level='error'] { color: var(--studio-danger); }
 .sampleGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
 .sampleGrid figure { margin: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-media-bg); }
-.sampleGrid img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
+.sampleGrid img { width: 100%; aspect-ratio: 1; }
 .sampleGrid figcaption { padding: 6px 7px; overflow: hidden; border-top: 1px solid var(--studio-line); color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-overflow: ellipsis; white-space: nowrap; }
 .emptySamples { margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); }
 @media (max-width: 900px) {

@@ -33,7 +33,7 @@
 .pairImage { display: flex; flex-direction: column; min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-sm); background: var(--studio-panel-sunken); }
 .pairThumb { height: 185px; overflow: hidden; background: var(--studio-media-bg-deep); }
 .pairThumb a { display: block; width: 100%; height: 100%; }
-.pairThumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pairThumb img { width: 100%; height: 100%; }
 .pairImage figcaption { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 7px 8px 8px; }
 .captionHead { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .captionHead b { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .1em; }

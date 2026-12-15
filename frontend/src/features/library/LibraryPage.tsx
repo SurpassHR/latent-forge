@@ -16,6 +16,7 @@ import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabe
 import type { DatasetSummary } from '../../api/types';
 import { DatasetConfigModal } from '../../components/DatasetConfigModal';
 import { ImportPicker } from '../../components/ImportPicker';
+import { Thumbnail } from '../../components/Thumbnail';
 import styles from './LibraryPage.module.css';
 
 type LibraryFilter = 'all' | 'active' | 'review' | 'ready' | 'orphan';
@@ -591,7 +592,9 @@ function DatasetCard({
         onClick={selectionMode ? onToggleSelect : onOpen}
         aria-label={selectionMode ? `${selected ? '取消选择' : '选择'} ${dataset.name}` : `打开 ${dataset.name}`}
       >
-        {dataset.cover ? <img src={source.thumbUrl(dataset.cover, dataset.mtime, 640)} alt="" loading="lazy" decoding="async" /> : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
+        {dataset.cover
+          ? <Thumbnail src={dataset.cover} thumb={source.thumbUrl(dataset.cover, dataset.mtime, 640)} copySrc={dataset.cover} alt="" fit="cover" />
+          : <span className={styles.coverEmpty}><Icon name="folder" size={22} /></span>}
         <span className={styles.coverShade} />
         <span className={styles.cardIndex}>{String(index + 1).padStart(2, '0')}</span>
         <Badge tone={status.tone} dot>{status.label}</Badge>

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Button, Icon, Modal } from '@xmsthc/studio-ui';
 import type { TrainingQueueJob, TrainingSample } from '../../api/types';
 import { formatResolution, useImageSize } from '../../lib/image';
+import { MediaViewport } from '../../components/MediaPreview';
 import { groupSamplesByPrompt, promptForSample } from './samplePrompt';
 import styles from './SampleImageModal.module.css';
 
@@ -61,7 +62,15 @@ export function SampleImageModal({
       footer={<Button onClick={onClose}>关闭</Button>}
     >
       <div className={styles.detail}>
-        <div className={styles.media}>
+        <MediaViewport
+          className={styles.media}
+          imageClassName={styles.image}
+          src={url}
+          copySrc={url}
+          alt={sample.name}
+          fit="contain"
+          onLoad={imageSize.onLoad}
+        >
           {samples.length > 1 && (
             <>
               <button
@@ -84,7 +93,6 @@ export function SampleImageModal({
               </button>
             </>
           )}
-          <img src={url} alt={sample.name} onLoad={imageSize.onLoad} />
           <div className={styles.imageMeta}>
             <span className={styles.resolution}>{formatResolution(imageSize.size)}</span>
             {samples.length > 1 && index >= 0 && (
@@ -94,7 +102,7 @@ export function SampleImageModal({
               </span>
             )}
           </div>
-        </div>
+        </MediaViewport>
         <div className={styles.meta}>
           <div><span>分辨率</span><strong>{formatResolution(imageSize.size)}</strong></div>
           <div><span>Epoch</span><strong>{sample.epoch ?? '—'}</strong></div>

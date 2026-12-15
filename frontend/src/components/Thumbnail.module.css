@@ -1,0 +1,9 @@
+.thumbnail {
+  display: block;
+  max-width: 100%;
+  object-fit: cover;
+}
+
+.cover { object-fit: cover; }
+.contain { object-fit: contain; }
+.mediaSurface { background: var(--studio-media-bg); }

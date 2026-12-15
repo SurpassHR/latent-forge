@@ -1,6 +1,6 @@
 .detail { display: grid; gap: 12px; }
-.media { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 10px; border: 1px solid var(--studio-line); border-radius: 7px; background: var(--studio-media-bg-deep); }
-.media img { display: block; width: auto; max-width: 100%; max-height: 56vh; object-fit: contain; border-radius: 4px; }
+.media { padding: 10px; border: 1px solid var(--studio-line); border-radius: 7px; }
+.image { width: auto; max-width: 100%; max-height: 56vh; border-radius: 4px; }
 .imageMeta { display: flex; align-items: center; justify-content: center; gap: 14px; min-height: 16px; }
 .resolution { color: var(--studio-text-secondary); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .navHint { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }

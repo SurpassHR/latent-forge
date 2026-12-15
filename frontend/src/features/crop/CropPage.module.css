@@ -10,7 +10,7 @@
 .waitingCanvas span { font-size: var(--studio-font-size-micro); }
 .filmstrip { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; }
 .film { flex: 0 0 96px; display: flex; flex-direction: column; gap: 3px; padding: 3px; border: 1px solid var(--studio-line); border-radius: 4px; background: var(--studio-surface); color: var(--studio-muted); text-align: left; cursor: pointer; }
-.film img { width: 100%; height: 72px; object-fit: cover; border-radius: 2px; background: var(--studio-bg); }
+.film img { width: 100%; height: 72px; border-radius: 2px; background: var(--studio-bg); }
 .film span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .filmActive { border-color: var(--studio-crop); color: var(--studio-text); }
 .filmPending { opacity: .55; }

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { Modal } from '@xmsthc/studio-ui';
+import { MediaLightbox } from './MediaPreview';
+import { Thumbnail } from './Thumbnail';
 import styles from './LightboxImage.module.css';
 
 export function LightboxImage({
@@ -36,22 +37,24 @@ export function LightboxImage({
           if (openOnClick) setOpen(true);
         }}
       >
-        <img className={imageClassName} src={thumb || src} alt={alt} loading="lazy" decoding="async" />
+        <Thumbnail
+          className={imageClassName}
+          src={src}
+          thumb={thumb}
+          copySrc={src}
+          alt={alt}
+          fit="cover"
+        />
         {children}
       </button>
-      <Modal open={open} wide title={alt} onClose={() => setOpen(false)}>
-        <div className={styles.detail}>
-          <div className={styles.lightbox}>
-            <img src={src} alt={alt} />
+      <MediaLightbox open={open} src={src} alt={alt} copySrc={src} title={alt} onClose={() => setOpen(false)}>
+        {caption !== undefined && (
+          <div className={styles.caption}>
+            <span>Caption</span>
+            <p>{caption || '（空描述）'}</p>
           </div>
-          {caption !== undefined && (
-            <div className={styles.caption}>
-              <span>Caption</span>
-              <p>{caption || '（空描述）'}</p>
-            </div>
-          )}
-        </div>
-      </Modal>
+        )}
+      </MediaLightbox>
     </>
   );
 }

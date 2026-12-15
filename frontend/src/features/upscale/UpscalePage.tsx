@@ -12,6 +12,7 @@ import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { LightboxImage } from '../../components/LightboxImage';
+import { Thumbnail } from '../../components/Thumbnail';
 import { ProcessingOverlay } from '../../components/AuroraField';
 import { openWorkspaceSettings } from '../../app/workspaceSettings';
 import styles from './UpscalePage.module.css';
@@ -306,7 +307,13 @@ export function UpscalePage() {
                       <div className={styles.resultFailed}><Icon name="warning" size={16} /><span>放大失败</span></div>
                     ) : (
                       <a href={result.url} target="_blank" rel="noreferrer">
-                        <img src={source.thumbUrl(result.url, result.v, 480)} alt={result.file} loading="lazy" />
+                        <Thumbnail
+                          src={result.url}
+                          thumb={source.thumbUrl(result.url, result.v, 480)}
+                          copySrc={result.url}
+                          alt={result.file}
+                          fit="cover"
+                        />
                       </a>
                     )}
                     <figcaption>

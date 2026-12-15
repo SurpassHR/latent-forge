@@ -7,6 +7,7 @@ import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { AppShell } from '../../components/AppShell';
+import { Thumbnail } from '../../components/Thumbnail';
 import { Badge, Button, EmptyState, Field, Icon, Input, MetricGrid, Page, PageHeader, Progress, Select } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
@@ -837,7 +838,7 @@ function QueueCard({
               title={group.prompt}
               onClick={() => onSample(sample)}
             >
-              <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+              <Thumbnail src={sampleUrl(sample.path)} copySrc={sampleUrl(sample.path)} alt={sample.name} fit="cover" />
               <span className={styles.samplePromptBadge}>
                 P{group.index == null ? '?' : group.index + 1}
               </span>
@@ -1009,7 +1010,7 @@ function SamplesModal({
                       }
                     }}
                   >
-                    <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+                    <Thumbnail src={sampleUrl(sample.path)} copySrc={sampleUrl(sample.path)} alt={sample.name} fit="cover" />
                     <figcaption>epoch {sample.epoch ?? '—'}</figcaption>
                   </figure>
                 ))}

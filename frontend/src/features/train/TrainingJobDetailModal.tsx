@@ -1,5 +1,6 @@
 import { Badge, Button, Icon, Modal, Progress } from '@xmsthc/studio-ui';
 import type { ModalRuntimeStatus, TrainingQueueJob, TrainingSample } from '../../api/types';
+import { Thumbnail } from '../../components/Thumbnail';
 import {
   formatBytes,
   formatTrainingDate,
@@ -182,7 +183,7 @@ export function TrainingJobDetailModal({
                             }
                           }}
                         >
-                          <img src={sampleUrl(sample.path)} alt={sample.name} loading="lazy" />
+                          <Thumbnail src={sampleUrl(sample.path)} copySrc={sampleUrl(sample.path)} alt={sample.name} fit="cover" />
                           <figcaption>epoch {sample.epoch ?? '—'}</figcaption>
                         </figure>
                       ))}

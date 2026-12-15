@@ -14,6 +14,8 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
+import { MediaViewport } from '../../components/MediaPreview';
+import { Thumbnail } from '../../components/Thumbnail';
 import { useStudioStore } from '../../store/studio';
 import {
   aspectOfBox,
@@ -1089,14 +1091,24 @@ export function CuratePage() {
       >
         {previewItem && (
           <div className={styles.preview}>
-            <div className={styles.previewMedia}>
-              {previewItem.media === 'video' ? (
+            {previewItem.media === 'video' ? (
+              <div className={`${styles.previewMedia} ${styles.previewVideo}`}>
                 <video src={previewItem.url} poster={`/api/jobs/${encodeURIComponent(job?.id || '')}/review/${encodeURIComponent(previewItem.file)}/thumb`} controls autoPlay playsInline onLoadedMetadata={previewSize.onVideoMetadata} />
-              ) : (
-                <img src={previewItem.url} alt={previewItem.file} onLoad={previewSize.onLoad} />
-              )}
-              <span className={styles.previewResolution}>{formatResolution(previewSize.size)}</span>
-            </div>
+                <span className={styles.previewResolution}>{formatResolution(previewSize.size)}</span>
+              </div>
+            ) : (
+              <MediaViewport
+                className={styles.previewMedia}
+                imageClassName={styles.previewImage}
+                src={previewItem.url}
+                copySrc={previewItem.url}
+                alt={previewItem.file}
+                fit="contain"
+                onLoad={previewSize.onLoad}
+              >
+                <span className={styles.previewResolution}>{formatResolution(previewSize.size)}</span>
+              </MediaViewport>
+            )}
             <div className={styles.previewMeta}>
               <div><span>尺寸</span><strong>{previewItem.width} × {previewItem.height}</strong></div>
               <div><span>来源</span><strong>{previewItem.source || '未知'}</strong></div>
@@ -1272,9 +1284,9 @@ function ReviewTile({
   canDuplicate?: boolean;
 }) {
   const source = useStudioSource();
-  const thumb = item.media === 'video'
+  const previewUrl = item.media === 'video'
     ? `/api/jobs/${encodeURIComponent(jobId || '')}/review/${encodeURIComponent(item.file)}/thumb`
-    : item.url;
+    : source.thumbUrl(item.url);
   return (
     <article
       className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}
@@ -1283,28 +1295,24 @@ function ReviewTile({
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
     >
-      {item.media === 'video' ? (
-        <button
-          type="button"
-          className={styles.tileImage}
-          aria-label={selected ? `取消选中 ${item.file}` : `选中 ${item.file}`}
-          aria-pressed={selected}
-          onClick={onToggle}
-        >
-          <img src={thumb} alt="" loading="lazy" onError={(event) => { (event.currentTarget as HTMLImageElement).style.display = 'none'; }} />
-          <span className={styles.videoFallback}><Icon name="play" size={24} /></span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          className={styles.tileImage}
-          aria-label={selected ? `取消选中 ${item.file}` : `选中 ${item.file}`}
-          aria-pressed={selected}
-          onClick={onToggle}
-        >
-          <img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" />
-        </button>
-      )}
+      <button
+        type="button"
+        className={styles.tileImage}
+        aria-label={selected ? `取消选中 ${item.file}` : `选中 ${item.file}`}
+        aria-pressed={selected}
+        onClick={onToggle}
+      >
+        <Thumbnail
+          src={item.url}
+          thumb={previewUrl}
+          copySrc={item.url}
+          alt=""
+          fit="cover"
+          media={item.media}
+          hideOnError={item.media === 'video'}
+        />
+        {item.media === 'video' && <span className={styles.videoFallback}><Icon name="play" size={24} /></span>}
+      </button>
       <span className={styles.tileTop}>
         <button
           type="button"
@@ -1537,7 +1545,7 @@ function CurateInspector({
           <span className={styles.inspectorLabel}>当前素材</span>
           <div className={styles.currentItem}>
             <div className={styles.currentImage}>
-              {activeItem.media === 'video' ? <Icon name="play" size={22} /> : <img src={source.thumbUrl(activeItem.url)} alt="" loading="lazy" decoding="async" />}
+              {activeItem.media === 'video' ? <Icon name="play" size={22} /> : <Thumbnail src={activeItem.url} thumb={source.thumbUrl(activeItem.url)} copySrc={activeItem.url} alt="" fit="cover" />}
             </div>
             <div>
               <strong>{activeItem.file}</strong>
@@ -1650,7 +1658,7 @@ function CropInspector({
       <InspectorSection>
         <span className={styles.inspectorLabel}>当前图片</span>
         <div className={styles.currentItem}>
-          <div className={styles.currentImage}><img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" /></div>
+          <div className={styles.currentImage}><Thumbnail src={item.url} thumb={source.thumbUrl(item.url)} copySrc={item.url} alt="" fit="cover" /></div>
           <div>
             <strong>{item.file}</strong>
             <span>{item.width} × {item.height}</span>
@@ -1746,7 +1754,7 @@ function Filmstrip({
             onClick={() => onSelect(item.file)}
             title={item.file}
           >
-            {item.media === 'video' ? <span><Icon name="play" size={14} /></span> : <img src={source.thumbUrl(item.url)} alt="" loading="lazy" decoding="async" />}
+            {item.media === 'video' ? <span><Icon name="play" size={14} /></span> : <Thumbnail src={item.url} thumb={source.thumbUrl(item.url)} copySrc={item.url} alt="" fit="cover" />}
             <small>{String(index + 1).padStart(2, '0')}</small>
             {item.cropped && <i><Icon name="check" size={9} /></i>}
           </button>

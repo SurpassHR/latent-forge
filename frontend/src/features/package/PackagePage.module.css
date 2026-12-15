@@ -22,7 +22,7 @@
 .item { overflow: hidden; content-visibility: auto; contain-intrinsic-size: 220px; padding: 0; border: 1px solid var(--studio-line); border-radius: 6px; background: var(--studio-surface); text-align: left; cursor: pointer; transition: border-color .14s, transform .14s; }
 .item:hover { border-color: var(--studio-line-strong); transform: translateY(-1px); }
 .itemImage { position: relative; aspect-ratio: 1; overflow: hidden; background: var(--studio-tile-bg); }
-.itemImage img { width: 100%; height: 100%; object-fit: cover; }
+.itemImage img { width: 100%; height: 100%; }
 .itemIndex { position: absolute; left: 5px; bottom: 4px; color: #fff; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-shadow: 0 1px 4px #000; }
 .itemSize { position: absolute; right: 5px; bottom: 4px; padding: 2px 4px; border-radius: 3px; background: rgba(0,0,0,.52); color: #fff; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .itemStale { position: absolute; top: 5px; left: 5px; padding: 2px 5px; border-radius: 3px; background: var(--studio-crop); color: var(--studio-on-crop); font-size: var(--studio-font-size-micro); font-weight: 650; }
@@ -40,8 +40,8 @@
 .stackButtons > button { justify-content: flex-start; }
 .barMeta { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-meta); }
 .itemEditor { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(240px, .9fr); gap: 15px; }
-.editorImage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; max-height: 55vh; overflow: hidden; border-radius: 5px; background: var(--studio-media-bg-deep); }
-.editorImage img { max-width: 100%; max-height: 49vh; object-fit: contain; }
+.editorImage { max-height: 55vh; border-radius: 5px; }
+.editorImageThumb { max-width: 100%; max-height: 49vh; }
 .imageResolution { flex: none; padding: 3px 8px; border: 1px solid var(--studio-line); border-radius: 999px; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .editorForm { display: flex; flex-direction: column; gap: 11px; }
 .editorMeta { display: flex; align-items: center; gap: 7px; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }

@@ -73,6 +73,85 @@
   gap: 12px;
 }
 
+.libraryGroups { display: grid; gap: 16px; }
+
+.seriesSection,
+.ungroupedSection {
+  overflow: clip;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-md);
+  background: var(--studio-subtle-bg);
+}
+
+.seriesSection { animation: card-in 0.3s var(--studio-ease) both; }
+
+.seriesHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--studio-line);
+  background: transparent;
+  color: var(--studio-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.18s var(--studio-ease);
+}
+
+.seriesHeader:hover { background: var(--studio-hover-bg); }
+.seriesHeader:focus-visible { outline: 2px solid var(--studio-focus-ring); outline-offset: -2px; }
+.seriesHeader[aria-expanded='false'] { border-bottom-color: transparent; }
+
+.seriesChevron {
+  display: grid;
+  flex: none;
+  color: var(--studio-muted);
+  transition: transform 0.18s var(--studio-ease);
+  place-items: center;
+}
+
+.seriesChevronOpen { transform: rotate(90deg); }
+.seriesFolder { display: grid; flex: none; color: var(--studio-accent); place-items: center; }
+
+.seriesName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--studio-text);
+  font-size: var(--studio-font-size-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seriesCount {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--studio-line);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-muted);
+  font-family: var(--studio-font-mono);
+  font-size: var(--studio-font-size-micro);
+}
+
+.seriesSummary {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--studio-muted);
+  font-size: var(--studio-font-size-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seriesBody { padding: 12px; }
+.seriesBody[hidden] { display: none; }
+
+.ungroupedSection { padding-bottom: 12px; border-style: dashed; }
+.ungroupedHeader { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: var(--studio-muted); }
+.ungroupedSection .grid { padding: 0 12px; }
+
 .card {
   position: relative;
   overflow: hidden;
@@ -265,6 +344,12 @@
 }
 
 @media (max-width: 520px) {
-  .headerActions .searchBox { display: none; }
+  .headerActions { flex-wrap: wrap; }
+  .headerActions .searchBox { flex: 1 1 100%; order: 3; width: 100%; }
   .filters { overflow-x: auto; }
+  .seriesHeader { flex-wrap: wrap; row-gap: 5px; }
+  .seriesName { flex: 1 1 auto; }
+  .seriesSummary { flex-basis: 100%; margin-left: 22px; }
+  .seriesBody { padding: 10px; }
+  .grid { gap: 10px; }
 }

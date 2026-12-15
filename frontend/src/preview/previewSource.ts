@@ -373,6 +373,13 @@ class PreviewDataSource implements StudioDataSource {
   private projectOrder = ['miku_stage_02', 'ayaka_portrait', 'moonlit_anime', 'chibi_sprite_sheet', 'kaede_v3'];
   private triggerOverrides = new Map<string, string>();
   private schemeOverrides = new Map<string, string>();
+  private seriesOverrides = new Map<string, string>();
+  private defaultSeries: Record<string, string> = {
+    miku_stage_02: 'Character',
+    ayaka_portrait: 'Character',
+    moonlit_anime: 'Anime',
+    chibi_sprite_sheet: 'Anime',
+  };
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
   private reviewFolders = new Map<string, ReviewFoldersState>();
   private reviewFolderSeq = 0;
@@ -647,12 +654,15 @@ class PreviewDataSource implements StudioDataSource {
     const trigger = this.triggerOverrides.get(name) ?? defaultTrigger;
     const scheme = this.schemeOverrides.get(name)
       ?? (name === 'moonlit_anime' ? 'style' : 'anime_character');
+    const series = this.seriesOverrides.has(name)
+      ? this.seriesOverrides.get(name) || ''
+      : this.defaultSeries[name] || '';
     const liveJob = this.jobs.find((job) => job.name === name
       && ['queued', 'running', 'review'].includes(job.status));
     if (liveJob) {
       return {
         name, images: items.length, captioned: items.filter((item) => item.captioned).length,
-        trigger, scheme, cover: items[0]?.url || '',
+        trigger, scheme, series, cover: items[0]?.url || '',
         built: this.builtProjects.has(name), has_raw: true, mtime: nowSeconds() - 180,
         live: true, kind: liveJob.kind, stage: liveJob.stage,
         stage_status: liveJob.status === 'review' ? 'review' : 'running',
@@ -662,14 +672,14 @@ class PreviewDataSource implements StudioDataSource {
     }
     if (name === 'kaede_v3') {
       return {
-        name, images: 9, captioned: 0, trigger, scheme, cover: items[0]?.url || '',
+        name, images: 9, captioned: 0, trigger, scheme, series, cover: items[0]?.url || '',
         built: false, has_raw: true, mtime: nowSeconds() - 86400 * 3, orphan: true, note: '已放弃',
         hr_src: 0, hr: 0, crop_done: false, reviewed: false,
       };
     }
     const captioned = items.filter((item) => item.captioned).length;
     return {
-      name, images: items.length, captioned, trigger, scheme,
+      name, images: items.length, captioned, trigger, scheme, series,
       cover: items[0]?.url || '', built: this.builtProjects.has(name), has_raw: true,
       mtime: nowSeconds() - ({ ayaka_portrait: 3600, moonlit_anime: 86400 * 2, chibi_sprite_sheet: 86400 * 8 }[name] ?? 0),
       hr_src: items.length, hr: items.length, crop_done: true, reviewed: true,
@@ -681,7 +691,7 @@ class PreviewDataSource implements StudioDataSource {
       .map((name) => this.summary(name));
   }
 
-  async updateDatasetConfig(name: string, input: { name?: string; trigger?: string; scheme?: string }) {
+  async updateDatasetConfig(name: string, input: { name?: string; trigger?: string; scheme?: string; series?: string }) {
     const old = name;
     const oldSummary = this.summary(old);
     const next = (input.name ?? old).trim();
@@ -708,17 +718,28 @@ class PreviewDataSource implements StudioDataSource {
         this.schemeOverrides.set(next, this.schemeOverrides.get(old) || '');
         this.schemeOverrides.delete(old);
       }
+      if (this.seriesOverrides.has(old)) {
+        this.seriesOverrides.set(next, this.seriesOverrides.get(old) || '');
+        this.seriesOverrides.delete(old);
+      }
+      this.seriesOverrides.set(next, oldSummary.series || '');
     }
     const newTrigger = (input.trigger ?? oldSummary.trigger).trim();
     this.triggerOverrides.set(next, newTrigger);
     const newScheme = (input.scheme ?? oldSummary.scheme ?? '').trim();
     this.schemeOverrides.set(next, newScheme);
+    const newSeries = input.series !== undefined
+      ? input.series.trim()
+      : (oldSummary.series || '');
+    this.seriesOverrides.set(next, newSeries);
     return {
       ok: true,
       old_name: old,
       name: next,
       trigger: newTrigger,
       scheme: newScheme,
+      series: newSeries,
+      series_changed: newSeries !== (oldSummary.series || ''),
       scheme_changed: newScheme !== (oldSummary.scheme || ''),
       recaption_required: newScheme !== (oldSummary.scheme || ''),
       renamed: next !== old,
@@ -734,6 +755,7 @@ class PreviewDataSource implements StudioDataSource {
     const items = this.itemsByProject[name] ?? [];
     return {
       name,
+      series: summary.series,
       items,
       trigger: summary.trigger,
       scheme: summary.scheme,
@@ -1362,7 +1384,7 @@ class PreviewDataSource implements StudioDataSource {
     return { command, url, file, tool };
   }
 
-  async importDataset(_files: File[], name: string, _trigger: string): Promise<ImportResult> {
+  async importDataset(_files: File[], name: string, _trigger: string, _series = ''): Promise<ImportResult> {
     return { name: name || 'imported_preview', imported: 8, captioned: 8, skipped: {}, near_duplicates: [] };
   }
 

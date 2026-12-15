@@ -127,6 +127,185 @@ class TestDatasetConfig:
         assert response.status_code == 400
 
 
+class TestSeries:
+    def test_config_sets_and_clears_series_without_moving_paths(self, client, dataset, tmp_path):
+        raw = tmp_path / "raw" / "demo"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+
+        r = client.patch("/api/datasets/demo/config", json={"series": "  Miku Stage  "})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["series"] == "Miku Stage" and body["series_changed"] is True
+        assert body["renamed"] is False and body["trigger_changed"] is False
+        assert dataset.is_dir() and raw.is_dir()
+        assert client.get("/api/datasets").json()[0]["series"] == "Miku Stage"
+        assert client.get("/api/datasets/demo").json()["series"] == "Miku Stage"
+        info = json.loads((dataset / "dataset_info.json").read_text())
+        assert info["series"] == "Miku Stage"
+
+        r = client.patch("/api/datasets/demo/config", json={"series": "   "})
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "" and r.json()["series_changed"] is True
+        assert client.get("/api/datasets").json()[0]["series"] == ""
+        assert client.get("/api/datasets/demo").json()["series"] == ""
+        info = json.loads((dataset / "dataset_info.json").read_text())
+        assert "series" not in info
+
+    @pytest.mark.parametrize("value", [
+        "a/b", "a\\b", "a..b", "line\nbreak", "tab\there", "bell\x07", "x" * 65,
+    ])
+    def test_config_rejects_invalid_series(self, client, dataset, value):
+        r = client.patch("/api/datasets/demo/config", json={"series": value})
+        assert r.status_code == 400, r.text
+        assert client.get("/api/datasets").json()[0]["series"] == ""
+
+    def test_series_only_change_is_allowed_while_busy(self, client, dataset):
+        cfg = server_mod.JobConfig(
+            name="demo", sources=[{"name": "bing", "tags": "portrait"}],
+        )
+        job = server_mod.Job("busy-series", cfg, kind="pipeline")
+        job.status = "running"
+        server_mod.manager.jobs[job.id] = job
+
+        # The config modal submits every field; unchanged values must not look
+        # like a real config edit that the busy gate should reject.
+        r = client.patch("/api/datasets/demo/config", json={
+            "name": "demo", "trigger": "miku", "scheme": "",
+            "edit_instruction": "", "caption_mode": "long", "series": "Busy Group",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "Busy Group"
+        assert job.cfg.series == "Busy Group"
+        assert client.get("/api/datasets/demo").json()["series"] == "Busy Group"
+
+        blocked = client.patch("/api/datasets/demo/config", json={
+            "trigger": "changed", "series": "Busy Group",
+        })
+        assert blocked.status_code == 409
+        blocked_name = client.patch("/api/datasets/demo/config", json={
+            "name": "renamed_while_busy",
+        })
+        assert blocked_name.status_code == 409
+
+        cleared = client.patch("/api/datasets/demo/config", json={"series": ""})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["series"] == ""
+
+    def test_rename_preserves_series_and_delete_removes_it(self, client, dataset, tmp_path):
+        assert client.patch("/api/datasets/demo/config",
+                            json={"series": "Miku"}).status_code == 200
+        r = client.patch("/api/datasets/demo/config", json={"name": "renamed"})
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "Miku"
+        cards = client.get("/api/datasets").json()
+        assert [(c["name"], c["series"]) for c in cards] == [("renamed", "Miku")]
+        assert client.get("/api/datasets/renamed").json()["series"] == "Miku"
+
+        assert client.delete("/api/datasets/renamed").status_code == 200
+        assert client.get("/api/datasets").json() == []
+
+    def test_delete_with_remaining_raw_clears_the_series_membership(self, client, dataset, tmp_path):
+        raw = tmp_path / "raw" / "demo"
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        client.patch("/api/datasets/demo/config", json={"series": "Miku"})
+        assert client.delete("/api/datasets/demo").status_code == 200
+        cards = client.get("/api/datasets").json()
+        assert [c["name"] for c in cards] == ["demo"]
+        assert cards[0]["series"] == ""
+
+    def test_list_and_detail_return_series_across_gallery_branches(self, client, dataset, tmp_path):
+        # assembled dataset
+        assert client.patch("/api/datasets/demo/config",
+                            json={"series": "Assembled"}).status_code == 200
+
+        # live job card without an assembled dataset
+        live_cfg = server_mod.JobConfig(
+            name="live_demo", sources=[{"name": "bing", "tags": "portrait"}],
+            series="Live Series",
+        )
+        live_job = server_mod.Job("live-series", live_cfg, kind="pipeline")
+        live_job.status = "running"
+        server_mod.manager.jobs[live_job.id] = live_job
+
+        # raw-only orphan t2i collection
+        orphan = tmp_path / "raw" / "orphan_demo"
+        orphan.mkdir(parents=True)
+        (orphan / "01.jpg").write_bytes(make_png())
+        (orphan / "job.json").write_text(json.dumps({
+            "name": "orphan_demo", "status": "canceled",
+            "cfg": {"name": "orphan_demo", "trigger": "t", "series": "Orphan Series"},
+        }))
+
+        # raw-only i2i and empty t2i cards through the create endpoints
+        r = client.post("/api/datasets", json={
+            "name": "i2i_raw", "type": "i2i", "series": "I2I Series",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "I2I Series"
+        r = client.post("/api/datasets", json={
+            "name": "t2i_empty", "type": "t2i", "series": "Empty Series",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "Empty Series"
+
+        # plain raw-only directory with no job/marker, grouped via config PATCH
+        plain = tmp_path / "raw" / "plain_raw"
+        plain.mkdir(parents=True)
+        (plain / "01.jpg").write_bytes(make_png())
+        r = client.patch("/api/datasets/plain_raw/config", json={"series": "Plain Series"})
+        assert r.status_code == 200, r.text
+
+        cards = {c["name"]: c for c in client.get("/api/datasets").json()}
+        assert cards["demo"]["series"] == "Assembled"
+        assert cards["live_demo"]["series"] == "Live Series"
+        assert cards["orphan_demo"]["series"] == "Orphan Series"
+        assert cards["i2i_raw"]["series"] == "I2I Series"
+        assert cards["t2i_empty"]["series"] == "Empty Series" and cards["t2i_empty"]["empty"] is True
+        assert cards["plain_raw"]["series"] == "Plain Series"
+        assert client.get("/api/datasets/orphan_demo").json()["series"] == "Orphan Series"
+        assert client.get("/api/datasets/plain_raw").json()["series"] == "Plain Series"
+
+    def test_rebuild_and_recover_preserve_series(self, client, dataset, tmp_path, monkeypatch):
+        assert client.patch("/api/datasets/demo/config",
+                            json={"series": "Persisted"}).status_code == 200
+        raw = tmp_path / "raw" / "demo"
+        raw.mkdir(parents=True)
+        (raw / "0000.jpg").write_bytes(make_png(color=(10, 20, 30)))
+        (raw / "0000.txt").write_text("miku, rebuilt\n")
+        info_path = dataset / "dataset_info.json"
+        info = json.loads(info_path.read_text())
+        info["from"] = str(raw)
+        info_path.write_text(json.dumps(info))
+        assert client.post("/api/datasets/demo/rebuild", json={}).status_code == 200
+        assert client.get("/api/datasets/demo").json()["series"] == "Persisted"
+
+        recovery_raw = tmp_path / "raw" / "recover_demo"
+        recovery_raw.mkdir(parents=True)
+        (recovery_raw / "01.jpg").write_bytes(make_png())
+        (recovery_raw / "captions.json").write_text(json.dumps({
+            "01.jpg": {"caption": "recovered caption"},
+        }))
+        (recovery_raw / "t2i.json").write_text(json.dumps({
+            "type": "t2i", "trigger": "", "series": "Recovered",
+        }))
+        job = server_mod.Job("recover-series", None, kind="recover", params={
+            "name": "recover_demo", "trigger": "", "mode": "long",
+            "derivatives_ready": True,
+        })
+        job.crop_done = True
+        monkeypatch.setattr(server_mod.manager, "ensure_server",
+                            lambda emit=None: "http://stub/v1")
+        monkeypatch.setattr(server_mod.manager, "release_server", lambda: None)
+        monkeypatch.setattr(server_mod.manager, "_caption_with_fresh_retry",
+                            lambda *args, **kwargs: "http://stub/v1")
+        server_mod.manager._finish_recover(job)
+        assert client.get("/api/datasets/recover_demo").json()["series"] == "Recovered"
+        cards = {c["name"]: c for c in client.get("/api/datasets").json()}
+        assert cards["recover_demo"]["series"] == "Recovered"
+
+
 class TestUpdate:
     def test_patch_caption_rewrites_txt_and_manifest(self, client, dataset):
         r = client.patch("/api/datasets/demo/items/0001.png",
@@ -616,6 +795,16 @@ class TestImport:
         assert (server_mod.DATA_DIR / "dataset" / "a2r_v2" / "0000.txt") \
             .read_text().strip() == "a2r_v2, caption 1"
 
+    def test_import_can_seed_a_series_that_reads_back(self, client, tmp_path):
+        src = write_pairs(tmp_path / "start", count=1)
+        r = client.post("/api/datasets/import", json={
+            "source_dir": str(src), "name": "series_import", "series": " Anime ",
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "Anime"
+        assert client.get("/api/datasets").json()[0]["series"] == "Anime"
+        assert client.get("/api/datasets/series_import").json()["series"] == "Anime"
+
     def test_missing_folder_is_reported(self, client, tmp_path):
         r = client.post("/api/datasets/import",
                         json={"source_dir": str(tmp_path / "nope")})
@@ -862,6 +1051,45 @@ class TestDatasetBatchActions:
         })
         assert r.status_code == 400 and "未组装" in r.json()["error"]
 
+    def test_merge_keeps_a_common_series_but_does_not_guess_mixed_ones(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 1)
+        third = self.imported(client, tmp_path, "third", 1)
+        for name in (first, second):
+            assert client.patch(f"/api/datasets/{name}/config",
+                                json={"series": "Shared"}).status_code == 200
+
+        same = client.post("/api/datasets/merge", json={
+            "names": [first, second], "name": "same_series",
+        })
+        assert same.status_code == 200, same.text
+        assert same.json()["series"] == "Shared"
+        assert client.get("/api/datasets/same_series").json()["series"] == "Shared"
+
+        assert client.patch(f"/api/datasets/{third}/config",
+                            json={"series": "Other"}).status_code == 200
+        mixed = client.post("/api/datasets/merge", json={
+            "names": [second, third], "name": "mixed_series",
+        })
+        assert mixed.status_code == 200, mixed.text
+        assert mixed.json()["series"] == ""
+        assert client.get("/api/datasets/mixed_series").json()["series"] == ""
+
+    def test_overwrite_keeps_the_target_series_when_sources_disagree(self, client, tmp_path):
+        first = self.imported(client, tmp_path, "first", 1)
+        second = self.imported(client, tmp_path, "second", 1)
+        third = self.imported(client, tmp_path, "third", 1)
+        assert client.patch("/api/datasets/first/config",
+                            json={"series": "Target Series"}).status_code == 200
+        assert client.patch("/api/datasets/second/config",
+                            json={"series": "Source Series"}).status_code == 200
+        r = client.post("/api/datasets/merge", json={
+            "names": [second, third], "name": first, "overwrite": True,
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "Target Series"
+        assert client.get(f"/api/datasets/{first}").json()["series"] == "Target Series"
+
 
 def zip_bytes(entries):
     """An in-memory .zip like the browser uploads (paths inside included)."""
@@ -935,3 +1163,14 @@ class TestImportUpload:
         again = client.post("/api/datasets/import/upload", data={"name": "demo"},
                             files=[("files", ("demo.zip", blob, "application/zip"))])
         assert again.status_code == 409 and "已存在" in again.json()["error"]
+
+    def test_an_upload_can_seed_a_series_that_reads_back(self, client):
+        blob = zip_bytes({"01.jpg": make_png(), "01.txt": b"x"})
+        r = client.post("/api/datasets/import/upload",
+                        data={"name": "upload_series", "series": "Uploaded Series"},
+                        files=[("files", ("bundle.zip", blob, "application/zip"))])
+        assert r.status_code == 200, r.text
+        assert r.json()["series"] == "Uploaded Series"
+        cards = client.get("/api/datasets").json()
+        assert cards[0]["name"] == "upload_series" and cards[0]["series"] == "Uploaded Series"
+        assert client.get("/api/datasets/upload_series").json()["series"] == "Uploaded Series"

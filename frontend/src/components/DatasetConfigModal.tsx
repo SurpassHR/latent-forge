@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, Field, Icon, Input, Modal, Select, useToast } from '@xmsthc/studio-ui';
 import { useStudioSource } from '../app/DataSourceContext';
-import { useSchemes } from '../api/hooks';
+import { useDatasets, useSchemes } from '../api/hooks';
 import { queryKeys } from '../app/query';
 import type { DatasetConfigResult } from '../api/types';
+import { collectSeriesOptions, SeriesField, seriesNameError } from './SeriesField';
 import styles from './DatasetConfigModal.module.css';
 
 export function DatasetConfigModal({
@@ -13,18 +14,20 @@ export function DatasetConfigModal({
   onClose,
   onSaved,
 }: {
-  dataset: { name: string; trigger?: string; scheme?: string; type?: 't2i' | 'i2i'; edit_instruction?: string; caption_mode?: string } | null;
+  dataset: { name: string; trigger?: string; scheme?: string; series?: string; type?: 't2i' | 'i2i'; edit_instruction?: string; caption_mode?: string } | null;
   open: boolean;
   onClose: () => void;
   onSaved?: (result: DatasetConfigResult) => void;
 }) {
   const source = useStudioSource();
   const schemesQuery = useSchemes();
+  const datasetsQuery = useDatasets();
   const client = useQueryClient();
   const { pushToast } = useToast();
   const [name, setName] = useState('');
   const [trigger, setTrigger] = useState('');
   const [scheme, setScheme] = useState('');
+  const [series, setSeries] = useState('');
   const [editInstruction, setEditInstruction] = useState('');
   const [captionMode, setCaptionMode] = useState('long');
   const [saving, setSaving] = useState(false);
@@ -35,6 +38,7 @@ export function DatasetConfigModal({
     setName(dataset.name);
     setTrigger(dataset.trigger || '');
     setScheme(dataset.scheme || '');
+    setSeries(dataset.series || '');
     setEditInstruction(dataset.edit_instruction || '');
     setCaptionMode(dataset.caption_mode || 'long');
     setError('');
@@ -47,6 +51,11 @@ export function DatasetConfigModal({
       setError('数据集名不能为空');
       return;
     }
+    const seriesError = seriesNameError(series);
+    if (seriesError) {
+      setError(seriesError);
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -54,6 +63,7 @@ export function DatasetConfigModal({
         name: nextName,
         trigger: trigger.trim(),
         scheme,
+        series: series.trim(),
         ...(dataset.type === 'i2i' ? {
           edit_instruction: editInstruction.trim(),
           caption_mode: captionMode,
@@ -69,14 +79,18 @@ export function DatasetConfigModal({
         client.invalidateQueries({ queryKey: queryKeys.fizgig }),
       ]);
       pushToast({
-        message: dataset.type === 'i2i' && !result.renamed && !result.trigger_changed
-          && !result.scheme_changed
-          ? 'i2i 配置已更新'
-          : result.renamed
+        message: result.renamed
           ? `数据集已改名为「${result.name}」${result.captions_updated ? `，${result.captions_updated} 个 caption 已更新` : ''}`
+            + (result.series_changed ? `，系列已设为「${result.series || '未分组'}」` : '')
           : result.scheme_changed && !result.trigger_changed
           ? `训练 scheme 已更新为「${selectedScheme?.label || result.scheme || scheme}」，请重跑打标以应用新的 caption 策略`
-          : `触发词已更新${result.captions_updated ? `，${result.captions_updated} 个 caption 已重写` : ''}`,
+          : result.trigger_changed
+          ? `触发词已更新${result.captions_updated ? `，${result.captions_updated} 个 caption 已重写` : ''}`
+          : result.series_changed
+          ? (result.series ? `系列已更新为「${result.series}」` : '已清除系列分组')
+          : dataset.type === 'i2i'
+          ? 'i2i 配置已更新'
+          : '数据集配置已更新',
         tone: 'success',
       });
       onSaved?.(result);
@@ -92,6 +106,7 @@ export function DatasetConfigModal({
     name.trim() !== dataset?.name
     || trigger.trim() !== (dataset?.trigger || '')
     || scheme !== (dataset?.scheme || '')
+    || series.trim() !== (dataset?.series || '')
     || (dataset?.type === 'i2i' && (
       editInstruction.trim() !== (dataset?.edit_instruction || '')
       || captionMode !== (dataset?.caption_mode || 'long')
@@ -99,6 +114,8 @@ export function DatasetConfigModal({
   );
   const selectedScheme = schemesQuery.data?.schemes.find((item) => item.id === scheme);
   const schemeChanged = Boolean(dataset) && scheme !== (dataset?.scheme || '');
+  const seriesOptions = collectSeriesOptions(datasetsQuery.data);
+  const seriesIssue = seriesNameError(series);
 
   return (
     <Modal
@@ -108,7 +125,7 @@ export function DatasetConfigModal({
       footer={(
         <>
           <Button onClick={onClose} disabled={saving}>取消</Button>
-          <Button variant="primary" icon="check" onClick={() => void save()} disabled={!dirty || saving || !name.trim()}>
+          <Button variant="primary" icon="check" onClick={() => void save()} disabled={!dirty || saving || !name.trim() || Boolean(seriesIssue)}>
             {saving ? '保存中…' : '保存配置'}
           </Button>
         </>
@@ -156,6 +173,7 @@ export function DatasetConfigModal({
             <span>scheme 只改变打标与自检策略，不会自动重写已有 caption；切换后请重跑打标。</span>
           </div>
         )}
+        <SeriesField value={series} onChange={setSeries} options={seriesOptions} />
         {dataset?.type === 'i2i' && (
           <>
             <Field label="Edit 指令" hint="只用于 Fizgig 预览，不写入 caption">

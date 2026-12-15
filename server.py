@@ -251,6 +251,8 @@ class JobConfig(BaseModel):
     mode: str = "long"
     trigger: str = ""
     scheme: str = ""
+    # Optional display-only grouping for the library (never a disk path).
+    series: str = ""
     safe: str = "strict"
     # training base preset ("" = keep the old behaviour: no geometry stage).
     # When set, the pipeline normalizes the reviewed set before captioning and
@@ -406,6 +408,8 @@ class Job:
                 "kind": self.kind,
                 "params": self.params,
                 "cfg": self.cfg.model_dump() if self.cfg else None,
+                "series": str((self.cfg.series if self.cfg else "")
+                              or self.params.get("series") or ""),
                 "target": self.target,
                 "created": self.created,
                 "status": self.status,
@@ -989,11 +993,16 @@ class JobManager:
                 progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
+        series = _dataset_series(cfg.name) or _clean_series(cfg.series)
+        if series:
+            cfg.series = series
         build_dataset(raw_dir, out_dir, trigger=cfg.trigger, scheme=cfg.scheme,
                       progress=self._progress_fn(job, raw_dir))
         info_path = out_dir / "dataset_info.json"
         info = json.loads(info_path.read_text())
         info["cfg"] = cfg.model_dump()  # recorded so the fetch stage can be re-run later
+        if series:
+            info["series"] = series
         info["variants"] = variant_counts(raw_dir)
         info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
         if preset:
@@ -1060,18 +1069,23 @@ class JobManager:
                 progress=self._progress_fn(job, raw_dir))
         finally:
             self.release_server()
+        series = _dataset_series(name) or _clean_series((job.params or {}).get("series"))
         build_dataset(raw_dir, out_dir, trigger=job.params.get("trigger", ""),
                       scheme=scheme,
                       progress=self._progress_fn(job, raw_dir))
+        info_path = out_dir / "dataset_info.json"
+        info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        if series:
+            info["series"] = series
         if preset:
-            info_path = out_dir / "dataset_info.json"
-            info = json.loads(info_path.read_text()) if info_path.exists() else {}
             # no fetch config exists here: record the preset at the top level
             # (same convention as the upscale stage — never fake a partial cfg)
             info["preset"] = preset.id
             if scheme:
                 info["scheme"] = scheme
+        if series or preset:
             info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
+        if preset:
             report = write_pack(out_dir, preset, raw_dir=raw_dir,
                                 trigger=job.params.get("trigger", ""), scheme=scheme)
             job.emit({"type": "log", "message":
@@ -1087,6 +1101,9 @@ class JobManager:
         cfg = job.cfg
         raw_dir = DATA_DIR / "raw" / cfg.name
         out_dir = DATA_DIR / "dataset" / cfg.name
+        series = _dataset_series(cfg.name) or _clean_series(cfg.series)
+        if series:
+            cfg.series = series
         new_files = sorted(_raw_image_names(raw_dir) - job.baseline)
         if not new_files:
             job.status = "done"
@@ -1140,6 +1157,7 @@ class JobManager:
                     info["cfg"]["preset"] = cfg.preset
                     (out_dir / "dataset_info.json").write_text(
                         json.dumps(info, ensure_ascii=False, indent=2))
+                _apply_series_to_dataset_info(out_dir, series)
             message = f"补抓完成：新增 {len(new_files)} 张已并入数据集 data/dataset/{cfg.name}"
         else:
             build_dataset(raw_dir, out_dir, trigger=cfg.trigger, scheme=cfg.scheme,
@@ -1147,6 +1165,8 @@ class JobManager:
             info_path = out_dir / "dataset_info.json"
             info = json.loads(info_path.read_text())
             info["cfg"] = cfg.model_dump()
+            if series:
+                info["series"] = series
             info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
             message = f"补抓完成：数据集已重建: data/dataset/{cfg.name}"
         job.status = "done"
@@ -1184,9 +1204,12 @@ class JobManager:
                     progress=progress, overwrite=force)
             finally:
                 self.release_server()
+            series = _dataset_series(name) or _clean_series((job.params or {}).get("series"))
             build_dataset(raw_dir, d, trigger=trigger, scheme=scheme, progress=progress)
             info_path = d / "dataset_info.json"
             info = json.loads(info_path.read_text()) if info_path.exists() else {}
+            if series:
+                info["series"] = series
             preset_id = job.params.get("preset") or _raw_preset(name)
             if preset_id:
                 info["preset"] = preset_id
@@ -1418,6 +1441,9 @@ def create_job(cfg: JobConfig):
             return JSONResponse(
                 {"error": f"未知数据集 scheme: {cfg.scheme}"}, status_code=400)
         cfg.scheme = scheme_mod.normalize(cfg.scheme)
+    cfg.series, series_error = _validate_series_input(cfg.series)
+    if series_error:
+        return JSONResponse({"error": series_error}, status_code=400)
     if _active_job_for(cfg.name):
         parked = next((j for j in manager.jobs.values()
                        if _job_name(j) == cfg.name and j.parked), None)
@@ -3145,6 +3171,142 @@ def _dataset_scheme(name: str) -> str:
         if value:
             return value
     return ""
+
+
+SERIES_MAX_LENGTH = 64
+
+
+def _clean_series(value: object) -> str:
+    """Series is display-only metadata; never let it become a path."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _series_from_metadata(data: object) -> str:
+    if not isinstance(data, dict):
+        return ""
+    cfg = data.get("cfg") if isinstance(data.get("cfg"), dict) else {}
+    params = data.get("params") if isinstance(data.get("params"), dict) else {}
+    for value in (data.get("series"), cfg.get("series"), params.get("series")):
+        series = _clean_series(value)
+        if series:
+            return series
+    return ""
+
+
+def _validate_series_input(value: str | None) -> tuple[str, str]:
+    """Return ``(normalized, error)``; blank clears the grouping."""
+    raw = value if isinstance(value, str) else ""
+    if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 or ch in "\u2028\u2029"
+           for ch in raw):
+        return "", "系列名称不能包含换行或控制字符"
+    series = _clean_series(value)
+    if not series:
+        return "", ""
+    if len(series) > SERIES_MAX_LENGTH:
+        return "", f"系列名称最多 {SERIES_MAX_LENGTH} 个字符"
+    if "/" in series or "\\" in series or ".." in series:
+        return "", "系列名称不能包含 /、\\ 或 .."
+    return series, ""
+
+
+def _job_series(job: Job) -> str:
+    if job.cfg is not None and job.cfg.series:
+        return _clean_series(job.cfg.series)
+    return _clean_series((job.params or {}).get("series"))
+
+
+def _dataset_series(name: str) -> str:
+    """Read the library series from assembled metadata, then raw markers."""
+    paths: list[Path] = []
+    d = _dataset_dir(name)
+    if d is not None:
+        paths.append(d / "dataset_info.json")
+    if _NAME_RE.fullmatch(name or ""):
+        raw = DATA_DIR / "raw" / name
+        paths.extend((raw / "job.json", raw / "dataset_info.json",
+                      raw / "t2i.json", raw / "i2i.json"))
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        series = _series_from_metadata(data)
+        if series:
+            return series
+    for job in manager.jobs.values():
+        if _job_name(job) == name and job.status in ACTIVE_STATUSES:
+            series = _job_series(job)
+            if series:
+                return series
+    return ""
+
+
+def _write_metadata_series(path: Path, series: str, *, create: bool = False) -> None:
+    if not path.is_file() and not create:
+        return
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for key in ("cfg", "params"):
+        nested = data.get(key)
+        if isinstance(nested, dict):
+            if series:
+                nested["series"] = series
+            else:
+                nested.pop("series", None)
+    if series:
+        data["series"] = series
+    else:
+        data.pop("series", None)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def _set_dataset_series(name: str, series: str, *, update_jobs: bool = True) -> None:
+    """Persist display-only series metadata without touching raw/dataset paths."""
+    series = _clean_series(series)
+    d = _dataset_dir(name)
+    if d is not None:
+        _write_metadata_series(d / "dataset_info.json", series, create=True)
+    if _NAME_RE.fullmatch(name or ""):
+        raw = DATA_DIR / "raw" / name
+        if raw.is_dir():
+            _write_metadata_series(raw / "dataset_info.json", series,
+                                   create=bool(series))
+            for filename in ("job.json", "t2i.json", "i2i.json"):
+                _write_metadata_series(raw / filename, series)
+    if update_jobs:
+        for job in manager.jobs.values():
+            if _job_name(job) != name:
+                continue
+            if job.cfg is not None:
+                job.cfg.series = series
+            if isinstance(job.params, dict):
+                if series:
+                    job.params["series"] = series
+                else:
+                    job.params.pop("series", None)
+            job.save()
+
+
+def _apply_series_to_dataset_info(out_dir: Path, series: str) -> None:
+    if not series:
+        return
+    info_path = out_dir / "dataset_info.json"
+    if not info_path.is_file():
+        return
+    try:
+        info = json.loads(info_path.read_text())
+    except (OSError, ValueError):
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+    info["series"] = series
+    info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
 
 
 def _with_dataset_trigger(body: dict) -> dict:
@@ -6557,6 +6719,7 @@ def list_datasets():
                 "trigger": info.get("trigger", ""),
                 "scheme": scheme_mod.normalize(
                     str(info.get("scheme") or (info.get("cfg") or {}).get("scheme") or "")),
+                "series": _series_from_metadata(info) or _dataset_series(d.name),
                 "cover": f"/data/dataset/{d.name}/{cover}" if cover else "",
                 "built": True,
                 "has_raw": (DATA_DIR / "raw" / d.name).is_dir(),
@@ -6587,6 +6750,7 @@ def list_datasets():
             card = {"name": name, "images": len(raws), "captioned": captioned,
                     "trigger": job.cfg.trigger if job.cfg else "",
                     "scheme": (scheme_mod.normalize(job.cfg.scheme) if job.cfg else ""),
+                    "series": _dataset_series(name) or _job_series(job),
                     "cover": f"/data/raw/{name}/{raws[0]}" if raws else "",
                     "built": False, "mtime": time.time(),
                     **_pipeline_counts(raw_dir), **live}
@@ -6629,6 +6793,7 @@ def list_datasets():
                     "trigger": state.get("trigger", ""),
                     "scheme": scheme_mod.normalize(
                         str(i2i_store.read_marker(d).get("scheme") or "")),
+                    "series": _dataset_series(d.name),
                     "cover": cover,
                     "built": built, "has_raw": True, "mtime": d.stat().st_mtime,
                     "i2i": state,
@@ -6646,6 +6811,7 @@ def list_datasets():
                         "name": d.name, "type": "t2i", "images": 0,
                         "captioned": 0, "trigger": str(marker.get("trigger") or ""),
                         "scheme": scheme_mod.normalize(str(marker.get("scheme") or "")),
+                        "series": _dataset_series(d.name),
                         "cover": "", "built": False, "has_raw": True,
                         "mtime": d.stat().st_mtime, "empty": True,
                     })
@@ -6669,6 +6835,7 @@ def list_datasets():
                 "trigger": str((jp.get("cfg") or {}).get("trigger") or ""),
                 "scheme": scheme_mod.normalize(
                     str((jp.get("cfg") or {}).get("scheme") or "")),
+                "series": _dataset_series(d.name),
                 "cover": f"/data/raw/{d.name}/{imgs[0]}",
                 "built": False, "has_raw": True,
                 "mtime": d.stat().st_mtime,
@@ -6795,11 +6962,12 @@ class DatasetConfigBody(BaseModel):
     scheme: str | None = Field(default=None, max_length=32)
     edit_instruction: str | None = Field(default=None, max_length=400)
     caption_mode: str | None = Field(default=None, max_length=32)
+    series: str | None = None
 
 
 @app.patch("/api/datasets/{name}/config")
 def update_dataset_config(name: str, body: DatasetConfigBody):
-    """Rename a dataset and/or replace its trigger word in captions."""
+    """Rename a dataset and/or update its trigger, scheme or library series."""
     old = name.strip()
     if not _NAME_RE.fullmatch(old):
         return JSONResponse({"error": "not found"}, status_code=404)
@@ -6807,11 +6975,9 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
     raw_dir = DATA_DIR / "raw" / old
     if dataset_dir is None and not raw_dir.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
-    reason = _dataset_busy_reason(old)
-    if reason:
-        return JSONResponse({"error": reason + "；完成或停止后再修改配置"}, status_code=409)
     old_trigger = _dataset_trigger(old)
     old_scheme = _dataset_scheme(old)
+    old_series = _dataset_series(old)
     if body.scheme is not None and body.scheme.strip() and not scheme_mod.is_known(body.scheme):
         return JSONResponse(
             {"error": f"未知数据集 scheme: {body.scheme}"}, status_code=400)
@@ -6823,7 +6989,57 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
     new_trigger = old_trigger if body.trigger is None else " ".join(body.trigger.split()).strip()
     if "," in new_trigger or "，" in new_trigger:
         return JSONResponse({"error": "触发词不能包含逗号"}, status_code=400)
+    series_provided = body.series is not None
+    if series_provided:
+        new_series, series_error = _validate_series_input(body.series)
+        if series_error:
+            return JSONResponse({"error": series_error}, status_code=400)
+    else:
+        new_series = old_series
     renamed = new_name != old
+    trigger_changed = new_trigger != old_trigger
+    scheme_changed = new_scheme != old_scheme
+    series_changed = new_series != old_series
+    is_i2i_raw = raw_dir.is_dir() and i2i_store.is_i2i(raw_dir)
+    old_edit = ""
+    old_caption_mode = "long"
+    if is_i2i_raw:
+        try:
+            marker = i2i_store.read_marker(raw_dir)
+        except (OSError, ValueError):
+            marker = {}
+        old_edit = str(marker.get("edit_instruction") or "")
+        old_caption_mode = str(marker.get("caption_mode") or "long")
+    elif (raw_dir / "t2i.json").is_file():
+        try:
+            marker = json.loads((raw_dir / "t2i.json").read_text())
+        except (OSError, ValueError):
+            marker = {}
+        if isinstance(marker, dict):
+            old_caption_mode = str(marker.get("caption_mode") or "long")
+    edit_changed = bool(is_i2i_raw and body.edit_instruction is not None
+                        and body.edit_instruction.strip() != old_edit)
+    caption_changed = bool(body.caption_mode is not None
+                           and (body.caption_mode.strip() or "long") != old_caption_mode)
+    non_series_changed = any((renamed, trigger_changed, scheme_changed,
+                              edit_changed, caption_changed))
+    if body.series is None or non_series_changed:
+        reason = _dataset_busy_reason(old)
+        if reason:
+            return JSONResponse({"error": reason + "；完成或停止后再修改配置"}, status_code=409)
+    # Series is display-only metadata: changing it alone must not be blocked by
+    # an active job/queue/workflow, nor rewrite captions or queue records.
+    if not non_series_changed:
+        if series_provided and series_changed:
+            _set_dataset_series(old, new_series)
+        return {
+            "ok": True, "old_name": old, "name": old, "trigger": old_trigger,
+            "scheme": old_scheme, "scheme_changed": False,
+            "recaption_required": False, "renamed": False,
+            "trigger_changed": False, "captions_updated": 0,
+            "queue_jobs_updated": 0, "series": new_series,
+            "series_changed": series_changed,
+        }
     if renamed:
         if (DATA_DIR / "dataset" / new_name).exists() or (DATA_DIR / "raw" / new_name).exists():
             return JSONResponse({"error": f"名称「{new_name}」已被占用"}, status_code=409)
@@ -6836,8 +7052,6 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
             return JSONResponse({"error": f"重命名失败：{exc}"}, status_code=400)
         dataset_dir = DATA_DIR / "dataset" / new_name if (DATA_DIR / "dataset" / new_name).is_dir() else None
         raw_dir = DATA_DIR / "raw" / new_name
-    trigger_changed = new_trigger != old_trigger
-    scheme_changed = new_scheme != old_scheme
     if dataset_dir is not None:
         info_path = dataset_dir / "dataset_info.json"
         try:
@@ -6958,12 +7172,15 @@ def update_dataset_config(name: str, body: DatasetConfigBody):
                    for prompt in (cfg.get("sample_prompts") or [])]
         if prompts and prompts != cfg.get("sample_prompts"):
             save_config(DATA_DIR, {"sample_prompts": prompts})
+    if series_provided and series_changed:
+        _set_dataset_series(new_name, new_series)
     return {
         "ok": True, "old_name": old, "name": new_name, "trigger": new_trigger,
         "scheme": new_scheme, "scheme_changed": scheme_changed,
         "recaption_required": bool(scheme_changed and new_scheme),
         "renamed": renamed, "trigger_changed": trigger_changed,
         "captions_updated": captions_updated, "queue_jobs_updated": queue_changed,
+        "series": new_series, "series_changed": series_changed,
     }
 
 
@@ -6972,6 +7189,7 @@ class I2iCreateBody(BaseModel):
     type: str = "i2i"
     trigger: str = Field(default="", max_length=160)
     scheme: str = Field(default="", max_length=32)
+    series: str = ""
     edit_instruction: str = Field(default="", max_length=400)
     caption_mode: str = Field(default="long", max_length=32)
 
@@ -6992,6 +7210,7 @@ class I2iFromCollectionsBody(I2iCollectionsBody):
     name: str = Field(min_length=1, max_length=64)
     trigger: str = Field(default="", max_length=160)
     scheme: str = Field(default="", max_length=32)
+    series: str = ""
     edit_instruction: str = Field(default="", max_length=400)
     caption_mode: str = Field(default="long", max_length=32)
 
@@ -7063,6 +7282,7 @@ def _i2i_detail(name: str, raw_dir: Path) -> dict:
         "scheme": scheme_mod.normalize(
             str(i2i_store.read_marker(raw_dir).get("scheme")
                 or (info.get("scheme") if isinstance(info, dict) else "") or "")),
+        "series": _dataset_series(name),
         "edit_instruction": state.get("edit_instruction", ""),
         "caption_mode": state.get("caption_mode", "long"),
         "items": [], "i2i": state, "info": info,
@@ -7084,6 +7304,7 @@ def _t2i_detail(name: str, raw_dir: Path) -> dict:
         "mtime": raw_dir.stat().st_mtime,
         "trigger": str(data.get("trigger") or ""),
         "scheme": scheme_mod.normalize(str(data.get("scheme") or "")),
+        "series": _series_from_metadata(data) or _dataset_series(name),
         "caption_mode": str(data.get("caption_mode") or "long"),
         "items": [], "pending_sync": {"count": 0, "files": []},
     }
@@ -7143,6 +7364,7 @@ def dataset_detail(name: str):
             "trigger": info.get("trigger", ""),
             "scheme": scheme_mod.normalize(
                 str(info.get("scheme") or (info.get("cfg") or {}).get("scheme") or "")),
+            "series": _series_from_metadata(info) or _dataset_series(name),
             "preset": _recorded_preset(info),
             "cfg": info.get("cfg"),
             "built": True,
@@ -7178,6 +7400,7 @@ def dataset_detail(name: str):
     counts = _pipeline_counts(raw_dir)
     return {"name": name, "type": "t2i", "trigger": _dataset_trigger(name),
             "scheme": _dataset_scheme(name), "built": False,
+            "series": _dataset_series(name),
             "has_raw": raw_dir.is_dir(),
             "stage": live.get("stage", "fetch"),
             "mtime": raw_dir.stat().st_mtime if raw_dir.is_dir() else 0,
@@ -7348,6 +7571,7 @@ class ImportBody(BaseModel):
     source_dir: str
     name: str = ""
     trigger: str = Field(default="", max_length=64)
+    series: str = ""
 
 
 @app.post("/api/datasets/import")
@@ -7366,6 +7590,9 @@ def import_dataset(body: ImportBody):
         return JSONResponse(
             {"error": f"非法数据集名 {name!r}：只允许字母、数字、下划线、连字符与中文"},
             status_code=400)
+    series, series_error = _validate_series_input(body.series)
+    if series_error:
+        return JSONResponse({"error": series_error}, status_code=400)
     raw_dir = DATA_DIR / "raw" / name
     out_dir = DATA_DIR / "dataset" / name
     if any(d.is_dir() and any(d.iterdir()) for d in (raw_dir, out_dir)):
@@ -7376,7 +7603,9 @@ def import_dataset(body: ImportBody):
         return JSONResponse({"error": str(exc)}, status_code=400)
     except OSError as exc:
         return JSONResponse({"error": f"导入失败：{exc}"}, status_code=400)
-    return {"ok": True, "name": name, **summary}
+    if series:
+        _set_dataset_series(name, series, update_jobs=False)
+    return {"ok": True, "name": name, **summary, "series": series}
 
 
 def _sanitize_dataset_name(raw: str) -> str:
@@ -7498,7 +7727,8 @@ def _merge_pre_skipped(summary: dict, pre_skipped: dict[str, int]) -> None:
 
 @app.post("/api/datasets/import/upload")
 async def import_dataset_upload(files: list[UploadFile] = File(...),
-                                name: str = Form(""), trigger: str = Form("")):
+                                name: str = Form(""), trigger: str = Form(""),
+                                series: str = Form("")):
     """Browser import: a picked folder (webkitdirectory) or a picked .zip.
 
     The payload is staged into a temp dir — pairing is by same-name ``.txt``,
@@ -7506,6 +7736,9 @@ async def import_dataset_upload(files: list[UploadFile] = File(...),
     assemble. Nothing server-side is addressed by path, so the browser's own
     folder/archive pickers are enough.
     """
+    series, series_error = _validate_series_input(series)
+    if series_error:
+        return JSONResponse({"error": series_error}, status_code=400)
     try:
         async with _stage_upload_payload(files) as staged:
             name = (name or "").strip() or _upload_dataset_name(staged.picked)
@@ -7520,7 +7753,9 @@ async def import_dataset_upload(files: list[UploadFile] = File(...),
             summary = import_dataset_dir(staged.root, raw_dir, out_dir,
                                          trigger=trigger, origin=staged.origin)
             _merge_pre_skipped(summary, staged.pre_skipped)
-            return {"ok": True, "name": name, **summary}
+            if series:
+                _set_dataset_series(name, series, update_jobs=False)
+            return {"ok": True, "name": name, **summary, "series": series}
     except _UploadStageError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except (ValueError, OSError) as exc:
@@ -7540,6 +7775,9 @@ def create_i2i_dataset(body: I2iCreateBody):
     if body.scheme and not scheme_mod.is_known(body.scheme):
         return JSONResponse({"error": f"未知数据集 scheme: {body.scheme}"}, status_code=400)
     scheme = scheme_mod.normalize(body.scheme)
+    series, series_error = _validate_series_input(body.series)
+    if series_error:
+        return JSONResponse({"error": series_error}, status_code=400)
     if body.type == "t2i":
         raw = DATA_DIR / "raw" / name
         raw.mkdir(parents=True, exist_ok=True)
@@ -7547,6 +7785,7 @@ def create_i2i_dataset(body: I2iCreateBody):
             "type": "t2i", "version": 1, "created": time.time(),
             "trigger": body.trigger.strip(),
             "scheme": scheme,
+            "series": series,
             "caption_mode": body.caption_mode or "long",
         }, ensure_ascii=False, indent=2) + "\n")
         return {"ok": True, **_t2i_detail(name, raw)}
@@ -7558,6 +7797,8 @@ def create_i2i_dataset(body: I2iCreateBody):
                              caption_mode=body.caption_mode, scheme=scheme)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    if series:
+        _set_dataset_series(name, series, update_jobs=False)
     return {"ok": True, **_i2i_detail(name, DATA_DIR / "raw" / name)}
 
 
@@ -7580,6 +7821,9 @@ def i2i_from_collections(body: I2iFromCollectionsBody):
         return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
     if body.scheme and not scheme_mod.is_known(body.scheme):
         return JSONResponse({"error": f"未知数据集 scheme: {body.scheme}"}, status_code=400)
+    series, series_error = _validate_series_input(body.series)
+    if series_error:
+        return JSONResponse({"error": series_error}, status_code=400)
     try:
         start_dir = _i2i_collection_dir(body.start, body.source)
         end_dir = _i2i_collection_dir(body.end, body.source)
@@ -7596,6 +7840,8 @@ def i2i_from_collections(body: I2iFromCollectionsBody):
         )
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    if series:
+        _set_dataset_series(name, series, update_jobs=False)
     return {"ok": True, **summary, **_i2i_detail(name, DATA_DIR / "raw" / name)}
 
 
@@ -7645,12 +7891,14 @@ async def import_into_dataset(name: str, files: list[UploadFile] = File(...),
     raw = DATA_DIR / "raw" / name
     if not (raw / "t2i.json").is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
+    old_series = _dataset_series(name)
     try:
         async with _stage_upload_payload(files) as staged:
             summary = import_dataset_dir(staged.root, raw, DATA_DIR / "dataset" / name,
                                          trigger=trigger, origin=staged.origin, append=True)
             _merge_pre_skipped(summary, staged.pre_skipped)
-            return {"ok": True, "name": name, **summary}
+            _apply_series_to_dataset_info(DATA_DIR / "dataset" / name, old_series)
+            return {"ok": True, "name": name, **summary, "series": old_series}
     except _UploadStageError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except (ValueError, OSError) as exc:
@@ -7766,10 +8014,15 @@ def i2i_build(name: str):
     raw = _i2i_raw(name)
     if raw is None:
         return JSONResponse({"error": "not found"}, status_code=404)
+    series = _dataset_series(name)
     try:
         info = i2i_store.build_i2i(raw, DATA_DIR / "dataset" / name)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    if series:
+        info["series"] = series
+        info_path = DATA_DIR / "dataset" / name / "dataset_info.json"
+        info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2))
     return {"ok": True, "info": info, **_i2i_detail(name, raw)}
 
 
@@ -7875,6 +8128,10 @@ def _delete_dataset_unlocked(name: str, raw: bool = False):
         raw_removed = True
         _drop_review_folder_metadata(name)
     shutil.rmtree(d)
+    if raw_dir.is_dir():
+        # the raw collection remains as its own (now ungrouped) record; deleting
+        # the dataset must not leave a ghost series member behind
+        _set_dataset_series(name, "", update_jobs=True)
     if not raw_dir.is_dir():
         _drop_review_folder_metadata(name)
     return {"ok": True, "raw_removed": raw_removed,
@@ -7934,6 +8191,7 @@ def merge_datasets(body: MergeDatasetsBody):
     target = root / name
     has_dataset = target.exists()
     has_raw = (DATA_DIR / "raw" / name).exists()
+    existing_target_series = _dataset_series(name) if has_dataset else ""
     if (has_dataset or has_raw) and not body.overwrite:
         return JSONResponse({"error": f"数据集「{name}」已存在"}, status_code=409)
     if body.overwrite:
@@ -8003,6 +8261,14 @@ def merge_datasets(body: MergeDatasetsBody):
                     if str(info.get("trigger") or "").strip()}
         trigger = body.trigger.strip() or (next(iter(triggers)) if len(triggers) == 1 else "")
         captioned = sum(1 for item in merged_items if item["captioned"])
+        source_series = [_dataset_series(source) for source in sources]
+        if source_series and source_series[0] and all(
+                value == source_series[0] for value in source_series):
+            merged_series = source_series[0]
+        elif has_dataset and existing_target_series:
+            merged_series = existing_target_series
+        else:
+            merged_series = ""
         merged_info = {
             "type": next(iter(types)),
             "trigger": trigger,
@@ -8011,6 +8277,8 @@ def merge_datasets(body: MergeDatasetsBody):
             "uncaptioned": len(merged_items) - captioned,
             "merged_from": sources,
         }
+        if merged_series:
+            merged_info["series"] = merged_series
         for key in ("edit_instruction", "caption_mode", "preset", "scheme"):
             values = {str(info.get(key) or "") for info in infos if info.get(key)}
             if len(values) == 1:
@@ -8041,7 +8309,8 @@ def merge_datasets(body: MergeDatasetsBody):
                 removed.append(source)
         return {"ok": True, "name": name, "images": len(merged_items),
                 "captioned": captioned, "sources": sources,
-                "deleted_sources": removed, "replaced": has_dataset}
+                "deleted_sources": removed, "replaced": has_dataset,
+                "series": merged_series}
     except (OSError, ValueError) as exc:
         shutil.rmtree(staging, ignore_errors=True)
         return JSONResponse({"error": f"合并失败：{exc}"}, status_code=400)
@@ -8122,6 +8391,7 @@ def _rebuild_dataset_unlocked(name: str, body: RebuildBody):
         return JSONResponse({"error": "not found"}, status_code=404)
     info = json.loads((d / "dataset_info.json").read_text()) \
         if (d / "dataset_info.json").exists() else {}
+    series = _dataset_series(name) or _series_from_metadata(info)
     raw_dir = Path(info.get("from") or "")
     if not raw_dir.is_dir():
         return JSONResponse({"error": "原始采集目录不存在，无法重建"}, status_code=400)
@@ -8133,16 +8403,28 @@ def _rebuild_dataset_unlocked(name: str, body: RebuildBody):
             new_info = i2i_store.build_i2i(raw_dir, d, trigger=trigger)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        changed = False
         if scheme:
             new_info["scheme"] = scheme
+            changed = True
+        if series:
+            new_info["series"] = series
+            changed = True
+        if changed:
             (d / "dataset_info.json").write_text(
                 json.dumps(new_info, ensure_ascii=False, indent=2))
         return {"ok": True, "info": new_info}
     build_dataset(raw_dir, d, trigger=trigger, scheme=scheme)
     new_info = json.loads((d / "dataset_info.json").read_text())
+    changed = False
     if info.get("cfg"):
         # keep the recorded fetch config so the fetch stage can still be re-run
         new_info["cfg"] = info["cfg"]
+        changed = True
+    if series:
+        new_info["series"] = series
+        changed = True
+    if changed:
         (d / "dataset_info.json").write_text(json.dumps(new_info, ensure_ascii=False, indent=2))
     return {"ok": True, "info": new_info}
 

@@ -8,6 +8,7 @@ export interface DatasetSummary {
   name: string;
   type?: 't2i' | 'i2i';
   scheme?: string;
+  series?: string;
   images: number;
   captioned: number;
   trigger: string;
@@ -92,6 +93,7 @@ export interface I2iFromCollectionsInput {
   start: string;
   end: string;
   trigger?: string;
+  series?: string;
   edit_instruction?: string;
   caption_mode?: string;
 }
@@ -135,6 +137,7 @@ export interface DatasetDetail {
   name: string;
   type?: 't2i' | 'i2i';
   scheme?: string;
+  series?: string;
   items: DatasetItem[];
   trigger: string;
   pending_sync?: PendingSync;
@@ -164,6 +167,7 @@ export interface DatasetConfigInput {
   name?: string;
   trigger?: string;
   scheme?: string;
+  series?: string;
   edit_instruction?: string;
   caption_mode?: string;
 }
@@ -174,6 +178,8 @@ export interface DatasetConfigResult {
   name: string;
   trigger: string;
   scheme?: string;
+  series?: string;
+  series_changed?: boolean;
   scheme_changed?: boolean;
   recaption_required?: boolean;
   renamed: boolean;
@@ -1211,6 +1217,7 @@ export interface ImportResult {
   name: string;
   imported: number;
   captioned: number;
+  series?: string;
   skipped?: Record<string, number>;
   near_duplicates?: Array<{ file: string }>;
 }
@@ -1260,6 +1267,7 @@ export interface MergeDatasetsResult {
   images: number;
   captioned: number;
   sources: string[];
+  series?: string;
   deleted_sources?: string[];
 }
 

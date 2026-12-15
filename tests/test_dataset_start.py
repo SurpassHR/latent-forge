@@ -80,6 +80,37 @@ def test_create_empty_t2i_rejects_duplicate(client):
     assert client.post("/api/datasets", json={"name": "fresh", "type": "t2i"}).status_code == 409
 
 
+def test_create_t2i_with_series_and_import_into_it_preserves_the_series(client):
+    r = client.post("/api/datasets", json={
+        "name": "fresh", "type": "t2i", "series": "  Miku Series  ",
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["series"] == "Miku Series"
+    cards = client.get("/api/datasets").json()
+    assert cards[0]["series"] == "Miku Series"
+
+    files = [
+        ("files", ("0000.png", png(), "image/png")),
+        ("files", ("0000.txt", b"girl\n", "text/plain")),
+    ]
+    r = client.post("/api/datasets/fresh/import/upload", files=files)
+    assert r.status_code == 200, r.text
+    assert client.get("/api/datasets/fresh").json()["series"] == "Miku Series"
+    cards = client.get("/api/datasets").json()
+    assert cards[0]["series"] == "Miku Series"
+
+
+def test_create_i2i_with_series_reads_back(client):
+    r = client.post("/api/datasets", json={
+        "name": "paired", "type": "i2i", "series": "Pairs",
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["series"] == "Pairs"
+    assert client.get("/api/datasets/paired").json()["series"] == "Pairs"
+    cards = client.get("/api/datasets").json()
+    assert cards[0]["name"] == "paired" and cards[0]["series"] == "Pairs"
+
+
 def test_delete_empty_t2i(client):
     assert client.post("/api/datasets", json={"name": "fresh", "type": "t2i"}).status_code == 200
     r = client.delete("/api/datasets/fresh")

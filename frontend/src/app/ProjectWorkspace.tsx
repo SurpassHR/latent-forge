@@ -175,6 +175,7 @@ export function ProjectWorkspace({
       dataset={dataset ? {
         name, trigger: dataset.trigger, type: dataset.type,
         scheme: dataset.scheme,
+        series: dataset.series,
         edit_instruction: dataset.edit_instruction,
         caption_mode: dataset.caption_mode,
       } : null}

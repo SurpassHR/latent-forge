@@ -84,6 +84,15 @@ def _marker_scheme(raw: Path) -> str:
     return ""
 
 
+def _marker_series(raw: Path) -> str:
+    """Display-only library series stored on a raw t2i/i2i marker."""
+    for name in ("t2i.json", "i2i.json"):
+        series = str(_load_json(raw / name).get("series") or "").strip()
+        if series:
+            return series
+    return ""
+
+
 def _recorded(info: dict, job: dict, field: str) -> str:
     """Where the studio records a setting: dataset_info first, then job.json.
 
@@ -137,6 +146,10 @@ def overview(data_dir: Path, name: str) -> dict:
     stamps = [p.stat().st_mtime for p in (raw, dataset) if p.is_dir()]
 
     scheme = _recorded(info, job, "scheme") or _marker_scheme(raw)
+    raw_info = _load_json(raw / "dataset_info.json")
+    series = (_recorded(info, job, "series")
+              or str(raw_info.get("series") or "").strip()
+              or _marker_series(raw))
     return {
         "name": name,
         "raw_dir": str(raw) if raw.is_dir() else None,
@@ -151,6 +164,7 @@ def overview(data_dir: Path, name: str) -> dict:
         "built": built,
         "trigger": _recorded(info, job, "trigger"),
         "scheme": scheme_mod.normalize(scheme),
+        "series": series,
         "preset": _recorded(info, job, "preset"),
         "job_status": str(job.get("status") or ""),
         "parked": bool(job.get("parked")),

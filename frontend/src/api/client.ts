@@ -136,10 +136,10 @@ class ApiStudioDataSource implements StudioDataSource {
   getDataset(name: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}`);
   }
-  createI2iDataset(input: { name: string; trigger?: string; scheme?: string; edit_instruction?: string; caption_mode?: string }) {
+  createI2iDataset(input: { name: string; trigger?: string; scheme?: string; series?: string; edit_instruction?: string; caption_mode?: string }) {
     return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 'i2i' });
   }
-  createT2iDataset(input: { name: string; trigger?: string; scheme?: string; caption_mode?: string }) {
+  createT2iDataset(input: { name: string; trigger?: string; scheme?: string; series?: string; caption_mode?: string }) {
     return json<DatasetDetail>('/api/datasets', 'POST', { ...input, type: 't2i' });
   }
   createI2iFromCollections(input: I2iFromCollectionsInput) {
@@ -511,11 +511,12 @@ class ApiStudioDataSource implements StudioDataSource {
     const query = trigger.trim() ? `?trigger=${encodeURIComponent(trigger.trim())}` : '';
     return `/api/datasets/${pathPart(name)}/export${query}`;
   }
-  async importDataset(files: File[], name: string, trigger: string) {
+  async importDataset(files: File[], name: string, trigger: string, series = '') {
     const form = new FormData();
     files.forEach((file) => form.append('files', file, (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name));
     form.append('name', name);
     form.append('trigger', trigger);
+    form.append('series', series);
     return request<ImportResult>('/api/datasets/import/upload', {
       method: 'POST',
       body: form,

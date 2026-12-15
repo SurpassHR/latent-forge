@@ -13,10 +13,11 @@ import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
 import { workspaceStagePath } from '../../app/workspaceRoutes';
 import { queryKeys } from '../../app/query';
 import { formatDate, formatPercent, nextProjectStage, projectProgress, stageLabel } from '../../lib/project';
-import type { DatasetSummary } from '../../api/types';
+import type { DatasetSummary, JobSummary } from '../../api/types';
 import { DatasetConfigModal } from '../../components/DatasetConfigModal';
 import { ImportPicker } from '../../components/ImportPicker';
 import { Thumbnail } from '../../components/Thumbnail';
+import { collectSeriesOptions, SeriesField, seriesNameError } from '../../components/SeriesField';
 import styles from './LibraryPage.module.css';
 
 type LibraryFilter = 'all' | 'active' | 'review' | 'ready' | 'orphan';
@@ -43,6 +44,7 @@ export function LibraryPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [importName, setImportName] = useState('');
   const [importTrigger, setImportTrigger] = useState('');
+  const [importSeries, setImportSeries] = useState('');
   const [importFiles, setImportFiles] = useState<File[]>([]);
   const [importing, setImporting] = useState(false);
   const [i2iOpen, setI2iOpen] = useState(false);
@@ -50,6 +52,7 @@ export function LibraryPage() {
   const [i2iName, setI2iName] = useState('');
   const [i2iTrigger, setI2iTrigger] = useState('');
   const [i2iScheme, setI2iScheme] = useState('anime_character');
+  const [i2iSeries, setI2iSeries] = useState('');
   const [i2iInstruction, setI2iInstruction] = useState('');
   const [creatingI2i, setCreatingI2i] = useState(false);
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
@@ -67,8 +70,10 @@ export function LibraryPage() {
   const [mergeOverwrite, setMergeOverwrite] = useState(false);
   const [mergeDeleteSources, setMergeDeleteSources] = useState(true);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [collapsedSeries, setCollapsedSeries] = useState<string[]>([]);
   const datasets = datasetsQuery.data ?? [];
   const jobs = jobsQuery.data ?? [];
+  const seriesOptions = useMemo(() => collectSeriesOptions(datasets), [datasets]);
   const selectedDatasets = datasets.filter((dataset) => selectedNames.includes(dataset.name));
   const selectedTypes = new Set(selectedDatasets.map((dataset) => dataset.type || 't2i'));
   const canMerge = selectedDatasets.length >= 2
@@ -85,11 +90,14 @@ export function LibraryPage() {
       : '这个名字被一个未组装的采集占用，换一个名字'
     : datasetNameError(mergeName, nameTaken));
   const newNameIssue = createError ?? datasetNameError(i2iName, nameTaken);
+  const i2iSeriesError = seriesNameError(i2iSeries);
+  const importSeriesError = seriesNameError(importSeries);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     return datasets.filter((dataset) => {
-      if (term && !dataset.name.toLowerCase().includes(term)) return false;
+      if (term && !dataset.name.toLowerCase().includes(term)
+          && !(dataset.series || '').toLowerCase().includes(term)) return false;
       if (filter === 'active') return Boolean(dataset.live);
       if (filter === 'review') return dataset.stage_status === 'review' || jobs.some((job) => job.name === dataset.name && job.status === 'review');
       if (filter === 'ready') return dataset.built && dataset.captioned === dataset.images;
@@ -97,6 +105,30 @@ export function LibraryPage() {
       return true;
     });
   }, [datasets, filter, jobs, query]);
+
+  const grouped = useMemo(() => {
+    const bySeries = new Map<string, DatasetSummary[]>();
+    const ungrouped: DatasetSummary[] = [];
+    for (const dataset of filtered) {
+      const series = dataset.series?.trim() || '';
+      if (!series) {
+        ungrouped.push(dataset);
+        continue;
+      }
+      const bucket = bySeries.get(series);
+      if (bucket) bucket.push(dataset);
+      else bySeries.set(series, [dataset]);
+    }
+    return {
+      series: [...bySeries.entries()].map(([name, items]) => ({ name, items })),
+      ungrouped,
+    };
+  }, [filtered]);
+
+  const indexByName = useMemo(
+    () => new Map(filtered.map((dataset, index) => [dataset.name, index])),
+    [filtered],
+  );
 
   const openProject = (dataset: DatasetSummary) => {
     navigate(`/project/${encodeURIComponent(dataset.name)}/${nextProjectStage(dataset)}`);
@@ -177,12 +209,15 @@ export function LibraryPage() {
   };
 
   const importDataset = async () => {
-    if (!importFiles.length) return;
+    if (!importFiles.length || importSeriesError) return;
     setImporting(true);
     try {
-      const result = await source.importDataset(importFiles, importName.trim(), importTrigger.trim());
+      const result = await source.importDataset(
+        importFiles, importName.trim(), importTrigger.trim(), importSeries.trim(),
+      );
       await client.invalidateQueries({ queryKey: queryKeys.datasets });
       setImportOpen(false);
+      setImportSeries('');
       pushToast({ message: `已导入「${result.name}」：${result.imported} 张`, tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '导入失败', tone: 'danger' });
@@ -193,7 +228,7 @@ export function LibraryPage() {
 
   const createI2i = async () => {
     const name = i2iName.trim();
-    if (!name || creatingI2i || newNameIssue) return;
+    if (!name || creatingI2i || newNameIssue || i2iSeriesError) return;
     setCreatingI2i(true);
     setCreateError(null);
     try {
@@ -202,18 +237,21 @@ export function LibraryPage() {
           name,
           trigger: i2iTrigger.trim(),
           scheme: i2iScheme,
+          series: i2iSeries.trim(),
         });
       } else {
         await source.createI2iDataset({
           name,
           trigger: i2iTrigger.trim(),
           scheme: i2iScheme,
+          series: i2iSeries.trim(),
           edit_instruction: i2iInstruction.trim(),
         });
       }
       await client.invalidateQueries({ queryKey: queryKeys.datasets });
       setI2iOpen(false);
       setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+      setI2iSeries('');
       setI2iScheme(schemesQuery.data?.default || 'anime_character');
       pushToast({ message: `已创建${newType === 't2i' ? ' t2i' : ' i2i'} 数据集「${name}」`, tone: 'success' });
       navigate(`/project/${encodeURIComponent(name)}/${newType === 't2i' ? 'start' : 'pairs'}`);
@@ -229,10 +267,32 @@ export function LibraryPage() {
   const openNew = () => {
     setNewType('t2i');
     setI2iName(''); setI2iTrigger(''); setI2iInstruction('');
+    setI2iSeries('');
     setI2iScheme(schemesQuery.data?.default || 'anime_character');
     setCreateError(null);
     setI2iOpen(true);
   };
+
+  const toggleSeries = (series: string) => {
+    setCollapsedSeries((current) => current.includes(series)
+      ? current.filter((item) => item !== series)
+      : [...current, series]);
+  };
+
+  const renderCard = (dataset: DatasetSummary) => (
+    <DatasetCard
+      key={dataset.name}
+      dataset={dataset}
+      index={indexByName.get(dataset.name) ?? 0}
+      selected={selectedNames.includes(dataset.name)}
+      selectionMode={selectedNames.length > 0}
+      onToggleSelect={() => toggleSelect(dataset.name)}
+      onOpen={() => openProject(dataset)}
+      onContinueReview={() => navigate(`/project/${encodeURIComponent(dataset.name)}/curate`)}
+      onDelete={() => { setDeleteRaw(false); setPendingProject(dataset); }}
+      onConfigure={() => setConfigProject(dataset)}
+    />
+  );
 
   const activeCount = datasets.filter((dataset) => dataset.live).length;
   const readyCount = datasets.filter((dataset) => dataset.built && dataset.captioned === dataset.images).length;
@@ -285,9 +345,9 @@ export function LibraryPage() {
               <div className={styles.headerActions}>
                 <label className={styles.searchBox}>
                   <Icon name="search" size={14} />
-                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名" />
+                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目名或系列名" />
                 </label>
-                <Button icon="upload" onClick={() => setImportOpen(true)}>导入 kohya</Button>
+                <Button icon="upload" onClick={() => { setImportSeries(''); setImportOpen(true); }}>导入 kohya</Button>
                 <Button variant="primary" icon="plus" onClick={openNew}>新建</Button>
               </div>
             }
@@ -319,21 +379,49 @@ export function LibraryPage() {
               {datasets.length ? '换一个关键词或筛选条件。' : '从数据源抓取图片，审核、打标后就能在这里组装成 kohya 数据集。'}
             </EmptyState>
           ) : (
-            <div className={styles.grid}>
-              {filtered.map((dataset, index) => (
-                <DatasetCard
-                  key={dataset.name}
-                  dataset={dataset}
-                  index={index}
-                  selected={selectedNames.includes(dataset.name)}
-                  selectionMode={selectedNames.length > 0}
-                  onToggleSelect={() => toggleSelect(dataset.name)}
-                  onOpen={() => openProject(dataset)}
-                  onContinueReview={() => navigate(`/project/${encodeURIComponent(dataset.name)}/curate`)}
-                  onDelete={() => { setDeleteRaw(false); setPendingProject(dataset); }}
-                  onConfigure={() => setConfigProject(dataset)}
-                />
-              ))}
+            <div className={styles.libraryGroups}>
+              {grouped.series.map((group, groupIndex) => {
+                const collapsed = collapsedSeries.includes(group.name);
+                const panelId = `series-panel-${groupIndex}`;
+                const titleId = `series-title-${groupIndex}`;
+                return (
+                  <section key={group.name} className={styles.seriesSection} aria-labelledby={titleId}>
+                    <button
+                      type="button"
+                      className={styles.seriesHeader}
+                      onClick={() => toggleSeries(group.name)}
+                      aria-expanded={!collapsed}
+                      aria-controls={panelId}
+                      aria-label={`${group.name} 系列目录，${group.items.length} 个数据集，${seriesStatusSummary(group.items, jobs)}，${collapsed ? '已收起' : '已展开'}`}
+                    >
+                      <span className={`${styles.seriesChevron} ${collapsed ? '' : styles.seriesChevronOpen}`}>
+                        <Icon name="chevron-right" size={14} />
+                      </span>
+                      <span className={styles.seriesFolder}><Icon name="folder" size={16} /></span>
+                      <span id={titleId} className={styles.seriesName}>{group.name}</span>
+                      <span className={styles.seriesCount}>{group.items.length} 个数据集</span>
+                      <span className={styles.seriesSummary}>{seriesStatusSummary(group.items, jobs)}</span>
+                    </button>
+                    <div id={panelId} className={styles.seriesBody} hidden={collapsed}>
+                      <div className={styles.grid}>{group.items.map(renderCard)}</div>
+                    </div>
+                  </section>
+                );
+              })}
+              {grouped.ungrouped.length > 0 && (
+                grouped.series.length > 0 ? (
+                  <section className={styles.ungroupedSection} aria-label="未分组数据集">
+                    <div className={styles.ungroupedHeader}>
+                      <span className={styles.seriesFolder}><Icon name="folder" size={15} /></span>
+                      <span className={styles.seriesName}>未分组</span>
+                      <span className={styles.seriesCount}>{grouped.ungrouped.length} 个数据集</span>
+                    </div>
+                    <div className={styles.grid}>{grouped.ungrouped.map(renderCard)}</div>
+                  </section>
+                ) : (
+                  <div className={styles.grid}>{grouped.ungrouped.map(renderCard)}</div>
+                )
+              )}
             </div>
           )}
         </Page>
@@ -346,7 +434,7 @@ export function LibraryPage() {
         footer={
           <>
             <Button onClick={() => setImportOpen(false)} disabled={importing}>取消</Button>
-            <Button variant="primary" onClick={importDataset} disabled={!importFiles.length || importing}>
+            <Button variant="primary" onClick={importDataset} disabled={!importFiles.length || importing || Boolean(importSeriesError)}>
               {importing ? '导入中…' : '导入'}
             </Button>
           </>
@@ -361,6 +449,7 @@ export function LibraryPage() {
           <Field label="触发词" hint="可选">
             <Input value={importTrigger} onChange={(event) => setImportTrigger(event.target.value)} placeholder="例如 miku" />
           </Field>
+          <SeriesField value={importSeries} onChange={setImportSeries} options={seriesOptions} />
         </div>
       </Modal>
 
@@ -371,7 +460,7 @@ export function LibraryPage() {
         footer={
           <>
             <Button onClick={() => setI2iOpen(false)} disabled={creatingI2i}>取消</Button>
-            <Button variant="primary" icon="check" onClick={() => void createI2i()} disabled={!i2iName.trim() || creatingI2i || Boolean(newNameIssue)}>
+            <Button variant="primary" icon="check" onClick={() => void createI2i()} disabled={!i2iName.trim() || creatingI2i || Boolean(newNameIssue) || Boolean(i2iSeriesError)}>
               {creatingI2i ? '创建中…' : (newType === 't2i' ? '创建并开始' : '创建并去配对')}
             </Button>
           </>
@@ -402,6 +491,7 @@ export function LibraryPage() {
               ))}
             </Select>
           </Field>
+          <SeriesField value={i2iSeries} onChange={setI2iSeries} options={seriesOptions} />
           {newType === 'i2i' && (
             <Field label="Edit 指令" hint="只用于 Fizgig 预览，不写入 caption；留空则用第一张 end caption">
               <Input value={i2iInstruction} onChange={(event) => setI2iInstruction(event.target.value)} placeholder="例如 turn this into a photorealistic photo" />
@@ -498,6 +588,7 @@ export function LibraryPage() {
           try {
             await source.deleteDataset(pendingProject.name, deleteRaw);
             await client.invalidateQueries({ queryKey: queryKeys.datasets });
+            setSelectedNames((current) => current.filter((name) => name !== pendingProject.name));
             pushToast({ message: `已删除数据集「${pendingProject.name}」`, tone: 'success' });
           } catch (error) {
             pushToast({ message: error instanceof Error ? error.message : '删除失败', tone: 'danger' });
@@ -518,14 +609,37 @@ export function LibraryPage() {
         dataset={configProject ? {
           name: configProject.name, trigger: configProject.trigger,
           scheme: configProject.scheme,
+          series: configProject.series,
           type: configProject.type, edit_instruction: configProject.edit_instruction,
           caption_mode: configProject.i2i?.caption_mode,
         } : null}
         open={Boolean(configProject)}
         onClose={() => setConfigProject(null)}
+        onSaved={(result) => {
+          if (result.renamed && configProject) {
+            setSelectedNames((current) => current.map((name) => (
+              name === configProject.name ? result.name : name
+            )));
+          }
+        }}
       />
     </>
   );
+}
+
+function seriesStatusSummary(items: DatasetSummary[], jobs: JobSummary[]): string {
+  const review = items.filter((dataset) => dataset.stage_status === 'review'
+    || jobs.some((job) => job.name === dataset.name && job.status === 'review')).length;
+  const active = items.filter((dataset) => dataset.live).length;
+  const running = Math.max(0, active - review);
+  const ready = items.filter((dataset) => dataset.built && dataset.captioned === dataset.images).length;
+  const orphan = items.filter((dataset) => dataset.orphan).length;
+  const parts: string[] = [];
+  if (review) parts.push(`${review} 待审核`);
+  if (running) parts.push(`${running} 进行中`);
+  if (ready) parts.push(`${ready} 可训练`);
+  if (orphan) parts.push(`${orphan} 待恢复`);
+  return parts.join(' · ') || '待整理';
 }
 
 function DatasetCard({
@@ -576,7 +690,7 @@ function DatasetCard({
         : { label: '采集记录', tone: 'warn' as const };
 
   return (
-    <article className={`${styles.card} ${selected ? styles.cardSelected : ''}`} style={{ animationDelay: `${Math.min(index, 8) * 28}ms` }}>
+    <article aria-label={`数据集 ${dataset.name}`} className={`${styles.card} ${selected ? styles.cardSelected : ''}`} style={{ animationDelay: `${Math.min(index, 8) * 28}ms` }}>
       <button
         type="button"
         className={styles.selectBox}
@@ -590,7 +704,7 @@ function DatasetCard({
         type="button"
         className={styles.cover}
         onClick={selectionMode ? onToggleSelect : onOpen}
-        aria-label={selectionMode ? `${selected ? '取消选择' : '选择'} ${dataset.name}` : `打开 ${dataset.name}`}
+        aria-label={selectionMode ? `${selected ? '取消选择' : '选择'} ${dataset.name} 封面` : `打开 ${dataset.name}`}
       >
         {dataset.cover
           ? <Thumbnail src={dataset.cover} thumb={source.thumbUrl(dataset.cover, dataset.mtime, 640)} copySrc={dataset.cover} alt="" fit="cover" />

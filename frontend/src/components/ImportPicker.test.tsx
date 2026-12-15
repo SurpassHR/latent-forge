@@ -175,7 +175,7 @@ describe('dataset import dialogs', () => {
     expect(within(dialog).getByText('已选择 2 个文件')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: '导入' }));
 
-    expect(importDataset).toHaveBeenCalledWith(picked, 'miku_import', 'miku');
+    expect(importDataset).toHaveBeenCalledWith(picked, 'miku_import', 'miku', '');
     expect(within(dialog).getByRole('button', { name: '导入中…' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
     resolveImport({ name: 'miku_import', imported: 2, captioned: 2 });

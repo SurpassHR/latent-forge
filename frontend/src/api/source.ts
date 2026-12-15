@@ -109,8 +109,8 @@ export interface StudioDataSource {
   readonly mode: 'api' | 'preview';
   listDatasets(): Promise<DatasetSummary[]>;
   getDataset(name: string): Promise<DatasetDetail>;
-  createI2iDataset(input: { name: string; trigger?: string; scheme?: string; edit_instruction?: string; caption_mode?: string }): Promise<DatasetDetail>;
-  createT2iDataset(input: { name: string; trigger?: string; scheme?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createI2iDataset(input: { name: string; trigger?: string; scheme?: string; series?: string; edit_instruction?: string; caption_mode?: string }): Promise<DatasetDetail>;
+  createT2iDataset(input: { name: string; trigger?: string; scheme?: string; series?: string; caption_mode?: string }): Promise<DatasetDetail>;
   createI2iFromCollections(input: I2iFromCollectionsInput): Promise<DatasetDetail & { warnings?: string[] }>;
   addI2iCollections(name: string, start: string, end: string): Promise<DatasetDetail & { warnings?: string[] }>;
   importIntoDataset(name: string, files: File[], trigger: string): Promise<ImportResult>;
@@ -215,7 +215,7 @@ export interface StudioDataSource {
   hfDownloadCommand(repo: string, path: string, tool?: 'curl' | 'wget' | 'aria2c'):
     Promise<{ command: string; url: string; file: string; tool?: string }>;
   exportUrl(name: string, trigger: string): string;
-  importDataset(files: File[], name: string, trigger: string): Promise<ImportResult>;
+  importDataset(files: File[], name: string, trigger: string, series?: string): Promise<ImportResult>;
 
   getFizgig(): Promise<FizgigState>;
   saveFizgig(input: FizgigConnectionInput): Promise<FizgigState>;

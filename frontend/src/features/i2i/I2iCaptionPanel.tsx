@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { useJobs, useJobStream } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { queryKeys } from '../../app/query';
@@ -14,12 +15,19 @@ type SideChoice = 'both' | 'start' | 'end';
 type CaptionMode = 'long' | 'casual' | 'booru' | 'sd' | 'instruction';
 type PairFilter = 'all' | 'uncaptioned' | 'instruction';
 
+function i2iImageUrl(name: string, side: 'start' | 'end', file: string, finalized: boolean): string {
+  const datasetPath = `/data/raw/${encodeURIComponent(name)}`;
+  const sidePath = `${side}/${encodeURIComponent(file)}`;
+  return finalized ? `${datasetPath}/${sidePath}` : `${datasetPath}/_i2i/inbox/${sidePath}`;
+}
+
 export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: DatasetDetail }) {
   const source = useStudioSource();
   const client = useQueryClient();
   const jobsQuery = useJobs();
   const { pushToast } = useToast();
   const state = dataset.i2i;
+  const finalized = Boolean(state?.finalized);
   const [side, setSide] = useState<SideChoice>('both');
   const [mode, setMode] = useState<CaptionMode>((state?.caption_mode as CaptionMode) || 'long');
   const [force, setForce] = useState(false);
@@ -45,9 +53,7 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
     if (pairFilter === 'instruction') return Boolean(pair.instruction);
     return true;
   });
-  const rawUrl = (side: 'start' | 'end', file: string) => (
-    `/data/raw/${encodeURIComponent(name)}/${side}/${encodeURIComponent(file)}`
-  );
+  const imageUrl = (side: 'start' | 'end', file: string) => i2iImageUrl(name, side, file, finalized);
   const instructionPairs = instructionReport?.pairs ?? [];
   const instructionOutcomes = new Map(instructionPairs.map((row) => [row.pair, row]));
 
@@ -235,6 +241,17 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
             ? '按 pair 写入编辑指令；可先分析像素差异、检查退化 pair 和超尺寸提示，再正式写入。'
             : 'start 与 end 都跑 JoyCaption 内容描述；Edit 指令请在处理模式中选择 instruction。'}
         />
+        {state && !state.finalized && (
+          <section className={styles.inboxNotice} aria-label="未完成配对提示">
+            <div className={styles.inboxNoticeText}>
+              <strong>尚未完成配对</strong>
+              <span>当前预览来自 _i2i/inbox；完成配对后才能保存手动打标 / 开始打标。</span>
+            </div>
+            <Link className={styles.inboxNoticeLink} to={`/project/${encodeURIComponent(name)}/pairs`}>
+              去配对页完成配对 →
+            </Link>
+          </section>
+        )}
         <div className={styles.stats}>
           <div className={styles.stat}><b>{pairs}</b><span>配对</span></div>
           <div className={styles.stat}><b>{state?.sides.start.captioned ?? 0}/{pairs}</b><span>START 已打标</span></div>
@@ -328,23 +345,29 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
                   <div className={styles.pairImages}>
                     {(['start', 'end'] as const).map((sideName) => {
                       const file = sideName === 'start' ? pair.start : pair.end;
+                      const fullUrl = imageUrl(sideName, file);
                       const caption = sideName === 'start' ? pair.start_caption : pair.end_caption;
                       const done = sideName === 'start' ? pair.start_captioned : pair.end_captioned;
                       return (
                         <figure className={styles.pairImage} key={sideName}>
                           <div className={styles.pairThumb}>
                             <a
-                              href={rawUrl(sideName, file)}
+                              href={fullUrl}
                               target="_blank"
                               rel="noreferrer"
                               title={`打开原图 ${file}`}
                             >
                               <Thumbnail
-                                src={rawUrl(sideName, file)}
-                                thumb={source.thumbUrl(rawUrl(sideName, file), undefined, 420)}
-                                copySrc={rawUrl(sideName, file)}
+                                src={fullUrl}
+                                thumb={source.thumbUrl(fullUrl, undefined, 420)}
+                                copySrc={fullUrl}
                                 alt={`${pair.id} ${sideName} ${file}`}
                                 fit="contain"
+                                fallback={(
+                                  <span className={styles.pairThumbFallback}>
+                                    图片文件未找到，请完成配对或检查文件
+                                  </span>
+                                )}
                               />
                             </a>
                           </div>

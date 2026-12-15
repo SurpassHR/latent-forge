@@ -66,9 +66,35 @@ const dataset: DatasetDetail = {
   i2i,
 };
 
-function renderPanel(configure?: (source: ReturnType<typeof createPreviewDataSource>) => void) {
+const unfinalizedDataset: DatasetDetail = {
+  ...dataset,
+  i2i: {
+    ...i2i,
+    finalized: false,
+    sides: {
+      start: { ...i2i.sides.start, finalized: 0 },
+      end: { ...i2i.sides.end, finalized: 0 },
+    },
+  },
+};
+
+function installThumbUrls(source: ReturnType<typeof createPreviewDataSource>) {
+  source.thumbUrl = (url: string, _version?: number | string, width = 360) => {
+    if (!url.startsWith('/data/')) return url;
+    const params = new URLSearchParams({
+      path: url.slice('/data/'.length),
+      w: String(width),
+    });
+    return `/api/thumb?${params.toString()}`;
+  };
+}
+
+function renderPanel(
+  configure?: (source: ReturnType<typeof createPreviewDataSource>) => void,
+  panelDataset: DatasetDetail = dataset,
+) {
   const source = createPreviewDataSource();
-  source.getDataset = async (name) => (name === 'i2i_demo' ? dataset : Promise.reject(new Error('missing')));
+  source.getDataset = async (name) => (name === panelDataset.name ? panelDataset : Promise.reject(new Error('missing')));
   configure?.(source);
   render(
     <DataSourceProvider source={source}>
@@ -76,7 +102,7 @@ function renderPanel(configure?: (source: ReturnType<typeof createPreviewDataSou
         <MemoryRouter initialEntries={['/project/i2i_demo/caption']}>
           <StudioProvider labels={appLabels}>
             <Routes>
-              <Route path="/project/:name/caption" element={<I2iCaptionPanel name="i2i_demo" dataset={dataset} />} />
+              <Route path="/project/:name/caption" element={<I2iCaptionPanel name={panelDataset.name} dataset={panelDataset} />} />
             </Routes>
           </StudioProvider>
         </MemoryRouter>
@@ -86,6 +112,70 @@ function renderPanel(configure?: (source: ReturnType<typeof createPreviewDataSou
 }
 
 describe('I2iCaptionPanel image list', () => {
+  it('loads unfinalized pair images from the inbox and links to the pairing stage', async () => {
+    renderPanel(installThumbUrls, unfinalizedDataset);
+
+    expect(await screen.findByText('anime start caption')).toBeInTheDocument();
+    expect(screen.getByText(/当前预览来自 _i2i\/inbox/)).toBeInTheDocument();
+    expect(screen.getByText(/完成配对后才能保存手动打标 \/ 开始打标/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /去配对页完成配对/ })).toHaveAttribute('href', '/project/i2i_demo/pairs');
+    for (const button of screen.getAllByRole('button', { name: '预览指令' })) {
+      expect(button).toBeDisabled();
+    }
+
+    const expected = [
+      ['0001', 'start', 'start_a.png'],
+      ['0001', 'end', 'end_a.png'],
+      ['0002', 'start', 'start_b.png'],
+      ['0002', 'end', 'end_b.png'],
+    ] as const;
+    for (const [pairId, side, file] of expected) {
+      const image = screen.getByRole('img', { name: `${pairId} ${side} ${file}` });
+      const fullUrl = `/data/raw/i2i_demo/_i2i/inbox/${side}/${file}`;
+      const thumb = new URL(image.getAttribute('src') || '', 'http://localhost');
+      expect(thumb.pathname).toBe('/api/thumb');
+      expect(thumb.searchParams.get('path')).toBe(`raw/i2i_demo/_i2i/inbox/${side}/${file}`);
+      expect(thumb.searchParams.get('w')).toBe('420');
+      expect(image).toHaveAttribute('data-copy-src', fullUrl);
+      expect(image.closest('a')).toHaveAttribute('href', fullUrl);
+    }
+  });
+
+  it('keeps finalized pair images on the raw start/end paths', async () => {
+    renderPanel(installThumbUrls);
+
+    expect(await screen.findByText('anime start caption')).toBeInTheDocument();
+    expect(screen.queryByText(/当前预览来自 _i2i\/inbox/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /去配对页完成配对/ })).not.toBeInTheDocument();
+
+    const expected = [
+      ['0001', 'start', 'start_a.png'],
+      ['0001', 'end', 'end_a.png'],
+      ['0002', 'start', 'start_b.png'],
+      ['0002', 'end', 'end_b.png'],
+    ] as const;
+    for (const [pairId, side, file] of expected) {
+      const image = screen.getByRole('img', { name: `${pairId} ${side} ${file}` });
+      const fullUrl = `/data/raw/i2i_demo/${side}/${file}`;
+      const thumb = new URL(image.getAttribute('src') || '', 'http://localhost');
+      expect(thumb.pathname).toBe('/api/thumb');
+      expect(thumb.searchParams.get('path')).toBe(`raw/i2i_demo/${side}/${file}`);
+      expect(thumb.searchParams.get('w')).toBe('420');
+      expect(image).toHaveAttribute('data-copy-src', fullUrl);
+      expect(image.closest('a')).toHaveAttribute('href', fullUrl);
+    }
+  });
+
+  it('shows a readable fallback instead of a broken image when loading fails', async () => {
+    renderPanel(installThumbUrls, unfinalizedDataset);
+    await screen.findByText('anime start caption');
+
+    fireEvent.error(screen.getByRole('img', { name: '0001 start start_a.png' }));
+
+    expect(await screen.findByText('图片文件未找到，请完成配对或检查文件')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: '0001 start start_a.png' })).not.toBeInTheDocument();
+  });
+
   it('shows both image sides and their captions or instructions', async () => {
     renderPanel();
 

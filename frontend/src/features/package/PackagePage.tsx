@@ -16,7 +16,14 @@ import { useToast } from '@xmsthc/studio-ui';
 import { formatDate } from '../../lib/project';
 import { formatResolution, useImageSize } from '../../lib/image';
 import { MediaViewport } from '../../components/MediaPreview';
+import { useClipboardPasteListener, useImagePasteMenu } from '../../components/ImagePasteMenu';
 import { Thumbnail } from '../../components/Thumbnail';
+import {
+  IMAGE_INPUT_ACCEPT,
+  NO_SUPPORTED_IMAGE_MESSAGE,
+  filterSupportedImages,
+  readImageInputFiles,
+} from '../../lib/clipboard';
 import { I2iPackagePanel } from '../i2i/I2iPackagePanel';
 import styles from './PackagePage.module.css';
 
@@ -245,16 +252,35 @@ export function PackagePage() {
   };
 
   const upload = async (files: File[]) => {
-    if (!files.length) return;
+    const images = filterSupportedImages(files);
+    if (!images.length) {
+      pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
+      return;
+    }
     setBusy('upload');
     try {
-      await source.uploadItems(name, files);
+      await source.uploadItems(name, images);
       await refresh();
-      pushToast({ message: `已上传 ${files.length} 张`, tone: 'success' });
+      pushToast({ message: `已上传 ${images.length} 张`, tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '上传失败', tone: 'danger' });
     } finally { setBusy(null); }
   };
+
+  const pasteEnabled = dataset?.type !== 'i2i' && built;
+  const packagePaste = useImagePasteMenu({
+    label: '粘贴图片',
+    onFiles: upload,
+    disabled: !pasteEnabled,
+    busy: busy === 'upload',
+  });
+  const resolvePackagePasteTarget = () => (pasteEnabled ? true : null);
+  const handlePackagePasteEvent = (files: File[]) => packagePaste.acceptPasteFiles(files, 'event');
+  useClipboardPasteListener({
+    enabled: pasteEnabled,
+    resolveTarget: resolvePackagePasteTarget,
+    onPaste: handlePackagePasteEvent,
+  });
 
   const openItem = (item: DatasetItem) => {
     setEditorItem(item);
@@ -413,38 +439,45 @@ export function PackagePage() {
                 </div>
               </div>
 
-              {items.length === 0 ? (
-                <EmptyState icon="package" title="数据集里没有图片" />
-              ) : (
-                <div className={styles.grid}>
-                  {items.map((item, index) => (
-                    <button type="button" className={styles.item} key={item.file} onClick={() => openItem(item)}>
-                      <div className={styles.itemImage}>
-                        <Thumbnail
-                          src={item.effective_url || item.url}
-                          thumb={source.thumbUrl(item.effective_url || item.url, dataset?.mtime)}
-                          copySrc={item.effective_url || item.url}
-                          alt={item.file}
-                          fit="cover"
-                        />
-                        <span className={styles.itemIndex}>{String(index + 1).padStart(3, '0')}</span>
-                        {item.effective_width && item.effective_height && (
-                          <span className={styles.itemSize}>{item.effective_width} × {item.effective_height}</span>
-                        )}
-                        {item.stale && <span className={styles.itemStale}>高清待重建</span>}
-                        {!item.captioned && <span className={styles.itemMissing}>未打标</span>}
-                      </div>
-                      <div className={styles.itemCaption}>{item.caption || '（空描述）'}</div>
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className={styles.pasteArea} data-paste-area="package" onContextMenu={packagePaste.openPasteMenu}>
+                {items.length === 0 ? (
+                  <EmptyState icon="package" title="数据集里没有图片" />
+                ) : (
+                  <div className={styles.grid}>
+                    {items.map((item, index) => (
+                      <button type="button" className={styles.item} key={item.file} onClick={() => openItem(item)}>
+                        <div className={styles.itemImage}>
+                          <Thumbnail
+                            src={item.effective_url || item.url}
+                            thumb={source.thumbUrl(item.effective_url || item.url, dataset?.mtime)}
+                            copySrc={item.effective_url || item.url}
+                            alt={item.file}
+                            fit="cover"
+                          />
+                          <span className={styles.itemIndex}>{String(index + 1).padStart(3, '0')}</span>
+                          {item.effective_width && item.effective_height && (
+                            <span className={styles.itemSize}>{item.effective_width} × {item.effective_height}</span>
+                          )}
+                          {item.stale && <span className={styles.itemStale}>高清待重建</span>}
+                          {!item.captioned && <span className={styles.itemMissing}>未打标</span>}
+                        </div>
+                        <div className={styles.itemCaption}>{item.caption || '（空描述）'}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </>
           )}
         </Page>
       </ProjectWorkspace>
 
-      <input ref={folderInput} type="file" multiple accept=".jpg,.jpeg,.png,.webp" hidden onChange={(event) => void upload([...(event.target.files || [])])} />
+      {packagePaste.menu}
+      <input ref={folderInput} type="file" multiple accept={IMAGE_INPUT_ACCEPT} hidden onChange={(event) => {
+        const { files, rejected } = readImageInputFiles(event.currentTarget);
+        if (files.length) void upload(files);
+        else if (rejected.length) pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
+      }} />
 
       <Modal
         open={Boolean(editorItem)}

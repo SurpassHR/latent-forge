@@ -2,10 +2,26 @@ import { createRef } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StudioProvider } from '@xmsthc/studio-ui';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appLabels } from '../app/uiLabels';
 import { LightboxImage } from './LightboxImage';
 import { Thumbnail } from './Thumbnail';
+
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+  else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+});
+
+class FakeClipboardItem {
+  readonly types: string[];
+  constructor(readonly data: Record<string, Blob>) {
+    this.types = Object.keys(data);
+  }
+}
 
 describe('Thumbnail', () => {
   it('renders the thumb URL while keeping src and copySrc distinct', () => {
@@ -46,7 +62,7 @@ describe('Thumbnail', () => {
     const poster = screen.getByAltText('poster');
     expect(poster).toHaveAttribute('src', '/clip-poster.jpg');
     expect(poster).toHaveAttribute('data-media', 'video');
-    expect(poster).toHaveAttribute('data-copy-src', '/clip.mp4');
+    expect(poster).toHaveAttribute('data-copy-src', '/clip-poster.jpg');
 
     fireEvent.error(poster);
     expect(onError).toHaveBeenCalledTimes(1);
@@ -95,6 +111,66 @@ describe('Thumbnail', () => {
     expect(onContextMenu).toHaveBeenCalledTimes(1);
     expect(onContextMenu.mock.calls[0][0]).toMatchObject({ clientX: 18, clientY: 24 });
     expect(onKeyDown).toHaveBeenCalledTimes(1);
+  });
+
+  it('right-click opens copy without activating the parent button and writes the full PNG image', async () => {
+    const user = userEvent.setup();
+    const write = vi.fn(async (_items: unknown[]) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const parentClick = vi.fn();
+    const imageClick = vi.fn();
+    render(
+      <StudioProvider labels={appLabels}>
+        <button type="button" onClick={parentClick}>
+          <Thumbnail
+            src="/full/photo.jpg"
+            thumb="/thumbs/photo-360.jpg"
+            copySrc="/original/photo.jpg"
+            alt="copy source"
+            onClick={imageClick}
+          />
+        </button>
+      </StudioProvider>,
+    );
+    const image = screen.getByRole('img', { name: 'copy source' });
+
+    fireEvent.contextMenu(image, { clientX: 14, clientY: 22 });
+    fireEvent.click(image, { button: 2 });
+    expect(parentClick).not.toHaveBeenCalled();
+    expect(imageClick).not.toHaveBeenCalled();
+    expect(await screen.findByRole('menu')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('menuitem', { name: '复制图片' }));
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith('/original/photo.jpg', { credentials: 'same-origin' });
+    const item = write.mock.calls[0][0][0] as unknown as FakeClipboardItem;
+    expect(item.data['image/png'].type).toBe('image/png');
+    expect(await screen.findByText('已复制图片')).toBeInTheDocument();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(parentClick).not.toHaveBeenCalled();
+    expect(imageClick).not.toHaveBeenCalled();
+  });
+
+  it('shows a readable toast when clipboard image writing is unavailable', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write: vi.fn() } });
+    vi.stubGlobal('ClipboardItem', undefined);
+    render(
+      <StudioProvider labels={appLabels}>
+        <Thumbnail src="/full/photo.jpg" alt="unavailable" />
+      </StudioProvider>,
+    );
+    fireEvent.contextMenu(screen.getByRole('img', { name: 'unavailable' }));
+    await user.click(screen.getByRole('menuitem', { name: '复制图片' }));
+    expect(await screen.findByText('当前浏览器不支持写入剪贴板图片')).toBeInTheDocument();
   });
 
   it('opens and closes the shared LightboxImage preview', async () => {

@@ -14,6 +14,7 @@ import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import { ConfirmDialog, Modal } from '@xmsthc/studio-ui';
 import { useToast } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
+import { useClipboardPasteListener, useImagePasteMenu } from '../../components/ImagePasteMenu';
 import { MediaViewport } from '../../components/MediaPreview';
 import { Thumbnail } from '../../components/Thumbnail';
 import { useStudioStore } from '../../store/studio';
@@ -27,6 +28,14 @@ import {
 } from '../../lib/crop';
 import { canReopenReview, stageLabel } from '../../lib/project';
 import { formatResolution, useImageSize } from '../../lib/image';
+import {
+  DRAG_NO_IMAGE_MESSAGE,
+  IMAGE_INPUT_ACCEPT,
+  NO_SUPPORTED_IMAGE_MESSAGE,
+  filterSupportedImages,
+  imageFilesFromDataTransfer,
+  readImageInputFiles,
+} from '../../lib/clipboard';
 import styles from './CuratePage.module.css';
 
 const ASPECTS = [
@@ -41,7 +50,6 @@ const ASPECTS = [
   { value: 1.777778, label: '16:9 横长' },
 ];
 
-const RAW_IMAGE_FILE = /\.(jpe?g|png|webp)$/i;
 const REVIEW_DRAG_MIME = 'application/x-latent-forge-review-files';
 const SKIP_LABEL: Record<string, string> = {
   'md5 duplicate': '重复',
@@ -55,10 +63,6 @@ type FolderDialogState =
   | { mode: 'create' }
   | { mode: 'rename'; folder: ReviewFolder }
   | null;
-
-function rawImageFiles(files?: FileList | File[] | null): File[] {
-  return (files ? Array.from(files) : []).filter((file) => RAW_IMAGE_FILE.test(file.name));
-}
 
 function skippedText(skipped: Record<string, number>): string {
   return Object.entries(skipped)
@@ -277,10 +281,10 @@ export function CuratePage() {
     files: File[],
     origin: 'picker' | 'drop' | 'paste',
   ) => {
-    const images = rawImageFiles(files);
+    const images = filterSupportedImages(files);
     if (!canImport || importing) return;
     if (!images.length) {
-      pushToast({ message: '没有找到可导入的图片（jpg / png / webp）' });
+      pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE });
       return;
     }
     setImporting(true);
@@ -314,19 +318,23 @@ export function CuratePage() {
     }
   }, [canImport, client, datasetQuery.data?.built, importing, job, name, pushToast, source]);
 
-  useEffect(() => {
-    if (!canImport) return;
-    const onPaste = (event: ClipboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      const images = rawImageFiles(event.clipboardData?.files);
-      if (!images.length) return;
-      event.preventDefault();
-      void importRawFiles(images, 'paste');
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [canImport, importRawFiles]);
+  const pasteRawImages = useCallback((files: File[]) => importRawFiles(files, 'paste'), [importRawFiles]);
+  const resolveCuratePasteTarget = useCallback(() => true, []);
+  const pasteMenu = useImagePasteMenu({
+    label: '粘贴图片',
+    onFiles: pasteRawImages,
+    disabled: !canImport,
+    busy: importing,
+  });
+  const handleCuratePasteEvent = useCallback(
+    (files: File[]) => pasteMenu.acceptPasteFiles(files, 'event'),
+    [pasteMenu.acceptPasteFiles],
+  );
+  useClipboardPasteListener({
+    enabled: canImport,
+    resolveTarget: resolveCuratePasteTarget,
+    onPaste: handleCuratePasteEvent,
+  });
 
   const updateReviewCache = (updater: (current: ReviewSession) => ReviewSession) => {
     if (!job) return;
@@ -791,9 +799,9 @@ export function CuratePage() {
     event.preventDefault();
     dragDepth.current = 0;
     setDragActive(false);
-    const images = rawImageFiles(event.dataTransfer.files);
+    const images = imageFilesFromDataTransfer(event.dataTransfer);
     if (images.length) void importRawFiles(images, 'drop');
-    else pushToast({ message: '拖入的文件里没有图片（jpg / png / webp）' });
+    else pushToast({ message: DRAG_NO_IMAGE_MESSAGE });
   };
 
   const inspector = mode === 'crop' && activeItem ? (
@@ -990,7 +998,7 @@ export function CuratePage() {
               onDragLeaveFolder={() => setFolderDropTarget(null)}
             />
 
-            <div className={styles.reviewMain}>
+            <div className={styles.reviewMain} data-paste-area="curate" onContextMenu={pasteMenu.openPasteMenu}>
           {reviewQuery.isLoading && job ? (
             <Loading label="正在加载审核批次…" />
           ) : reviewQuery.isError ? (
@@ -1241,13 +1249,14 @@ export function CuratePage() {
         type="file"
         multiple
         hidden
-        accept="image/jpeg,image/png,image/webp"
+        accept={IMAGE_INPUT_ACCEPT}
         onChange={(event) => {
-          const images = rawImageFiles(event.currentTarget.files);
-          event.currentTarget.value = '';
+          const { files: images, rejected } = readImageInputFiles(event.currentTarget);
           if (images.length) void importRawFiles(images, 'picker');
+          else if (rejected.length) pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE });
         }}
       />
+      {pasteMenu.menu}
     </>
   );
 }
@@ -1291,6 +1300,7 @@ function ReviewTile({
     <article
       className={`${styles.tile} ${selected ? styles.tileSelected : ''} ${active ? styles.tileActive : ''}`}
       data-testid={`review-tile-${item.file}`}
+      data-paste-ignore
       draggable
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -1305,7 +1315,7 @@ function ReviewTile({
         <Thumbnail
           src={item.url}
           thumb={previewUrl}
-          copySrc={item.url}
+          copySrc={item.media === 'video' ? previewUrl : item.url}
           alt=""
           fit="cover"
           media={item.media}

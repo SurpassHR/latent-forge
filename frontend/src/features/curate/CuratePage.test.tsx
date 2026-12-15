@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -8,6 +8,36 @@ import { CuratePage } from './CuratePage';
 import { DataSourceProvider } from '../../app/DataSourceContext';
 import { appLabels } from '../../app/uiLabels';
 import { createPreviewDataSource } from '../../preview/previewSource';
+
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+  else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+});
+
+function stubClipboardRead(blobs: Blob[]) {
+  const read = vi.fn(async () => (
+    blobs.length
+      ? [{
+        types: blobs.map((blob) => blob.type),
+        getType: async (type: string) => blobs.find((blob) => blob.type === type) as Blob,
+      }]
+      : []
+  ));
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read } });
+  return read;
+}
+
+function pasteEvent(target: EventTarget, files: File[]) {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { files, items: files.map((file) => ({ kind: 'file', getAsFile: () => file })) },
+  });
+  target.dispatchEvent(event);
+  return event;
+}
 
 function renderCurate(source = createPreviewDataSource()) {
   render(
@@ -224,5 +254,114 @@ describe('CuratePage virtual folders', () => {
     });
     const unfiled = await source.moveReviewItems('miku_stage_02', ['preview_001.jpg'], null);
     expect(unfiled.assignments).toEqual({ 'preview_002.jpg': folder.id });
+  });
+});
+
+describe('CuratePage image paste', () => {
+  it('shows the paste menu only on blank review space and imports a clipboard PNG through importRawImages', async () => {
+    const user = userEvent.setup();
+    const source = createPreviewDataSource();
+    const importSpy = vi.spyOn(source, 'importRawImages').mockResolvedValue({
+      ok: true,
+      name: 'miku_stage_02',
+      imported: 1,
+      files: ['clipboard.png'],
+      skipped: {},
+    });
+    stubClipboardRead([new Blob(['png-bytes'], { type: 'image/png' })]);
+    renderCurate(source);
+
+    const tile = await screen.findByTestId('review-tile-preview_001.jpg');
+    expect(fireEvent.contextMenu(tile)).toBe(true);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+    const area = document.querySelector('[data-paste-area="curate"]') as HTMLElement;
+    fireEvent.contextMenu(area, { clientX: 80, clientY: 120 });
+    expect(await screen.findByRole('menuitem', { name: '粘贴图片' })).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: '粘贴图片' }));
+
+    await waitFor(() => expect(importSpy).toHaveBeenCalledTimes(1));
+    expect(importSpy).toHaveBeenCalledWith('miku_stage_02', [expect.any(File)], 'paste');
+    const pasted = importSpy.mock.calls[0][1][0];
+    expect(pasted.name).toBe('clipboard.png');
+    expect(pasted.type).toBe('image/png');
+    expect(await screen.findByText(/已导入 1 张/)).toBeInTheDocument();
+
+    const duplicateEvent = pasteEvent(window, importSpy.mock.calls[0][1]);
+    expect(duplicateEvent.defaultPrevented).toBe(true);
+    await Promise.resolve();
+    expect(importSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the paste item disabled without clipboard access and reports an empty clipboard', async () => {
+    const user = userEvent.setup();
+    const source = createPreviewDataSource();
+    const importSpy = vi.spyOn(source, 'importRawImages');
+    renderCurate(source);
+    await screen.findByTestId('review-tile-preview_001.jpg');
+    const area = document.querySelector('[data-paste-area="curate"]') as HTMLElement;
+
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {} });
+    fireEvent.contextMenu(area);
+    expect(await screen.findByRole('menuitem', { name: '粘贴图片' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    stubClipboardRead([]);
+    fireEvent.contextMenu(area);
+    const item = await screen.findByRole('menuitem', { name: '粘贴图片' });
+    expect(item).toBeEnabled();
+    await user.click(item);
+    expect(await screen.findByText('剪贴板中没有图片')).toBeInTheDocument();
+    expect(importSpy).not.toHaveBeenCalled();
+  });
+
+  it('imports on paste events, protects editable fields and open modals, and rejects GIFs before the API', async () => {
+    const source = createPreviewDataSource();
+    const importSpy = vi.spyOn(source, 'importRawImages').mockResolvedValue({
+      ok: true,
+      name: 'miku_stage_02',
+      imported: 1,
+      files: ['paste.png'],
+      skipped: {},
+    });
+    renderCurate(source);
+    await screen.findByTestId('review-tile-preview_001.jpg');
+
+    const pasted = new File(['paste-png'], 'paste.png', { type: 'image/png' });
+    const accepted = pasteEvent(window, [pasted]);
+    expect(accepted.defaultPrevented).toBe(true);
+    await waitFor(() => expect(importSpy).toHaveBeenCalledWith('miku_stage_02', [pasted], 'paste'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入图片' })).toBeEnabled());
+
+    importSpy.mockClear();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    let inputEvent!: Event;
+    act(() => {
+      inputEvent = pasteEvent(input, [new File(['input-image'], 'input.png', { type: 'image/png' })]);
+    });
+    expect(inputEvent.defaultPrevented).toBe(false);
+    await Promise.resolve();
+    expect(importSpy).not.toHaveBeenCalled();
+    input.remove();
+
+    const gif = new File(['gif'], 'anim.gif', { type: 'image/gif' });
+    act(() => {
+      pasteEvent(window, [gif]);
+    });
+    expect(await screen.findByText(/没有找到可导入的图片/)).toBeInTheDocument();
+    expect(importSpy).not.toHaveBeenCalled();
+
+    const previewButton = screen.getAllByRole('button', { name: '预览' })
+      .find((button) => button.textContent?.trim() === '预览') as HTMLElement;
+    await userEvent.setup().click(previewButton);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    let modalEvent!: Event;
+    act(() => {
+      modalEvent = pasteEvent(window, [new File(['modal-image'], 'modal.png', { type: 'image/png' })]);
+    });
+    expect(modalEvent.defaultPrevented).toBe(false);
+    await Promise.resolve();
+    expect(importSpy).not.toHaveBeenCalled();
   });
 });

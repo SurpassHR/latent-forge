@@ -6,6 +6,7 @@ import styles from './LightboxImage.module.css';
 export function LightboxImage({
   src,
   thumb,
+  copySrc,
   alt,
   caption,
   className = '',
@@ -16,6 +17,7 @@ export function LightboxImage({
 }: {
   src: string;
   thumb?: string;
+  copySrc?: string;
   alt: string;
   caption?: string;
   className?: string;
@@ -41,13 +43,13 @@ export function LightboxImage({
           className={imageClassName}
           src={src}
           thumb={thumb}
-          copySrc={src}
+          copySrc={copySrc || src}
           alt={alt}
           fit="cover"
         />
         {children}
       </button>
-      <MediaLightbox open={open} src={src} alt={alt} copySrc={src} title={alt} onClose={() => setOpen(false)}>
+      <MediaLightbox open={open} src={src} alt={alt} copySrc={copySrc || src} title={alt} onClose={() => setOpen(false)}>
         {caption !== undefined && (
           <div className={styles.caption}>
             <span>Caption</span>

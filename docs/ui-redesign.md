@@ -53,6 +53,15 @@
 - 图像是主视觉；无装饰渐变、无统一大圆角卡片、无无关入场动画。
 - 图像网格只请求 `/api/thumb` 的 360–640px WebP 缩略图，原图留给检查器、详情弹窗和裁剪画布；
   网格项使用懒加载、异步解码与 `content-visibility: auto`。
+- 所有缩略图通过统一 `Thumbnail` 组件获得右键「复制图片」：菜单挂载到 portal，支持 Escape、
+  点击外部关闭与视口边缘钳制；复制时读取完整原图 URL（视频取 poster），经 fetch / canvas
+  转为 `image/png` 后写入系统剪贴板，而不是复制 360px 缓存缩略图。裁剪画布、Agent 输出和
+  普通界面截图不接管右键。
+- 审核（Curate）、i2i 配对 START / END 与 t2i 组装导出页的空白操作区支持右键粘贴与
+  Ctrl+V / ⌘V：Curate 调 `importRawImages`，i2i 按对应 pane 调 `importI2iSide`，Package 调
+  `uploadItems`。输入框、textarea、select、contenteditable 与弹窗内不接管粘贴；其他页面不
+  提供假粘贴。粘贴、拖入、文件/文件夹选择统一只接受 jpg / jpeg / png / webp，兼容剪贴板
+  `files` 与 `items` 兜底，GIF 等格式在前后端入口前一致过滤。
 - 动效只用于检查器出现、阶段切换和卡片移除，并尊重 `prefers-reduced-motion`。
   reduced-motion 下保留透明度淡入淡出、移除位移/拉伸；Agent dock 也遵循同一规则。
 

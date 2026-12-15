@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -9,6 +9,22 @@ import { DataSourceProvider } from '../../app/DataSourceContext';
 import { appLabels } from '../../app/uiLabels';
 import { createPreviewDataSource } from '../../preview/previewSource';
 import type { DatasetDetail, I2iInstructionReport, I2iState } from '../../api/types';
+
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+  else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+});
+
+class FakeClipboardItem {
+  readonly types: string[];
+  constructor(readonly data: Record<string, Blob>) {
+    this.types = Object.keys(data);
+  }
+}
 
 const i2i: I2iState = {
   type: 'i2i',
@@ -144,5 +160,29 @@ describe('I2iCaptionPanel image list', () => {
     expect(await screen.findByText('rejected')).toBeInTheDocument();
     expect(screen.getAllByText(/exceeds max_words \(3\)/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/请求：Remove the censorship/).length).toBeGreaterThan(0);
+  });
+
+  it('right-click copies the full original pair image rather than the 420px preview', async () => {
+    const user = userEvent.setup();
+    const write = vi.fn(async (_items: unknown[]) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    renderPanel();
+    await screen.findByText('anime start caption');
+    const image = screen.getByRole('img', { name: '0001 start start_a.png' });
+
+    fireEvent.contextMenu(image);
+    await user.click(screen.getByRole('menuitem', { name: '复制图片' }));
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith('/data/raw/i2i_demo/start/start_a.png', { credentials: 'same-origin' });
+    const item = write.mock.calls[0][0][0] as unknown as FakeClipboardItem;
+    expect(item.data['image/png'].type).toBe('image/png');
   });
 });

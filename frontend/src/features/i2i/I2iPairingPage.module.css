@@ -20,6 +20,7 @@
 .tile img { width: 100%; height: 100%; transition: transform .22s var(--studio-ease); }
 .tile:hover img { transform: scale(1.025); }
 .tileSelected { border-color: var(--studio-accent); box-shadow: 0 0 0 1px var(--studio-accent), 0 0 22px color-mix(in srgb, var(--studio-accent) 22%, transparent); }
+.tileIndex, .check, .warn { pointer-events: none; }
 .tileIndex { position: absolute; left: 5px; bottom: 5px; padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--studio-media-overlay) 80%, transparent); color: #fff; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .check { position: absolute; right: 5px; top: 5px; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--studio-accent); color: var(--studio-accent-ink); font-size: 11px; font-weight: 800; }
 .warn { position: absolute; left: 5px; top: 5px; padding: 2px 4px; border: 1px solid color-mix(in srgb, var(--studio-danger) 50%, transparent); border-radius: 3px; background: color-mix(in srgb, var(--studio-danger) 80%, #000); color: #fff; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }

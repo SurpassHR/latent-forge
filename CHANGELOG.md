@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Studio 缩略图右键复制与操作区粘贴
+
+- 统一 `Thumbnail` 组件默认提供右键「复制图片」菜单：复制完整图 URL（视频缩略图取 poster），通过 fetch / canvas 转成 `image/png` Blob 写入系统剪贴板；菜单挂载 portal，支持 `role="menu"` / `role="menuitem"`、Escape、点击外部关闭和视口边缘钳制，使用 `--studio-*` 令牌适配明暗主题。右键不触发原按钮 click，裁剪画布与普通截图不接管右键。
+- Curate 审核/原图操作区、i2i START/END pane 和 t2i Package 数据集操作区空白处新增右键粘贴与 Ctrl+V / ⌘V；分别复用 `importRawImages`、`importI2iSide`、`uploadItems`，保留原导入/skip/failure toast 与查询刷新，i2i 按聚焦或刚右键过的 pane 决定粘贴侧。
+- 新增共享 clipboard helper：统一 jpg / jpeg / png / webp 过滤与 MIME/扩展名一致性、clipboardData `files` + `items` 兜底、文件 input accept/清空/过滤、拖入过滤、PNG 转换、可读剪贴板错误、可编辑字段/弹窗/空白区判定和菜单粘贴与 paste 事件去重，避免 GIF 等格式在页面间表现不一致。
+- 补充 helper、统一 Thumbnail/ContextMenu 与 Curate、i2i 配对、i2i caption、Package 页面测试，覆盖复制 PNG、右键不激活、菜单关闭/钳制、无图片禁用/提示、分侧粘贴、输入框与 Modal 保护以及各页面导入 API。
+
 ### Pi Agent Custom Provider 认证
 
 - 「设置 → Pi Agent → 运行时认证」新增 Custom Provider：支持 provider id、必填 http/https Base URL 与可选 API Key；Base URL 会校验，provider id 继续使用安全字符规则。

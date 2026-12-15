@@ -110,6 +110,7 @@
 
 .cover img { width: 100%; height: 100%; transition: transform 0.5s var(--studio-ease); }
 .card:hover .cover img { transform: scale(1.025); }
+.cover > span { pointer-events: none; }
 .coverShade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.28), rgba(0,0,0,.03) 40%, rgba(0,0,0,.74)); }
 
 .coverEmpty {

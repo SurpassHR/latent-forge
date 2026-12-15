@@ -58,7 +58,8 @@
 .tileImage img { width: 100%; height: 100%; transition: transform .4s var(--studio-ease); }
 .tile:hover .tileImage img { transform: scale(1.02); }
 .videoFallback { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.74); pointer-events: none; text-shadow: 0 1px 8px rgba(0,0,0,.55); }
-.tileTop { position: absolute; z-index: 2; top: 6px; left: 6px; right: 6px; display: flex; align-items: center; gap: 4px; }
+.tileTop { position: absolute; z-index: 2; top: 6px; left: 6px; right: 6px; display: flex; align-items: center; gap: 4px; pointer-events: none; }
+.tileTop > button { pointer-events: auto; }
 .selectDot { display: grid; place-items: center; flex: none; width: 17px; height: 17px; padding: 0; border: 1px solid rgba(255,255,255,.48); border-radius: 50%; background: var(--studio-media-overlay-soft); color: var(--studio-accent-ink); cursor: pointer; backdrop-filter: blur(6px); }
 .selectDot:hover { border-color: var(--studio-accent); background: color-mix(in srgb, var(--studio-accent) 18%, transparent); }
 .selectDot:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
@@ -78,6 +79,7 @@
 .filmThumb > span { display: grid; place-items: center; width: 100%; height: 100%; color: var(--studio-muted); }
 .filmThumb small { position: absolute; left: 2px; bottom: 1px; color: #fff; font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); text-shadow: 0 1px 4px #000; }
 .filmThumb i { position: absolute; right: 2px; top: 2px; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; background: var(--studio-accent); color: var(--studio-accent-ink); }
+.filmThumb small, .filmThumb i { pointer-events: none; }
 .filmActive { border-color: var(--studio-crop); }
 .filmActive img { opacity: 1; }
 .restoreStrip { display: flex; align-items: center; gap: 5px; flex: none; padding: 6px 9px; border: 1px solid var(--studio-line); border-radius: 5px; background: transparent; color: var(--studio-danger); font-size: var(--studio-font-size-micro); white-space: nowrap; cursor: pointer; }

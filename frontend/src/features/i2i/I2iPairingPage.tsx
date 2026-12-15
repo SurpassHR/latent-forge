@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDataset, useDatasets } from '../../api/hooks';
@@ -10,7 +10,15 @@ import { Icon } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
 import type { I2iSideImage } from '../../api/types';
 import { MediaLightbox } from '../../components/MediaPreview';
+import { useClipboardPasteListener, useImagePasteMenu } from '../../components/ImagePasteMenu';
 import { Thumbnail } from '../../components/Thumbnail';
+import {
+  IMAGE_INPUT_ACCEPT,
+  NO_SUPPORTED_IMAGE_MESSAGE,
+  dataTransferFiles,
+  filterSupportedImages,
+  readImageInputFiles,
+} from '../../lib/clipboard';
 import styles from './I2iPairingPage.module.css';
 
 type Side = 'start' | 'end';
@@ -20,15 +28,6 @@ function aspectMismatch(a: I2iSideImage | undefined, b: I2iSideImage | undefined
   const ra = a.width / a.height;
   const rb = b.width / b.height;
   return Math.abs(ra - rb) / ra > 0.02;
-}
-
-function clipboardFiles(event: ClipboardEvent<HTMLElement>): File[] {
-  const direct = Array.from(event.clipboardData?.files || []);
-  if (direct.length) return direct;
-  return Array.from(event.clipboardData?.items || [])
-    .filter((item) => item.kind === 'file')
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => Boolean(file));
 }
 
 export function I2iPairingPage() {
@@ -51,6 +50,7 @@ export function I2iPairingPage() {
   const endFolder = useRef<HTMLInputElement>(null);
   const startFiles = useRef<HTMLInputElement>(null);
   const endFiles = useRef<HTMLInputElement>(null);
+  const activePane = useRef<Side | null>(null);
 
   const refresh = async () => {
     await Promise.all([
@@ -60,10 +60,9 @@ export function I2iPairingPage() {
   };
 
   const importFiles = async (side: Side, files: File[]) => {
-    const images = files.filter((file) => file.type.startsWith('image/')
-      || /\.(png|jpe?g|webp)$/i.test(file.name));
+    const images = filterSupportedImages(files);
     if (!images.length) {
-      pushToast({ message: '没有收到图片（支持 jpg / png / webp）', tone: 'danger' });
+      pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
       return;
     }
     setBusy(`import-${side}`);
@@ -182,6 +181,58 @@ export function I2iPairingPage() {
   );
   const fullUrl = (side: Side, file: string) => inboxUrl(side, file);
 
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest('[data-i2i-pane], [role="menu"]')) activePane.current = null;
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[role="menu"]')) return;
+      const pane = target?.closest<HTMLElement>('[data-i2i-pane]');
+      const side = pane?.dataset.i2iPane;
+      activePane.current = side === 'start' || side === 'end' ? side : null;
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, []);
+
+  const startPaste = useImagePasteMenu({
+    label: '粘贴到 START',
+    onFiles: (files) => importFiles('start', files),
+    disabled: !state,
+    busy: busy === 'import-start',
+    onOpen: (event) => {
+      activePane.current = 'start';
+      event.currentTarget.focus({ preventScroll: true });
+    },
+  });
+  const endPaste = useImagePasteMenu({
+    label: '粘贴到 END',
+    onFiles: (files) => importFiles('end', files),
+    disabled: !state,
+    busy: busy === 'import-end',
+    onOpen: (event) => {
+      activePane.current = 'end';
+      event.currentTarget.focus({ preventScroll: true });
+    },
+  });
+  const resolvePasteTarget = () => activePane.current;
+  const handlePasteEvent = (files: File[], side: Side) => (
+    side === 'start'
+      ? startPaste.acceptPasteFiles(files, 'event')
+      : endPaste.acceptPasteFiles(files, 'event')
+  );
+  useClipboardPasteListener({
+    enabled: Boolean(state),
+    resolveTarget: resolvePasteTarget,
+    onPaste: handlePasteEvent,
+  });
+
   const endCaptioned = state?.sides.end.captioned ?? 0;
   const pairCount = state?.pairs.length ?? 0;
   const canPair = Boolean(selected.start && selected.end) && !busy;
@@ -195,20 +246,20 @@ export function I2iPairingPage() {
       <section
         className={styles.pane}
         key={side}
+        data-i2i-pane={side}
         tabIndex={0}
-        onPaste={(event) => {
-          const files = clipboardFiles(event);
-          if (files.length) {
-            event.preventDefault();
-            void importFiles(side, files);
-          }
+        onPointerDown={() => {
+          activePane.current = side;
+        }}
+        onContextMenu={(event) => {
+          (side === 'start' ? startPaste : endPaste).openPasteMenu(event);
         }}
         onDragOver={(event) => { event.preventDefault(); setDragSide(side); }}
         onDragLeave={() => setDragSide((current) => current === side ? null : current)}
         onDrop={(event) => {
           event.preventDefault();
           setDragSide(null);
-          void importFiles(side, Array.from(event.dataTransfer.files || []));
+          void importFiles(side, dataTransferFiles(event.dataTransfer));
         }}
       >
         <header className={styles.paneHead}>
@@ -415,10 +466,28 @@ export function I2iPairingPage() {
           onClose={() => setPreview(null)}
         />
       </Page>
-      <input ref={startFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('start', files); }} />
-      <input ref={endFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('end', files); }} />
-      <input ref={startFiles} type="file" multiple hidden accept="image/*" onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('start', files); }} />
-      <input ref={endFiles} type="file" multiple hidden accept="image/*" onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ''; if (files.length) void importFiles('end', files); }} />
+      {startPaste.menu}
+      {endPaste.menu}
+      <input ref={startFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => {
+        const { files, rejected } = readImageInputFiles(event.currentTarget);
+        if (files.length) void importFiles('start', files);
+        else if (rejected.length) pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
+      }} />
+      <input ref={endFolder} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => {
+        const { files, rejected } = readImageInputFiles(event.currentTarget);
+        if (files.length) void importFiles('end', files);
+        else if (rejected.length) pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
+      }} />
+      <input ref={startFiles} type="file" multiple hidden accept={IMAGE_INPUT_ACCEPT} onChange={(event) => {
+        const { files, rejected } = readImageInputFiles(event.currentTarget);
+        if (files.length) void importFiles('start', files);
+        else if (rejected.length) pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
+      }} />
+      <input ref={endFiles} type="file" multiple hidden accept={IMAGE_INPUT_ACCEPT} onChange={(event) => {
+        const { files, rejected } = readImageInputFiles(event.currentTarget);
+        if (files.length) void importFiles('end', files);
+        else if (rejected.length) pushToast({ message: NO_SUPPORTED_IMAGE_MESSAGE, tone: 'danger' });
+      }} />
       <Modal
         open={collectOpen}
         title="从已有采集配对"

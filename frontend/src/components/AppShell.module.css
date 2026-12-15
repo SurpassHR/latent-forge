@@ -25,9 +25,48 @@
 .serverStatus { display: inline-flex; align-items: center; gap: 6px; }
 .serverDot { width: 6px; height: 6px; border-radius: 50%; background: var(--studio-danger); }
 .serverOn { background: var(--studio-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--studio-accent) 55%, transparent); }
-.statusGroup { display: inline-flex; align-items: center; gap: 14px; }
+.statusGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--studio-line);
+  border-radius: 99px;
+  color: var(--studio-muted);
+  font-size: var(--studio-font-size-micro);
+  white-space: nowrap;
+}
 .serverStale { color: var(--studio-warning); }
 .serverWarn { background: var(--studio-warning); box-shadow: 0 0 8px color-mix(in srgb, var(--studio-warning) 55%, transparent); }
+
+.restartButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--studio-warning) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--studio-warning) 14%, transparent);
+  color: var(--studio-text);
+  font-family: var(--studio-font-ui);
+  font-size: var(--studio-font-size-micro);
+  font-weight: 580;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.restartButton:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--studio-warning) 68%, transparent);
+  background: color-mix(in srgb, var(--studio-warning) 23%, transparent);
+}
+.restartButton:focus-visible { outline: 2px solid var(--studio-warning); outline-offset: 2px; }
+.restartButton:disabled { cursor: progress; opacity: 0.7; }
+.restartSpin { animation: restartSpin 0.9s linear infinite; }
+@keyframes restartSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .restartSpin { animation: none; } }
 
 .modelTrigger {
   display: inline-flex;
@@ -78,7 +117,18 @@
   .projectSub,
   .workspaceTrigger span,
   .serverStatus,
+  .statusGroup,
   .previewExit { display: none; }
+  .statusGroupRestart {
+    display: inline-flex;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .statusGroupRestart .serverStatus { display: none; }
+  .statusGroupRestart .restartButton { height: 28px; padding: 0 9px; }
   .modelTrigger { max-width: 34px; padding: 0 9px; }
   .modelProvider,
   .modelName { display: none; }

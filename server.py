@@ -4171,6 +4171,134 @@ def version():
 _PROJECT_ROOT = Path(__file__).resolve().parent
 _SERVER_STARTED = time.time()
 _SERVER_PID = os.getpid()
+_RESTART_LOCK = threading.Lock()
+_RESTART_IN_PROGRESS = False
+_RESTART_DELAY_SECONDS = 0.6
+_RESTART_SPAWN = None  # tests inject a callback here; never spawn in pytest
+
+
+def _restart_request_allowed(host: str | None) -> bool:
+    """Restart is local-only even when the broader agent remote flag is set."""
+    return (host or "").strip().lower() in {
+        "127.0.0.1", "::1", "localhost", "testclient",
+    }
+
+
+def _restart_environment(request: Request) -> dict[str, str]:
+    """Preserve the running service's interpreter/cwd and bind settings."""
+    env = os.environ.copy()
+    env.pop("LDS_RELOAD", None)
+    if not env.get("HOST"):
+        hostname = (request.url.hostname or "").lower()
+        env["HOST"] = hostname if hostname in {"127.0.0.1", "localhost", "::1"} else "127.0.0.1"
+    port = str(env.get("PORT") or "").strip()
+    if not port or port == "0":
+        request_port = request.url.port
+        port = str(request_port) if request_port and 1 <= request_port <= 65535 else "8000"
+    env["PORT"] = port
+    return env
+
+
+def _spawn_restart(env: dict[str, str]):
+    if callable(_RESTART_SPAWN):
+        return _RESTART_SPAWN(env)
+    script = _PROJECT_ROOT / "start.sh"
+    return subprocess.Popen(
+        [str(script), "restart"],
+        cwd=str(_PROJECT_ROOT),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def _clear_restart_in_progress() -> None:
+    global _RESTART_IN_PROGRESS
+    with _RESTART_LOCK:
+        _RESTART_IN_PROGRESS = False
+
+
+def _run_scheduled_restart(env: dict[str, str]) -> None:
+    try:
+        proc = _spawn_restart(env)
+    except Exception:  # noqa: BLE001 - old server stays up; allow a retry
+        _clear_restart_in_progress()
+        return
+    # If start.sh refuses (e.g. a task appeared during the grace period), it
+    # exits while the old server is still alive. Clear the gate so the UI can
+    # retry; on success this daemon monitor disappears with the old process.
+    if proc is not None and hasattr(proc, "wait"):
+        def monitor():
+            try:
+                proc.wait()
+            except Exception:  # noqa: BLE001
+                pass
+            _clear_restart_in_progress()
+
+        threading.Thread(target=monitor, daemon=True).start()
+
+
+def _schedule_restart(env: dict[str, str]) -> threading.Timer:
+    timer = threading.Timer(max(0.0, float(_RESTART_DELAY_SECONDS)), _run_scheduled_restart, args=(env,))
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+@app.post("/api/restart")
+def restart_server(request: Request):
+    """Ask the detached start.sh helper to replace this process after replying."""
+    global _RESTART_IN_PROGRESS
+    host = request.client.host if request.client else None
+    if not _restart_request_allowed(host):
+        return JSONResponse(
+            {"error": "重启服务仅允许本机访问", "code": "local_only"},
+            status_code=403,
+        )
+    if bool(os.environ.get("LDS_RELOAD")):
+        return JSONResponse(
+            {"error": "热重载已开启，代码改动会自动生效，无需重启服务。",
+             "code": "reload_enabled"},
+            status_code=409,
+        )
+    busy = [job for job in manager.jobs.values()
+            if job.status in ACTIVE_STATUSES and not job.dormant]
+    if busy:
+        counts: dict[str, int] = {}
+        for job in busy:
+            counts[job.status] = counts.get(job.status, 0) + 1
+        detail = "、".join(f"{status} {count} 个" for status, count in sorted(counts.items()))
+        return JSONResponse(
+            {
+                "error": f"还有 {len(busy)} 个活跃 Studio 任务（{detail}），重启会中断它们。"
+                         "请等待任务完成；如确需强制中断，请在终端运行 ./start.sh restart --force",
+                "code": "active_jobs",
+                "active_jobs": len(busy),
+                "reasons": counts,
+            },
+            status_code=409,
+        )
+    with _RESTART_LOCK:
+        if _RESTART_IN_PROGRESS:
+            return JSONResponse(
+                {"error": "重启已在进行中，请等待服务重新启动。", "code": "restart_in_progress"},
+                status_code=409,
+            )
+        _RESTART_IN_PROGRESS = True
+    try:
+        _schedule_restart(_restart_environment(request))
+    except Exception as exc:  # noqa: BLE001
+        _clear_restart_in_progress()
+        return JSONResponse(
+            {"error": f"无法调度重启：{exc}", "code": "schedule_failed"},
+            status_code=500,
+        )
+    # The helper waits for _RESTART_DELAY_SECONDS, so this response is flushed
+    # before start.sh stops the listening process.
+    return {"ok": True, "restarting": True, "pid": _SERVER_PID}
 
 
 def _code_mtime() -> float:

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Badge,
   StudioIcon,
   WorkbenchShell,
+  useToast,
   useStudioPreferences,
   type CommandItem,
   type IconName,
@@ -11,12 +12,18 @@ import {
 import type { DatasetSummary, WorkspaceStage } from '../api/types';
 import type { ServerInfo } from '../api/types';
 import { useServerInfo } from '../api/hooks';
+import { useStudioSource } from '../app/DataSourceContext';
 import { useAgentStore } from '../store/agent';
 import { usePreviewMode } from '../app/PreviewContext';
 import { normalizeWorkspaceSettingsTab, type WorkspaceSettingsTab } from '../app/workspaceSettings';
 import { FOCUS_AGENT_INPUT_EVENT, isAgentPagePath } from '../app/workspaceRoutes';
 import { WorkspaceSettingsModal } from './WorkspaceSettingsModal';
 import { StepSettings } from './StepSettings';
+import {
+  ServerRestartTimeoutError,
+  reloadPage,
+  waitForRestartedServer,
+} from './serverRestart';
 import styles from './AppShell.module.css';
 
 export interface StageNavState {
@@ -107,13 +114,22 @@ export function AppShell({
   const agentPage = isAgentPagePath(location.pathname);
   const inPreview = usePreviewMode();
   const showPreview = preview ?? inPreview;
+  const previewRoute = location.pathname === '/preview' || location.pathname.startsWith('/preview/');
   const agentOpen = useAgentStore((state) => state.open);
   const toggleAgent = useAgentStore((state) => state.toggle);
   const { theme, toggleTheme } = useStudioPreferences();
+  const source = useStudioSource();
+  const { pushToast } = useToast();
   const serverInfo = useServerInfo().data;
+  const [restartPhase, setRestartPhase] = useState<'idle' | 'requesting' | 'waiting'>('idle');
+  const restartAbortRef = useRef<AbortController | null>(null);
+  const reloadTriggeredRef = useRef(false);
   const hasInspector = inspector !== undefined && inspector !== null;
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceSettingsTab>('workspace');
+  const restarting = restartPhase !== 'idle';
+  const restartSuppressed = showPreview || previewRoute || Boolean(serverInfo?.reload);
+  const showRestart = !restartSuppressed && (Boolean(serverInfo?.stale) || restarting);
 
   useEffect(() => {
     const openSettings = (event: Event) => {
@@ -124,6 +140,55 @@ export function AppShell({
     window.addEventListener('studio:open-workspace-settings', openSettings);
     return () => window.removeEventListener('studio:open-workspace-settings', openSettings);
   }, []);
+
+  useEffect(() => () => {
+    restartAbortRef.current?.abort();
+    restartAbortRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!restartSuppressed) return;
+    restartAbortRef.current?.abort();
+    restartAbortRef.current = null;
+    reloadTriggeredRef.current = false;
+    setRestartPhase('idle');
+  }, [restartSuppressed]);
+
+  const handleRestart = async () => {
+    if (!serverInfo || restarting || restartSuppressed || !serverInfo.stale) return;
+    const before = { pid: serverInfo.pid, started_at: serverInfo.started_at };
+    const abort = new AbortController();
+    restartAbortRef.current = abort;
+    reloadTriggeredRef.current = false;
+    setRestartPhase('requesting');
+    try {
+      const result = await source.restartServer();
+      if (abort.signal.aborted) return;
+      if (!result.ok || result.restarting === false) {
+        throw new Error(result.error || '服务未进入重启状态');
+      }
+      setRestartPhase('waiting');
+      await waitForRestartedServer({
+        before,
+        getVersion: () => source.getVersion(),
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted || reloadTriggeredRef.current) return;
+      reloadTriggeredRef.current = true;
+      reloadPage();
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      setRestartPhase('idle');
+      const message = error instanceof ServerRestartTimeoutError
+        ? '等待新服务启动超时，请稍后重试或运行 ./start.sh status 检查服务状态'
+        : error instanceof Error && error.message
+          ? error.message
+          : '无法重启服务';
+      pushToast({ message: `重启服务失败：${message}`, tone: 'danger', duration: 8000 });
+    } finally {
+      if (restartAbortRef.current === abort) restartAbortRef.current = null;
+    }
+  };
 
   const goBack = () => {
     const index = (window.history.state as { idx?: number } | null)?.idx;
@@ -217,25 +282,6 @@ export function AppShell({
       }))}
       activeNavId={activeStage}
       onNavigate={(id) => onNavigate(id as WorkspaceStage)}
-      status={
-        <span className={styles.statusGroup}>
-          <span className={styles.serverStatus} title={statusText}>
-            <span className={`${styles.serverDot} ${serverOnline ? styles.serverOn : ''}`} />
-            {serverOnline ? '打标在线' : '打标待启动'}
-          </span>
-          {serverInfo && (
-            <span
-              className={`${styles.serverStatus} ${serverInfo.stale ? styles.serverStale : ''}`}
-              title={serverTitle(serverInfo)}
-            >
-              <span className={`${styles.serverDot} ${serverInfo.stale ? styles.serverWarn : styles.serverOn}`} />
-              {serverInfo.stale
-                ? '代码已更新 · 需重启'
-                : `服务运行中 · ${formatUptime(serverInfo.uptime_seconds)}`}
-            </span>
-          )}
-        </span>
-      }
       headerActions={
         <>
           <button
@@ -253,6 +299,41 @@ export function AppShell({
               退出预览
             </button>
           )}
+        <span className={`${styles.statusGroup} ${showRestart ? styles.statusGroupRestart : ''}`}>
+          <span className={styles.serverStatus} title={statusText}>
+            <span className={`${styles.serverDot} ${serverOnline ? styles.serverOn : ''}`} />
+            {serverOnline ? '打标在线' : '打标待启动'}
+          </span>
+          {serverInfo && (
+            <span
+              className={`${styles.serverStatus} ${serverInfo.stale ? styles.serverStale : ''}`}
+              title={serverTitle(serverInfo)}
+            >
+              <span className={`${styles.serverDot} ${serverInfo.stale ? styles.serverWarn : styles.serverOn}`} />
+              {serverInfo.stale
+                ? '代码已更新 · 需重启'
+                : `服务运行中 · ${formatUptime(serverInfo.uptime_seconds)}`}
+            </span>
+          )}
+          {showRestart && (
+            <button
+              type="button"
+              className={styles.restartButton}
+              disabled={restarting}
+              aria-busy={restarting || undefined}
+              aria-label={restarting ? '正在重启服务' : '重启服务'}
+              title={restarting ? '正在等待新服务启动' : '重启 Web 服务以加载最新代码'}
+              onClick={() => { void handleRestart(); }}
+            >
+              <StudioIcon
+                name="refresh"
+                size={13}
+                className={restarting ? styles.restartSpin : undefined}
+              />
+              <span>{restarting ? '重启中…' : '重启服务'}</span>
+            </button>
+          )}
+        </span>
         </>
       }
       onBack={goBack}

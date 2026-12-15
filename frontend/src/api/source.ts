@@ -58,6 +58,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RestartServerResult,
   RawImportResult,
   RawListing,
   ReviewDuplicateResult,
@@ -148,6 +149,7 @@ export interface StudioDataSource {
   getSchemes(): Promise<SchemeResponse>;
   getServerStatus(): Promise<{ running: boolean }>;
   getVersion(): Promise<ServerInfo>;
+  restartServer(): Promise<RestartServerResult>;
 
   createJob(input: CreateJobInput): Promise<{ id: string }>;
   rejectFiles(jobId: string, files: string[]): Promise<{ rejected: string[] }>;

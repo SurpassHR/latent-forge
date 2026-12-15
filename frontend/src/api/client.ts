@@ -58,6 +58,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RestartServerResult,
   RawImportResult,
   RawListing,
   ReviewDuplicateResult,
@@ -310,6 +311,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }
   getVersion() {
     return request<ServerInfo>('/api/version');
+  }
+  restartServer() {
+    return json<RestartServerResult>('/api/restart', 'POST');
   }
   createJob(input: CreateJobInput) {
     return json<{ id: string }>('/api/jobs', 'POST', input);

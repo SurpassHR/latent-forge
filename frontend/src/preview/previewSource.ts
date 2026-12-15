@@ -63,6 +63,7 @@ import type {
   NormalizeResponse,
   PackResponse,
   PresetResponse,
+  RestartServerResult,
   SchemeResponse,
   RawImportResult,
   RawListing,
@@ -863,6 +864,9 @@ class PreviewDataSource implements StudioDataSource {
 
   async getServerStatus() { return { running: true }; }
   async getVersion() { return { version: '0.15.0-preview' }; }
+  async restartServer(): Promise<RestartServerResult> {
+    throw new Error('设计预览模式下不能重启服务');
+  }
 
   async createJob(input: CreateJobInput) {
     const id = 'preview-collect';

@@ -375,6 +375,13 @@ export interface ServerInfo {
   root?: string;
 }
 
+export interface RestartServerResult {
+  ok: boolean;
+  restarting?: boolean;
+  pid?: number;
+  error?: string;
+}
+
 export interface UpscaleStatus {
   name: string;
   preset: string;

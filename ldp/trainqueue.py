@@ -586,6 +586,10 @@ class TrainingQueue:
     def note_backup(self, job: dict) -> None:
         """Persist a finished background hook's state (the HF backup result)."""
         with self._lock:
+            self._ensure_loaded()
+            target = self._find(str(job.get("id") or ""))
+            if target is not None and isinstance(job.get("backup"), dict):
+                target["backup"] = copy.deepcopy(job["backup"])
             self._save_locked()
 
     def _samples_locked(self, job: dict) -> list[dict]:
@@ -998,6 +1002,11 @@ class TrainingQueue:
             match["ended"] = None
         match["started"] = match.get("started") or _now()
         self._save_locked()
+        if state == "completed" and self._on_completed:
+            try:
+                self._on_completed(match)
+            except Exception:  # noqa: BLE001 - a hook must never break the queue
+                pass
         return True
 
     def _start_continue_locked(self, job: dict, client) -> None:

@@ -2,7 +2,6 @@ import { Badge, Button, Icon, Modal, Progress } from '@xmsthc/studio-ui';
 import type { ModalRuntimeStatus, TrainingQueueJob, TrainingSample } from '../../api/types';
 import { Thumbnail } from '../../components/Thumbnail';
 import {
-  formatBytes,
   formatTrainingDate,
   trainingStatusLabel,
   trainingStatusTone,
@@ -76,7 +75,6 @@ export function TrainingJobDetailModal({
     ? Math.max(0, runtime.ready_at - runtime.started_at) : null;
   const samples = job.samples ?? [];
   const sampleGroups = groupSamplesByPrompt(samples, job.sample_prompts);
-  const artifacts = job.artifacts ?? [];
   const hfLoras = (job.backup?.paths ?? []).filter((path) => path.includes('/loras/'));
 
   return (
@@ -153,11 +151,11 @@ export function TrainingJobDetailModal({
           </div>
         </section>
 
-        {(samples.length > 0 || artifacts.length > 0 || hfLoras.length > 0) && (
+        {(samples.length > 0 || hfLoras.length > 0) && (
           <section className={styles.outputsBox}>
             <div className={styles.sectionHead}>
               <span>产物</span>
-              <span>{samples.length} 张样例 · {hfLoras.length || artifacts.length} 个 LoRA 文件</span>
+              <span>{samples.length} 张样例 · {hfLoras.length} 个 LoRA 文件</span>
             </div>
             {samples.length > 0 && (
               <div className={styles.promptSampleGroups}>
@@ -203,16 +201,6 @@ export function TrainingJobDetailModal({
                   <Icon name="download" size={13} />
                   <span>Hugging Face 归档 · {hfLoras.length} 个 LoRA</span>
                 </a>
-              </div>
-            ) : artifacts.length > 0 ? (
-              <div className={styles.artifacts}>
-                {artifacts.map((artifact) => (
-                  <a key={artifact.path} href={artifact.url} download={artifact.name}>
-                    <Icon name="download" size={13} />
-                    <span>{artifact.name}</span>
-                    <small>{formatBytes(artifact.size)}</small>
-                  </a>
-                ))}
               </div>
             ) : null}
           </section>

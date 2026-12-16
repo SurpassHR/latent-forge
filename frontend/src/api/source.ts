@@ -35,6 +35,7 @@ import type {
   I2iCaptionResponse,
   I2iImportResult,
   I2iFromCollectionsInput,
+  I2iPairCaptionInput,
   DatasetConfigInput,
   DatasetConfigResult,
   ServerInfo,
@@ -119,6 +120,7 @@ export interface StudioDataSource {
   removeI2iInbox(name: string, side: 'start' | 'end', file: string): Promise<DatasetDetail>;
   addI2iPair(name: string, start: string, end: string): Promise<DatasetDetail>;
   removeI2iPair(name: string, pairId: string): Promise<DatasetDetail>;
+  updateI2iPairCaption(name: string, pairId: string, input: I2iPairCaptionInput): Promise<DatasetDetail>;
   finalizeI2i(name: string): Promise<DatasetDetail>;
   startI2iCaption(name: string, input: {
     side: 'both' | 'start' | 'end'; mode?: string; force?: boolean;

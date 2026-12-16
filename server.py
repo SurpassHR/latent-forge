@@ -5042,12 +5042,154 @@ _fizgig_client_signature: tuple[str, str] | None = None
 
 def _hf_backup_after(job: dict) -> None:
     """Queue hook: archive this finished run on the Hub when it is enabled."""
+    def done(updated: dict) -> None:
+        training_queue.note_backup(updated)
+        if (updated.get("backup") or {}).get("state") != "done":
+            return
+        job_id = str(updated.get("id") or "")
+        freed = _remove_local_job_outputs(job_id)
+        if freed:
+            print(f"[hf-backup] removed {freed} bytes of local cache for {job_id}",
+                  file=sys.stderr)
+        try:
+            training_queue.apply_recovery(job_id, artifacts=[])
+        except Exception:  # noqa: BLE001 - a removed queue row needs no cleanup
+            pass
+
     try:
         from ldp import hf_backup
         hf_backup.spawn(_fizgig_client(), job, DATA_DIR,
-                        on_done=lambda updated: training_queue.note_backup(updated))
+                        on_done=done, delete=True)
     except Exception as exc:  # noqa: BLE001 - a backup must never break the queue
         print(f"[hf-backup] skipped: {exc}", file=sys.stderr)
+
+
+def _remove_local_job_outputs(job_id: str) -> int:
+    """Delete the local safetensors cache for one job after its HF upload."""
+    directory = DATA_DIR / "train_outputs" / job_id
+    if not job_id or not directory.exists():
+        return 0
+    try:
+        if directory.is_symlink():
+            directory.unlink()
+            return 0
+        freed = sum(path.stat().st_size for path in directory.rglob("*")
+                    if path.is_file())
+        shutil.rmtree(directory, ignore_errors=True)
+        return freed
+    except OSError:
+        return 0
+
+
+def _cleanup_finished_local_caches() -> None:
+    """Remove local safetensors once the Hub copy is complete."""
+    try:
+        jobs = training_queue.summary().get("jobs", [])
+    except Exception:  # noqa: BLE001 - cleanup must never block startup
+        return
+    for job in jobs:
+        if (job.get("backup") or {}).get("state") != "done":
+            continue
+        job_id = str(job.get("id") or "")
+        freed = _remove_local_job_outputs(job_id)
+        if freed:
+            print(f"[cleanup] removed {freed} bytes of local cache for {job_id}",
+                  file=sys.stderr)
+        try:
+            training_queue.apply_recovery(job_id, artifacts=[])
+        except Exception:  # noqa: BLE001 - a removed queue row needs no cleanup
+            pass
+
+
+def _cleanup_orphan_train_outputs() -> None:
+    """Remove tq_* caches whose queue row no longer exists."""
+    root = DATA_DIR / "train_outputs"
+    if not root.is_dir():
+        return
+    try:
+        job_ids = {str(job.get("id") or "") for job in training_queue.summary().get("jobs", [])}
+    except Exception:  # noqa: BLE001
+        return
+    for directory in root.iterdir():
+        if (not directory.is_dir() or not directory.name.startswith("tq_")
+                or directory.name in job_ids):
+            continue
+        freed = sum(path.stat().st_size for path in directory.rglob("*")
+                    if path.is_file())
+        shutil.rmtree(directory, ignore_errors=True)
+        print(f"[cleanup] removed orphan cache {directory.name} ({freed} bytes)",
+              file=sys.stderr)
+
+
+def _recover_hf_backup_paths() -> None:
+    """Read an existing Hub archive into the queue row; never re-upload it."""
+    from ldp import hf_backup
+
+    cfg = hf_backup.load(DATA_DIR)
+    if not cfg.get("enabled") or not cfg.get("repo"):
+        return
+    try:
+        jobs = training_queue.summary().get("jobs", [])
+    except Exception:  # noqa: BLE001
+        return
+    token = hf_backup.token() or None
+    for job in jobs:
+        if job.get("status") not in {"waiting_approval", "completed"}:
+            continue
+        backup = dict(job.get("backup") or {})
+        state = str(backup.get("state") or "")
+        paths = list(backup.get("paths") or [])
+        if paths:
+            if state in {"running", "queued"}:
+                backup.update(state="done", error="")
+                try:
+                    training_queue.annotate(job["id"], backup=backup)
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        repo = str(backup.get("repo") or "")
+        if not repo:
+            if state in {"running", "queued"}:
+                backup.update(state="error", error="Studio 重启时备份状态中断")
+                try:
+                    training_queue.annotate(job["id"], backup=backup)
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        if time.time() - float(backup.get("paths_checked") or 0) < 300:
+            continue
+        try:
+            from huggingface_hub import HfApi
+            api = HfApi(token=token)
+            files = api.list_repo_files(repo, repo_type="model")
+        except Exception as exc:  # noqa: BLE001
+            if state in {"running", "queued"}:
+                backup.update(state="error", error=f"无法读取 Hugging Face 归档：{exc}")
+                try:
+                    training_queue.annotate(job["id"], backup=backup)
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        loras = [path for path in files
+                 if "/loras/" in path and path.endswith(".safetensors")]
+        if loras:
+            total = 0
+            try:
+                infos = api.get_paths_info(repo, loras, repo_type="model")
+                total = sum(int(getattr(info, "size", 0) or 0) for info in infos)
+            except Exception:  # noqa: BLE001
+                pass
+            backup.update(state="done", paths=loras, files=len(loras),
+                          bytes=total, error="", paths_checked=time.time())
+        else:
+            backup.update(state=("error" if state in {"running", "queued"} else state),
+                          error=("Hugging Face 归档里没有找到 LoRA 文件"
+                                 if state in {"running", "queued"} else backup.get("error", "")),
+                          paths_checked=time.time())
+        try:
+            training_queue.annotate(job["id"], backup=backup)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _fizgig_client() -> FizgigClient:
@@ -7369,6 +7511,12 @@ class I2iPairBody(BaseModel):
     end: str = Field(min_length=1, max_length=200)
 
 
+class I2iPairCaptionBody(BaseModel):
+    start_caption: str | None = Field(default=None, max_length=8000)
+    end_caption: str | None = Field(default=None, max_length=8000)
+    instruction: str | None = Field(default=None, max_length=4000)
+
+
 class I2iCollectionsBody(BaseModel):
     start: str = Field(min_length=1, max_length=64)
     end: str = Field(min_length=1, max_length=64)
@@ -8104,6 +8252,27 @@ def i2i_remove_pair(name: str, pair_id: str):
         return JSONResponse({"error": "not found"}, status_code=404)
     if not i2i_store.remove_pair(raw, pair_id):
         return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, **_i2i_detail(name, raw)}
+
+
+@app.patch("/api/datasets/{name}/i2i/pairs/{pair_id}")
+def i2i_update_pair_caption(name: str, pair_id: str, body: I2iPairCaptionBody):
+    """Edit one pair's captions/instruction from the caption sidebar."""
+    raw = _i2i_raw(name)
+    if raw is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    with _DATASET_WRITE_LOCK:
+        try:
+            i2i_store.update_pair_caption(
+                raw, pair_id,
+                start_caption=body.start_caption,
+                end_caption=body.end_caption,
+                instruction=body.instruction,
+            )
+        except KeyError:
+            return JSONResponse({"error": "pair 不存在"}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     return {"ok": True, **_i2i_detail(name, raw)}
 
 
@@ -9628,13 +9797,15 @@ def _archive_job_outputs(queue_job: dict, destination: Path) -> list[dict]:
     output_dir = str(run.get("output_dir") or "").rstrip("/")
     lora = str(run.get("lora") or queue_job.get("lora_name") or "")
     outputs = _fizgig_client().outputs()
-    candidates = []
-    for output in outputs.get("runs", []):
-        folder = str(output.get("folder") or "").rstrip("/")
-        name = str(output.get("name") or "")
-        if (output_dir and folder == output_dir) or (lora and name == lora) \
-                or (lora and lora in folder):
-            candidates.append(output)
+    rows = list(outputs.get("runs", []))
+    candidates = [output for output in rows
+                  if lora and str(output.get("name") or "") == lora]
+    if not candidates and lora:
+        candidates = [output for output in rows
+                      if lora in str(output.get("name") or "")]
+    if not candidates and output_dir:
+        candidates = [output for output in rows
+                      if str(output.get("folder") or "").rstrip("/") == output_dir]
     if not candidates:
         raise ValueError("Fizgig 输出里找不到这次正式训练的目录")
     files = [item for output in candidates for item in output.get("files", [])
@@ -9880,6 +10051,9 @@ def _load_interrupted_jobs():
                 training_queue.apply_recovery(job["id"], artifacts=job.get("artifacts") or [])
     except Exception:  # noqa: BLE001 - old artifacts must never block startup
         pass
+    _cleanup_finished_local_caches()
+    _cleanup_orphan_train_outputs()
+    _recover_hf_backup_paths()
     workflow_manager.restore_holds()
     workflow_manager.ensure_worker()
     if WORKFLOW_AGENTS_ENABLED:

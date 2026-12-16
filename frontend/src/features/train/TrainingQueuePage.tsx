@@ -735,7 +735,6 @@ function QueueCard({
       sample: group.samples[group.samples.length - 1],
     }))
     .filter((item): item is { group: (typeof promptGroups)[number]; sample: TrainingSample } => Boolean(item.sample));
-  const artifacts = job.artifacts ?? [];
   const hfLoras = (job.backup?.paths ?? [])
     .filter((path) => path.includes('/loras/'))
     .sort((a, b) => {
@@ -849,8 +848,11 @@ function QueueCard({
           </button>
         </div>
       )}
-      {job.backup && (job.backup.state === 'done' || job.backup.state === 'failed') && (
+      {job.backup && (
         <div className={styles.jobMeta}>
+          {['queued', 'running'].includes(job.backup.state ?? '') && (
+            <span>正在备份到 Hugging Face…</span>
+          )}
           {job.backup.state === 'done' ? (
             <>
               <span>
@@ -869,32 +871,18 @@ function QueueCard({
                 </>
               ) : null}
             </>
-          ) : (
+          ) : null}
+          {['error', 'partial', 'failed'].includes(job.backup.state ?? '') && (
             <span title={job.backup.error || '备份失败'}>Hugging Face 备份失败</span>
           )}
         </div>
       )}
-      {(artifacts.length > 0 || hfLoras.length > 0) && (
+      {hfLoras.length > 0 && job.backup?.repo && (
         <div className={styles.artifacts}>
           <span className={styles.label}>
-            {hfLoras.length === 0
-              ? '本机缓存（未备份 HF）'
-              : job.strategy === 'test' ? '测试 LoRA' : job.strategy === 'continue' ? '续训 LoRA' : '正式训练 LoRA'}
+            {job.strategy === 'test' ? '测试 LoRA' : job.strategy === 'continue' ? '续训 LoRA' : '正式训练 LoRA'}
           </span>
-          {hfLoras.length === 0 && artifacts.map((artifact) => (
-            <a
-              key={artifact.path}
-              href={artifact.url}
-              download={artifact.name}
-              title={`${job.strategy === 'test' ? '测试' : '正式'}训练产物 · ${job.epochs} epochs`}
-            >
-              <Icon name="download" size={12} />
-              <span>{artifact.name}</span>
-              <small>{formatBytes(artifact.size)}</small>
-            </a>
-          ))}
-          {job.backup?.repo && hfLoras.length > 0 && (
-            <span className={styles.hfPicker}>
+          <span className={styles.hfPicker}>
               <HfSelect
                 value={selectedHfPath}
                 options={hfLoras.map((path) => ({
@@ -938,8 +926,7 @@ function QueueCard({
               >
                 复制命令
               </button>
-            </span>
-          )}
+          </span>
         </div>
       )}
       <div className={styles.jobActions}>

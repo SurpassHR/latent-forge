@@ -106,6 +106,36 @@ def test_create_import_pair_finalize_build(client):
         "i2i", "pairs_remote_start")
 
 
+def test_manual_pair_caption_api_updates_captions_and_instruction(client):
+    create_dataset(client)
+    import_side(client, "pairs", "start", [("a.png", blob())])
+    import_side(client, "pairs", "end", [("b.png", blob(color=(10, 220, 30)))])
+    client.post("/api/datasets/pairs/i2i/pairs", json={"start": "a.png", "end": "b.png"})
+    client.post("/api/datasets/pairs/i2i/finalize")
+
+    r = client.patch("/api/datasets/pairs/i2i/pairs/0001", json={
+        "start_caption": "anime girl, portrait",
+        "end_caption": "photo-real girl, portrait",
+        "instruction": "Remove the mosaic and restore the hidden detail.",
+    })
+    assert r.status_code == 200, r.text
+    pair = r.json()["i2i"]["pairs"][0]
+    assert pair["start_caption"] == "anime girl, portrait"
+    assert pair["end_caption"] == "photo-real girl, portrait"
+    assert pair["instruction"] == (
+        "Remove the mosaic and restore the hidden detail.")
+    assert pair["start_captioned"] is True
+    assert pair["end_captioned"] is True
+
+    built = client.post("/api/datasets/pairs/i2i/build")
+    assert built.status_code == 200, built.text
+    assert (server_mod.DATA_DIR / "dataset" / "pairs" / "0000.txt").read_text().strip() == (
+        "Remove the mosaic and restore the hidden detail.")
+
+    r = client.patch("/api/datasets/pairs/i2i/pairs/9999", json={"end_caption": "x"})
+    assert r.status_code == 404
+
+
 def test_pair_rejects_aspect_mismatch_and_unpair_returns(client):
     create_dataset(client)
     import_side(client, "pairs", "start", [("a.png", blob())])

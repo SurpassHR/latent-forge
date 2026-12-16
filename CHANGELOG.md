@@ -8,6 +8,11 @@
 - Curate 审核/原图操作区、i2i START/END pane 和 t2i Package 数据集操作区空白处新增右键粘贴与 Ctrl+V / ⌘V；分别复用 `importRawImages`、`importI2iSide`、`uploadItems`，保留原导入/skip/failure toast 与查询刷新，i2i 按聚焦或刚右键过的 pane 决定粘贴侧。
 - 新增共享 clipboard helper：统一 jpg / jpeg / png / webp 过滤与 MIME/扩展名一致性、clipboardData `files` + `items` 兜底、文件 input accept/清空/过滤、拖入过滤、PNG 转换、可读剪贴板错误、可编辑字段/弹窗/空白区判定和菜单粘贴与 paste 事件去重，避免 GIF 等格式在页面间表现不一致。
 - 补充 helper、统一 Thumbnail/ContextMenu 与 Curate、i2i 配对、i2i caption、Package 页面测试，覆盖复制 PNG、右键不激活、菜单关闭/钳制、无图片禁用/提示、分侧粘贴、输入框与 Modal 保护以及各页面导入 API。
+### i2i 侧边栏手动打标
+
+- i2i 打标页现在可以点选任意 pair，在侧边栏直接修改 START / END caption 与 pair 级编辑指令；保存后写回 raw 的 `captions.json` 和两侧 `.txt`。
+- 编辑指令留空会删除两侧 `.txt` 并回退到 END caption；已组装的数据集需要重新组装后生效。
+- 新增 `PATCH /api/datasets/{name}/i2i/pairs/{pair_id}`，补充 core / API / 前端交互测试。
 
 ### Pi Agent Custom Provider 认证
 
@@ -45,6 +50,14 @@
 
 - `./start.sh web --restart` 现在会先停掉当前监听端口的进程，再以 `--reload` 启动；已有任务时仍会拒绝，传 `--force` 才中断。
 - `./start.sh web --reload` 保持不变；仅当端口已有非热重载进程时，`--restart` 才会完成切换。
+
+### 训练完成后立即显示 LoRA 产物
+
+- 训练队列的 LoRA 下载入口统一来自 Hugging Face 归档：备份完成后用一个下拉框选择 `.safetensors`，不再平铺 Fizgig/本机文件链接。
+- Hugging Face 备份验证成功后自动删除本机 `data/train_outputs/<job>` 缓存，并删除对应 Fizgig run；不再自动下载到本机。
+- 备份状态停在 `running` / `error` / `queued` 时，Studio 重启后从已有 Hugging Face 仓库读取 LoRA 文件列表并恢复下拉框，**不会重新上传**；只有仓库里确实没有 LoRA 才标记失败。
+- 缺失的 state tar 只跳过该 state，不再让整次备份失败。
+- 启动时清理已备份队列项的本机缓存，以及没有队列记录的 `tq_*` 孤儿缓存；旧的远端/本地 artifact 链接不再显示。
 
 ### 多参考图采样
 

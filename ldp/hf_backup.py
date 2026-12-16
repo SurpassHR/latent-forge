@@ -196,6 +196,7 @@ def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
     folder = str(_run_for(client, lora).get("folder") or "")
 
     uploaded = []
+    skipped: list[str] = []
     total = 0
     def repo_path_of(item: dict) -> str:
         bucket = {"sample": "samples", "state": "states"}.get(item["kind"], "loras")
@@ -220,8 +221,12 @@ def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
                 continue
             local = Path(tmp) / item["name"]
             if item.get("kind") == "state":
-                size = _fetch_state(str(cfg.get("ssh_host") or ""), folder,
-                                    str(item["path"]), local)
+                try:
+                    size = _fetch_state(str(cfg.get("ssh_host") or ""), folder,
+                                        str(item["path"]), local)
+                except OSError as exc:
+                    skipped.append(f"{item['name']}: {exc}")
+                    continue
             else:
                 size = _download(client, item, local)
             api.upload_file(path_or_fileobj=str(local), path_in_repo=repo_path,
@@ -238,7 +243,6 @@ def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
               for info in infos}
     missing = [f for f in uploaded
                if landed.get(f["name"], -1) != int(f["size"])]
-    skipped: list[str] = []
     if cfg["include"].get("states") and not any(
             item["kind"] == "state" for item in files):
         skipped.append(
@@ -266,7 +270,8 @@ def upload_run(client: FizgigClient, lora: str, cfg: dict, *,
     return result
 
 
-def spawn(client: FizgigClient, job: dict, data_dir: Path, on_done=None) -> None:
+def spawn(client: FizgigClient, job: dict, data_dir: Path, on_done=None,
+          *, delete: bool = False) -> None:
     """Run a backup in the background and record its state on the queue job."""
     cfg = load(data_dir)
     if not cfg.get("enabled") or not cfg.get("repo"):
@@ -280,12 +285,15 @@ def spawn(client: FizgigClient, job: dict, data_dir: Path, on_done=None) -> None
 
     def work():
         job["backup"] = {"state": "running", "repo": repo}
+        if on_done:
+            on_done(job)
         try:
             result = upload_run(
                 client, lora, cfg,
                 dataset=str(job.get("name") or ""),
                 target=target,
                 history_id=str((job.get("run") or {}).get("history_id") or ""),
+                delete=delete,
             )
             job["backup"] = {"state": "done" if result["ok"] else "partial", **result}
         except Exception as exc:  # noqa: BLE001 - a backup must never kill the queue

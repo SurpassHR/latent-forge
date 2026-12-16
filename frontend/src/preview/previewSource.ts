@@ -49,6 +49,7 @@ import type {
   ImportResult,
   I2iCaptionResponse,
   I2iImportResult,
+  I2iPairCaptionInput,
   JobEvent,
   JobSnapshot,
   JobSummary,
@@ -801,6 +802,9 @@ class PreviewDataSource implements StudioDataSource {
   }
   async removeI2iPair(): Promise<DatasetDetail> {
     throw new Error('预览模式不支持 i2i 配对');
+  }
+  async updateI2iPairCaption(_name: string, _pairId: string, _input: I2iPairCaptionInput): Promise<DatasetDetail> {
+    throw new Error('预览模式不支持 i2i 打标');
   }
   async finalizeI2i(): Promise<DatasetDetail> {
     throw new Error('预览模式不支持 i2i 配对');

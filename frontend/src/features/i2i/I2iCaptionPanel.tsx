@@ -7,13 +7,22 @@ import { queryKeys } from '../../app/query';
 import { ProjectWorkspace } from '../../app/ProjectWorkspace';
 import { Button, Checkbox, Field, InspectorSection, Page, PageHeader, Progress, Select, Textarea, useToast } from '@xmsthc/studio-ui';
 import { WorkbenchCommandBar as CommandBar } from '@xmsthc/studio-ui';
-import type { DatasetDetail, I2iInstructionReport, JobEvent } from '../../api/types';
+import type { DatasetDetail, I2iInstructionReport, I2iPair, JobEvent } from '../../api/types';
 import { Thumbnail } from '../../components/Thumbnail';
 import styles from './I2iStages.module.css';
 
 type SideChoice = 'both' | 'start' | 'end';
 type CaptionMode = 'long' | 'casual' | 'booru' | 'sd' | 'instruction';
 type PairFilter = 'all' | 'uncaptioned' | 'instruction';
+type ManualDraft = { start: string; end: string; instruction: string };
+
+function draftOf(pair: I2iPair): ManualDraft {
+  return {
+    start: pair.start_caption ?? '',
+    end: pair.end_caption ?? '',
+    instruction: pair.instruction ?? '',
+  };
+}
 
 function i2iImageUrl(name: string, side: 'start' | 'end', file: string, finalized: boolean): string {
   const datasetPath = `/data/raw/${encodeURIComponent(name)}`;
@@ -37,11 +46,16 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
   const [templateText, setTemplateText] = useState('');
   const [pairFilter, setPairFilter] = useState<PairFilter>('all');
   const [instructionReport, setInstructionReport] = useState<I2iInstructionReport | null>(null);
+  const [selectedPairId, setSelectedPairId] = useState<string | null>(null);
+  const [manualDraft, setManualDraft] = useState<ManualDraft>({ start: '', end: '', instruction: '' });
+  const [manualSaved, setManualSaved] = useState<ManualDraft>({ start: '', end: '', instruction: '' });
+  const [manualState, setManualState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
   const [starting, setStarting] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
+  const skipManualSync = useRef(false);
   const activeJob = jobsQuery.data?.find((job) => job.name === name
     && job.kind === 'i2i_caption' && ['queued', 'running'].includes(job.status));
   const currentRunId = runId || activeJob?.id || null;
@@ -53,6 +67,45 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
     if (pairFilter === 'instruction') return Boolean(pair.instruction);
     return true;
   });
+  const selectedPair = state?.pairs.find((pair) => pair.id === selectedPairId) ?? null;
+  const manualDirty = Boolean(selectedPair) && (
+    manualDraft.start !== manualSaved.start
+    || manualDraft.end !== manualSaved.end
+    || manualDraft.instruction !== manualSaved.instruction
+  );
+
+  // Bulk captioning can refresh the selected pair while its editor is open.
+  // Adopt that value only when the draft has no unsaved edits.
+  useEffect(() => {
+    if (skipManualSync.current) {
+      skipManualSync.current = false;
+      return;
+    }
+    if (!selectedPair || manualDirty) return;
+    const next = draftOf(selectedPair);
+    if (next.start === manualSaved.start
+        && next.end === manualSaved.end
+        && next.instruction === manualSaved.instruction) return;
+    setManualDraft(next);
+    setManualSaved(next);
+    setManualState('idle');
+  }, [selectedPair, manualDirty, manualSaved]);
+
+  // Clicking a blank area drops the selection and closes the side editor.
+  useEffect(() => {
+    if (!selectedPairId) return;
+    const clearOnBlank = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('[data-i2i-pair], [data-i2i-editor], button, a, input, select, textarea, label, option, [role="button"]')) {
+        return;
+      }
+      setSelectedPairId(null);
+      setManualState('idle');
+    };
+    document.addEventListener('pointerdown', clearOnBlank);
+    return () => document.removeEventListener('pointerdown', clearOnBlank);
+  }, [selectedPairId]);
   const imageUrl = (side: 'start' | 'end', file: string) => i2iImageUrl(name, side, file, finalized);
   const instructionPairs = instructionReport?.pairs ?? [];
   const instructionOutcomes = new Map(instructionPairs.map((row) => [row.pair, row]));
@@ -156,8 +209,109 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
     }
   };
 
+  const selectPair = (pair: I2iPair) => {
+    if (selectedPairId === pair.id) return;
+    const draft = draftOf(pair);
+    setSelectedPairId(pair.id);
+    setManualDraft(draft);
+    setManualSaved(draft);
+    setManualState('idle');
+  };
+
+  const resetManual = () => {
+    setManualDraft(manualSaved);
+    setManualState('idle');
+  };
+
+  const saveManual = async () => {
+    if (!selectedPair || !state?.finalized || !manualDirty || manualState === 'saving') return;
+    setManualState('saving');
+    try {
+      const updated = await source.updateI2iPairCaption(name, selectedPair.id, {
+        start_caption: manualDraft.start,
+        end_caption: manualDraft.end,
+        instruction: manualDraft.instruction,
+      });
+      const updatedPair = updated.i2i?.pairs.find((pair) => pair.id === selectedPair.id);
+      const saved = updatedPair ? draftOf(updatedPair) : manualDraft;
+      client.setQueryData(queryKeys.dataset(name), updated);
+      skipManualSync.current = true;
+      setManualDraft(saved);
+      setManualSaved(saved);
+      setManualState('saved');
+      void client.invalidateQueries({ queryKey: queryKeys.datasets });
+      pushToast({ message: `已保存 pair #${selectedPair.id} 的打标`, tone: 'success' });
+    } catch (error) {
+      setManualState('error');
+      pushToast({ message: error instanceof Error ? error.message : '保存打标失败', tone: 'danger' });
+    }
+  };
+
+  const editManual = (field: keyof ManualDraft, value: string) => {
+    setManualDraft((current) => ({ ...current, [field]: value }));
+    setManualState('idle');
+  };
+
   const inspector = (
     <div className={styles.inspector}>
+      <InspectorSection title={selectedPair ? `手动打标 · #${selectedPair.id}` : '手动打标'}>
+        {selectedPair ? (
+          <div className={styles.inspectorStack} data-i2i-editor="true">
+            <div className={styles.manualPair}>
+              <span title={selectedPair.start}>{selectedPair.start}</span>
+              <b aria-hidden="true">→</b>
+              <span title={selectedPair.end}>{selectedPair.end}</span>
+            </div>
+            <Field label="START caption">
+              <Textarea
+                rows={4}
+                value={manualDraft.start}
+                placeholder="原图侧内容描述（只存档）"
+                onChange={(event) => editManual('start', event.target.value)}
+              />
+            </Field>
+            <Field label="END caption" hint="会进入 data/dataset 的训练 caption。">
+              <Textarea
+                rows={4}
+                value={manualDraft.end}
+                placeholder="编辑侧内容描述"
+                onChange={(event) => editManual('end', event.target.value)}
+              />
+            </Field>
+            <Field label="编辑指令（两侧 .txt）" hint="同一 pair 写入 start/end 两侧；留空会删除两侧 .txt，改用 end caption。">
+              <Textarea
+                rows={3}
+                value={manualDraft.instruction}
+                placeholder="例如 Remove the mosaic and restore the hidden detail."
+                onChange={(event) => editManual('instruction', event.target.value)}
+              />
+            </Field>
+            <div className={styles.manualActions}>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => void saveManual()}
+                disabled={!state?.finalized || !manualDirty || manualState === 'saving'}
+              >
+                {manualState === 'saving' ? '保存中…' : '保存这对'}
+              </Button>
+              <Button size="sm" onClick={resetManual} disabled={!manualDirty || manualState === 'saving'}>
+                撤销
+              </Button>
+              {manualState === 'saved' && <span className={styles.manualState}>已保存</span>}
+              {manualState === 'error' && <span className={styles.warnText}>保存失败</span>}
+            </div>
+            {dataset.built && (
+              <p className={styles.text}>数据集已组装；重新组装后，这对的改动才会进入训练集。</p>
+            )}
+            {!state?.finalized && (
+              <p className={styles.warnText}>先完成配对并写入 start/end，才能保存这对的手动打标。</p>
+            )}
+          </div>
+        ) : (
+          <p className={styles.text}>点选下方任意 pair 卡片，在这里手动修改它的 start/end caption 和编辑指令；点击空白区域收起编辑。</p>
+        )}
+      </InspectorSection>
       <InspectorSection title="打标范围">
         <div className={styles.inspectorStack}>
           <Field label="Side" hint={mode === 'instruction' ? '指令按 pair 写入，不区分 side。' : undefined}>
@@ -238,8 +392,8 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
           kicker="I2I · CAPTION"
           title={name}
           description={mode === 'instruction'
-            ? '按 pair 写入编辑指令；可先分析像素差异、检查退化 pair 和超尺寸提示，再正式写入。'
-            : 'start 与 end 都跑 JoyCaption 内容描述；Edit 指令请在处理模式中选择 instruction。'}
+            ? '按 pair 写入编辑指令；可先分析像素差异、检查退化 pair 和超尺寸提示，再正式写入。也可点选任意 pair，在侧边栏手动改写。'
+            : 'start 与 end 都跑 JoyCaption 内容描述；也可点选任意 pair，在侧边栏手动改 caption。'}
         />
         {state && !state.finalized && (
           <section className={styles.inboxNotice} aria-label="未完成配对提示">
@@ -310,8 +464,8 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
                 </div>
                 <Progress value={done / total} />
                 <p className={styles.text}>{mode === 'instruction'
-                  ? '指令模式：同一 pair 的 start/end 会写入同一条指令；build 会复制到 _control 与 image_dir。'
-                  : sideName === 'start' ? '原图侧：内容描述只存档，不进入 Fizgig 训练 caption。' : '编辑侧：内容描述会写进 data/dataset 的 .txt，是 Fizgig 的训练 caption。'}</p>
+                  ? '指令模式：同一 pair 的 start/end 会写入同一条指令；组装时复制到 _control 与 image_dir。'
+                  : sideName === 'start' ? '原图侧：内容描述只存档，不进入 Fizgig 训练 caption。' : '编辑侧：内容描述会在组装时写进 data/dataset 的 .txt，是 Fizgig 的训练 caption。'}</p>
               </section>
             );
           })}
@@ -335,7 +489,20 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
           {filteredPairs.length ? (
             <div className={styles.pairGrid}>
               {filteredPairs.map((pair) => (
-                <article className={styles.pairCard} key={pair.id}>
+                <article
+                  className={`${styles.pairCard} ${selectedPairId === pair.id ? styles.pairCardSelected : ''}`}
+                  key={pair.id}
+                  onClick={() => selectPair(pair)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      selectPair(pair);
+                    }
+                  }}
+                  tabIndex={0}
+                  aria-label={`pair #${pair.id}，点击选择并编辑`}
+                  data-i2i-pair={pair.id}
+                >
                   <div className={styles.pairHead}>
                     <strong>#{pair.id}</strong>
                     <span>
@@ -351,25 +518,19 @@ export function I2iCaptionPanel({ name, dataset }: { name: string; dataset: Data
                       return (
                         <figure className={styles.pairImage} key={sideName}>
                           <div className={styles.pairThumb}>
-                            <a
-                              href={fullUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              title={`打开原图 ${file}`}
-                            >
-                              <Thumbnail
-                                src={fullUrl}
-                                thumb={source.thumbUrl(fullUrl, undefined, 420)}
-                                copySrc={fullUrl}
-                                alt={`${pair.id} ${sideName} ${file}`}
-                                fit="contain"
-                                fallback={(
-                                  <span className={styles.pairThumbFallback}>
-                                    图片文件未找到，请完成配对或检查文件
-                                  </span>
-                                )}
-                              />
-                            </a>
+                            <Thumbnail
+                              src={fullUrl}
+                              thumb={source.thumbUrl(fullUrl, undefined, 420)}
+                              copySrc={fullUrl}
+                              alt={`${pair.id} ${sideName} ${file}`}
+                              title={`${sideName} ${file}`}
+                              fit="contain"
+                              fallback={(
+                                <span className={styles.pairThumbFallback}>
+                                  图片文件未找到，请完成配对或检查文件
+                                </span>
+                              )}
+                            />
                           </div>
                           <figcaption>
                             <div className={styles.captionHead}>

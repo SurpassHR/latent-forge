@@ -153,6 +153,54 @@ def test_build_refuses_uncaptioned_end(tmp_path):
         i2i.build_i2i(raw, tmp_path / "dataset")
 
 
+def test_manual_pair_caption_update_writes_both_sides(tmp_path):
+    raw = setup_pair(tmp_path)
+    pair = i2i.add_pair(raw, "a.png", "b.png")
+    i2i.finalize(raw)
+
+    state = i2i.update_pair_caption(
+        raw, pair["id"],
+        start_caption="  manual start  ",
+        end_caption="manual end",
+        instruction=" Remove the mosaic. ",
+    )
+    row = state["pairs"][0]
+    assert row["start_caption"] == "manual start"
+    assert row["end_caption"] == "manual end"
+    assert row["instruction"] == "Remove the mosaic."
+    assert row["start_captioned"] is True
+    assert row["end_captioned"] is True
+    assert (raw / "start" / "a.txt").read_text().strip() == "Remove the mosaic."
+    assert (raw / "end" / "b.txt").read_text().strip() == "Remove the mosaic."
+
+    partial = i2i.update_pair_caption(raw, pair["id"], start_caption="only start")
+    assert partial["pairs"][0]["start_caption"] == "only start"
+    assert partial["pairs"][0]["end_caption"] == "manual end"
+    assert partial["pairs"][0]["instruction"] == "Remove the mosaic."
+
+    state = i2i.update_pair_caption(
+        raw, pair["id"], end_caption="", instruction="",
+    )
+    row = state["pairs"][0]
+    assert row["start_caption"] == "only start"
+    assert row["end_caption"] == ""
+    assert row["instruction"] == ""
+    assert row["start_captioned"] is True
+    assert row["end_captioned"] is False
+    assert not (raw / "start" / "a.txt").exists()
+    assert not (raw / "end" / "b.txt").exists()
+
+
+def test_manual_pair_caption_requires_finalized_pair(tmp_path):
+    raw = setup_pair(tmp_path)
+    pair = i2i.add_pair(raw, "a.png", "b.png")
+    with pytest.raises(ValueError, match="start/end"):
+        i2i.update_pair_caption(raw, pair["id"], end_caption="too soon")
+    i2i.finalize(raw)
+    with pytest.raises(KeyError):
+        i2i.update_pair_caption(raw, "9999", end_caption="missing")
+
+
 def test_unpair_returns_images_to_panels(tmp_path):
     raw = setup_pair(tmp_path)
     pair = i2i.add_pair(raw, "a.png", "b.png")

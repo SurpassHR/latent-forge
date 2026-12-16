@@ -137,7 +137,7 @@ describe('I2iCaptionPanel image list', () => {
       expect(thumb.searchParams.get('path')).toBe(`raw/i2i_demo/_i2i/inbox/${side}/${file}`);
       expect(thumb.searchParams.get('w')).toBe('420');
       expect(image).toHaveAttribute('data-copy-src', fullUrl);
-      expect(image.closest('a')).toHaveAttribute('href', fullUrl);
+      expect(image.closest('a')).toBeNull();
     }
   });
 
@@ -162,7 +162,7 @@ describe('I2iCaptionPanel image list', () => {
       expect(thumb.searchParams.get('path')).toBe(`raw/i2i_demo/${side}/${file}`);
       expect(thumb.searchParams.get('w')).toBe('420');
       expect(image).toHaveAttribute('data-copy-src', fullUrl);
-      expect(image.closest('a')).toHaveAttribute('href', fullUrl);
+      expect(image.closest('a')).toBeNull();
     }
   });
 
@@ -182,6 +182,7 @@ describe('I2iCaptionPanel image list', () => {
     expect(await screen.findByText('anime start caption')).toBeInTheDocument();
     expect(screen.getByText('photo end caption')).toBeInTheDocument();
     expect(screen.getAllByAltText(/start_a\.png|end_a\.png/)).toHaveLength(2);
+    expect(screen.getAllByAltText(/start_a\.png|end_a\.png/)[0].closest('a')).toBeNull();
     expect(screen.getAllByText('Remove the mosaic and restore the detail.').length).toBeGreaterThan(0);
   });
 
@@ -274,5 +275,65 @@ describe('I2iCaptionPanel image list', () => {
     expect(fetchMock).toHaveBeenCalledWith('/data/raw/i2i_demo/start/start_a.png', { credentials: 'same-origin' });
     const item = write.mock.calls[0][0][0] as unknown as FakeClipboardItem;
     expect(item.data['image/png'].type).toBe('image/png');
+  });
+
+  it('selects a pair and saves manual captions from the sidebar', async () => {
+    const user = userEvent.setup();
+    const calls: Array<{
+      name: string;
+      pairId: string;
+      input: { start_caption?: string; end_caption?: string; instruction?: string };
+    }> = [];
+    renderPanel((source) => {
+      source.updateI2iPairCaption = async (name, pairId, input) => {
+        calls.push({ name, pairId, input });
+        return {
+          ...dataset,
+          i2i: {
+            ...i2i,
+            pairs: i2i.pairs.map((pair) => (pair.id === pairId ? {
+              ...pair,
+              start_caption: input.start_caption ?? pair.start_caption,
+              end_caption: input.end_caption ?? pair.end_caption,
+              instruction: input.instruction ?? pair.instruction,
+              start_instruction: input.instruction ?? pair.start_instruction,
+              end_instruction: input.instruction ?? pair.end_instruction,
+              start_captioned: true,
+              end_captioned: true,
+            } : pair)),
+          },
+        };
+      };
+    });
+    await screen.findByText('anime start caption');
+
+    await user.click(screen.getByAltText('0001 start start_a.png'));
+    const start = await screen.findByLabelText('START caption');
+    await user.clear(start);
+    await user.type(start, 'edited start');
+    const end = screen.getByLabelText('END caption');
+    await user.clear(end);
+    await user.type(end, 'edited end');
+    const instruction = screen.getByLabelText('编辑指令（两侧 .txt）');
+    await user.clear(instruction);
+    await user.type(instruction, 'Remove mosaic.');
+    await user.click(screen.getByRole('button', { name: '保存这对' }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({
+      name: 'i2i_demo',
+      pairId: '0001',
+      input: {
+        start_caption: 'edited start',
+        end_caption: 'edited end',
+        instruction: 'Remove mosaic.',
+      },
+    });
+    expect(await screen.findByText('已保存')).toBeInTheDocument();
+
+    await user.click(screen.getByText('I2I · CAPTION'));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('START caption')).not.toBeInTheDocument();
+    });
   });
 });

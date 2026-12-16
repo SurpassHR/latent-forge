@@ -92,6 +92,15 @@ def test_recovery_can_include_checkpoints(tmp_path, monkeypatch):
     ]
 
 
+def test_remove_local_job_outputs_frees_the_job_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
+    cache = tmp_path / "train_outputs" / "tq_demo"
+    cache.mkdir(parents=True)
+    (cache / "demo.safetensors").write_bytes(b"artifact")
+    assert server_mod._remove_local_job_outputs("tq_demo") == 8
+    assert not cache.exists()
+
+
 def test_recovery_does_not_take_samples_from_a_later_continuation(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "DATA_DIR", tmp_path)
     monkeypatch.setattr(server_mod, "modal_runtime", FakeModalVolume())

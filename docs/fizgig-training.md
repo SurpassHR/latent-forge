@@ -123,6 +123,12 @@ workspace 开启 RBAC 导致 403 时，仍然可以手动生成并在配置里�
 
 训练队列是**全局的**：`#/train`（顶栏「训练队列」）列出所有数据集的测试/正式 run，
 一次只跑一个 GPU run；项目页只负责把数据集加入队列。
+训练结束（测试为 `waiting_approval`，正式为 `completed`）后，LoRA 下载入口统一来自
+Hugging Face 归档：备份完成后用下拉框选择 `.safetensors`。备份验证成功后会自动删除本机
+`data/train_outputs/<job>` 缓存和对应 Fizgig run，不再自动复制到本机；需要本地副本时再显式调用
+`studio_train_download_outputs`。
+启动时如果备份状态停在 `running` / `error` / `queued`，会直接从已有 Hugging Face 仓库读取
+LoRA 文件列表，恢复下拉框，不会重新上传。
 
 Agent 也可以创建持久工作流，把数据准备、Modal 启动、测试/正式训练、产物下载和资源释放串起来；
 状态与人工确认入口在 `#/workflows`，详见 [workflows.md](workflows.md)。

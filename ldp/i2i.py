@@ -321,6 +321,82 @@ def save_captions(raw_dir: Path, side: str, captions: dict) -> None:
     _write_json(Path(raw_dir) / side / "captions.json", captions)
 
 
+def _atomic_text(path: Path, text: str) -> None:
+    """Write one caption/instruction sidecar without exposing a partial file."""
+    atomic_write_text(path, text)
+
+
+def _set_caption(raw_dir: Path, side: str, filename: str, text: str) -> None:
+    captions = _captions(raw_dir, side)
+    existing = captions.get(filename)
+    caption = str(text or "").strip()
+    if caption:
+        captions[filename] = {
+            **(existing if isinstance(existing, dict) else {}),
+            "caption": caption,
+        }
+    else:
+        captions.pop(filename, None)
+    save_captions(raw_dir, side, captions)
+
+
+def _set_instruction(raw_dir: Path, pair: dict, text: str) -> None:
+    instruction = str(text or "").strip()
+    targets: list[tuple[Path, str | None]] = []
+    for side, filename in (("start", pair["start"]), ("end", pair["end"])):
+        name = Path(str(filename)).name
+        if not name or name != str(filename):
+            raise ValueError(f"非法文件名：{filename}")
+        path = Path(raw_dir) / side / Path(name).with_suffix(".txt")
+        old = path.read_text(encoding="utf-8") if path.is_file() else None
+        targets.append((path, old))
+    try:
+        for path, _ in targets:
+            if instruction:
+                _atomic_text(path, instruction + "\n")
+            else:
+                path.unlink(missing_ok=True)
+    except OSError:
+        for path, old in targets:
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                _atomic_text(path, old)
+        raise
+
+
+def update_pair_caption(
+    raw_dir: Path,
+    pair_id: str,
+    *,
+    start_caption: str | None = None,
+    end_caption: str | None = None,
+    instruction: str | None = None,
+) -> dict:
+    """Manually rewrite one finalized pair's captions and/or edit instruction.
+
+    ``None`` leaves a field untouched; an empty string clears it.  Captions
+    live in each side's ``captions.json``; the pair-level instruction is the
+    same ``<stem>.txt`` on both sides (the layout the instruction writer and
+    builder already understand).
+    """
+    raw_dir = Path(raw_dir)
+    current = state(raw_dir)
+    if not current.get("finalized"):
+        raise ValueError("先完成配对并写入 start/end")
+    pair = next((row for row in current["pairs"]
+                 if str(row.get("id")) == str(pair_id)), None)
+    if pair is None:
+        raise KeyError("pair 不存在")
+    if start_caption is not None:
+        _set_caption(raw_dir, "start", str(pair["start"]), start_caption)
+    if end_caption is not None:
+        _set_caption(raw_dir, "end", str(pair["end"]), end_caption)
+    if instruction is not None:
+        _set_instruction(raw_dir, pair, instruction)
+    return state(raw_dir)
+
+
 def _caption_text(row) -> str:
     if not isinstance(row, dict):
         return ""

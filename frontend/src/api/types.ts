@@ -42,6 +42,12 @@ export interface I2iSideImage {
   height: number;
 }
 
+export interface I2iPairCaptionInput {
+  start_caption?: string;
+  end_caption?: string;
+  instruction?: string;
+}
+
 export interface I2iPair {
   id: string;
   start: string;
@@ -772,6 +778,7 @@ export interface TrainingArtifact {
   path: string;
   size: number;
   url: string;
+  remote?: boolean;
 }
 
 export interface TrainingQueueJob {

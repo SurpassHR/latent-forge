@@ -49,6 +49,7 @@ import type {
   I2iCaptionResponse,
   I2iImportResult,
   I2iFromCollectionsInput,
+  I2iPairCaptionInput,
   JobEvent,
   JobSnapshot,
   JobSummary,
@@ -183,6 +184,10 @@ class ApiStudioDataSource implements StudioDataSource {
   removeI2iPair(name: string, pairId: string) {
     return request<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/pairs/${pathPart(pairId)}`,
       { method: 'DELETE' });
+  }
+  updateI2iPairCaption(name: string, pairId: string, input: I2iPairCaptionInput) {
+    return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/pairs/${pathPart(pairId)}`,
+      'PATCH', input);
   }
   finalizeI2i(name: string) {
     return json<DatasetDetail>(`/api/datasets/${pathPart(name)}/i2i/finalize`, 'POST', {});

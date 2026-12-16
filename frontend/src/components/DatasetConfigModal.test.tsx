@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StudioProvider } from '@xmsthc/studio-ui';
@@ -82,13 +82,18 @@ describe('DatasetConfigModal series field', () => {
       name: 'demo', trigger: 'miku', scheme: 'anime_character', series: 'Miku', type: 't2i',
     }, onSaved, onClose);
 
-    const seriesInput = await screen.findByLabelText('系列');
+    const seriesInput = await screen.findByRole('combobox', { name: '系列' });
     expect(seriesInput).toHaveValue('Miku');
+    expect(seriesInput).toHaveAttribute('aria-expanded', 'false');
+    await user.click(seriesInput);
+    const listbox = await screen.findByRole('listbox', { name: '系列选项' });
     await waitFor(() => {
-      const list = document.getElementById(seriesInput.getAttribute('list') || '');
-      expect(Array.from(list!.querySelectorAll('option')).map((option) => option.value))
+      expect(within(listbox).getAllByRole('option').map((option) => option.textContent))
         .toEqual(expect.arrayContaining(['Alpha', 'Miku']));
     });
+    expect(seriesInput).toHaveAttribute('aria-expanded', 'true');
+    expect(within(listbox).getByRole('option', { name: 'Miku' })).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{Escape}');
     expect(screen.getByRole('button', { name: '保存配置' })).toBeDisabled();
 
     await user.clear(seriesInput);
@@ -113,7 +118,7 @@ describe('DatasetConfigModal series field', () => {
       name: 'demo', trigger: 'miku', scheme: 'anime_character', series: 'Miku', type: 't2i',
     });
 
-    const seriesInput = await screen.findByLabelText('系列');
+    const seriesInput = await screen.findByRole('combobox', { name: '系列' });
     await user.clear(seriesInput);
     expect(screen.getByRole('button', { name: '保存配置' })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: '保存配置' }));
@@ -127,7 +132,7 @@ describe('DatasetConfigModal series field', () => {
     const { source, updateDatasetConfig } = makeSource();
     renderModal(source, { name: 'demo', trigger: 'miku', scheme: 'anime_character', series: '', type: 't2i' });
 
-    const seriesInput = await screen.findByLabelText('系列');
+    const seriesInput = await screen.findByRole('combobox', { name: '系列' });
     await user.type(seriesInput, 'bad/../name');
     expect(await screen.findByText('系列名称不能包含 /、\\ 或 ..')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '保存配置' })).toBeDisabled();

@@ -277,9 +277,12 @@ describe('LibraryPage series directories', () => {
     await user.click(screen.getAllByRole('button', { name: '新建' })[0]);
     const dialog = await screen.findByRole('dialog', { name: '新建数据集' });
     await user.type(within(dialog).getByLabelText('数据集名'), 'new_t2i');
-    const seriesInput = within(dialog).getByLabelText('系列');
-    const list = document.getElementById(seriesInput.getAttribute('list') || '');
-    expect(Array.from(list!.querySelectorAll('option')).map((option) => option.value)).toContain('Miku');
+    const seriesInput = within(dialog).getByRole('combobox', { name: '系列' });
+    expect(seriesInput).toHaveAttribute('aria-expanded', 'false');
+    await user.click(seriesInput);
+    const listbox = await screen.findByRole('listbox', { name: '系列选项' });
+    expect(within(listbox).getByRole('option', { name: 'Miku' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
     await user.type(seriesInput, '  New Series  ');
     await user.click(within(dialog).getByRole('button', { name: '创建并开始' }));
     await waitFor(() => expect(calls.createT2iDataset).toHaveBeenCalledWith({
@@ -297,10 +300,12 @@ describe('LibraryPage series directories', () => {
     const dialog = await screen.findByRole('dialog', { name: '新建数据集' });
     await user.click(within(dialog).getByRole('button', { name: /I2I/ }));
     await user.type(within(dialog).getByLabelText('数据集名'), 'new_i2i');
-    const seriesInput = within(dialog).getByLabelText('系列');
-    const list = document.getElementById(seriesInput.getAttribute('list') || '');
-    expect(Array.from(list!.querySelectorAll('option')).map((option) => option.value)).toContain('Miku');
-    await user.type(seriesInput, 'Miku');
+    const seriesInput = within(dialog).getByRole('combobox', { name: '系列' });
+    await user.click(seriesInput);
+    const listbox = await screen.findByRole('listbox', { name: '系列选项' });
+    await user.click(within(listbox).getByRole('option', { name: 'Miku' }));
+    expect(seriesInput).toHaveValue('Miku');
+    expect(seriesInput).toHaveAttribute('aria-expanded', 'false');
     await user.click(within(dialog).getByRole('button', { name: '创建并去配对' }));
     await waitFor(() => expect(calls.createI2iDataset).toHaveBeenCalledWith(expect.objectContaining({
       name: 'new_i2i', trigger: '', scheme: 'anime_character', series: 'Miku',
@@ -320,9 +325,13 @@ describe('LibraryPage series directories', () => {
     await user.upload(folderInput, file);
     await user.type(within(dialog).getByLabelText('数据集名'), ' imported_series ');
     await user.type(within(dialog).getByLabelText('触发词'), ' trig ');
-    const seriesInput = within(dialog).getByLabelText('系列');
-    const list = document.getElementById(seriesInput.getAttribute('list') || '');
-    expect(Array.from(list!.querySelectorAll('option')).map((option) => option.value)).toContain('Miku');
+    const seriesInput = within(dialog).getByRole('combobox', { name: '系列' });
+    await user.click(seriesInput);
+    const listbox = await screen.findByRole('listbox', { name: '系列选项' });
+    expect(within(listbox).getByRole('option', { name: 'Miku' })).toBeInTheDocument();
+    await user.click(within(listbox).getByRole('option', { name: 'Miku' }));
+    expect(seriesInput).toHaveValue('Miku');
+    await user.clear(seriesInput);
     await user.type(seriesInput, 'Imported Series');
     await user.click(within(dialog).getByRole('button', { name: '导入' }));
     await waitFor(() => expect(calls.importDataset).toHaveBeenCalledWith(

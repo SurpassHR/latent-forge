@@ -8,6 +8,7 @@ import { CuratePage } from './CuratePage';
 import { DataSourceProvider } from '../../app/DataSourceContext';
 import { appLabels } from '../../app/uiLabels';
 import { createPreviewDataSource } from '../../preview/previewSource';
+import { useStudioStore } from '../../store/studio';
 
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 
@@ -363,5 +364,58 @@ describe('CuratePage image paste', () => {
     expect(modalEvent.defaultPrevented).toBe(false);
     await Promise.resolve();
     expect(importSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('CuratePage automatic crop aspect', () => {
+  it('matches each image independently, supports manual/free choices, and only saves on request', async () => {
+    const user = userEvent.setup();
+    const source = createPreviewDataSource();
+    const baseGetReview = source.getReview.bind(source);
+    vi.spyOn(source, 'getReview').mockImplementation(async (jobId) => {
+      const review = await baseGetReview(jobId);
+      return {
+        ...review,
+        items: review.items.slice(0, 2).map((item, index) => (index === 0
+          ? { ...item, file: 'wide.jpg', width: 2000, height: 1000 }
+          : { ...item, file: 'tall.jpg', width: 1200, height: 1500 })),
+      };
+    });
+    const saveSpy = vi.spyOn(source, 'cropReviewItem');
+    useStudioStore.setState({ cropAspect: 'auto' });
+    renderCurate(source);
+
+    await screen.findByTestId('review-tile-wide.jpg');
+    await user.keyboard('c');
+
+    const select = await screen.findByLabelText('裁剪比例');
+    expect(select).toHaveValue('auto');
+    expect(screen.getByText('自动 · 16:9')).toBeInTheDocument();
+    expect(screen.getAllByText('1778 × 1000').length).toBeGreaterThanOrEqual(2);
+
+    await user.click(screen.getByRole('button', { name: '跳过 / 下一张' }));
+    expect(await screen.findByText('自动 · 4:5')).toBeInTheDocument();
+    expect(select).toHaveValue('auto');
+    expect(screen.getAllByText('1200 × 1500').length).toBeGreaterThanOrEqual(2);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    await user.selectOptions(select, '3:4');
+    expect(select).toHaveValue('3:4');
+    expect(screen.queryByText(/^自动 · /)).not.toBeInTheDocument();
+    expect(screen.getAllByText('1125 × 1500').length).toBeGreaterThanOrEqual(2);
+
+    const refit = screen.getByRole('button', { name: '以当前中心重新适配' });
+    expect(refit).toBeEnabled();
+    await user.click(refit);
+
+    await user.selectOptions(select, 'free');
+    expect(select).toHaveValue('free');
+    expect(refit).toBeDisabled();
+    expect(screen.getAllByText('1200 × 1500').length).toBeGreaterThanOrEqual(2);
+
+    await user.selectOptions(select, 'auto');
+    expect(screen.getByText('自动 · 4:5')).toBeInTheDocument();
+    expect(refit).toBeEnabled();
+    expect(saveSpy).not.toHaveBeenCalled();
   });
 });

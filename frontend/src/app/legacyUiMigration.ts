@@ -1,4 +1,5 @@
 import type { StudioDensity, StudioTheme } from '@xmsthc/studio-ui';
+import { normalizeCropAspectSetting, type CropAspectSetting } from '../lib/crop';
 
 const LEGACY_UI_KEY = 'lora-studio-ui';
 const INSPECTOR_KEY = 'lora-studio-inspector';
@@ -15,7 +16,7 @@ interface LegacyUiState {
 export interface InitialUiState {
   theme: StudioTheme;
   density: StudioDensity;
-  cropAspect?: number;
+  cropAspect?: CropAspectSetting;
 }
 
 export function migrateLegacyUiState(storage: Storage = window.localStorage): InitialUiState {
@@ -35,10 +36,10 @@ export function migrateLegacyUiState(storage: Storage = window.localStorage): In
       }));
     }
 
-    let cropAspect: number | undefined;
+    let cropAspect: CropAspectSetting | undefined;
     if (!storage.getItem(WORKSPACE_KEY) && typeof legacy.cropAspect === 'number' && Number.isFinite(legacy.cropAspect)) {
-      cropAspect = legacy.cropAspect;
-      storage.setItem(WORKSPACE_KEY, JSON.stringify({ state: { cropAspect }, version: 0 }));
+      cropAspect = normalizeCropAspectSetting(legacy.cropAspect);
+      storage.setItem(WORKSPACE_KEY, JSON.stringify({ state: { cropAspect }, version: 1 }));
     }
 
     return { theme, density, cropAspect };

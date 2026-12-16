@@ -7,6 +7,146 @@ export interface CropBox {
   h: number;
 }
 
+export type CropAspectId =
+  | '8:1'
+  | '4:1'
+  | '21:9'
+  | '16:9'
+  | '3:2'
+  | '4:3'
+  | '5:4'
+  | '1:1'
+  | '1:8'
+  | '1:4'
+  | '9:16'
+  | '2:3'
+  | '3:4'
+  | '4:5';
+
+export interface CropAspectEntry {
+  id: CropAspectId;
+  label: string;
+  name: string;
+  width: number;
+  height: number;
+  ratio: number;
+  group: '横幅' | '竖幅';
+}
+
+/** Complete crop-ratio table, in screenshot order. Ratios are exact width/height values. */
+export const CROP_ASPECTS: readonly CropAspectEntry[] = [
+  { id: '8:1', label: '8:1 宽横幅', name: '宽横幅', width: 8, height: 1, ratio: 8 / 1, group: '横幅' },
+  { id: '4:1', label: '4:1 全景', name: '全景', width: 4, height: 1, ratio: 4 / 1, group: '横幅' },
+  { id: '21:9', label: '21:9 电影宽屏', name: '电影宽屏', width: 21, height: 9, ratio: 21 / 9, group: '横幅' },
+  { id: '16:9', label: '16:9 宽屏', name: '宽屏', width: 16, height: 9, ratio: 16 / 9, group: '横幅' },
+  { id: '3:2', label: '3:2 照片', name: '照片', width: 3, height: 2, ratio: 3 / 2, group: '横幅' },
+  { id: '4:3', label: '4:3 电视', name: '电视', width: 4, height: 3, ratio: 4 / 3, group: '横幅' },
+  { id: '5:4', label: '5:4 印刷', name: '印刷', width: 5, height: 4, ratio: 5 / 4, group: '横幅' },
+  { id: '1:1', label: '1:1 头像', name: '头像', width: 1, height: 1, ratio: 1 / 1, group: '横幅' },
+  { id: '1:8', label: '1:8 摩天大楼', name: '摩天大楼', width: 1, height: 8, ratio: 1 / 8, group: '竖幅' },
+  { id: '1:4', label: '1:4 高横幅', name: '高横幅', width: 1, height: 4, ratio: 1 / 4, group: '竖幅' },
+  { id: '9:16', label: '9:16 故事', name: '故事', width: 9, height: 16, ratio: 9 / 16, group: '竖幅' },
+  { id: '2:3', label: '2:3 海报', name: '海报', width: 2, height: 3, ratio: 2 / 3, group: '竖幅' },
+  { id: '3:4', label: '3:4 纵向', name: '纵向', width: 3, height: 4, ratio: 3 / 4, group: '竖幅' },
+  { id: '4:5', label: '4:5 社交', name: '社交', width: 4, height: 5, ratio: 4 / 5, group: '竖幅' },
+];
+
+export const CROP_ASPECT_BY_ID = new Map<CropAspectId, CropAspectEntry>(
+  CROP_ASPECTS.map((entry) => [entry.id, entry]),
+);
+
+export const CROP_ASPECT_GROUPS: ReadonlyArray<{ label: '横幅' | '竖幅'; entries: readonly CropAspectEntry[] }> = [
+  { label: '横幅', entries: CROP_ASPECTS.filter((entry) => entry.group === '横幅') },
+  { label: '竖幅', entries: CROP_ASPECTS.filter((entry) => entry.group === '竖幅') },
+];
+
+export type CropAspectSetting = 'auto' | 'free' | CropAspectId;
+
+export const DEFAULT_CROP_ASPECT: CropAspectSetting = 'auto';
+
+const TIE_EPSILON = 1e-12;
+
+function nearestCropAspectForRatio(ratio: number): CropAspectEntry | null {
+  if (!Number.isFinite(ratio) || ratio <= 0) return null;
+  let best: CropAspectEntry | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const entry of CROP_ASPECTS) {
+    const distance = Math.abs(Math.log(ratio / entry.ratio));
+    const tied = Math.abs(distance - bestDistance) <= TIE_EPSILON;
+    // Equal log-distance ties deterministically prefer the wider ratio.
+    if (!best || distance < bestDistance - TIE_EPSILON
+      || (tied && entry.ratio > best.ratio)) {
+      best = entry;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/** Match a pixel size to the nearest table ratio by |ln(source ratio / target ratio)|. */
+export function nearestCropAspect(width: number, height: number): CropAspectEntry | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return nearestCropAspectForRatio(width / height);
+}
+
+function normalizeLegacyNumericAspect(value: number): CropAspectSetting {
+  if (value === 0) return 'free';
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_CROP_ASPECT;
+  // The old persisted store always wrote its default 1:1 as 1, even when the
+  // user never chose a fixed ratio. Treat it as the new automatic default.
+  if (Math.abs(value - 1) < 1e-6) return DEFAULT_CROP_ASPECT;
+  return nearestCropAspectForRatio(value)?.id ?? DEFAULT_CROP_ASPECT;
+}
+
+/** Normalize current and legacy persisted cropAspect values into one canonical type. */
+export function normalizeCropAspectSetting(value: unknown): CropAspectSetting {
+  if (value === 'auto' || value === 'free') return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === 'auto' || trimmed === 'free') return trimmed;
+    if (CROP_ASPECT_BY_ID.has(trimmed as CropAspectId)) return trimmed as CropAspectId;
+    if (!trimmed) return DEFAULT_CROP_ASPECT;
+    const numeric = Number(trimmed);
+    return Number.isFinite(numeric) ? normalizeLegacyNumericAspect(numeric) : DEFAULT_CROP_ASPECT;
+  }
+  if (typeof value === 'number') return normalizeLegacyNumericAspect(value);
+  return DEFAULT_CROP_ASPECT;
+}
+
+export interface ResolvedCropAspect {
+  setting: CropAspectSetting;
+  mode: 'auto' | 'fixed' | 'free';
+  entry: CropAspectEntry | null;
+  aspect: number | null;
+  box: CropBox;
+}
+
+/** Resolve the dropdown choice plus source dimensions into a ratio and initial box. */
+export function resolveCropAspect(value: unknown, width: number, height: number): ResolvedCropAspect {
+  const setting = normalizeCropAspectSetting(value);
+  if (setting === 'free') {
+    return { setting, mode: 'free', entry: null, aspect: null, box: { x: 0, y: 0, w: 1, h: 1 } };
+  }
+  if (setting === 'auto') {
+    const entry = nearestCropAspect(width, height);
+    return {
+      setting,
+      mode: 'auto',
+      entry,
+      aspect: entry?.ratio ?? null,
+      box: entry ? maxCenteredBox(width, height, entry.ratio) : { x: 0, y: 0, w: 1, h: 1 },
+    };
+  }
+  const entry = CROP_ASPECT_BY_ID.get(setting) ?? null;
+  return {
+    setting,
+    mode: entry ? 'fixed' : 'free',
+    entry,
+    aspect: entry?.ratio ?? null,
+    box: entry ? maxCenteredBox(width, height, entry.ratio) : { x: 0, y: 0, w: 1, h: 1 },
+  };
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }

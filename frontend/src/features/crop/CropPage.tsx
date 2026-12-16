@@ -14,27 +14,26 @@ import { useToast } from '@xmsthc/studio-ui';
 import { CropCanvas } from '../../components/CropCanvas';
 import { Thumbnail } from '../../components/Thumbnail';
 import { useStudioStore } from '../../store/studio';
-import { aspectOfBox, bucketFit, maxCenteredBox, projectedSize, refitBoxAroundCenter, type CropBox } from '../../lib/crop';
+import {
+  aspectOfBox,
+  bucketFit,
+  CROP_ASPECT_GROUPS,
+  normalizeCropAspectSetting,
+  projectedSize,
+  refitBoxAroundCenter,
+  resolveCropAspect,
+  type CropAspectSetting,
+  type CropBox,
+} from '../../lib/crop';
 import styles from './CropPage.module.css';
-
-const ASPECTS = [
-  { value: 1, label: '1:1 正方形' },
-  { value: 0.8, label: '4:5 竖幅' },
-  { value: 1.25, label: '5:4 横幅' },
-  { value: 0.75, label: '3:4 竖幅' },
-  { value: 1.333333, label: '4:3 横幅' },
-  { value: 0.666667, label: '2:3 竖幅' },
-  { value: 1.5, label: '3:2 横幅' },
-  { value: 0.5625, label: '9:16 竖长' },
-  { value: 1.777778, label: '16:9 横长' },
-];
 
 export function CropPage() {
   const { name = '' } = useParams();
   const navigate = useWorkspaceNavigate();
   const source = useStudioSource();
   const client = useQueryClient();
-  const cropAspect = useStudioStore((state) => state.cropAspect);
+  const storedCropAspect = useStudioStore((state) => state.cropAspect);
+  const cropAspect = normalizeCropAspectSetting(storedCropAspect);
   const setCropAspect = useStudioStore((state) => state.setCropAspect);
   const { pushToast } = useToast();
   const presetsQuery = usePresets();
@@ -61,6 +60,12 @@ export function CropPage() {
   const activeItem = items.find((item) => item.file === activeFile)
     ?? readyItems[0] ?? items[0] ?? null;
   const activeIndex = activeItem ? items.findIndex((item) => item.file === activeItem.file) : -1;
+  const cropResolution = resolveCropAspect(
+    cropAspect,
+    activeItem?.source_size[0] ?? 0,
+    activeItem?.source_size[1] ?? 0,
+  );
+  const effectiveAspect = cropResolution.aspect;
 
   useEffect(() => {
     if (items.length && !items.some((item) => item.file === activeFile)) {
@@ -70,10 +75,15 @@ export function CropPage() {
 
   useEffect(() => {
     if (!activeItem) return;
-    setCropBox(cropAspect
-      ? maxCenteredBox(activeItem.source_size[0], activeItem.source_size[1], cropAspect)
-      : { x: 0, y: 0, w: 1, h: 1 });
-  }, [activeItem?.file, activeItem?.source_size, cropAspect]);
+    setCropBox(resolveCropAspect(cropAspect, activeItem.source_size[0], activeItem.source_size[1]).box);
+  }, [activeItem?.file, activeItem?.source_size[0], activeItem?.source_size[1], cropAspect]);
+
+  const changeCropAspect = (value: CropAspectSetting) => {
+    setCropAspect(value);
+    if (activeItem) {
+      setCropBox(resolveCropAspect(value, activeItem.source_size[0], activeItem.source_size[1]).box);
+    }
+  };
 
   const nextItem = () => {
     const current = readyItems.findIndex((item) => item.file === activeItem?.file);
@@ -173,21 +183,31 @@ export function CropPage() {
     <div className={styles.inspector}>
       <section className={styles.section}>
         <span className={styles.label}>裁剪比例</span>
-        <Select value={String(cropAspect || '')} onChange={(event) => {
-          const value = Number(event.target.value) || 0;
-          setCropAspect(value);
-          if (activeItem && value) setCropBox(maxCenteredBox(activeItem.source_size[0], activeItem.source_size[1], value));
-        }}>
-          <option value="">自由裁剪</option>
-          {ASPECTS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+        <Select aria-label="裁剪比例" value={cropAspect} onChange={(event) => changeCropAspect(event.target.value as CropAspectSetting)}>
+          <option value="auto">自动（最接近比例）</option>
+          <option value="free">自由裁剪</option>
+          {CROP_ASPECT_GROUPS.map((group) => (
+            <optgroup key={group.label} label={group.label}>
+              {group.entries.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+            </optgroup>
+          ))}
         </Select>
-        <Button size="sm" icon="refresh" onClick={() => activeItem && setCropBox(refitBoxAroundCenter(cropBox, activeItem.source_size[0], activeItem.source_size[1], cropAspect))} disabled={!activeItem || !cropAspect}>重新适配</Button>
+        {cropResolution.mode === 'auto' && cropResolution.entry && (
+          <p className={styles.matchHint}>最接近：{cropResolution.entry.id} · {cropResolution.entry.name}</p>
+        )}
+        <Button
+          size="sm"
+          icon="refresh"
+          onClick={() => activeItem && effectiveAspect
+            && setCropBox(refitBoxAroundCenter(cropBox, activeItem.source_size[0], activeItem.source_size[1], effectiveAspect))}
+          disabled={!activeItem || !effectiveAspect}
+        >重新适配</Button>
       </section>
       <section className={styles.section}>
         <span className={styles.label}>投影</span>
         <div className={styles.readout}>
           <div><span>输出</span><strong>{projected[0]} × {projected[1]}</strong></div>
-          <div><span>比例</span><strong>{ratio.toFixed(3)}</strong></div>
+          <div><span>比例</span><strong>{cropResolution.mode === 'auto' && cropResolution.entry ? `自动 · ${cropResolution.entry.id}` : ratio.toFixed(3)}</strong></div>
           {bucket && <div><span>桶位</span><strong>{bucket.width} × {bucket.height}</strong></div>}
         </div>
       </section>
@@ -259,7 +279,7 @@ export function CropPage() {
             <div className={styles.workspace}>
               <div className={styles.canvas}>
                 {activeItem && !activeItem.upscale_pending ? (
-                  <CropCanvas src={activeItem.source_url} width={activeItem.source_size[0]} height={activeItem.source_size[1]} box={cropBox} aspect={cropAspect || null} onChange={setCropBox} alt={activeItem.file} />
+                  <CropCanvas src={activeItem.source_url} width={activeItem.source_size[0]} height={activeItem.source_size[1]} box={cropBox} aspect={effectiveAspect} onChange={setCropBox} alt={activeItem.file} />
                 ) : (
                   <div className={styles.waitingCanvas}>
                     <Icon name="upscale" size={22} />

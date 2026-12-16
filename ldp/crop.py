@@ -21,7 +21,10 @@ Cropping never upscales and never changes the file name or format.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from fractions import Fraction
 import json
+import math
 import shutil
 import time
 
@@ -44,6 +47,154 @@ HR_DIR = "_hr"
 CROP_STATE_NAME = "crop_state.json"
 
 MIN_SIDE = 8  # pixels; anything smaller is a misclick, not a crop
+
+ASPECT_TIE_EPSILON = 1e-12
+
+
+@dataclass(frozen=True)
+class CropAspect:
+    """One crop ratio in the shared table; width/height are exact integers."""
+
+    id: str
+    label: str
+    name: str
+    width: int
+    height: int
+    group: str
+
+    @property
+    def ratio(self) -> Fraction:
+        return Fraction(self.width, self.height)
+
+    @property
+    def ratio_float(self) -> float:
+        return self.width / self.height
+
+
+# Keep in sync with frontend/src/lib/crop.ts. Order is table order and also
+# supplies the readable list in validation errors.
+ASPECT_PRESETS: tuple[CropAspect, ...] = (
+    CropAspect("8:1", "8:1 宽横幅", "宽横幅", 8, 1, "横幅"),
+    CropAspect("4:1", "4:1 全景", "全景", 4, 1, "横幅"),
+    CropAspect("21:9", "21:9 电影宽屏", "电影宽屏", 21, 9, "横幅"),
+    CropAspect("16:9", "16:9 宽屏", "宽屏", 16, 9, "横幅"),
+    CropAspect("3:2", "3:2 照片", "照片", 3, 2, "横幅"),
+    CropAspect("4:3", "4:3 电视", "电视", 4, 3, "横幅"),
+    CropAspect("5:4", "5:4 印刷", "印刷", 5, 4, "横幅"),
+    CropAspect("1:1", "1:1 头像", "头像", 1, 1, "横幅"),
+    CropAspect("1:8", "1:8 摩天大楼", "摩天大楼", 1, 8, "竖幅"),
+    CropAspect("1:4", "1:4 高横幅", "高横幅", 1, 4, "竖幅"),
+    CropAspect("9:16", "9:16 故事", "故事", 9, 16, "竖幅"),
+    CropAspect("2:3", "2:3 海报", "海报", 2, 3, "竖幅"),
+    CropAspect("3:4", "3:4 纵向", "纵向", 3, 4, "竖幅"),
+    CropAspect("4:5", "4:5 社交", "社交", 4, 5, "竖幅"),
+)
+
+ASPECT_BY_ID = {entry.id: entry for entry in ASPECT_PRESETS}
+
+
+def aspect_preset(value: str) -> CropAspect:
+    """Look up one canonical ratio id such as 16:9 or 21:9."""
+    key = value.strip() if isinstance(value, str) else ""
+    found = ASPECT_BY_ID.get(key)
+    if found is not None:
+        return found
+    valid = "、".join(entry.id for entry in ASPECT_PRESETS)
+    raise ValueError(
+        f"未知裁剪比例 {value!r}；可用：auto、{valid}"
+    )
+
+
+def nearest_aspect(width: int, height: int) -> CropAspect:
+    """Pick the closest table ratio by |ln((width/height) / target_ratio)|.
+
+    Equal log-distance ties prefer the wider ratio, matching the frontend.
+    """
+    if width <= 0 or height <= 0:
+        raise ValueError("图片宽高必须大于 0")
+    source_ratio = float(width) / float(height)
+    best: CropAspect | None = None
+    best_distance = math.inf
+    for entry in ASPECT_PRESETS:
+        distance = abs(math.log(source_ratio / entry.ratio_float))
+        tied = abs(distance - best_distance) <= ASPECT_TIE_EPSILON
+        if (best is None or distance < best_distance - ASPECT_TIE_EPSILON
+                or (tied and entry.ratio > best.ratio)):
+            best = entry
+            best_distance = distance
+    assert best is not None
+    return best
+
+
+def _resolve_aspect(width: int, height: int, aspect: str | CropAspect) -> CropAspect:
+    if isinstance(aspect, CropAspect):
+        return aspect
+    key = aspect.strip() if isinstance(aspect, str) else ""
+    if key == "auto":
+        return nearest_aspect(width, height)
+    return aspect_preset(key)
+
+
+def max_centered_aspect_fractions(
+    width: int, height: int, aspect: str | CropAspect,
+) -> tuple[float, float, float, float]:
+    """Largest centered crop for an aspect, as (x, y, w, h) fractions."""
+    if width <= 0 or height <= 0:
+        raise ValueError("图片宽高必须大于 0")
+    preset = _resolve_aspect(width, height, aspect)
+    target = preset.ratio
+    source = Fraction(width, height)
+    if source >= target:
+        w = float(target / source)
+        h = 1.0
+    else:
+        w = 1.0
+        h = float(source / target)
+    x = (1.0 - w) / 2.0
+    y = (1.0 - h) / 2.0
+    return x, y, w, h
+
+
+def max_centered_aspect_box(
+    width: int, height: int, aspect: str | CropAspect,
+) -> tuple[int, int, int, int]:
+    """Largest centered crop as pixel (left, top, right, bottom)."""
+    preset = _resolve_aspect(width, height, aspect)
+    x, y, w, h = max_centered_aspect_fractions(width, height, preset)
+    try:
+        return fraction_box(width, height, x, y, w, h)
+    except ValueError as exc:
+        if "太小" in str(exc):
+            raise ValueError(
+                f"按 {preset.id} 裁剪后尺寸过小（短边至少 {MIN_SIDE} 像素）"
+            ) from exc
+        raise
+
+
+def aspect_crop_plan(raw_dir: Path, name: str, aspect: str) -> dict:
+    """Calculate (and validate) one aspect crop without touching disk."""
+    key = aspect.strip() if isinstance(aspect, str) else ""
+    if key != "auto" and key not in ASPECT_BY_ID:
+        # Reuse the readable canonical-list error from aspect_preset.
+        aspect_preset(key)
+    src = Path(raw_dir) / name
+    if not src.is_file():
+        raise ValueError(f"图片不存在：{name}")
+    with Image.open(src) as im:
+        width, height = im.size
+    preset = nearest_aspect(width, height) if key == "auto" else aspect_preset(key)
+    x, y, w, h = max_centered_aspect_fractions(width, height, preset)
+    box = max_centered_aspect_box(width, height, preset)
+    return {
+        "file": name,
+        "from_size": [width, height],
+        "size": [box[2] - box[0], box[3] - box[1]],
+        "box": list(box),
+        "fractions": [x, y, w, h],
+        "aspect": "auto" if key == "auto" else preset.id,
+        "matched_aspect": preset.id,
+        "ratio": preset.ratio_float,
+    }
 
 
 def journal_path(raw_dir: Path) -> Path:
@@ -93,7 +244,7 @@ def fraction_box(width: int, height: int, x: float, y: float,
 
 
 def crop_fractions(raw_dir: Path, name: str, x: float, y: float,
-                   w: float, h: float) -> dict:
+                   w: float, h: float, *, meta: dict | None = None) -> dict:
     """Crop one file from UI fractions (0..1 of the current image).
 
     The image is opened once for its size; :func:`fraction_box` validates the
@@ -103,7 +254,7 @@ def crop_fractions(raw_dir: Path, name: str, x: float, y: float,
     with Image.open(src) as im:
         width, height = im.width, im.height
     box = fraction_box(width, height, x, y, w, h)
-    return crop_image(raw_dir, name, box)
+    return crop_image(raw_dir, name, box, meta=meta)
 
 
 def _save(img: Image.Image, dst: Path, fmt: str) -> None:
@@ -128,7 +279,8 @@ def _drop_derivatives(raw_dir: Path, name: str) -> list[str]:
     return dropped
 
 
-def crop_image(raw_dir: Path, name: str, box: tuple[int, int, int, int]) -> dict:
+def crop_image(raw_dir: Path, name: str, box: tuple[int, int, int, int],
+               *, meta: dict | None = None) -> dict:
     """Crop one raw image in place; returns the journal entry for it.
 
     ``box`` is ``(left, top, right, bottom)`` in pixels of the current file.
@@ -162,6 +314,7 @@ def crop_image(raw_dir: Path, name: str, box: tuple[int, int, int, int]) -> dict
     _save(img, src, fmt)
     dropped = _drop_derivatives(raw_dir, name)
     entry = {
+        **(meta or {}),
         "file": name,
         "box": list(box),
         "from_size": from_size,
@@ -173,6 +326,20 @@ def crop_image(raw_dir: Path, name: str, box: tuple[int, int, int, int]) -> dict
     journal[name] = entry
     write_journal(raw_dir, journal)
     return entry
+
+
+def crop_aspect(raw_dir: Path, name: str, aspect: str,
+                *, plan: dict | None = None) -> dict:
+    """Crop one raw image to a named table ratio (or auto-match it)."""
+    raw_dir = Path(raw_dir)
+    planned = plan if plan is not None else aspect_crop_plan(raw_dir, name, aspect)
+    meta = {
+        "aspect": planned["aspect"],
+        "matched_aspect": planned["matched_aspect"],
+        "ratio": planned["ratio"],
+    }
+    box = tuple(int(v) for v in planned["box"])
+    return crop_image(raw_dir, name, box, meta=meta)
 
 
 def restore_image(raw_dir: Path, name: str) -> dict:

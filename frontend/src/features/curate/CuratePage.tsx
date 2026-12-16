@@ -21,9 +21,13 @@ import { useStudioStore } from '../../store/studio';
 import {
   aspectOfBox,
   bucketFit,
-  maxCenteredBox,
+  CROP_ASPECT_GROUPS,
+  normalizeCropAspectSetting,
   projectedSize,
   refitBoxAroundCenter,
+  resolveCropAspect,
+  type CropAspectEntry,
+  type CropAspectSetting,
   type CropBox,
 } from '../../lib/crop';
 import { canReopenReview, stageLabel } from '../../lib/project';
@@ -37,18 +41,6 @@ import {
   readImageInputFiles,
 } from '../../lib/clipboard';
 import styles from './CuratePage.module.css';
-
-const ASPECTS = [
-  { value: 1, label: '1:1 正方形' },
-  { value: 0.8, label: '4:5 竖幅' },
-  { value: 1.25, label: '5:4 横幅' },
-  { value: 0.75, label: '3:4 竖幅' },
-  { value: 1.333333, label: '4:3 横幅' },
-  { value: 0.666667, label: '2:3 竖幅' },
-  { value: 1.5, label: '3:2 横幅' },
-  { value: 0.5625, label: '9:16 竖长' },
-  { value: 1.777778, label: '16:9 横长' },
-];
 
 const REVIEW_DRAG_MIME = 'application/x-latent-forge-review-files';
 const SKIP_LABEL: Record<string, string> = {
@@ -95,7 +87,8 @@ export function CuratePage() {
   const selectMany = useStudioStore((state) => state.selectMany);
   const toggleSelection = useStudioStore((state) => state.toggleSelection);
   const clearSelection = useStudioStore((state) => state.clearSelection);
-  const cropAspect = useStudioStore((state) => state.cropAspect);
+  const storedCropAspect = useStudioStore((state) => state.cropAspect);
+  const cropAspect = normalizeCropAspectSetting(storedCropAspect);
   const setCropAspect = useStudioStore((state) => state.setCropAspect);
   const { pushToast } = useToast();
   const [mode, setMode] = useState<'grid' | 'crop'>('grid');
@@ -184,6 +177,7 @@ export function CuratePage() {
   }), [allItems, folderFilter, folderState?.assignments, folderIds]);
   const activeItem = items.find((item) => item.file === activeFile) ?? items[0] ?? null;
   const activeIndex = activeItem ? items.findIndex((item) => item.file === activeItem.file) : -1;
+  const cropResolution = resolveCropAspect(cropAspect, activeItem?.width ?? 0, activeItem?.height ?? 0);
   const selectableImages = items.filter((item) => item.media === 'image');
   const selectedImages = selection
     .map((file) => allItems.find((item) => item.file === file))
@@ -235,11 +229,8 @@ export function CuratePage() {
 
   useEffect(() => {
     if (!activeItem) return;
-    const aspect = cropAspect || null;
-    setCropBox(aspect && activeItem.width && activeItem.height
-      ? maxCenteredBox(activeItem.width, activeItem.height, aspect)
-      : { x: 0, y: 0, w: 1, h: 1 });
-  }, [activeItem?.file, activeItem?.width, activeItem?.height]);
+    setCropBox(resolveCropAspect(cropAspect, activeItem.width, activeItem.height).box);
+  }, [activeItem?.file, activeItem?.width, activeItem?.height, cropAspect]);
 
   useEffect(() => {
     if (exportOpen && selectedImages.length === 0) setExportOpen(false);
@@ -810,14 +801,17 @@ export function CuratePage() {
       presetId={review?.preset || rawPreset}
       presets={presetsQuery.data?.presets ?? []}
       cropAspect={cropAspect}
+      autoMatch={cropResolution.mode === 'auto' ? cropResolution.entry : null}
+      aspectLocked={Boolean(cropResolution.aspect)}
       projected={cropProjected}
       bucket={cropBucket}
       ratio={cropRatio}
       onAspect={(value) => {
         setCropAspect(value);
-        setCropBox(maxCenteredBox(activeItem.width, activeItem.height, value));
+        setCropBox(resolveCropAspect(value, activeItem.width, activeItem.height).box);
       }}
-      onRefit={() => setCropBox(refitBoxAroundCenter(cropBox, activeItem.width, activeItem.height, cropAspect))}
+      onRefit={() => cropResolution.aspect
+        && setCropBox(refitBoxAroundCenter(cropBox, activeItem.width, activeItem.height, cropResolution.aspect))}
       onRestore={activeItem.cropped ? restoreCrop : undefined}
     />
   ) : (
@@ -1036,7 +1030,7 @@ export function CuratePage() {
                   width={activeItem.width}
                   height={activeItem.height}
                   box={cropBox}
-                  aspect={cropAspect || null}
+                  aspect={cropResolution.aspect}
                   onChange={setCropBox}
                   alt={activeItem.file}
                 />
@@ -1643,6 +1637,8 @@ function CropInspector({
   presetId,
   presets,
   cropAspect,
+  autoMatch,
+  aspectLocked,
   projected,
   bucket,
   ratio,
@@ -1653,11 +1649,13 @@ function CropInspector({
   item: ReviewItem;
   presetId: string;
   presets: Array<{ id: string; label: string }>;
-  cropAspect: number;
+  cropAspect: CropAspectSetting;
+  autoMatch: CropAspectEntry | null;
+  aspectLocked: boolean;
   projected: [number, number];
   bucket: { width: number; height: number; crop: number; upscaled: boolean } | null;
   ratio: number;
-  onAspect: (value: number) => void;
+  onAspect: (value: CropAspectSetting) => void;
   onRefit: () => void;
   onRestore?: () => void;
 }) {
@@ -1678,13 +1676,20 @@ function CropInspector({
       </InspectorSection>
       <InspectorSection>
         <span className={styles.inspectorLabel}>裁剪比例</span>
-        <Select value={String(cropAspect)} onChange={(event) => onAspect(Number(event.target.value))}>
-          {ASPECTS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+        <Select aria-label="裁剪比例" value={cropAspect} onChange={(event) => onAspect(event.target.value as CropAspectSetting)}>
+          <option value="auto">自动（最接近比例）</option>
+          <option value="free">自由裁剪</option>
+          {CROP_ASPECT_GROUPS.map((group) => (
+            <optgroup key={group.label} label={group.label}>
+              {group.entries.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+            </optgroup>
+          ))}
         </Select>
-        <Button size="sm" onClick={onRefit}>以当前中心重新适配</Button>
+        {autoMatch && <p className={styles.matchHint}>最接近：{autoMatch.id} · {autoMatch.name}</p>}
+        <Button size="sm" onClick={onRefit} disabled={!aspectLocked}>以当前中心重新适配</Button>
         <div className={styles.cropReadout}>
           <div><span>裁剪后</span><strong>{projected[0]} × {projected[1]}</strong></div>
-          <div><span>画幅</span><strong>{ratio.toFixed(3)}</strong></div>
+          <div><span>画幅</span><strong>{autoMatch ? `自动 · ${autoMatch.id}` : ratio.toFixed(3)}</strong></div>
           {bucket && <div><span>进桶</span><strong>{bucket.width} × {bucket.height}</strong></div>}
           {bucket && <div><span>预计再裁</span><strong>{(bucket.crop * 100).toFixed(1)}%</strong></div>}
           {bucket?.upscaled && <div className={styles.cropWarning}><span>注</span><strong>该桶会先放大</strong></div>}

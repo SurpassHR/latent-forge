@@ -98,6 +98,7 @@
 .tags { display: flex; flex-wrap: wrap; gap: 3px; max-height: 78px; overflow: auto; margin-top: 9px; }
 .tags span { padding: 2px 5px; border: 1px solid var(--studio-line); border-radius: 3px; color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .inspectorHint { margin: 7px 0 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.6; }
+.matchHint { margin: 0; color: var(--studio-crop); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); }
 .rawPreset { display: flex; align-items: center; min-height: 31px; padding: 0 9px; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-surface-raised); color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); }
 .stackButtons { display: flex; flex-direction: column; align-items: stretch; gap: 5px; }
 .stackButtons > button { justify-content: flex-start; }

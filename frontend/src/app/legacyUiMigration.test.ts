@@ -17,11 +17,24 @@ describe('legacy UI preference migration', () => {
     }));
 
     const migrated = migrateLegacyUiState();
-    expect(migrated).toEqual({ theme: 'light', density: 'compact', cropAspect: 0.8 });
+    expect(migrated).toEqual({ theme: 'light', density: 'compact', cropAspect: '4:5' });
     expect(JSON.parse(localStorage.getItem('lora-studio-inspector') ?? '{}')).toEqual({ open: false, pinned: true });
     expect(JSON.parse(localStorage.getItem('lora-studio-workspace') ?? '{}')).toEqual({
-      state: { cropAspect: 0.8 },
+      state: { cropAspect: '4:5' },
+      version: 1,
+    });
+  });
+
+  it('turns the legacy default cropAspect=1 into automatic matching', () => {
+    localStorage.setItem('lora-studio-ui', JSON.stringify({
+      state: { cropAspect: 1 },
       version: 0,
+    }));
+
+    expect(migrateLegacyUiState().cropAspect).toBe('auto');
+    expect(JSON.parse(localStorage.getItem('lora-studio-workspace') ?? '{}')).toEqual({
+      state: { cropAspect: 'auto' },
+      version: 1,
     });
   });
 

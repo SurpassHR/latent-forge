@@ -1,15 +1,20 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import {
+  DEFAULT_CROP_ASPECT,
+  normalizeCropAspectSetting,
+  type CropAspectSetting,
+} from '../lib/crop';
 
 interface StudioWorkspaceState {
   selection: string[];
   lastSelectedIndex: number;
-  cropAspect: number;
+  cropAspect: CropAspectSetting;
   selectOnly: (file: string, index: number) => void;
   selectMany: (files: string[]) => void;
   toggleSelection: (file: string, index: number, files: string[], add: boolean, range: boolean) => void;
   clearSelection: () => void;
-  setCropAspect: (aspect: number) => void;
+  setCropAspect: (aspect: CropAspectSetting) => void;
 }
 
 export function selectionBetween(files: string[], fromIndex: number, toIndex: number): string[] {
@@ -24,7 +29,7 @@ export const useStudioStore = create<StudioWorkspaceState>()(
     (set, get) => ({
       selection: [],
       lastSelectedIndex: -1,
-      cropAspect: 1,
+      cropAspect: DEFAULT_CROP_ASPECT,
       selectOnly: (file, index) => set({ selection: [file], lastSelectedIndex: index }),
       selectMany: (files) => {
         const unique = Array.from(new Set(files));
@@ -54,6 +59,14 @@ export const useStudioStore = create<StudioWorkspaceState>()(
     }),
     {
       name: 'lora-studio-workspace',
+      version: 1,
+      migrate: (persistedState) => {
+        const persisted = persistedState as Partial<StudioWorkspaceState> | undefined;
+        return {
+          ...persisted,
+          cropAspect: normalizeCropAspectSetting(persisted?.cropAspect),
+        };
+      },
       partialize: (state) => ({ cropAspect: state.cropAspect }),
     },
   ),

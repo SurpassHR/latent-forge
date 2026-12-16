@@ -43,7 +43,8 @@ from .caption import caption_dir
 from .caption_backend import load_config as load_caption_config
 from .caption_backend import resolve_openai as resolve_caption_openai
 from .caption_service import CaptionService, service_up
-from .crop import crop_fractions, restore_image
+from .crop import (aspect_crop_plan, crop_aspect, crop_fractions,
+                   restore_image)
 from .curate import curate
 from .fetch import count_images, fetch_multi
 from .frames import extract as extract_frames, probe_dir
@@ -575,21 +576,38 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
         merged = labels_mod.merge(raw, labels)
         return {"ok": True, "name": name, **merged}
 
-    @tool("裁掉烧录字幕：把 files 里列出的每张图按 bottom 比例切掉底部一条"
-                             "（0.11 = 去掉底部 11%，实测能盖住中文字幕+日文字幕两行），"
-                             "或传 box=[x, y, w, h] 用 0..1 比例指一个裁剪框。"
-                             "原图先备份进 _original/、每次裁剪记账到 crops.json、失效的 _norm/_hr 缓存自动删掉；"
-                             "restore=True 用备份把原图还原。dry_run=True 只报裁剪前后的尺寸。"
+    @tool("裁掉烧录字幕或按比例居中裁图：把 files 里列出的每张图按 bottom 比例"
+                             "切掉底部一条（0.11 = 去掉底部 11%），传 box=[x, y, w, h] "
+                             "用 0..1 比例指一个裁剪框，或传 aspect='auto' 为每张图自动"
+                             "匹配最接近的完整比例表（8:1、4:1、21:9、16:9、3:2、4:3、5:4、"
+                             "1:1、1:8、1:4、9:16、2:3、3:4、4:5），也可传规范比例如 '16:9' "
+                             "按该比例最大居中裁剪。aspect 与 box / bottom 互斥。"
+                             "原图先备份进 _original/、每次裁剪记账到 crops.json（含比例匹配结果）、"
+                             "失效的 _norm/_hr 缓存自动删掉；restore=True 还原；dry_run=True "
+                             "不改盘并返回原尺寸、匹配比例、裁剪后尺寸与 box。"
                              "只动 files 里点名的文件——空列表会报错，免得手一抖裁了整批。")
     def ldp_crop(name: str, files: list[str], bottom: float = 0.0,
                  box: list[float] | None = None, restore: bool = False,
-                 dry_run: bool = False) -> dict:
+                 dry_run: bool = False, aspect: str | None = None) -> dict:
         raw = raw_of(name)
         if not files:
             raise ValueError("files 不能为空：只裁显式列出的文件，避免误伤整批图")
         if restore:
             return {"ok": True, "name": name,
                     "restored": [restore_image(raw, f) for f in files],
+                    "dataset": card(name)}
+        if aspect is not None:
+            if box is not None:
+                raise ValueError("aspect 与 box 不能同时使用：比例裁剪和自定义框互斥")
+            if bottom != 0:
+                raise ValueError("aspect 与 bottom 不能同时使用：比例裁剪和字幕条裁剪互斥")
+            plans = [aspect_crop_plan(raw, f, aspect) for f in files]
+            if dry_run:
+                return {"ok": True, "name": name, "dry_run": True,
+                        "crops": plans}
+            return {"ok": True, "name": name,
+                    "crops": [crop_aspect(raw, f, aspect, plan=plan)
+                              for f, plan in zip(files, plans)],
                     "dataset": card(name)}
         if box is not None:
             if len(box) != 4:

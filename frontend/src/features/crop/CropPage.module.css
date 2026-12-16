@@ -18,6 +18,7 @@
 .inspector { display: flex; flex-direction: column; gap: 18px; }
 .section { display: flex; flex-direction: column; gap: 8px; }
 .label { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .08em; text-transform: uppercase; }
+.section .matchHint { margin: 0; color: var(--studio-crop); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); line-height: 1.4; }
 .section p { margin: 0; color: var(--studio-muted); font-size: var(--studio-font-size-meta); line-height: 1.55; }
 .readout { display: grid; gap: 1px; overflow: hidden; border: 1px solid var(--studio-line); border-radius: 5px; background: var(--studio-line); }
 .readout > div { display: flex; justify-content: space-between; padding: 7px 8px; background: var(--studio-surface); }

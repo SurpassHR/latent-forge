@@ -139,7 +139,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径）；`include_txt=true`（默认 `false`）只复制实际接受图片的同名 `.txt` |
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
 | `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
-| `ldp_crop` | 裁掉烧录字幕：`files` 里每张按 `bottom` 比例切掉底部一条（`0.11` = 底部 11%），或 `box=[x,y,w,h]` 指定裁剪框；原图备份进 `_original/`、记账到 `crops.json`、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
+| `ldp_crop` | 裁掉烧录字幕或按比例居中裁图：`bottom` 切底部一条（`0.11` = 底部 11%），`box=[x,y,w,h]` 自定义裁剪框，`aspect="auto"` 为每个文件按当前像素尺寸匹配最接近的完整比例表（8:1、4:1、21:9、16:9、3:2、4:3、5:4、1:1、1:8、1:4、9:16、2:3、3:4、4:5），或传规范比例如 `"16:9"` 最大居中裁剪。`aspect` 与 `box`/`bottom` 互斥；`dry_run=True` 不改盘，返回原尺寸、匹配比例、裁剪后尺寸和 box。原图备份进 `_original/`、记账到 `crops.json`（含 `aspect`/`matched_aspect`/`ratio`）、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
 | `ldp_reject` | 把明确列出的图移入 `_rejected/`，不覆盖同名文件；单步替代手写 `mv` |
 | `ldp_restore` | 单步撤回误删：把 `_rejected/`（或 `_reserve/`）整目录/指定文件移回原图目录；不覆盖活动文件，恢复 rejected 时把已有 verdict 改回 keep |
 | `ldp_contact_sheet` | 联系表：`source` 取 `raw`/`probe`/`rejected`/`reserve`，12 张一屏带序号，写 `data/review/<名>/sheet-*.jpg` + `.html`；`inline=True` 会把 JPEG 作为 MCP image content 返回，供视觉模型实际看图 |
@@ -247,7 +247,7 @@ agent 调 `studio_create_job`，轮询 `studio_job_status` 到 `review`，再 `s
 
 agent 先 `ldp_import_dataset(name="anime2real_v2_start", source_dir=…, trigger="anime2real_v2")`
 ——txt 里的 caption 原样收下、触发词自动挪出、立刻组装成数据集；之后就是普通数据集：
-`ldp_crop` 裁字幕/裁边（原图备份、`restore=True` 还原）、`ldp_upscale` 放大、`ldp_caption`
+`ldp_crop` 裁字幕/按 auto 或指定比例居中裁图（原图备份、`dry_run` 预览、`restore=True` 还原）、`ldp_upscale` 放大、`ldp_caption`
 重打标、`ldp_build` 重建（新像素才进数据集）、`ldp_pack` 出 kohya 配置。
 网页端对应「数据集库 → 导入数据集」（**选文件夹或选 .zip**，不填路径）与项目“组装与导出”里的
 「✂ 裁剪 → / 等比放大 →」；HTTP 侧另有 `POST /api/datasets/import/upload`（multipart）

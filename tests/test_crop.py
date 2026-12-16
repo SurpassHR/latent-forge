@@ -268,6 +268,7 @@ class TestCropAspect:
             ("8:1", "宽横幅", 8, 1),
             ("4:1", "全景", 4, 1),
             ("21:9", "电影宽屏", 21, 9),
+            ("2:1", "宽幅", 2, 1),
             ("16:9", "宽屏", 16, 9),
             ("3:2", "照片", 3, 2),
             ("4:3", "电视", 4, 3),
@@ -275,16 +276,20 @@ class TestCropAspect:
             ("1:1", "头像", 1, 1),
             ("1:8", "摩天大楼", 1, 8),
             ("1:4", "高横幅", 1, 4),
+            ("1:2", "竖幅", 1, 2),
             ("9:16", "故事", 9, 16),
             ("2:3", "海报", 2, 3),
             ("3:4", "纵向", 3, 4),
             ("4:5", "社交", 4, 5),
         ]
         assert [(e.id, e.name, e.width, e.height) for e in ASPECT_PRESETS] == expected
-        assert len({e.id for e in ASPECT_PRESETS}) == 14
+        assert len({e.id for e in ASPECT_PRESETS}) == 16
         assert sum(e.id == "1:1" for e in ASPECT_PRESETS) == 1
+        assert sum(e.group == "横幅" for e in ASPECT_PRESETS) == 9
+        assert sum(e.group == "竖幅" for e in ASPECT_PRESETS) == 7
         for entry in ASPECT_PRESETS:
             assert entry.ratio == Fraction(entry.width, entry.height)
+            assert entry.name in entry.label
 
     @pytest.mark.parametrize("width,height,expected", [
         (1600, 900, "16:9"),
@@ -293,7 +298,9 @@ class TestCropAspect:
         (1080, 1920, "9:16"),
         (8000, 1000, "8:1"),
         (1000, 8000, "1:8"),
-        (2000, 1000, "16:9"),
+        (2000, 1000, "2:1"),
+        (1000, 2000, "1:2"),
+        (1800, 1000, "16:9"),
     ])
     def test_nearest_aspect_matches_frontend_cases(self, width, height, expected):
         from ldp.crop import nearest_aspect
@@ -302,10 +309,12 @@ class TestCropAspect:
     def test_equal_log_distance_tie_prefers_wider_ratio(self):
         import math
         from ldp.crop import nearest_aspect
-        wide = abs(math.log((300 / 800) / (9 / 16)))
-        narrow = abs(math.log((300 / 800) / (1 / 4)))
+        source = 1372105 / 2587266
+        wide = abs(math.log(source / (9 / 16)))
+        narrow = abs(math.log(source / (1 / 2)))
         assert math.isclose(wide, narrow, abs_tol=1e-12)
-        assert nearest_aspect(300, 800).id == "9:16"
+        assert nearest_aspect(1372105, 2587266).id == "9:16"
+        assert nearest_aspect(300, 800).id == "1:2"
 
     def test_max_centered_box_is_exact_ratio_and_never_upscales(self):
         from ldp.crop import (aspect_preset, max_centered_aspect_box,
@@ -322,12 +331,16 @@ class TestCropAspect:
         assert max_centered_aspect_box(1600, 900, "16:9") == (0, 0, 1600, 900)
         assert max_centered_aspect_box(1080, 1920, "9:16") == (0, 0, 1080, 1920)
         assert max_centered_aspect_box(8000, 1000, "8:1") == (0, 0, 8000, 1000)
+        assert max_centered_aspect_box(1600, 900, "2:1") == (0, 50, 1600, 850)
+        assert max_centered_aspect_box(900, 1600, "1:2") == (50, 0, 850, 1600)
         assert aspect_preset("21:9").ratio == Fraction(21, 9)
+        assert aspect_preset("2:1").ratio == Fraction(2, 1)
+        assert aspect_preset("1:2").ratio == Fraction(1, 2)
 
     def test_invalid_aspect_and_tiny_result_are_readable_errors(self):
         from ldp.crop import max_centered_aspect_box
         with pytest.raises(ValueError, match="未知裁剪比例"):
-            max_centered_aspect_box(100, 100, "2:1")
+            max_centered_aspect_box(100, 100, "7:3")
         with pytest.raises(ValueError, match="短边至少 8 像素"):
             max_centered_aspect_box(20, 20, "8:1")
 
@@ -336,7 +349,7 @@ class TestCropAspect:
                               restore_image)
         raw = tmp_path / "raw"
         raw.mkdir()
-        for name, size in (("auto.png", (2000, 1000)),
+        for name, size in (("auto.png", (1800, 1000)),
                            ("fixed.png", (1600, 900))):
             Image.new("RGB", size, (12, 34, 56)).save(raw / name)
 
@@ -344,7 +357,7 @@ class TestCropAspect:
         assert auto_plan["aspect"] == "auto"
         assert auto_plan["matched_aspect"] == "16:9"
         assert auto_plan["size"] == [1778, 1000]
-        assert auto_plan["box"] == [111, 0, 1889, 1000]
+        assert auto_plan["box"] == [11, 0, 1789, 1000]
         assert auto_plan["ratio"] == pytest.approx(16 / 9)
 
         auto_entry = crop_aspect(raw, "auto.png", "auto", plan=auto_plan)
@@ -353,7 +366,7 @@ class TestCropAspect:
         assert auto_entry["ratio"] == pytest.approx(16 / 9)
         assert auto_entry["size"] == [1778, 1000]
         assert image_size(raw / "auto.png") == (1778, 1000)
-        assert image_size(raw / "_original" / "auto.png") == (2000, 1000)
+        assert image_size(raw / "_original" / "auto.png") == (1800, 1000)
         assert read_journal(raw)["auto.png"]["matched_aspect"] == "16:9"
 
         fixed_entry = crop_aspect(raw, "fixed.png", "4:3")
@@ -363,6 +376,35 @@ class TestCropAspect:
         assert image_size(raw / "fixed.png") == (1200, 900)
 
         restored = restore_image(raw, "auto.png")
-        assert restored["size"] == [2000, 1000]
-        assert image_size(raw / "auto.png") == (2000, 1000)
+        assert restored["size"] == [1800, 1000]
+        assert image_size(raw / "auto.png") == (1800, 1000)
         assert "auto.png" not in read_journal(raw)
+
+    def test_two_to_one_and_one_to_two_crop_centered_and_journal(self, tmp_path):
+        from ldp.crop import (aspect_crop_plan, crop_aspect, read_journal)
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        Image.new("RGB", (1600, 900), (12, 34, 56)).save(raw / "wide.png")
+        Image.new("RGB", (900, 1600), (12, 34, 56)).save(raw / "tall.png")
+
+        wide_plan = aspect_crop_plan(raw, "wide.png", "2:1")
+        assert wide_plan["matched_aspect"] == "2:1"
+        assert wide_plan["ratio"] == pytest.approx(2)
+        assert wide_plan["box"] == [0, 50, 1600, 850]
+        assert wide_plan["size"] == [1600, 800]
+        wide_entry = crop_aspect(raw, "wide.png", "2:1", plan=wide_plan)
+        assert wide_entry["aspect"] == wide_entry["matched_aspect"] == "2:1"
+        assert wide_entry["ratio"] == pytest.approx(2)
+        assert wide_entry["box"] == [0, 50, 1600, 850]
+        assert image_size(raw / "wide.png") == (1600, 800)
+
+        tall_entry = crop_aspect(raw, "tall.png", "1:2")
+        assert tall_entry["aspect"] == tall_entry["matched_aspect"] == "1:2"
+        assert tall_entry["ratio"] == pytest.approx(1 / 2)
+        assert tall_entry["box"] == [50, 0, 850, 1600]
+        assert image_size(raw / "tall.png") == (800, 1600)
+        journal = read_journal(raw)
+        assert journal["wide.png"]["matched_aspect"] == "2:1"
+        assert journal["tall.png"]["matched_aspect"] == "1:2"
+        assert journal["tall.png"]["ratio"] == pytest.approx(1 / 2)
+        assert journal["tall.png"]["box"] == [50, 0, 850, 1600]

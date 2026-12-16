@@ -53,9 +53,17 @@ describe('CropPage automatic crop aspect', () => {
 
     const select = await screen.findByLabelText('裁剪比例');
     expect(select).toHaveValue('auto');
-    expect(screen.getByText('自动 · 16:9')).toBeInTheDocument();
-    expect(screen.getByText('最接近：16:9 · 宽屏')).toBeInTheDocument();
-    expect(screen.getAllByText('1778 × 1000').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('option', { name: '2:1 宽幅' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '1:2 竖幅' })).toBeInTheDocument();
+    expect(screen.getByText('自动 · 2:1')).toBeInTheDocument();
+    expect(screen.getByText('最接近：2:1 · 宽幅')).toBeInTheDocument();
+    expect(screen.getAllByText('2000 × 1000').length).toBeGreaterThanOrEqual(2);
+
+    await user.selectOptions(select, '1:2');
+    expect(select).toHaveValue('1:2');
+    expect(screen.getAllByText('500 × 1000').length).toBeGreaterThanOrEqual(2);
+    await user.selectOptions(select, 'auto');
+    expect(screen.getByText('自动 · 2:1')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '下一张' }));
     expect(await screen.findByText('自动 · 4:5')).toBeInTheDocument();

@@ -11,6 +11,7 @@ export type CropAspectId =
   | '8:1'
   | '4:1'
   | '21:9'
+  | '2:1'
   | '16:9'
   | '3:2'
   | '4:3'
@@ -18,6 +19,7 @@ export type CropAspectId =
   | '1:1'
   | '1:8'
   | '1:4'
+  | '1:2'
   | '9:16'
   | '2:3'
   | '3:4'
@@ -33,11 +35,12 @@ export interface CropAspectEntry {
   group: '横幅' | '竖幅';
 }
 
-/** Complete crop-ratio table, in screenshot order. Ratios are exact width/height values. */
+/** Complete crop-ratio table, in shared UI order. Ratios are exact width/height values. */
 export const CROP_ASPECTS: readonly CropAspectEntry[] = [
   { id: '8:1', label: '8:1 宽横幅', name: '宽横幅', width: 8, height: 1, ratio: 8 / 1, group: '横幅' },
   { id: '4:1', label: '4:1 全景', name: '全景', width: 4, height: 1, ratio: 4 / 1, group: '横幅' },
   { id: '21:9', label: '21:9 电影宽屏', name: '电影宽屏', width: 21, height: 9, ratio: 21 / 9, group: '横幅' },
+  { id: '2:1', label: '2:1 宽幅', name: '宽幅', width: 2, height: 1, ratio: 2 / 1, group: '横幅' },
   { id: '16:9', label: '16:9 宽屏', name: '宽屏', width: 16, height: 9, ratio: 16 / 9, group: '横幅' },
   { id: '3:2', label: '3:2 照片', name: '照片', width: 3, height: 2, ratio: 3 / 2, group: '横幅' },
   { id: '4:3', label: '4:3 电视', name: '电视', width: 4, height: 3, ratio: 4 / 3, group: '横幅' },
@@ -45,6 +48,7 @@ export const CROP_ASPECTS: readonly CropAspectEntry[] = [
   { id: '1:1', label: '1:1 头像', name: '头像', width: 1, height: 1, ratio: 1 / 1, group: '横幅' },
   { id: '1:8', label: '1:8 摩天大楼', name: '摩天大楼', width: 1, height: 8, ratio: 1 / 8, group: '竖幅' },
   { id: '1:4', label: '1:4 高横幅', name: '高横幅', width: 1, height: 4, ratio: 1 / 4, group: '竖幅' },
+  { id: '1:2', label: '1:2 竖幅', name: '竖幅', width: 1, height: 2, ratio: 1 / 2, group: '竖幅' },
   { id: '9:16', label: '9:16 故事', name: '故事', width: 9, height: 16, ratio: 9 / 16, group: '竖幅' },
   { id: '2:3', label: '2:3 海报', name: '海报', width: 2, height: 3, ratio: 2 / 3, group: '竖幅' },
   { id: '3:4', label: '3:4 纵向', name: '纵向', width: 3, height: 4, ratio: 3 / 4, group: '竖幅' },

@@ -488,8 +488,10 @@ describe('CuratePage automatic crop aspect', () => {
 
     const select = await screen.findByLabelText('裁剪比例');
     expect(select).toHaveValue('auto');
-    expect(screen.getByText('自动 · 16:9')).toBeInTheDocument();
-    expect(screen.getAllByText('1778 × 1000').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('option', { name: '2:1 宽幅' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '1:2 竖幅' })).toBeInTheDocument();
+    expect(screen.getByText('自动 · 2:1')).toBeInTheDocument();
+    expect(screen.getAllByText('2000 × 1000').length).toBeGreaterThanOrEqual(2);
 
     await user.click(screen.getByRole('button', { name: '跳过 / 下一张' }));
     expect(await screen.findByText('自动 · 4:5')).toBeInTheDocument();

@@ -1176,34 +1176,45 @@ def test_ldp_crop_auto_matches_each_file_and_restores_cleanly(tmp_path, server):
 
     server.connect()
     raw = tmp_path / "data" / "raw" / "demo"
-    write_collection(raw, ["wide.png", "square.png", "tall.png",
-                           "ultra.png", "skyscraper.png"])
-    _write_sized_png(raw, "wide.png", 2000, 1000)
+    write_collection(raw, ["wide.png", "wide2.png", "square.png", "tall.png",
+                           "tall2.png", "ultra.png", "skyscraper.png"])
+    _write_sized_png(raw, "wide.png", 1800, 1000)
+    _write_sized_png(raw, "wide2.png", 2000, 1000)
     _write_sized_png(raw, "square.png", 1024, 1024)
     _write_sized_png(raw, "tall.png", 1080, 1920)
+    _write_sized_png(raw, "tall2.png", 1000, 2000)
     _write_sized_png(raw, "ultra.png", 800, 100)
     _write_sized_png(raw, "skyscraper.png", 100, 800)
-    files = ["wide.png", "square.png", "tall.png", "ultra.png", "skyscraper.png"]
+    files = ["wide.png", "wide2.png", "square.png", "tall.png", "tall2.png",
+             "ultra.png", "skyscraper.png"]
     args = {"name": "demo", "files": files, "aspect": "auto"}
 
     preview = server.call_ok("ldp_crop", {**args, "dry_run": True})["crops"]
     by_file = {entry["file"]: entry for entry in preview}
-    assert by_file["wide.png"]["from_size"] == [2000, 1000]
+    assert by_file["wide.png"]["from_size"] == [1800, 1000]
     assert by_file["wide.png"]["matched_aspect"] == "16:9"
     assert by_file["wide.png"]["size"] == [1778, 1000]
-    assert by_file["wide.png"]["box"] == [111, 0, 1889, 1000]
+    assert by_file["wide.png"]["box"] == [11, 0, 1789, 1000]
     assert by_file["wide.png"]["ratio"] == pytest.approx(16 / 9)
+    assert by_file["wide2.png"]["matched_aspect"] == "2:1"
+    assert by_file["wide2.png"]["size"] == [2000, 1000]
+    assert by_file["wide2.png"]["box"] == [0, 0, 2000, 1000]
+    assert by_file["wide2.png"]["ratio"] == pytest.approx(2)
     assert by_file["square.png"]["matched_aspect"] == "1:1"
     assert by_file["square.png"]["size"] == [1024, 1024]
     assert by_file["tall.png"]["matched_aspect"] == "9:16"
     assert by_file["tall.png"]["size"] == [1080, 1920]
+    assert by_file["tall2.png"]["matched_aspect"] == "1:2"
+    assert by_file["tall2.png"]["size"] == [1000, 2000]
+    assert by_file["tall2.png"]["box"] == [0, 0, 1000, 2000]
+    assert by_file["tall2.png"]["ratio"] == pytest.approx(1 / 2)
     assert by_file["ultra.png"]["matched_aspect"] == "8:1"
     assert by_file["ultra.png"]["size"] == [800, 100]
     assert by_file["skyscraper.png"]["matched_aspect"] == "1:8"
     assert by_file["skyscraper.png"]["size"] == [100, 800]
     assert not (raw / "_original").exists()
     assert not (raw / "crops.json").exists()
-    assert _image_size(raw / "wide.png") == (2000, 1000)
+    assert _image_size(raw / "wide.png") == (1800, 1000)
 
     for sub in ("_norm", "_hr"):
         (raw / sub).mkdir()
@@ -1216,19 +1227,26 @@ def test_ldp_crop_auto_matches_each_file_and_restores_cleanly(tmp_path, server):
     assert cropped["wide.png"]["matched_aspect"] == "16:9"
     assert cropped["wide.png"]["ratio"] == pytest.approx(16 / 9)
     assert _image_size(raw / "wide.png") == (1778, 1000)
-    assert _image_size(raw / "_original" / "wide.png") == (2000, 1000)
+    assert _image_size(raw / "_original" / "wide.png") == (1800, 1000)
+    assert cropped["wide2.png"]["aspect"] == "auto"
+    assert cropped["wide2.png"]["matched_aspect"] == "2:1"
+    assert cropped["wide2.png"]["ratio"] == pytest.approx(2)
+    assert cropped["tall2.png"]["matched_aspect"] == "1:2"
+    assert cropped["tall2.png"]["ratio"] == pytest.approx(1 / 2)
     assert _image_size(raw / "tall.png") == (1080, 1920)
     journal = read_journal(raw)
     assert journal["wide.png"]["matched_aspect"] == "16:9"
     assert journal["wide.png"]["ratio"] == pytest.approx(16 / 9)
+    assert journal["wide2.png"]["matched_aspect"] == "2:1"
+    assert journal["tall2.png"]["matched_aspect"] == "1:2"
     assert not (raw / "_norm" / "wide.png").exists()
     assert not (raw / "_hr" / "wide.png").exists()
 
     back = server.call_ok("ldp_crop", {
         "name": "demo", "files": ["wide.png"], "restore": True,
     })["restored"][0]
-    assert back["size"] == [2000, 1000]
-    assert _image_size(raw / "wide.png") == (2000, 1000)
+    assert back["size"] == [1800, 1000]
+    assert _image_size(raw / "wide.png") == (1800, 1000)
     assert "wide.png" not in read_journal(raw)
 
 
@@ -1258,6 +1276,44 @@ def test_ldp_crop_supports_an_explicit_aspect_and_keeps_box_compatible(tmp_path,
     assert _image_size(raw / "b.png") == (320, 600)
 
 
+def test_ldp_crop_centers_and_journals_two_to_one_and_one_to_two(tmp_path, server):
+    from ldp.crop import read_journal
+
+    server.connect()
+    raw = tmp_path / "data" / "raw" / "demo"
+    write_collection(raw, ["wide.png", "tall.png"])
+    _write_sized_png(raw, "wide.png", 1600, 900)
+    _write_sized_png(raw, "tall.png", 900, 1600)
+
+    wide = server.call_ok("ldp_crop", {
+        "name": "demo", "files": ["wide.png"], "aspect": "2:1",
+    })["crops"][0]
+    assert wide["aspect"] == "2:1"
+    assert wide["matched_aspect"] == "2:1"
+    assert wide["ratio"] == pytest.approx(2)
+    assert wide["size"] == [1600, 800]
+    assert wide["box"] == [0, 50, 1600, 850]
+    assert _image_size(raw / "wide.png") == (1600, 800)
+
+    tall = server.call_ok("ldp_crop", {
+        "name": "demo", "files": ["tall.png"], "aspect": "1:2",
+    })["crops"][0]
+    assert tall["aspect"] == "1:2"
+    assert tall["matched_aspect"] == "1:2"
+    assert tall["ratio"] == pytest.approx(1 / 2)
+    assert tall["size"] == [800, 1600]
+    assert tall["box"] == [50, 0, 850, 1600]
+    assert _image_size(raw / "tall.png") == (800, 1600)
+
+    journal = read_journal(raw)
+    assert journal["wide.png"]["matched_aspect"] == "2:1"
+    assert journal["wide.png"]["ratio"] == pytest.approx(2)
+    assert journal["wide.png"]["box"] == [0, 50, 1600, 850]
+    assert journal["tall.png"]["matched_aspect"] == "1:2"
+    assert journal["tall.png"]["ratio"] == pytest.approx(1 / 2)
+    assert journal["tall.png"]["box"] == [50, 0, 850, 1600]
+
+
 def test_ldp_crop_rejects_aspect_conflicts_invalid_ratios_and_tiny_results(tmp_path, server):
     server.connect()
     raw = tmp_path / "data" / "raw" / "demo"
@@ -1275,7 +1331,7 @@ def test_ldp_crop_rejects_aspect_conflicts_invalid_ratios_and_tiny_results(tmp_p
         assert message in error_text(msg)
 
     msg = server.call("ldp_crop", {
-        "name": "demo", "files": ["good.png"], "aspect": "2:1",
+        "name": "demo", "files": ["good.png"], "aspect": "7:3",
     })
     assert "未知裁剪比例" in error_text(msg)
 

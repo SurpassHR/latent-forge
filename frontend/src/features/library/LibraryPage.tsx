@@ -30,6 +30,19 @@ const FILTERS: Array<{ id: LibraryFilter; label: string }> = [
   { id: 'orphan', label: '待恢复' },
 ];
 
+function isRawOnlyDataset(dataset: DatasetSummary): boolean {
+  return !dataset.built && !dataset.empty && dataset.type !== 'i2i' && Boolean(dataset.has_raw);
+}
+
+function canDeleteDataset(dataset: DatasetSummary): boolean {
+  return Boolean(dataset.built || dataset.empty || dataset.type === 'i2i' || isRawOnlyDataset(dataset));
+}
+
+function isReviewDataset(dataset: DatasetSummary, jobs: JobSummary[]): boolean {
+  return dataset.stage_status === 'review'
+    || jobs.some((job) => job.name === dataset.name && job.status === 'review');
+}
+
 export function LibraryPage() {
   const navigate = useWorkspaceNavigate();
   const datasetsQuery = useDatasets();
@@ -58,6 +71,8 @@ export function LibraryPage() {
   const [pendingProject, setPendingProject] = useState<DatasetSummary | null>(null);
   const [configProject, setConfigProject] = useState<DatasetSummary | null>(null);
   const [deleteRaw, setDeleteRaw] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [selectedNames, setSelectedNames] = useState<string[]>([]);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleteRaw, setBulkDeleteRaw] = useState(false);
@@ -80,7 +95,19 @@ export function LibraryPage() {
     && selectedDatasets.every((dataset) => dataset.built)
     && selectedTypes.size === 1;
   const canBulkDelete = selectedDatasets.length > 0
-    && selectedDatasets.every((dataset) => dataset.built || dataset.type === 'i2i' || dataset.empty);
+    && selectedDatasets.every(canDeleteDataset);
+  const selectedRawOnly = selectedDatasets.filter(isRawOnlyDataset);
+  const selectedReview = selectedRawOnly.filter((dataset) => isReviewDataset(dataset, jobs));
+  const bulkUsesDatasetDelete = selectedDatasets.some((dataset) => !isRawOnlyDataset(dataset));
+  const selectedRunning = selectedDatasets.filter((dataset) => (
+    (dataset.live && dataset.stage_status !== 'review') || jobs.some((job) => (
+      job.name === dataset.name && (job.status === 'queued' || job.status === 'running')
+    ))
+  ));
+  const pendingRawOnly = pendingProject ? isRawOnlyDataset(pendingProject) : false;
+  const pendingReview = pendingProject && pendingRawOnly
+    ? isReviewDataset(pendingProject, jobs)
+    : false;
   const nameTaken = (value: string) => datasets.some((dataset) => dataset.name === value);
   const mergeTarget = datasets.find((dataset) => dataset.name === mergeName.trim()) ?? null;
   const canOverwriteTarget = Boolean(mergeTarget?.built);
@@ -189,13 +216,20 @@ export function LibraryPage() {
     if (!selectedNames.length || bulkBusy) return;
     setBulkBusy(true);
     try {
-      const result = await source.bulkDeleteDatasets(selectedNames, bulkDeleteRaw);
-      await client.invalidateQueries({ queryKey: queryKeys.datasets });
+      const cancelReview = selectedReview.length > 0;
+      const result = cancelReview
+        ? await source.bulkDeleteDatasets(selectedNames, bulkDeleteRaw, true)
+        : await source.bulkDeleteDatasets(selectedNames, bulkDeleteRaw);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        client.invalidateQueries({ queryKey: queryKeys.jobs }),
+      ]);
       setBulkDeleteOpen(false);
       setSelectedNames(result.failed.map((item) => item.name));
       if (result.failed.length) {
+        const details = result.failed.map((item) => `${item.name}：${item.error}`).join('；');
         pushToast({
-          message: `已删除 ${result.deleted.length} 个，失败 ${result.failed.length} 个：${result.failed[0].error}`,
+          message: `已删除 ${result.deleted.length} 个，失败 ${result.failed.length} 个：${details}`,
           tone: 'danger',
         });
       } else {
@@ -205,6 +239,55 @@ export function LibraryPage() {
       pushToast({ message: error instanceof Error ? error.message : '批量删除失败', tone: 'danger' });
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  const openDelete = (dataset: DatasetSummary) => {
+    setDeleteRaw(false);
+    setDeleteError(null);
+    setPendingProject(dataset);
+  };
+
+  const closeDelete = () => {
+    if (deleteBusy) return;
+    setPendingProject(null);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async () => {
+    if (!pendingProject || deleteBusy) return;
+    const dataset = pendingProject;
+    const rawOnly = isRawOnlyDataset(dataset);
+    const review = rawOnly && isReviewDataset(dataset, jobs);
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      if (rawOnly) {
+        if (review) await source.discardRaw(dataset.name, true);
+        else await source.discardRaw(dataset.name);
+      } else {
+        await source.deleteDataset(dataset.name, deleteRaw);
+      }
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.datasets }),
+        client.invalidateQueries({ queryKey: queryKeys.jobs }),
+      ]);
+      setSelectedNames((current) => current.filter((name) => name !== dataset.name));
+      pushToast({
+        message: rawOnly
+          ? (review
+            ? `已放弃审核并删除「${dataset.name}」的原始采集`
+            : `已删除「${dataset.name}」的原始采集`)
+          : `已删除数据集「${dataset.name}」`,
+        tone: 'success',
+      });
+      setPendingProject(null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : (rawOnly ? '删除原始采集失败' : '删除失败');
+      setDeleteError(message);
+      pushToast({ message, tone: 'danger' });
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -289,7 +372,7 @@ export function LibraryPage() {
       onToggleSelect={() => toggleSelect(dataset.name)}
       onOpen={() => openProject(dataset)}
       onContinueReview={() => navigate(`/project/${encodeURIComponent(dataset.name)}/curate`)}
-      onDelete={() => { setDeleteRaw(false); setPendingProject(dataset); }}
+      onDelete={() => openDelete(dataset)}
       onConfigure={() => setConfigProject(dataset)}
     />
   );
@@ -324,7 +407,7 @@ export function LibraryPage() {
                 <>
                   <Button variant="quiet" onClick={() => setSelectedNames([])}>取消选择</Button>
                   <Button icon="package" onClick={openMerge} disabled={!canMerge} title={canMerge ? undefined : '只能合并同类型、已组装的数据集'}>合并所选</Button>
-                  <Button variant="danger" icon="trash" onClick={() => { setBulkDeleteRaw(false); setBulkDeleteOpen(true); }} disabled={!canBulkDelete} title={canBulkDelete ? undefined : '包含只有原始采集、尚未组装的数据集'}>删除所选</Button>
+                  <Button variant="danger" icon="trash" onClick={() => { setBulkDeleteRaw(false); setBulkDeleteOpen(true); }} disabled={!canBulkDelete} title={canBulkDelete ? undefined : '所选项目中有无法删除的条目'}>删除所选</Button>
                 </>
               ) : (
                 <>
@@ -562,47 +645,69 @@ export function LibraryPage() {
       <ConfirmDialog
         open={bulkDeleteOpen}
         title={`删除 ${selectedNames.length} 个数据集？`}
-        message={`将删除：${selectedDatasets.map((dataset) => dataset.name).join('、')}。此操作不可恢复。`}
+        message={(
+          <>
+            <span>将删除：{selectedDatasets.map((dataset) => dataset.name).join('、')}。此操作不可恢复。</span>
+            {selectedRawOnly.length > 0 && (
+              <span className={styles.deleteHint}>
+                其中 {selectedRawOnly.length} 个未组装采集会直接删除原始采集目录和记录，不可恢复。
+              </span>
+            )}
+            {selectedReview.length > 0 && (
+              <span className={styles.deleteHint}>
+                其中 {selectedReview.length} 个待审核任务会先放弃本轮审核，再丢弃原始采集目录和记录，不可恢复。
+              </span>
+            )}
+            {selectedRunning.length > 0 && (
+              <span className={styles.deleteHint}>
+                运行中的 {selectedRunning.length} 个任务不会被强制停止；它们会保留并报告失败原因。
+              </span>
+            )}
+          </>
+        )}
         confirmLabel={bulkBusy ? '删除中…' : '批量删除'}
         dangerous
         onClose={() => !bulkBusy && setBulkDeleteOpen(false)}
         onConfirm={() => void bulkDeleteSelected()}
       >
-        <Checkbox
-          label="同时删除这些数据集的原始采集目录（不可恢复）"
-          checked={bulkDeleteRaw}
-          onChange={(event) => setBulkDeleteRaw(event.target.checked)}
-          className={styles.deleteOption}
-        />
+        {bulkUsesDatasetDelete && (
+          <Checkbox
+            label="同时删除这些数据集的原始采集目录（不可恢复）"
+            checked={bulkDeleteRaw}
+            onChange={(event) => setBulkDeleteRaw(event.target.checked)}
+            className={styles.deleteOption}
+          />
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog
         open={Boolean(pendingProject)}
-        title={`删除「${pendingProject?.name || ''}」？`}
-        message="数据集目录会被删除，此操作不可恢复。"
-        confirmLabel="删除数据集"
+        title={pendingRawOnly
+          ? (pendingReview
+            ? `放弃审核并删除「${pendingProject?.name || ''}」？`
+            : `删除「${pendingProject?.name || ''}」的原始采集？`)
+          : `删除「${pendingProject?.name || ''}」？`}
+        message={pendingRawOnly
+          ? (pendingReview
+            ? '会先放弃本轮审核任务，再丢弃原始采集目录和记录，不可恢复。'
+            : '会删除原始采集目录和记录，不可恢复。')
+          : '数据集目录会被删除，此操作不可恢复。'}
+        confirmLabel={deleteBusy
+          ? '删除中…'
+          : (pendingRawOnly ? (pendingReview ? '放弃审核并删除' : '删除原始采集') : '删除数据集')}
         dangerous
-        onClose={() => setPendingProject(null)}
-        onConfirm={async () => {
-          if (!pendingProject) return;
-          try {
-            await source.deleteDataset(pendingProject.name, deleteRaw);
-            await client.invalidateQueries({ queryKey: queryKeys.datasets });
-            setSelectedNames((current) => current.filter((name) => name !== pendingProject.name));
-            pushToast({ message: `已删除数据集「${pendingProject.name}」`, tone: 'success' });
-          } catch (error) {
-            pushToast({ message: error instanceof Error ? error.message : '删除失败', tone: 'danger' });
-          } finally {
-            setPendingProject(null);
-          }
-        }}
+        onClose={closeDelete}
+        onConfirm={() => void confirmDelete()}
       >
-        <Checkbox
-          label="同时删除原始采集目录（已抓取图片，不可恢复）"
-          checked={deleteRaw}
-          onChange={(event) => setDeleteRaw(event.target.checked)}
-          className={styles.deleteOption}
-        />
+        {!pendingRawOnly && (
+          <Checkbox
+            label="同时删除原始采集目录（已抓取图片，不可恢复）"
+            checked={deleteRaw}
+            onChange={(event) => setDeleteRaw(event.target.checked)}
+            className={styles.deleteOption}
+          />
+        )}
+        {deleteError && <p className={styles.deleteError} role="alert">{deleteError}</p>}
       </ConfirmDialog>
 
       <DatasetConfigModal
@@ -750,7 +855,7 @@ function DatasetCard({
               <Button size="sm" onClick={onOpen}>打开</Button>
             )}
             <IconButton icon="settings" label="数据集配置" onClick={onConfigure} />
-            {(dataset.built || dataset.type === 'i2i' || dataset.empty) && (
+            {canDeleteDataset(dataset) && (
               <IconButton icon="trash" label="删除数据集" onClick={onDelete} />
             )}
           </div>

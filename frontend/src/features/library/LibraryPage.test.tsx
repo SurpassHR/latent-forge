@@ -8,7 +8,7 @@ import { StudioProvider } from '@xmsthc/studio-ui';
 import { DataSourceProvider } from '../../app/DataSourceContext';
 import { appLabels } from '../../app/uiLabels';
 import type { StudioDataSource } from '../../api/source';
-import type { DatasetDetail, DatasetSummary, SchemeResponse } from '../../api/types';
+import type { BulkDeleteDatasetsResult, DatasetDetail, DatasetSummary, JobSummary, SchemeResponse } from '../../api/types';
 import { LibraryPage } from './LibraryPage';
 
 vi.mock('../../components/AppShell', () => ({
@@ -52,12 +52,24 @@ function makeDataset(overrides: Partial<DatasetSummary> & { name: string }): Dat
   };
 }
 
-function makeSource(initial: DatasetSummary[]) {
+function makeJob(overrides: Partial<JobSummary> & { name: string }): JobSummary {
+  return {
+    id: `job_${overrides.name}`,
+    status: 'review',
+    stage: 'fetch',
+    progress: 0.3,
+    kind: 'pipeline',
+    ...overrides,
+  };
+}
+
+function makeSource(initial: DatasetSummary[], initialJobs: JobSummary[] = []) {
   let datasets = [...initial];
+  let jobs = [...initialJobs];
   const source = {
     mode: 'api' as const,
     listDatasets: vi.fn(async () => [...datasets]),
-    listJobs: vi.fn(async () => []),
+    listJobs: vi.fn(async () => [...jobs]),
     getSchemes: vi.fn(async () => SCHEMES),
     getServerStatus: vi.fn(async () => ({ running: true })),
     createT2iDataset: vi.fn(async () => ({} as DatasetDetail)),
@@ -74,9 +86,20 @@ function makeSource(initial: DatasetSummary[]) {
     deleteDataset: vi.fn(async (name: string) => {
       datasets = datasets.filter((dataset) => dataset.name !== name);
     }),
-    bulkDeleteDatasets: vi.fn(async (names: string[]) => {
+    bulkDeleteDatasets: vi.fn(async (
+      names: string[], _raw: boolean, cancelReview = false,
+    ): Promise<BulkDeleteDatasetsResult> => {
+      if (cancelReview) {
+        jobs = jobs.filter((job) => !(names.includes(job.name) && job.status === 'review'));
+      }
       datasets = datasets.filter((dataset) => !names.includes(dataset.name));
       return { ok: true, deleted: names, failed: [] };
+    }),
+    discardRaw: vi.fn(async (name: string, cancelReview = false) => {
+      if (cancelReview) {
+        jobs = jobs.filter((job) => !(job.name === name && job.status === 'review'));
+      }
+      datasets = datasets.filter((dataset) => dataset.name !== name);
     }),
     mergeDatasets: vi.fn(async (input: { names: string[]; name: string }) => ({
       ok: true, name: input.name, images: 4, captioned: 4, sources: input.names,
@@ -305,5 +328,186 @@ describe('LibraryPage series directories', () => {
     await waitFor(() => expect(calls.importDataset).toHaveBeenCalledWith(
       [file], 'imported_series', 'trig', 'Imported Series',
     ));
+  });
+
+  it('deletes a raw-only dataset through discardRaw after dangerous confirmation', async () => {
+    const user = userEvent.setup();
+    const { source, calls } = makeSource([
+      makeDataset({
+        name: 'raw_only', built: false, has_raw: true, empty: false,
+        orphan: true, note: '未登记', images: 2, captioned: 0, reviewed: false,
+      }),
+    ]);
+    renderLibrary(source);
+    await screen.findByText('raw_only');
+
+    await user.click(screen.getByRole('button', { name: '选择 raw_only' }));
+    expect(screen.getByTestId('command-bar')).toHaveTextContent('已选 1 / 1');
+    const card = screen.getByRole('article', { name: '数据集 raw_only' });
+    await user.click(within(card).getByRole('button', { name: '删除数据集' }));
+
+    const dialog = await screen.findByRole('dialog', { name: /删除「raw_only」的原始采集/ });
+    expect(within(dialog).getByText('会删除原始采集目录和记录，不可恢复。')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '删除原始采集' }));
+
+    await waitFor(() => expect(calls.discardRaw).toHaveBeenCalledWith('raw_only'));
+    expect(calls.deleteDataset).not.toHaveBeenCalled();
+    expect(await screen.findByText('还没有数据集')).toBeInTheDocument();
+  });
+
+  it('abandons a review-stage raw-only job before discarding it', async () => {
+    const user = userEvent.setup();
+    const { source, calls } = makeSource([
+      makeDataset({
+        name: 'review_a', built: false, has_raw: true, empty: false,
+        live: true, stage_status: 'review', dormant: true, images: 2, captioned: 0,
+      }),
+    ], [makeJob({ name: 'review_a', status: 'review', dormant: true })]);
+    renderLibrary(source);
+    await screen.findByText('review_a');
+
+    const card = screen.getByRole('article', { name: '数据集 review_a' });
+    await user.click(within(card).getByRole('button', { name: '删除数据集' }));
+    const dialog = await screen.findByRole('dialog', { name: /放弃审核并删除「review_a」/ });
+    expect(within(dialog).getByText(/会先放弃本轮审核任务，再丢弃原始采集目录和记录，不可恢复/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '放弃审核并删除' }));
+
+    await waitFor(() => expect(calls.discardRaw).toHaveBeenCalledWith('review_a', true));
+    expect(await screen.findByText('还没有数据集')).toBeInTheDocument();
+  });
+
+  it('shows a readable protection reason when a raw-only task is still running', async () => {
+    const user = userEvent.setup();
+    const message = '该采集有进行中的任务（状态 running，阶段 fetch），请等待完成或先停止任务后再删除';
+    const { source, calls } = makeSource([
+      makeDataset({
+        name: 'raw_running', built: false, has_raw: true, empty: false,
+        live: true, stage_status: 'running', images: 2, captioned: 0,
+      }),
+    ], [makeJob({ name: 'raw_running', status: 'running', stage: 'fetch' })]);
+    calls.discardRaw.mockRejectedValueOnce(new Error(message));
+    renderLibrary(source);
+    await screen.findByText('raw_running');
+
+    const card = screen.getByRole('article', { name: '数据集 raw_running' });
+    await user.click(within(card).getByRole('button', { name: '删除数据集' }));
+    const dialog = await screen.findByRole('dialog', { name: /删除「raw_running」的原始采集/ });
+    await user.click(within(dialog).getByRole('button', { name: '删除原始采集' }));
+
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('等待完成或先停止任务');
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: '数据集 raw_running' })).toBeInTheDocument();
+    expect((await screen.findAllByText(message)).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('bulk-deletes mixed dataset types with the review-cancel flag', async () => {
+    const user = userEvent.setup();
+    const { source, calls } = makeSource([
+      makeDataset({ name: 'built_a', built: true, has_raw: true }),
+      makeDataset({
+        name: 'raw_b', built: false, has_raw: true, empty: false,
+        orphan: true, images: 2, captioned: 0,
+      }),
+      makeDataset({ name: 'empty_t2i', built: false, has_raw: true, empty: true, images: 0, captioned: 0 }),
+      makeDataset({ name: 'i2i_c', type: 'i2i', built: false, has_raw: true, images: 0, captioned: 0 }),
+      makeDataset({
+        name: 'review_d', built: false, has_raw: true, empty: false,
+        live: true, stage_status: 'review', dormant: true, images: 2, captioned: 0,
+      }),
+    ], [makeJob({ name: 'review_d', status: 'review', dormant: true })]);
+    renderLibrary(source);
+    await screen.findByText('built_a');
+
+    await user.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByTestId('command-bar')).toHaveTextContent('已选 5 / 5');
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '删除 5 个数据集？' });
+    expect(within(dialog).getByText(/其中 2 个未组装采集会直接删除原始采集目录和记录，不可恢复/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/其中 1 个待审核任务会先放弃本轮审核，再丢弃原始采集目录和记录/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('checkbox', { name: /同时删除这些数据集的原始采集目录/ })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '批量删除' }));
+
+    await waitFor(() => expect(calls.bulkDeleteDatasets).toHaveBeenCalledWith(
+      ['built_a', 'raw_b', 'empty_t2i', 'i2i_c', 'review_d'], false, true,
+    ));
+    expect(await screen.findByText('还没有数据集')).toBeInTheDocument();
+  });
+
+  it('reports per-item bulk failures and keeps only failed names selected', async () => {
+    const user = userEvent.setup();
+    const { source, calls } = makeSource([
+      makeDataset({ name: 'built_a', built: true }),
+      makeDataset({ name: 'raw_b', built: false, has_raw: true, empty: false, orphan: true, images: 2, captioned: 0 }),
+    ]);
+    calls.bulkDeleteDatasets.mockImplementationOnce(async () => ({
+      ok: false,
+      deleted: ['built_a'],
+      failed: [{
+        name: 'raw_b',
+        error: '该采集有进行中的任务（状态 running，阶段 fetch），请等待完成或先停止任务后再删除',
+      }],
+    }));
+    renderLibrary(source);
+    await screen.findByText('built_a');
+
+    await user.click(screen.getByRole('button', { name: '全选' }));
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+    const dialog = await screen.findByRole('dialog', { name: '删除 2 个数据集？' });
+    await user.click(within(dialog).getByRole('button', { name: '批量删除' }));
+
+    await waitFor(() => expect(calls.bulkDeleteDatasets).toHaveBeenCalledWith(['built_a', 'raw_b'], false));
+    expect(screen.getByTestId('command-bar')).toHaveTextContent('已选 1 / 2');
+    expect(screen.getByRole('button', { name: '取消选择 raw_b' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText(/已删除 1 个，失败 1 个：raw_b：.*等待完成或先停止任务/)).toBeInTheDocument();
+  });
+
+  it('keeps a series directory until its last member is deleted', async () => {
+    const user = userEvent.setup();
+    const { source } = makeSource([
+      makeDataset({ name: 'miku_a', series: 'Miku' }),
+      makeDataset({ name: 'miku_b', series: 'Miku' }),
+      makeDataset({ name: 'other', series: 'Other' }),
+    ]);
+    renderLibrary(source);
+    await screen.findByText('miku_a');
+
+    await user.click(screen.getByRole('button', { name: '选择 miku_a' }));
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+    let dialog = await screen.findByRole('dialog', { name: '删除 1 个数据集？' });
+    await user.click(within(dialog).getByRole('button', { name: '批量删除' }));
+    await waitFor(() => expect(screen.queryByText('miku_a')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Miku/ })).toHaveTextContent('1 个数据集');
+    expect(screen.getByRole('button', { name: /Other/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '选择 miku_b' }));
+    await user.click(screen.getByRole('button', { name: '删除所选' }));
+    dialog = await screen.findByRole('dialog', { name: '删除 1 个数据集？' });
+    await user.click(within(dialog).getByRole('button', { name: '批量删除' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Miku/ })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Other/ })).toBeInTheDocument();
+  });
+
+  it('preserves the assembled dataset confirmation and delete-raw checkbox', async () => {
+    const user = userEvent.setup();
+    const { source, calls } = makeSource([
+      makeDataset({ name: 'assembled', built: true, has_raw: true }),
+    ]);
+    renderLibrary(source);
+    await screen.findByText('assembled');
+
+    const card = screen.getByRole('article', { name: '数据集 assembled' });
+    await user.click(within(card).getByRole('button', { name: '删除数据集' }));
+    const dialog = await screen.findByRole('dialog', { name: /删除「assembled」/ });
+    expect(within(dialog).getByText('数据集目录会被删除，此操作不可恢复。')).toBeInTheDocument();
+    const checkbox = within(dialog).getByRole('checkbox', { name: '同时删除原始采集目录（已抓取图片，不可恢复）' });
+    await user.click(checkbox);
+    await user.click(within(dialog).getByRole('button', { name: '删除数据集' }));
+
+    await waitFor(() => expect(calls.deleteDataset).toHaveBeenCalledWith('assembled', true));
+    expect(calls.discardRaw).not.toHaveBeenCalled();
+    expect(await screen.findByText('还没有数据集')).toBeInTheDocument();
   });
 });

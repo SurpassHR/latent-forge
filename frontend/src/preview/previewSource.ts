@@ -1368,13 +1368,15 @@ class PreviewDataSource implements StudioDataSource {
     return { job_id: id };
   }
   async deleteDataset() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
-  async bulkDeleteDatasets(_names: string[], _raw: boolean): Promise<BulkDeleteDatasetsResult> {
+  async bulkDeleteDatasets(_names: string[], _raw: boolean, _cancelReview = false): Promise<BulkDeleteDatasetsResult> {
     throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。');
   }
   async mergeDatasets(input: { names: string[]; name: string; trigger: string; overwrite?: boolean }): Promise<MergeDatasetsResult> {
     return { ok: true, name: input.name, images: input.names.length, captioned: input.names.length, sources: input.names };
   }
-  async discardRaw() { throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。'); }
+  async discardRaw(_name?: string, _cancelReview = false) {
+    throw new Error('设计预览不会删除真实数据。退出预览后可在真实工作台操作。');
+  }
   exportUrl(_name: string, trigger: string) { return `data:text/plain;charset=utf-8,${encodeURIComponent(`preview export${trigger ? `\ntrigger: ${trigger}` : ''}`)}`; }
   async hfDownloadCommand(repo: string, path: string, tool: 'curl' | 'wget' | 'aria2c' = 'curl') {
     const url = 'https://huggingface.co/' + repo + '/resolve/main/' + path;

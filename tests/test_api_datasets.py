@@ -550,6 +550,129 @@ class TestDeleteDatasetRegression:
         (raw / "danbooru_1.jpg").write_bytes(make_png())
         assert client.get("/api/datasets").json()[0]["has_raw"] is True
 
+    def _raw_record(self, tmp_path, name):
+        raw = tmp_path / "raw" / name
+        raw.mkdir(parents=True)
+        (raw / "danbooru_1.jpg").write_bytes(make_png())
+        (raw / "meta.jsonl").write_text(json.dumps({
+            "file": "danbooru_1.jpg", "tags": ["1girl"], "source": "danbooru",
+        }) + "\n")
+        return raw
+
+    def _job(self, name, status, *, dormant=False, parked=False, stage="fetch"):
+        job = server_mod.Job(f"job_{name}", None, kind="pipeline",
+                             params={"name": name, "count": 1})
+        job.status = status
+        job.stage = stage
+        job.dormant = dormant
+        job.parked = parked
+        server_mod.manager.jobs[job.id] = job
+        job.save()
+        return job
+
+    def test_raw_only_delete_removes_raw_and_forgets_terminal_job(self, client, tmp_path):
+        raw = self._raw_record(tmp_path, "raw_only")
+        job = self._job("raw_only", "canceled")
+        r = client.delete("/api/raw/raw_only")
+        assert r.status_code == 200, r.text
+        assert not raw.exists()
+        assert client.get("/api/datasets").json() == []
+        assert job.id not in server_mod.manager.jobs
+        assert client.get("/api/jobs").json() == []
+
+    @pytest.mark.parametrize("parked", [False, True])
+    def test_raw_only_review_discard_cancels_then_removes(self, client, tmp_path, parked):
+        name = "review_parked" if parked else "review_dormant"
+        raw = self._raw_record(tmp_path, name)
+        job = self._job(name, "review", dormant=True, parked=parked)
+        card = next(c for c in client.get("/api/datasets").json() if c["name"] == name)
+        assert card["built"] is False and card["has_raw"] is True
+        assert card["stage_status"] == "review" and card["dormant"] is True
+
+        refused = client.delete(f"/api/raw/{name}")
+        assert refused.status_code == 400
+        assert "审核" in refused.json()["error"]
+        assert raw.is_dir() and job.status == "review"
+
+        r = client.delete(f"/api/raw/{name}?cancel_review=1")
+        assert r.status_code == 200, r.text
+        assert job.status == "canceled" and job.dormant is False and job.parked is False
+        assert not raw.exists()
+        assert job.id not in server_mod.manager.jobs
+        assert all(c["name"] != name for c in client.get("/api/datasets").json())
+        assert all(j["id"] != job.id for j in client.get("/api/jobs").json())
+
+    @pytest.mark.parametrize("status", ["queued", "running"])
+    def test_raw_only_delete_never_bypasses_running_protection(self, client, tmp_path, status):
+        name = f"raw_{status}"
+        raw = self._raw_record(tmp_path, name)
+        job = self._job(name, status)
+        r = client.delete(f"/api/raw/{name}?cancel_review=1")
+        assert r.status_code == 400
+        assert "等待完成或先停止" in r.json()["error"]
+        assert raw.is_dir()
+        assert job.status == status and job.id in server_mod.manager.jobs
+
+    def test_bulk_delete_mixed_types_reports_per_item_results(self, client, tmp_path):
+        built = tmp_path / "dataset" / "built_one"
+        built.mkdir(parents=True)
+        (built / "0000.jpg").write_bytes(make_png())
+        (built / "0000.txt").write_text("caption\n")
+        (built / "items.json").write_text(json.dumps([{
+            "file": "0000.jpg", "src": None, "tags": [],
+            "caption": "caption", "captioned": True,
+        }]))
+        (built / "dataset_info.json").write_text(json.dumps({"trigger": "miku"}))
+        self._raw_record(tmp_path, "built_one")
+        self._raw_record(tmp_path, "raw_only")
+        self._raw_record(tmp_path, "review_dormant")
+        review_job = self._job("review_dormant", "review", dormant=True)
+        self._raw_record(tmp_path, "review_parked")
+        parked_job = self._job("review_parked", "review", dormant=True, parked=True)
+        self._raw_record(tmp_path, "raw_running")
+        running_job = self._job("raw_running", "running")
+        self._raw_record(tmp_path, "raw_queued")
+        queued_job = self._job("raw_queued", "queued", stage="fetch")
+        assert client.post("/api/datasets", json={
+            "name": "empty_t2i", "type": "t2i",
+        }).status_code == 200
+        assert client.post("/api/datasets", json={
+            "name": "raw_i2i", "type": "i2i",
+        }).status_code == 200
+
+        names = [
+            "built_one", "raw_only", "review_dormant", "review_parked",
+            "empty_t2i", "raw_i2i", "raw_running", "raw_queued", "missing",
+        ]
+        r = client.post("/api/datasets/bulk-delete", json={
+            "names": names, "raw": True, "cancel_review": True,
+        })
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["deleted"] == [
+            "built_one", "raw_only", "review_dormant", "review_parked",
+            "empty_t2i", "raw_i2i",
+        ]
+        assert [item["name"] for item in body["failed"]] == [
+            "raw_running", "raw_queued", "missing",
+        ]
+        assert all("等待完成或先停止" in item["error"]
+                   for item in body["failed"][:2])
+        assert not (tmp_path / "dataset" / "built_one").exists()
+        assert not (tmp_path / "raw" / "built_one").exists()
+        for removed in ("raw_only", "review_dormant", "review_parked",
+                        "empty_t2i", "raw_i2i"):
+            assert not (tmp_path / "raw" / removed).exists()
+        assert review_job.status == "canceled" and parked_job.status == "canceled"
+        assert review_job.id not in server_mod.manager.jobs
+        assert parked_job.id not in server_mod.manager.jobs
+        # running/queued work is protected, not killed or deleted.
+        assert (tmp_path / "raw" / "raw_running").is_dir()
+        assert (tmp_path / "raw" / "raw_queued").is_dir()
+        assert running_job.status == "running" and queued_job.status == "queued"
+        assert server_mod._active_job_for("raw_running") is running_job
+        assert server_mod._active_job_for("raw_queued") is queued_job
+
 
 class TestCreate:
     def test_upload_valid_and_invalid(self, client, dataset):

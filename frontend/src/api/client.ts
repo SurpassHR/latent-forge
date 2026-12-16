@@ -499,8 +499,10 @@ class ApiStudioDataSource implements StudioDataSource {
   async deleteDataset(name: string, raw: boolean) {
     await request(`/api/datasets/${pathPart(name)}?raw=${raw ? 1 : 0}`, { method: 'DELETE' });
   }
-  bulkDeleteDatasets(names: string[], raw: boolean) {
-    return json<BulkDeleteDatasetsResult>('/api/datasets/bulk-delete', 'POST', { names, raw });
+  bulkDeleteDatasets(names: string[], raw: boolean, cancelReview = false) {
+    return json<BulkDeleteDatasetsResult>('/api/datasets/bulk-delete', 'POST', {
+      names, raw, cancel_review: cancelReview,
+    });
   }
   mergeDatasets(input: {
     names: string[]; name: string; trigger: string;
@@ -508,8 +510,9 @@ class ApiStudioDataSource implements StudioDataSource {
   }) {
     return json<MergeDatasetsResult>('/api/datasets/merge', 'POST', input);
   }
-  async discardRaw(name: string) {
-    await request(`/api/raw/${pathPart(name)}`, { method: 'DELETE' });
+  async discardRaw(name: string, cancelReview = false) {
+    const query = cancelReview ? '?cancel_review=1' : '';
+    await request(`/api/raw/${pathPart(name)}${query}`, { method: 'DELETE' });
   }
   exportUrl(name: string, trigger: string) {
     const query = trigger.trim() ? `?trigger=${encodeURIComponent(trigger.trim())}` : '';

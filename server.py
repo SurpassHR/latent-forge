@@ -370,6 +370,9 @@ class Job:
         self.review_event = threading.Event()
         self.review_decisions: dict | None = None
         self.canceled = False
+        # Set when its raw collection is discarded: a wake-up racing with the
+        # rmtree must not write job.json back into a resurrected raw directory.
+        self.discarded = False
         self.round = 0
         # files offered to the review gate; None = everything in the raw dir
         self.review_files: list[str] | None = None
@@ -400,6 +403,8 @@ class Job:
 
     def save(self):
         """Persist lifecycle state so a restart can resume the job."""
+        if self.discarded:
+            return
         try:
             d = DATA_DIR / "raw" / self.name
             d.mkdir(parents=True, exist_ok=True)
@@ -1424,6 +1429,43 @@ def _job_name(job: Job) -> str:
 def _active_job_for(name: str) -> Job | None:
     return next((j for j in manager.jobs.values()
                  if _job_name(j) == name and j.status in ACTIVE_STATUSES), None)
+
+
+def _running_job_for(name: str) -> Job | None:
+    return next((j for j in manager.jobs.values()
+                 if _job_name(j) == name and j.status in {"queued", "running"}), None)
+
+
+def _review_jobs_for(name: str) -> list[Job]:
+    return [j for j in manager.jobs.values()
+            if _job_name(j) == name and j.status == "review"]
+
+
+def _cancel_review_jobs_for_discard(name: str) -> list[str]:
+    """Safely stop review-gate jobs before deleting their raw collection.
+
+    Only review-stage jobs are eligible: queued/running jobs are rejected by
+    the caller before reaching this helper, so no running work is force-killed.
+    """
+    canceled: list[str] = []
+    for job in _review_jobs_for(name):
+        job.canceled = True
+        job.review_event.set()
+        job.status = "canceled"
+        job.dormant = False
+        job.parked = False
+        job.emit({"type": "canceled", "message": "已放弃审核任务并丢弃采集"})
+        canceled.append(job.id)
+    return canceled
+
+
+def _forget_jobs_for_name(name: str) -> None:
+    """Drop non-running job records after their raw collection is gone."""
+    for job in list(manager.jobs.values()):
+        if _job_name(job) != name or job.status in {"queued", "running"}:
+            continue
+        job.discarded = True
+        manager.jobs.pop(job.id, None)
 
 
 @app.post("/api/jobs")
@@ -6875,12 +6917,12 @@ def list_datasets():
             caps_path = raw_dir / "captions.json"
             captioned = len(json.loads(caps_path.read_text())) \
                 if caps_path.exists() else 0
-            card = {"name": name, "images": len(raws), "captioned": captioned,
+            card = {"name": name, "type": "t2i", "images": len(raws), "captioned": captioned,
                     "trigger": job.cfg.trigger if job.cfg else "",
                     "scheme": (scheme_mod.normalize(job.cfg.scheme) if job.cfg else ""),
                     "series": _dataset_series(name) or _job_series(job),
                     "cover": f"/data/raw/{name}/{raws[0]}" if raws else "",
-                    "built": False, "mtime": time.time(),
+                    "built": False, "has_raw": raw_dir.is_dir(), "mtime": time.time(),
                     **_pipeline_counts(raw_dir), **live}
             out.append(card)
             by_name[name] = card
@@ -8233,10 +8275,12 @@ def _delete_dataset_unlocked(name: str, raw: bool = False):
             busy = _active_job_for(name)
             if busy:
                 return JSONResponse(
-                    {"error": f"该 i2i 数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
+                    {"error": f"该 i2i 数据集有进行中的任务（状态 {busy.status}，阶段 {busy.stage}），"
+                              "请等待完成或先停止任务后再删除"},
                     status_code=400)
             shutil.rmtree(raw_dir)
             _drop_review_folder_metadata(name)
+            _forget_jobs_for_name(name)
             return {"ok": True, "raw_removed": True, "raw_dir": str(raw_dir)}
         if (DATA_DIR / "raw" / name).is_dir():
             return JSONResponse(
@@ -8246,7 +8290,8 @@ def _delete_dataset_unlocked(name: str, raw: bool = False):
     busy = _active_job_for(name)
     if busy:
         return JSONResponse(
-            {"error": f"该数据集有进行中的任务（阶段 {busy.stage}），请先等它结束或放弃任务"},
+            {"error": f"该数据集有进行中的任务（状态 {busy.status}，阶段 {busy.stage}），"
+                      "请等待完成或先停止任务后再删除"},
             status_code=400)
     raw_removed = False
     if (raw or is_i2i) and raw_dir.is_dir():
@@ -8262,13 +8307,55 @@ def _delete_dataset_unlocked(name: str, raw: bool = False):
         _set_dataset_series(name, "", update_jobs=True)
     if not raw_dir.is_dir():
         _drop_review_folder_metadata(name)
+        _forget_jobs_for_name(name)
     return {"ok": True, "raw_removed": raw_removed,
             "raw_dir": str(raw_dir) if raw_removed else ""}
+
+
+def _discard_raw_unlocked(name: str, *, cancel_review: bool = False):
+    """Delete a raw-only collection, optionally canceling its review job."""
+    if not _NAME_RE.match(name or ""):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if _dataset_dir(name):
+        return JSONResponse({"error": "该名称已有数据集，请改用数据集删除"}, status_code=400)
+    raw = DATA_DIR / "raw" / name
+    if not raw.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    running = _running_job_for(name)
+    if running:
+        return JSONResponse(
+            {"error": f"该采集有进行中的任务（状态 {running.status}，阶段 {running.stage}），"
+                      "请等待完成或先停止任务后再删除"},
+            status_code=400)
+    review_jobs = _review_jobs_for(name)
+    if review_jobs and not cancel_review:
+        return JSONResponse(
+            {"error": "该采集有待审核任务（进行中），请先完成审核，"
+                      "或确认放弃本轮审核后再删除"},
+            status_code=400)
+    if review_jobs:
+        _cancel_review_jobs_for_discard(name)
+        for job in review_jobs:
+            job.discarded = True
+    try:
+        shutil.rmtree(raw)
+    except OSError as exc:
+        for job in review_jobs:
+            job.discarded = False
+            try:
+                job.save()
+            except OSError:
+                pass
+        return JSONResponse({"error": f"删除原始采集失败：{exc}"}, status_code=500)
+    _drop_review_folder_metadata(name)
+    _forget_jobs_for_name(name)
+    return {"ok": True}
 
 
 class BulkDeleteDatasetsBody(BaseModel):
     names: list[str] = Field(min_length=1, max_length=100)
     raw: bool = False
+    cancel_review: bool = False
 
 
 class MergeDatasetsBody(BaseModel):
@@ -8284,19 +8371,25 @@ class MergeDatasetsBody(BaseModel):
 
 @app.post("/api/datasets/bulk-delete")
 def bulk_delete_datasets(body: BulkDeleteDatasetsBody):
-    """Delete several assembled datasets, reporting per-name failures."""
+    """Delete mixed assembled/raw-only collections, reporting per-name failures."""
     deleted: list[str] = []
     failed: list[dict] = []
-    for name in dict.fromkeys(body.names):
-        result = delete_dataset(name, raw=body.raw)
-        if isinstance(result, JSONResponse):
-            try:
-                detail = json.loads(result.body).get("error", "删除失败")
-            except (ValueError, AttributeError):
-                detail = "删除失败"
-            failed.append({"name": name, "error": detail})
-        else:
-            deleted.append(name)
+    with _DATASET_WRITE_LOCK:
+        for name in dict.fromkeys(body.names):
+            if _dataset_dir(name) is not None:
+                result = _delete_dataset_unlocked(name, raw=body.raw)
+            elif _NAME_RE.match(name or "") and (DATA_DIR / "raw" / name).is_dir():
+                result = _discard_raw_unlocked(name, cancel_review=body.cancel_review)
+            else:
+                result = _delete_dataset_unlocked(name, raw=body.raw)
+            if isinstance(result, JSONResponse):
+                try:
+                    detail = json.loads(result.body).get("error", "删除失败")
+                except (ValueError, AttributeError):
+                    detail = "删除失败"
+                failed.append({"name": name, "error": detail})
+            else:
+                deleted.append(name)
     return {"ok": not failed, "deleted": deleted, "failed": failed}
 
 
@@ -9239,20 +9332,10 @@ def restore_raw_item(name: str, file: str):
 
 
 @app.delete("/api/raw/{name}")
-def delete_raw_collection(name: str):
+def delete_raw_collection(name: str, cancel_review: bool = False):
     """Discard an unregistered/aborted fetch record together with its images."""
-    if not _NAME_RE.match(name or ""):
-        return JSONResponse({"error": "not found"}, status_code=404)
-    if _dataset_dir(name):
-        return JSONResponse({"error": "该名称已有数据集，请改用数据集删除"}, status_code=400)
-    if _active_job_for(name):
-        return JSONResponse({"error": "该采集有进行中的任务"}, status_code=400)
-    raw = DATA_DIR / "raw" / name
-    if not raw.is_dir():
-        return JSONResponse({"error": "not found"}, status_code=404)
-    shutil.rmtree(raw)
-    _drop_review_folder_metadata(name)
-    return {"ok": True}
+    with _DATASET_WRITE_LOCK:
+        return _discard_raw_unlocked(name, cancel_review=cancel_review)
 
 
 class WorkflowBody(BaseModel):

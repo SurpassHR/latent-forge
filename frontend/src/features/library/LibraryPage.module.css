@@ -335,6 +335,8 @@
 .mergeOverwrite p { margin: 5px 0 0; color: var(--studio-muted); font-size: var(--studio-font-size-micro); line-height: 1.5; }
 .deleteOption { display: flex; align-items: flex-start; gap: 7px; margin-top: 14px; color: var(--studio-crop); font-size: var(--studio-font-size-meta); line-height: 1.5; }
 .deleteOption input { width: 14px; height: 14px; margin-top: 1px; }
+.deleteHint { display: block; margin-top: 8px; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); line-height: 1.55; }
+.deleteError { margin: 12px 0 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--studio-danger) 30%, transparent); border-radius: var(--studio-radius-sm); background: var(--studio-danger-soft); color: var(--studio-danger); font-size: var(--studio-font-size-meta); line-height: 1.55; }
 
 @keyframes card-in { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 

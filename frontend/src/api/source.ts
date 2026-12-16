@@ -208,12 +208,12 @@ export interface StudioDataSource {
   syncPending(name: string): Promise<DatasetSyncResult>;
   recoverDataset(name: string, trigger: string): Promise<StageStartResponse>;
   deleteDataset(name: string, raw: boolean): Promise<void>;
-  bulkDeleteDatasets(names: string[], raw: boolean): Promise<BulkDeleteDatasetsResult>;
+  bulkDeleteDatasets(names: string[], raw: boolean, cancelReview?: boolean): Promise<BulkDeleteDatasetsResult>;
   mergeDatasets(input: {
     names: string[]; name: string; trigger: string;
     overwrite?: boolean; delete_sources?: boolean;
   }): Promise<MergeDatasetsResult>;
-  discardRaw(name: string): Promise<void>;
+  discardRaw(name: string, cancelReview?: boolean): Promise<void>;
   hfDownloadCommand(repo: string, path: string, tool?: 'curl' | 'wget' | 'aria2c'):
     Promise<{ command: string; url: string; file: string; tool?: string }>;
   exportUrl(name: string, trigger: string): string;

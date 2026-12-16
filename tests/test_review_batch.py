@@ -61,15 +61,16 @@ def test_batch_reject_validates_every_name_before_moving(client, stub_fetch,
         assert not (raw / "_rejected").exists()
         assert job.deleted == []
 
-    # topup-style review_files: a raw file outside the current round is not
-    # movable, even when it exists on disk.
+    # review_files is a snapshot hint, not an image-CRUD gate: every active raw
+    # file shown in the review gallery stays movable.
     job.review_files = names[1:]
     r = client.post(f"/api/jobs/{job.id}/review/reject",
                     json={"files": [names[1], names[0]]})
-    assert r.status_code == 404, r.text
-    assert all((raw / name).is_file() for name in names)
-    assert not (raw / "_rejected").exists()
-    assert job.deleted == []
+    assert r.status_code == 200, r.text
+    assert set(r.json()["changed"]) == {names[0], names[1]}
+    assert (raw / names[2]).is_file()
+    assert all((raw / "_rejected" / name).is_file() for name in names[:2])
+    assert set(job.deleted) == {names[0], names[1]}
 
 
 def test_batch_reject_is_deduplicated_and_idempotent(client, stub_fetch,

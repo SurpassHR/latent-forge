@@ -171,8 +171,9 @@ class TestCropEndpoint:
         wait_status(job, "done")
         r = client.post(f"/api/jobs/{job.id}/review/danbooru_1.png/crop",
                         json={"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0})
-        assert r.status_code == 400
-        assert "不在审核阶段" in r.json()["error"]
+        assert r.status_code == 200, r.text
+        assert r.json()["size"] == [320, 600]
+        assert (tmp_path / "raw" / "crop_a" / "_original" / "danbooru_1.png").is_file()
 
     def test_cropped_pixels_are_what_the_caption_stage_sees(
             self, client, tmp_path, stub_fetch, stub_caption, stub_llama):

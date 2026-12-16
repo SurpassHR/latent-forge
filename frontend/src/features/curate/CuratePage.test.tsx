@@ -40,11 +40,11 @@ function pasteEvent(target: EventTarget, files: File[]) {
   return event;
 }
 
-function renderCurate(source = createPreviewDataSource()) {
+function renderCurate(source = createPreviewDataSource(), name = 'miku_stage_02') {
   render(
     <DataSourceProvider source={source}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
-        <MemoryRouter initialEntries={['/project/miku_stage_02/curate']}>
+        <MemoryRouter initialEntries={[`/project/${name}/curate`]}>
           <StudioProvider labels={appLabels}>
             <Routes>
               <Route path="/project/:name/curate" element={<CuratePage />} />
@@ -56,6 +56,104 @@ function renderCurate(source = createPreviewDataSource()) {
   );
   return source;
 }
+
+function rawPreviewSource() {
+  const source = createPreviewDataSource();
+  vi.spyOn(source, 'listJobs').mockResolvedValue([]);
+  return source;
+}
+
+describe('CuratePage raw mode image CRUD', () => {
+  it('rejects selected images through the raw API and restores them from undo', async () => {
+    const user = userEvent.setup();
+    const source = rawPreviewSource();
+    const rejectRaw = vi.spyOn(source, 'rejectRawFiles');
+    const restoreRaw = vi.spyOn(source, 'restoreRawFiles');
+    renderCurate(source, 'ayaka_portrait');
+
+    await screen.findByTestId('review-tile-0018.jpg');
+    expect(screen.getByText('数据集原图 · 12 张')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '选择 0018.jpg' }));
+    await user.click(screen.getByRole('button', { name: '选择 0019.jpg' }));
+    await user.click(screen.getByRole('button', { name: '排除 2' }));
+
+    expect(rejectRaw).toHaveBeenCalledWith('ayaka_portrait', ['0018.jpg', '0019.jpg']);
+    expect(await screen.findByText(/数据集原图 · 10 张/)).toBeInTheDocument();
+    expect(screen.getAllByText(/已排除 2 张/).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('review-tile-0018.jpg')).not.toBeInTheDocument();
+    expect(await screen.findByText(/已排除 2 张/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(restoreRaw).toHaveBeenCalledWith('ayaka_portrait', ['0018.jpg', '0019.jpg']));
+    expect(await screen.findByTestId('review-tile-0018.jpg')).toBeInTheDocument();
+  });
+
+  it('shows tile and inspector reject actions and supports the X shortcut', async () => {
+    const user = userEvent.setup();
+    const source = rawPreviewSource();
+    const rejectRaw = vi.spyOn(source, 'rejectRawFiles');
+    renderCurate(source, 'ayaka_portrait');
+
+    const tile = await screen.findByTestId('review-tile-0018.jpg');
+    await user.click(within(tile).getByRole('button', { name: '排除' }));
+    expect(rejectRaw).toHaveBeenCalledWith('ayaka_portrait', ['0018.jpg']);
+    expect(await screen.findByText(/数据集原图 · 11 张/)).toBeInTheDocument();
+
+    await screen.findByTestId('review-tile-0019.jpg');
+    await user.keyboard('x');
+    await waitFor(() => expect(rejectRaw).toHaveBeenLastCalledWith('ayaka_portrait', ['0019.jpg']));
+    expect(await screen.findByText(/数据集原图 · 10 张/)).toBeInTheDocument();
+
+    const inspectorButtons = screen.getAllByRole('button', { name: '排除' });
+    expect(inspectorButtons.length).toBeGreaterThan(1);
+  });
+
+  it('restores all rejected raw images from the inspector', async () => {
+    const user = userEvent.setup();
+    const source = rawPreviewSource();
+    const restoreRaw = vi.spyOn(source, 'restoreRawFiles');
+    renderCurate(source, 'ayaka_portrait');
+
+    const tile = await screen.findByTestId('review-tile-0018.jpg');
+    await user.click(within(tile).getByRole('button', { name: '排除' }));
+    await screen.findByText(/数据集原图 · 11 张/);
+    await user.click(await screen.findByRole('button', { name: '恢复全部已排除 (1)' }));
+
+    expect(restoreRaw).toHaveBeenCalledWith('ayaka_portrait', ['0018.jpg']);
+    expect(await screen.findByTestId('review-tile-0018.jpg')).toBeInTheDocument();
+  });
+
+  it('rolls back the optimistic raw rejection when the API rejects it', async () => {
+    const user = userEvent.setup();
+    const source = rawPreviewSource();
+    vi.spyOn(source, 'rejectRawFiles').mockRejectedValue(new Error('服务器拒绝排除'));
+    renderCurate(source, 'ayaka_portrait');
+
+    const tile = await screen.findByTestId('review-tile-0018.jpg');
+    await user.click(within(tile).getByRole('button', { name: '排除' }));
+
+    expect(await screen.findByText('服务器拒绝排除')).toBeInTheDocument();
+    expect(await screen.findByTestId('review-tile-0018.jpg')).toBeInTheDocument();
+    expect(screen.getByText('数据集原图 · 12 张')).toBeInTheDocument();
+  });
+
+  it('keeps job review exclusion on the job API and does not expose Duplicate in raw mode', async () => {
+    const user = userEvent.setup();
+    const source = rawPreviewSource();
+    const rejectRaw = vi.spyOn(source, 'rejectRawFiles');
+    renderCurate(source, 'ayaka_portrait');
+    await screen.findByTestId('review-tile-0018.jpg');
+    expect(screen.queryByRole('button', { name: 'Duplicate' })).not.toBeInTheDocument();
+    expect(rejectRaw).not.toHaveBeenCalled();
+
+    const reviewSource = createPreviewDataSource();
+    const rejectJob = vi.spyOn(reviewSource, 'rejectFiles');
+    renderCurate(reviewSource);
+    const tile = await screen.findByTestId('review-tile-preview_001.jpg');
+    await user.click(within(tile).getByRole('button', { name: '排除' }));
+    await waitFor(() => expect(rejectJob).toHaveBeenCalledWith('preview-review', ['preview_001.jpg']));
+  });
+});
 
 describe('CuratePage duplicate', () => {
   it('copies a contact-sheet image into the current review session', async () => {

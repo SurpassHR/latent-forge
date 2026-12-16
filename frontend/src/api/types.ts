@@ -29,6 +29,11 @@ export interface DatasetSummary {
   hr?: number;
   crop_done?: boolean;
   reviewed?: boolean;
+  needs_rebuild?: boolean;
+  stale?: boolean;
+  stale_reason?: string;
+  pending_count?: number;
+  pending_sync?: PendingSync;
   empty?: boolean;
   /** No upscale work left: nothing below the target, or every gated file has pixels. */
   upscale_done?: boolean;
@@ -162,6 +167,12 @@ export interface DatasetDetail {
   crop_done?: boolean;
   reviewed?: boolean;
   upscale_done?: boolean;
+  needs_rebuild?: boolean;
+  stale?: boolean;
+  stale_reason?: string;
+  missing_from_raw?: string[];
+  rejected_raw?: string[];
+  pending_count?: number;
   i2i?: I2iState | null;
   edit_instruction?: string;
   caption_mode?: string;
@@ -1131,6 +1142,7 @@ export interface WorkflowStartInput {
 
 export interface StageStartResponse {
   job_id: string;
+  warnings?: string[];
   [key: string]: unknown;
 }
 
@@ -1248,6 +1260,8 @@ export interface CropSaveResult {
 export interface RawListing {
   name: string;
   preset: string;
+  rejected: string[];
+  rejected_count: number;
   items: Array<{
     file: string;
     url: string;

@@ -356,10 +356,11 @@ class TestDeleteReviewItem:
         # nothing was parked by the refused calls
         assert not (raw / "_rejected").exists()
 
-        # a job outside the review gate cannot drop media
+        # leaving review no longer closes image CRUD, but a missing file is
+        # still reported as 404 rather than pretending to move it.
         approve(client, job.id)
         wait_status(job, "done")
-        assert client.delete(f"/api/jobs/{job.id}/review/x.png").status_code == 400
+        assert client.delete(f"/api/jobs/{job.id}/review/x.png").status_code == 404
 
 
 class TestGeometryAndPackStages:
@@ -605,15 +606,11 @@ class TestRestartRecovery:
         assert card["reviewed"] is True and card["orphan"] is False
         assert card["note"] == "已审核"
         assert not (tmp_path / "dataset" / "crop_gate").exists()
-        blocked = client.post("/api/datasets/crop_gate/stages/caption",
+        allowed = client.post("/api/datasets/crop_gate/stages/caption",
                               json={"mode": "long", "force": False})
-        assert blocked.status_code == 409
-        assert blocked.json()["code"] == "crop_required"
-        assert client.post("/api/datasets/crop_gate/crop-done", json={}).status_code == 200
-        r = client.post("/api/datasets/crop_gate/stages/caption",
-                        json={"mode": "long", "force": False})
-        assert r.status_code == 200, r.text
-        caption_job = server_mod.manager.jobs[r.json()["job_id"]]
+        assert allowed.status_code == 200, allowed.text
+        assert any("裁剪" in warning for warning in allowed.json()["warnings"])
+        caption_job = server_mod.manager.jobs[allowed.json()["job_id"]]
         wait_status(caption_job, "done")
         assert (tmp_path / "dataset" / "crop_gate" / "items.json").is_file()
 
@@ -696,13 +693,13 @@ class TestVideoReview:
         assert client.post("/api/jobs/zzz/review/danbooru_9.webm/frames",
                            json={"frames": [data_url]}).status_code == 404
 
-        # leaving the review gate closes the frames window
+        # leaving review no longer closes frame extraction; the source video
+        # was parked by the completed round, so it is simply not found now.
         approve(client, job.id)
         wait_status(job, "done")
         r = client.post(f"/api/jobs/{job.id}/review/danbooru_9.webm/frames",
                         json={"frames": [data_url]})
-        assert r.status_code == 400
-        assert "不在审核阶段" in r.json()["error"]
+        assert r.status_code == 404
 
 
     def test_even_frames_server_side(self, client, tmp_path, stub_fetch, stub_caption,
@@ -808,8 +805,8 @@ class TestStageGuards:
     def test_caption_stage_explains_an_unassembled_collection(self, client, tmp_path):
         write_raw(tmp_path / "raw" / "raw_only", ["danbooru_1.png"])
         r = client.post("/api/datasets/raw_only/stages/caption", json={})
-        assert r.status_code == 409
-        assert "裁剪" in r.json()["error"]
+        assert r.status_code == 200, r.text
+        assert any("裁剪" in warning for warning in r.json()["warnings"])
 
     def test_second_job_with_same_name_blocked(self, client, stub_fetch, stub_caption,
                                                stub_llama):

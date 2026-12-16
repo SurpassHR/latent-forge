@@ -790,7 +790,9 @@ function DatasetCard({
     : dataset.live
       ? { label: dataset.stage_status === 'review' ? '待审核' : stageLabel(dataset.stage), tone: 'accent' as const }
       : dataset.built
-        ? { label: dataset.captioned === dataset.images ? '可训练' : '待打标', tone: dataset.captioned === dataset.images ? 'accent' as const : 'warn' as const }
+        ? (dataset.needs_rebuild || dataset.pending_count
+          ? { label: '需重建 / 同步', tone: 'warn' as const }
+          : { label: dataset.captioned === dataset.images ? '可训练' : '待打标', tone: dataset.captioned === dataset.images ? 'accent' as const : 'warn' as const })
         : dataset.reviewed && dataset.has_raw
           ? { label: '待放大', tone: 'accent' as const }
         : { label: '采集记录', tone: 'warn' as const };

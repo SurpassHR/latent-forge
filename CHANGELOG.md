@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Raw 审核模式排除/恢复与全阶段图像 CRUD
+
+- rawMode 原图审核页现在支持单张 tile / 检查器「排除」、多选「排除 N」、键盘 X 与撤销；新增
+  `POST /api/raw/{name}/reject` / `restore`，不覆盖同名文件、校验 bare 文件名、批量预检、幂等处理已排除/已恢复项，
+  并恢复标签 verdict（reject ↔ keep）。`GET /api/raw/{name}` 返回 `rejected` / `rejected_count`；刷新后活动图与
+  已排除状态保持正确。
+- 图像变更不再因进行中任务、`job.review_files` 快照、built 状态或审核/裁剪/打标阶段而隐藏入口或返回门禁错误：
+  job review 列表/导出/排除/恢复/裁剪保留活动原图操作能力，caption/stages 与裁剪完成/跳过改为 `warnings` 提醒，
+  数据集单图删除会把 raw 源图移入 `_rejected/` 可恢复。
+- raw 排除/恢复/裁剪失效 `_norm`/`_hr`/`_hr_src` 与裁剪完成状态（保留 `_original/` 备份）；已组装数据集明细与
+  列表新增 `needs_rebuild` / `stale` / `stale_reason` / `missing_from_raw` / `rejected_raw`，Package/Library/Train
+  显示「图像已变更，需重建/重新处理」提醒但继续允许查看、导出与训练旧副本。
+- 新增 raw review API/派生失效/过期审计/阶段提醒与 Curate rawMode 前端交互测试；同步更新旧 `review_files`
+  白名单测试断言和 README。
+
 ### Studio 缩略图右键复制与操作区粘贴
 
 - 统一 `Thumbnail` 组件默认提供右键「复制图片」菜单：复制完整图 URL（视频缩略图取 poster），通过 fetch / canvas 转成 `image/png` Blob 写入系统剪贴板；菜单挂载 portal，支持 `role="menu"` / `role="menuitem"`、Escape、点击外部关闭和视口边缘钳制，使用 `--studio-*` 令牌适配明暗主题。右键不触发原按钮 click，裁剪画布与普通截图不接管右键。

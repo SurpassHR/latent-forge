@@ -75,7 +75,9 @@ from ldp.crop import (crop_fractions, crop_status as upscaled_crop_status,
                       mark_upscaled_crop_done, read_crop_state,
                       read_journal as read_crops, reset_crop_done,
                       restore_image,
-                      restore_upscaled_crop, skip_upscaled_crop)
+                      restore_upscaled_crop, skip_upscaled_crop,
+                      write_crop_state)
+from ldp.restore import discard_derivatives, reject_files, restore_files
 from ldp.filters import Deduper
 from ldp import backend_instances as instance_store
 from ldp.fizgig import (FizgigClient, FizgigError, build_train_values,
@@ -323,10 +325,17 @@ def _park_unextracted_videos(raw_dir: Path, job: Job):
         return
     reject_dir = raw_dir / "_rejected"
     reject_dir.mkdir(exist_ok=True)
+    parked: list[str] = []
     for fname in vids:
-        (raw_dir / fname).rename(reject_dir / fname)
+        try:
+            _park_media(raw_dir, fname)
+            parked.append(fname)
+        except FileExistsError:
+            continue
+    if parked:
+        _invalidate_raw_derivatives(raw_dir, parked)
     job.emit({"type": "log",
-              "message": f"{len(vids)} 个视频未截帧，已移入 _rejected/"})
+              "message": f"{len(parked)} 个视频未截帧，已移入 _rejected/"})
 
 
 def _source_breakdown(raw_dir: Path, files) -> str:
@@ -783,8 +792,14 @@ class JobManager:
                 for fname in decisions["rejected"]:
                     src = raw_dir / fname
                     if src.exists():
-                        src.rename(reject_dir / fname)
-                        moved_names.append(fname)
+                        try:
+                            _park_media(raw_dir, fname)
+                            moved_names.append(fname)
+                        except FileExistsError:
+                            job.emit({"type": "log",
+                                      "message": f"{fname} 已在 _rejected/，未覆盖"})
+                if moved_names:
+                    _invalidate_raw_derivatives(raw_dir, moved_names)
                 job.emit({"type": "log",
                           "message": f"已排除 {len(moved_names)} 张（移入 _rejected/）"})
             last_rejected = len(moved_names)
@@ -1955,12 +1970,6 @@ def _review_export_paths(name: str, body: ReviewExportBody):
         job = manager.jobs.get(body.job_id)
         if not job or job.name != name:
             return [], JSONResponse({"error": "job not found"}, status_code=404)
-        if job.status != "review":
-            return [], JSONResponse(
-                {"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                status_code=400,
-            )
-        allowed = set(job.review_files) if job.review_files is not None else None
 
     selected: list[tuple[str, Path]] = []
     rejected = set(job.deleted) if job is not None else set()
@@ -1972,9 +1981,6 @@ def _review_export_paths(name: str, body: ReviewExportBody):
         if file in rejected:
             return [], JSONResponse({"error": f"已排除的图片不能导出: {file}"},
                                     status_code=409)
-        if allowed is not None and file not in allowed:
-            return [], JSONResponse({"error": f"不在当前审核轮次: {file}"},
-                                    status_code=404)
         path = raw_dir / file
         if not _is_direct_child_file(path, raw_dir):
             return [], JSONResponse({"error": f"not found: {file}"}, status_code=404)
@@ -2166,14 +2172,10 @@ def review_images(job_id: str):
     raw_dir = DATA_DIR / "raw" / job.name
     meta = {row["file"]: row for row in _meta_rows(raw_dir) if "file" in row}
     crops = read_crops(raw_dir)
-    # topup jobs only review the freshly fetched images, not the whole dataset
-    allowed = set(job.review_files) if job.review_files is not None else None
     items = []
     if raw_dir.is_dir():
         for img in sorted(p for p in raw_dir.iterdir()
                           if p.is_file() and p.suffix.lower() in fetch.MEDIA_EXTS):
-            if allowed is not None and img.name not in allowed:
-                continue
             row = meta.get(img.name, {})
             crop = crops.get(img.name) or {}
             width, height = row.get("width", 0), row.get("height", 0)
@@ -2276,9 +2278,6 @@ def _delete_review_item_unlocked(job_id: str, file: str):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     # a bare file name only: never let a crafted path escape the raw dir
     if not file or Path(file).name != file:
         return JSONResponse({"error": "not found"}, status_code=404)
@@ -2286,11 +2285,14 @@ def _delete_review_item_unlocked(job_id: str, file: str):
     media = raw_dir / file
     if not media.is_file() or media.suffix.lower() not in fetch.MEDIA_EXTS:
         return JSONResponse({"error": "not found"}, status_code=404)
-    if job.review_files is not None and file not in job.review_files:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    if job.review_files is not None:
+    if job.review_files is not None and file in job.review_files:
         job.review_files.remove(file)
+    reject_dir = raw_dir / "_rejected"
+    if (reject_dir / file).exists():
+        return JSONResponse(
+            {"error": "_rejected/ 中已有同名文件，未移动任何内容"}, status_code=409)
     _park_media(raw_dir, file)
+    _invalidate_raw_derivatives(raw_dir, [file])
     job.deleted.append(file)
     job.emit({"type": "log",
               "message": f"已删除 {file}（移入 _rejected/，可「补抓替换」补回数量）"})
@@ -2315,9 +2317,6 @@ def _reject_review_items_unlocked(job_id: str, body: BatchFilesBody):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     files = _unique_batch_files(body.files)
     if not files:
         return JSONResponse({"error": "files 不能为空"}, status_code=400)
@@ -2332,8 +2331,6 @@ def _reject_review_items_unlocked(job_id: str, body: BatchFilesBody):
             if not (reject_dir / file).is_file():
                 return JSONResponse({"error": f"not found: {file}"}, status_code=404)
             continue
-        if job.review_files is not None and file not in job.review_files:
-            return JSONResponse({"error": f"not found: {file}"}, status_code=404)
         if not (raw_dir / file).is_file():
             return JSONResponse({"error": f"not found: {file}"}, status_code=404)
 
@@ -2350,10 +2347,13 @@ def _reject_review_items_unlocked(job_id: str, body: BatchFilesBody):
         if file in job.deleted:
             continue
         _park_media(raw_dir, file)
-        if job.review_files is not None:
+        if job.review_files is not None and file in job.review_files:
             job.review_files.remove(file)
         job.deleted.append(file)
         changed.append(file)
+
+    if changed:
+        _invalidate_raw_derivatives(raw_dir, changed)
 
     if changed:
         message = (f"批量排除 {len(changed)} 个媒体"
@@ -2384,9 +2384,6 @@ def _restore_review_items_unlocked(job_id: str, body: BatchFilesBody):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     files = _unique_batch_files(body.files)
     if not files:
         return JSONResponse({"error": "files 不能为空"}, status_code=400)
@@ -2409,8 +2406,6 @@ def _restore_review_items_unlocked(job_id: str, body: BatchFilesBody):
         # Already restored: it is active in this round and has no parked twin.
         if (reject_dir / file).exists() or not (raw_dir / file).is_file():
             return JSONResponse({"error": f"not found: {file}"}, status_code=404)
-        if job.review_files is not None and file not in job.review_files:
-            return JSONResponse({"error": f"not found: {file}"}, status_code=404)
 
     changed = []
     for file in files:
@@ -2421,6 +2416,9 @@ def _restore_review_items_unlocked(job_id: str, body: BatchFilesBody):
         if job.review_files is not None and file not in job.review_files:
             job.review_files.append(file)
         changed.append(file)
+
+    if changed:
+        _invalidate_raw_derivatives(raw_dir, changed)
 
     if changed:
         message = (f"已恢复 {len(changed)} 个媒体到本轮审核"
@@ -2440,9 +2438,6 @@ def duplicate_review_item(job_id: str, file: str):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     if not file or Path(file).name != file:
         return JSONResponse({"error": "not found"}, status_code=404)
     if Path(file).suffix.lower() not in IMAGE_EXTS:
@@ -2486,8 +2481,6 @@ def _review_image(job: Job, file: str):
     img = raw_dir / file
     if not img.is_file() or img.suffix.lower() not in IMAGE_EXTS:
         return None, JSONResponse({"error": "not found"}, status_code=404)
-    if job.review_files is not None and file not in job.review_files:
-        return None, JSONResponse({"error": "not found"}, status_code=404)
     return img, None
 
 
@@ -2504,15 +2497,13 @@ def _duplicate_review_image(job: Job, file: str) -> tuple[dict, dict | None]:
     """
     raw_dir = DATA_DIR / "raw" / job.name
     with _DATASET_WRITE_LOCK:
-        if job.status != "review" or job.review_event.is_set():
+        if job.status == "review" and job.review_event.is_set():
             raise ReviewDuplicateConflict()
         source = raw_dir / file
         if file in job.deleted or (raw_dir / "_rejected" / file).is_file():
             raise PermissionError(file)
         if not _is_direct_child_file(source, raw_dir) \
                 or source.suffix.lower() not in IMAGE_EXTS:
-            raise FileNotFoundError(file)
-        if job.review_files is not None and file not in job.review_files:
             raise FileNotFoundError(file)
 
         _, dest = _allocate_numbered_copy(
@@ -2635,9 +2626,6 @@ def _crop_review_item_unlocked(job_id: str, file: str, body: CropBody):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     _, err = _review_image(job, file)
     if err:
         return err
@@ -2668,9 +2656,6 @@ def _restore_review_item_unlocked(job_id: str, file: str):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     _, err = _review_image(job, file)
     if err:
         return err
@@ -2739,17 +2724,15 @@ def extract_video_frames(job_id: str, file: str, body: FramesBody):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     if not _FRAME_FILE_RE.match(file or ""):
         return JSONResponse({"error": "not found"}, status_code=404)
     raw_dir = DATA_DIR / "raw" / job.name
     video = raw_dir / file
     if not video.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
-    if job.review_files is not None and file not in job.review_files:
-        return JSONResponse({"error": "not found"}, status_code=404)
+    if (raw_dir / "_rejected" / file).exists():
+        return JSONResponse({"error": "_rejected/ 中已有同名文件，未移动任何内容"},
+                            status_code=409)
 
     vmeta = next((r for r in _meta_rows(raw_dir) if r.get("file") == file), {})
     saved = []
@@ -2788,6 +2771,7 @@ def extract_video_frames(job_id: str, file: str, body: FramesBody):
     if job.review_files is not None and file in job.review_files:
         job.review_files.remove(file)
     _park_media(raw_dir, file)
+    _invalidate_raw_derivatives(raw_dir, [file])
     job.emit({"type": "log",
               "message": f"视频 {file} 截取 {len(saved)} 帧进入审核（视频已排除）"})
     return {"ok": True, "frames": saved}
@@ -2799,6 +2783,8 @@ def _park_media(raw_dir: Path, file: str):
     reject_dir.mkdir(exist_ok=True)
     src = raw_dir / file
     if src.exists():
+        if (reject_dir / file).exists():
+            raise FileExistsError(reject_dir / file)
         src.rename(reject_dir / file)
 
 
@@ -2909,8 +2895,6 @@ def review_video_thumb(job_id: str, file: str):
     video = raw_dir / file
     if not video.is_file() or video.suffix.lower() not in fetch.VIDEO_EXTS:
         return JSONResponse({"error": "not found"}, status_code=404)
-    if job.review_files is not None and file not in job.review_files:
-        return JSONResponse({"error": "not found"}, status_code=404)
     data = _video_poster(raw_dir, video)
     if not data:
         return JSONResponse({"error": "服务器无法生成视频封面（需要 ffmpeg）"}, status_code=503)
@@ -2932,17 +2916,15 @@ def extract_even_frames(job_id: str, file: str, body: EvenFramesBody):
     job = manager.jobs.get(job_id)
     if not job:
         return JSONResponse({"error": "job not found"}, status_code=404)
-    if job.status != "review":
-        return JSONResponse({"error": f"任务当前状态为 {job.status}，不在审核阶段"},
-                            status_code=400)
     if not _FRAME_FILE_RE.match(file or ""):
         return JSONResponse({"error": "not found"}, status_code=404)
     raw_dir = DATA_DIR / "raw" / job.name
     video = raw_dir / file
     if not video.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
-    if job.review_files is not None and file not in job.review_files:
-        return JSONResponse({"error": "not found"}, status_code=404)
+    if (raw_dir / "_rejected" / file).exists():
+        return JSONResponse({"error": "_rejected/ 中已有同名文件，未移动任何内容"},
+                            status_code=409)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return JSONResponse({"error": "服务器未安装 ffmpeg，无法服务器截帧"}, status_code=503)
@@ -3128,6 +3110,68 @@ def _pending_raw_files(raw_dir: Path, items: list[dict]) -> list[str]:
 def _pending_sync(raw_dir: Path, items: list[dict]) -> dict:
     files = _pending_raw_files(raw_dir, items)
     return {"count": len(files), "files": files}
+
+
+def _dataset_source_audit(raw_dir: Path, items: list[dict]) -> dict:
+    """Compare an assembled dataset's sources with the active raw set.
+
+    Additions are reported by ``pending_sync``; deletions/rejections from raw
+    and changed effective pixels (crop/upscale) make existing assembled items
+    stale. These are advisory signals: callers never use them to block edits.
+    """
+    if not raw_dir.is_dir():
+        return {"needs_rebuild": False, "stale": False, "stale_reason": "",
+                "missing_from_raw": [], "rejected_raw": [], "pending_count": 0}
+    active = _raw_image_names(raw_dir)
+    pending = _pending_raw_files(raw_dir, items)
+    missing: list[str] = []
+    rejected: list[str] = []
+    for item in items:
+        src = str(item.get("src") or "")
+        if not src or src in active:
+            continue
+        missing.append(src)
+        if (raw_dir / "_rejected" / src).is_file():
+            rejected.append(src)
+    missing = sorted(set(missing))
+    rejected = sorted(set(rejected))
+    stale_items = [str(item.get("file") or "") for item in items if item.get("stale")]
+    reasons = []
+    if pending:
+        reasons.append(f"{len(pending)} 张原图尚未同步")
+    if missing:
+        reasons.append(f"{len(missing)} 张数据集图片已从原图移出")
+    if stale_items:
+        reasons.append(f"{len(stale_items)} 张图片像素已变更")
+    needs_rebuild = bool(pending or missing or stale_items)
+    return {
+        "needs_rebuild": needs_rebuild,
+        "stale": needs_rebuild,
+        "stale_reason": "；".join(reasons),
+        "missing_from_raw": missing,
+        "rejected_raw": rejected,
+        "pending_count": len(pending),
+    }
+
+
+def _invalidate_raw_derivatives(raw_dir: Path, names: list[str]) -> list[str]:
+    """Discard derivatives and reset crop completion for changed raw images."""
+    dropped = discard_derivatives(raw_dir, names)
+    state = read_crop_state(raw_dir)
+    files = state.get("files") if isinstance(state.get("files"), dict) else {}
+    changed = False
+    for name in names:
+        if name in files:
+            files.pop(name, None)
+            changed = True
+    if changed or dropped:
+        state["files"] = files
+        state["done"] = False
+        try:
+            write_crop_state(raw_dir, state)
+        except OSError:
+            pass
+    return dropped
 
 
 def _dataset_counts(items: list[dict]) -> dict:
@@ -7023,6 +7067,7 @@ def list_datasets():
                           if (d / i["file"]).is_file()), None)
             counts = _pipeline_counts(DATA_DIR / "raw" / d.name)
             counts["reviewed"] = True
+            audit = _dataset_source_audit(DATA_DIR / "raw" / d.name, items)
             out.append({
                 "name": d.name,
                 "type": info.get("type", "t2i"),
@@ -7040,6 +7085,7 @@ def list_datasets():
                         if info.get("type") == "i2i"
                         and i2i_store.is_i2i(DATA_DIR / "raw" / d.name) else None),
                 "edit_instruction": info.get("edit_instruction", ""),
+                **audit,
                 **counts,
             })
     by_name = {c["name"]: c for c in out}
@@ -7222,29 +7268,34 @@ def _upscale_progress(name: str, raw_dir: Path, counts: dict | None = None) -> d
 
 
 def _caption_gate(name: str, raw_dir: Path) -> JSONResponse | None:
-    if _dataset_dir(name):
-        return None
-    if not raw_dir.is_dir() or ensure_crop_layout(raw_dir).get("done"):
-        return None
+    """Kept as a no-op for callers that only ask whether a hard gate applies.
+
+    Captioning remains allowed at every stage; unfinished upstream work is
+    reported as a warning by :func:`_caption_warnings` instead of a 409.
+    """
+    return None
+
+
+def _caption_warnings(name: str, raw_dir: Path) -> list[str]:
+    """Advisory upstream reminders for captioning (never blocks the action)."""
+    if _dataset_dir(name) or not raw_dir.is_dir():
+        return []
+    layout = ensure_crop_layout(raw_dir)
+    warnings: list[str] = []
     preset_id = _raw_preset(name)
     if preset_id:
         plan = plan_upscale(raw_dir, resolve_preset(preset_id))
         src = raw_dir / "_hr_src"
         ready = sum(1 for p in src.iterdir()
                     if p.is_file() and p.suffix.lower() in IMAGE_EXTS) if src.is_dir() else 0
-        if plan["needed"] > ready:
-            return JSONResponse(
-                {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
-                 "code": "upscale_required",
-                 "route": f"#/project/{quote(name, safe='')}/upscale"},
-                status_code=409,
+        pending = max(0, plan["needed"] - ready)
+        if pending:
+            warnings.append(
+                f"还有 {pending} 张需要 SeedVR2 放大；可先打标，之后重新放大并重建/重打"
             )
-    return JSONResponse(
-        {"error": "请先在「裁剪」页完成本轮裁剪，再开始打标",
-         "code": "crop_required",
-         "route": f"#/project/{quote(name, safe='')}/crop"},
-        status_code=409,
-    )
+    if not layout.get("done"):
+        warnings.append("当前裁剪遍尚未完成；图像已变更时请重新裁剪/打标或重建")
+    return warnings
 
 
 def _live_info(job: Job) -> dict:
@@ -7673,9 +7724,12 @@ def dataset_detail(name: str):
                             source_variant != item.get("variant")
                             or effective != [item.get("width"), item.get("height")]
                         )
+                else:
+                    item["stale"] = True
         counts = _pipeline_counts(raw_dir)
         counts.update(_upscale_progress(name, raw_dir, counts))
         counts["reviewed"] = True
+        audit = _dataset_source_audit(raw_dir, items)
         return {
             "name": name,
             "type": "i2i" if is_i2i else "t2i",
@@ -7691,6 +7745,7 @@ def dataset_detail(name: str):
             "items": items,
             "last_sync": info.get("last_sync", ""),
             "pending_sync": pending_sync,
+            **audit,
             "i2i": i2i_store.state(raw_dir) if is_i2i else None,
             "edit_instruction": (i2i_store.read_marker(raw_dir).get("edit_instruction", "")
                                  if is_i2i else ""),
@@ -7762,17 +7817,33 @@ def delete_item(name: str, file: str):
         img = d / file
         if not _is_direct_child_file(img, d):
             return JSONResponse({"error": "not found"}, status_code=404)
+        items = _load_items(d)
+        item = next((i for i in items if i["file"] == file), None) or {}
+        raw_dir = DATA_DIR / "raw" / name
+        raw_src = str(item.get("src") or "")
+        raw_rejected = ""
+        if raw_dir.is_dir() and raw_src and Path(raw_src).name == raw_src:
+            active = raw_dir / raw_src
+            parked = raw_dir / "_rejected" / raw_src
+            if active.is_file():
+                if parked.exists():
+                    return JSONResponse(
+                        {"error": "_rejected/ 中已有同名文件，未删除任何内容"},
+                        status_code=409)
+                parked.parent.mkdir(exist_ok=True)
+                active.replace(parked)
+                _invalidate_raw_derivatives(raw_dir, [raw_src])
+                raw_rejected = raw_src
         img.unlink()
         txt = img.with_suffix(".txt")
         if txt.exists():
             txt.unlink()
-        items = _load_items(d)
         _save_items(d, [i for i in items if i["file"] != file])
         try:
             _remove_review_folder_assignments(name, file)
         except OSError:
             pass
-        return {"ok": True}
+        return {"ok": True, "raw_rejected": raw_rejected}
 
 
 @app.post("/api/datasets/{name}/items/{file}/duplicate")
@@ -7796,9 +7867,6 @@ def duplicate_dataset_item(name: str, file: str):
                       "请复制整个配对"},
             status_code=409)
     with _DATASET_WRITE_LOCK:
-        busy = _dataset_busy_reason(name)
-        if busy:
-            return JSONResponse({"error": busy + "；暂时不能复制图片"}, status_code=409)
         try:
             item = _duplicate_dataset_item(d, file)
         except FileNotFoundError:
@@ -8853,9 +8921,7 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         if stage == "caption" and _NAME_RE.match(name or "") \
                 and (DATA_DIR / "raw" / name).is_dir():
             raw_dir = DATA_DIR / "raw" / name
-            gate = _caption_gate(name, raw_dir)
-            if gate is not None:
-                return gate
+            warnings = _caption_warnings(name, raw_dir)
             mode = body.mode or "long"
             trigger = ""
             try:
@@ -8867,7 +8933,8 @@ def rerun_stage(name: str, stage: str, body: StageBody):
             job = manager.create(None, kind="caption",
                                  params={"name": name, "mode": mode, "force": body.force,
                                          "trigger": trigger})
-            return {"job_id": job.id, "mode": mode, "force": body.force}
+            return {"job_id": job.id, "mode": mode, "force": body.force,
+                    "warnings": warnings}
         return JSONResponse({"error": "not found"}, status_code=404)
     busy = _active_job_for(name)
     if busy:
@@ -8891,13 +8958,12 @@ def rerun_stage(name: str, stage: str, body: StageBody):
         return {"job_id": job.id, "count": count}
     if stage == "caption":
         raw_dir = DATA_DIR / "raw" / name
-        gate = _caption_gate(name, raw_dir)
-        if gate is not None:
-            return gate
+        warnings = _caption_warnings(name, raw_dir)
         mode = body.mode or (info.get("cfg") or {}).get("mode") or "long"
         job = manager.create(None, kind="caption",
                              params={"name": name, "mode": mode, "force": body.force})
-        return {"job_id": job.id, "mode": mode, "force": body.force}
+        return {"job_id": job.id, "mode": mode, "force": body.force,
+                "warnings": warnings}
     if stage == "normalize":
         raw_dir = DATA_DIR / "raw" / name
         if not raw_dir.is_dir():
@@ -9280,22 +9346,18 @@ def skip_crop_stage_item(name: str, file: str):
     raw = DATA_DIR / "raw" / name
     if not raw.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
-    preset_id = _raw_preset(name)
-    if preset_id:
-        plan = plan_upscale(raw, resolve_preset(preset_id))
-        entry = next((item for item in plan["entries"] if item["file"] == file), None)
-        if entry and entry.get("needed") and not (raw / "_hr_src" / file).is_file():
-            return JSONResponse(
-                {"error": "这张图还在等待 SeedVR2 放大，完成后才能跳过裁剪",
-                 "code": "upscale_required",
-                 "route": f"#/project/{quote(name, safe='')}/upscale"},
-                status_code=409,
-            )
     try:
         entry = skip_upscaled_crop(raw, file)
     except FileNotFoundError:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return {"ok": True, **entry}
+    warnings = []
+    preset_id = _raw_preset(name)
+    if preset_id:
+        plan = plan_upscale(raw, resolve_preset(preset_id))
+        entry_plan = next((item for item in plan["entries"] if item["file"] == file), None)
+        if entry_plan and entry_plan.get("needed") and not (raw / "_hr_src" / file).is_file():
+            warnings.append("这张图仍在等待 SeedVR2 放大；当前先按现有像素跳过裁剪")
+    return {"ok": True, **entry, "warnings": warnings}
 
 
 @app.post("/api/datasets/{name}/crop-done")
@@ -9311,12 +9373,10 @@ def finish_crop_stage(name: str):
     src = raw / "_hr_src"
     ready = sum(1 for p in src.iterdir()
                 if p.is_file() and p.suffix.lower() in IMAGE_EXTS) if src.is_dir() else 0
+    warnings = []
     if plan["needed"] > ready:
-        return JSONResponse(
-            {"error": f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；先完成「放大」阶段",
-             "code": "upscale_required",
-             "route": f"#/project/{quote(name, safe='')}/upscale"},
-            status_code=409,
+        warnings.append(
+            f"还有 {plan['needed'] - ready} 张需要 SeedVR2 放大；已按现有像素标记裁剪完成"
         )
     state = mark_upscaled_crop_done(raw)
     job = _active_job_for(name)
@@ -9325,7 +9385,8 @@ def finish_crop_stage(name: str):
         job.save()
         if job.stage == "crop" and job.status == "review":
             manager.resume_crop(job)
-    return {"ok": True, "done": True, "files": len(state.get("files") or {})}
+    return {"ok": True, "done": True, "files": len(state.get("files") or {}),
+            "warnings": warnings}
 
 
 @app.get("/api/datasets/{name}/stages/crop")
@@ -9348,7 +9409,9 @@ def _raw_preset(name: str) -> str:
     except (OSError, ValueError):
         return ""
     cfg = job.get("cfg") or {}
-    return str(cfg.get("preset") or job.get("preset") or "")
+    params = job.get("params") or {}
+    return str(cfg.get("preset") or job.get("preset")
+               or params.get("preset") or "")
 
 
 def _bucket_for(preset_id: str, width: int, height: int) -> dict | None:
@@ -9394,7 +9457,99 @@ def raw_listing(name: str):
             # busts the browser cache after a crop, like the review flow does
             "cropV": int(img.stat().st_mtime) if crop else 0,
         })
-    return {"name": name, "preset": _raw_preset(name), "items": items}
+    rejected = sorted(
+        path.name for path in (raw_dir / "_rejected").iterdir()
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTS
+    ) if (raw_dir / "_rejected").is_dir() else []
+    return {"name": name, "preset": _raw_preset(name), "items": items,
+            "rejected": rejected, "rejected_count": len(rejected)}
+
+
+def _raw_parked_images(raw_dir: Path) -> list[str]:
+    parked = raw_dir / "_rejected"
+    if not parked.is_dir():
+        return []
+    return sorted(path.name for path in parked.iterdir()
+                  if path.is_file() and path.suffix.lower() in IMAGE_EXTS)
+
+
+@app.post("/api/raw/{name}/reject")
+def reject_raw_items(name: str, body: BatchFilesBody):
+    """Move raw images into ``_rejected/`` without overwriting anything."""
+    with _DATASET_WRITE_LOCK:
+        if not _NAME_RE.match(name or "") or not (DATA_DIR / "raw" / name).is_dir():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        raw_dir = DATA_DIR / "raw" / name
+        files = _unique_batch_files(body.files)
+        if not files:
+            return JSONResponse({"error": "files 不能为空"}, status_code=400)
+        reject_dir = raw_dir / "_rejected"
+        conflicts: list[str] = []
+        for file in files:
+            if not _is_bare_media_name(file) or Path(file).suffix.lower() not in IMAGE_EXTS:
+                return JSONResponse({"error": f"invalid raw image: {file}"}, status_code=404)
+            active = raw_dir / file
+            parked = reject_dir / file
+            if not active.is_file():
+                if parked.is_file():
+                    continue  # already rejected: idempotent
+                return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+            if parked.exists():
+                conflicts.append(file)
+        if conflicts:
+            return JSONResponse(
+                {"error": "_rejected/ 中已有同名文件，未移动任何内容",
+                 "conflicts": conflicts}, status_code=409)
+        result = reject_files(raw_dir, files)
+        changed = list(result["moved"])
+        dropped = _invalidate_raw_derivatives(raw_dir, changed)
+        rejected = _raw_parked_images(raw_dir)
+        return {
+            "ok": True, "name": name, "rejected": rejected,
+            "changed": changed, "rejected_count": len(rejected),
+            "images": result["images"], "dropped_variants": dropped,
+            "skipped": result["skipped"],
+        }
+
+
+@app.post("/api/raw/{name}/restore")
+def restore_raw_items(name: str, body: BatchFilesBody):
+    """Restore raw images from ``_rejected/`` without overwriting active files."""
+    with _DATASET_WRITE_LOCK:
+        if not _NAME_RE.match(name or "") or not (DATA_DIR / "raw" / name).is_dir():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        raw_dir = DATA_DIR / "raw" / name
+        files = _unique_batch_files(body.files)
+        if not files:
+            return JSONResponse({"error": "files 不能为空"}, status_code=400)
+        reject_dir = raw_dir / "_rejected"
+        conflicts: list[str] = []
+        for file in files:
+            if not _is_bare_media_name(file) or Path(file).suffix.lower() not in IMAGE_EXTS:
+                return JSONResponse({"error": f"invalid raw image: {file}"}, status_code=404)
+            active = raw_dir / file
+            parked = reject_dir / file
+            if active.is_file():
+                if parked.is_file():
+                    conflicts.append(file)
+                continue  # already restored: idempotent
+            if not parked.is_file():
+                return JSONResponse({"error": f"not found: {file}"}, status_code=404)
+        if conflicts:
+            return JSONResponse(
+                {"error": "raw/ 中已有同名文件，拒绝覆盖", "conflicts": conflicts},
+                status_code=409)
+        result = restore_files(raw_dir, files)
+        changed = list(result["restored"])
+        dropped = _invalidate_raw_derivatives(raw_dir, changed)
+        rejected = _raw_parked_images(raw_dir)
+        return {
+            "ok": True, "name": name, "rejected": rejected,
+            "changed": changed, "restored": changed,
+            "rejected_count": len(rejected), "images": result["images"],
+            "remaining": result["remaining"], "dropped_variants": dropped,
+            "skipped": result["skipped"],
+        }
 
 
 def _attach_imports_to_review(name: str, files: list[str]) -> int:
@@ -9472,15 +9627,16 @@ def crop_raw_item(name: str, file: str, body: CropBody):
     of the old pixels dropped. The assembled dataset keeps the old pixels
     until 「重建」.
     """
-    path = _raw_file(name, file)
-    if path is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    try:
-        entry = crop_fractions(path.parent, file, body.x, body.y, body.w, body.h)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    except OSError as exc:
-        return JSONResponse({"error": f"无法读取图片：{exc}"}, status_code=400)
+    with _DATASET_WRITE_LOCK:
+        path = _raw_file(name, file)
+        if path is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            entry = crop_fractions(path.parent, file, body.x, body.y, body.w, body.h)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"error": f"无法读取图片：{exc}"}, status_code=400)
     return {"ok": True, "file": file, "size": entry["size"],
             "from_size": entry["from_size"], "orig_size": entry["orig_size"],
             "bucket": _bucket_for(_raw_preset(name),
@@ -9490,13 +9646,14 @@ def crop_raw_item(name: str, file: str, body: CropBody):
 @app.delete("/api/raw/{name}/{file}/crop")
 def restore_raw_item(name: str, file: str):
     """Undo the crop on one raw file: copy the pristine original back."""
-    path = _raw_file(name, file)
-    if path is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    try:
-        entry = restore_image(path.parent, file)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+    with _DATASET_WRITE_LOCK:
+        path = _raw_file(name, file)
+        if path is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            entry = restore_image(path.parent, file)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     return {"ok": True, "file": file, "size": entry["size"], "restored": True}
 
 

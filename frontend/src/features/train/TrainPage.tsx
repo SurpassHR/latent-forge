@@ -96,7 +96,13 @@ export function TrainPage() {
   const pairCount = i2i?.pairs.length ?? 0;
   const endCaptioned = i2i?.sides.end.captioned ?? 0;
   const captionDone = isI2i ? (pairCount > 0 && endCaptioned >= pairCount) : (items.length > 0 && captioned === items.length);
-  const dataReady = Boolean(dataset?.built) && captionDone;
+  const dataReady = Boolean(dataset?.built);
+  const datasetStale = Boolean(dataset?.needs_rebuild || (dataset?.pending_sync?.count ?? 0) > 0);
+  const trainingWarnings = [
+    !dataset?.built ? '数据集尚未组装，需先组装成对图片与 caption。' : '',
+    !captionDone ? 'Caption 尚未全覆盖；仍可继续训练，但未打标图片的文本可能为空。' : '',
+    datasetStale ? '图像已变更/待同步；训练会使用当前已组装副本，建议先重建或增量并入。' : '',
+  ].filter(Boolean);
   const allFamilies = fizgig?.schema?.families ?? [];
   const mossConfigured = allFamilies.some((entry) => entry.key === 'moss_image');
   const mossEditBlocked = isI2i && mossConfigured && !families.some((entry) => entry.key === 'moss_image');
@@ -377,7 +383,11 @@ export function TrainPage() {
                     {starting ? '加入中…' : strategy === 'test' ? '开始：加入测试队列' : '开始：加入正式队列'}
                   </Button>
                   <span className={styles.setupHint}>
-                    {dataReady ? '数据集已就绪；开始后会先上传到 Fizgig。' : '先完成组装和打标；训练页不会绕过这些门禁。'}
+                    {dataReady
+                      ? (trainingWarnings.length
+                        ? '仍可继续训练；图像/Caption 有变更提醒，建议先处理下游重建或打标。'
+                        : '数据集已就绪；开始后会先上传到 Fizgig。')
+                      : '先完成组装；图像与打标变更会显示提醒，但不会阻止查看或继续操作。'}
                   </span>
                 </div>
               </section>
@@ -424,7 +434,7 @@ export function TrainPage() {
               </div>
 
               <div className={styles.readyPanel}>
-                <div className={styles.sectionHead}><span className={styles.label}>开始前检查</span><Badge tone={dataReady ? 'accent' : 'warn'} dot>{dataReady ? '可训练' : '需补齐'}</Badge></div>
+                <div className={styles.sectionHead}><span className={styles.label}>开始前检查</span><Badge tone={dataReady && !trainingWarnings.length ? 'accent' : 'warn'} dot>{dataReady ? (trainingWarnings.length ? '有提醒' : '可训练') : '需补齐'}</Badge></div>
                 <div className={styles.checkList}>
                   <Check ok={Boolean(dataset?.built)} label="数据集已组装" detail="jpg + txt 成对文件" />
                   <Check ok={captionDone} label="caption 全覆盖" detail={isI2i ? `${endCaptioned}/${pairCount} end 已打标` : `${captioned}/${items.length} 已打标`} />
@@ -436,7 +446,10 @@ export function TrainPage() {
                   />
                 </div>
                 {!dataReady && (
-                  <p className={styles.hint}>先在「组装与导出」或「打标」补齐；训练页不会绕过这些门禁。</p>
+                  <p className={styles.hint}>先在「组装与导出」或「打标」补齐；图像变更后训练页只显示提醒，不阻止查看已有内容。</p>
+                )}
+                {dataReady && trainingWarnings.length > 0 && (
+                  <p className={styles.hint}>{trainingWarnings.join(' ')}</p>
                 )}
               </div>
 

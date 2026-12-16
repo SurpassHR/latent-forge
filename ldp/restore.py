@@ -8,6 +8,29 @@ from . import labels as labels_mod
 from .media import IMAGE_EXTS
 
 SOURCE_DIRS = {"rejected": "_rejected", "reserve": "_reserve"}
+DERIVATIVE_DIRS = ("_norm", "_hr", "_hr_src")
+
+
+def discard_derivatives(raw_dir: Path, names: list[str]) -> list[str]:
+    """Drop pixel derivatives for images whose active source just changed.
+
+    The pristine ``_original/`` crop backup is deliberately kept: a rejected
+    or restored file may still need its pre-crop pixels later. Only rebuilt
+    outputs (``_norm`` / ``_hr`` / ``_hr_src``) are invalidated.
+    """
+    dropped: list[str] = []
+    for raw_name in dict.fromkeys(names):
+        if not isinstance(raw_name, str) or not raw_name or Path(raw_name).name != raw_name:
+            continue
+        for folder in DERIVATIVE_DIRS:
+            candidate = raw_dir / folder / raw_name
+            if candidate.is_file():
+                try:
+                    candidate.unlink()
+                    dropped.append(f"{folder}/{raw_name}")
+                except OSError:
+                    pass
+    return dropped
 
 
 def _valid_name(name: str) -> str:

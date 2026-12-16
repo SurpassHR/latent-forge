@@ -56,7 +56,7 @@ export function CropPage() {
   });
   const status = statusQuery.data;
   const items = status?.items ?? [];
-  const readyItems = items.filter((item) => !item.upscale_pending);
+  const readyItems = items;
   const activeItem = items.find((item) => item.file === activeFile)
     ?? readyItems[0] ?? items[0] ?? null;
   const activeIndex = activeItem ? items.findIndex((item) => item.file === activeItem.file) : -1;
@@ -92,7 +92,7 @@ export function CropPage() {
   };
 
   const saveCrop = async (advance: boolean) => {
-    if (!activeItem || activeItem.upscale_pending || saving) return;
+    if (!activeItem || saving) return;
     setSaving(true);
     try {
       await source.cropUpscaledItem(name, activeItem.file, cropBox);
@@ -118,7 +118,7 @@ export function CropPage() {
   };
 
   const skip = async () => {
-    if (!activeItem || activeItem.upscale_pending || skipping) return;
+    if (!activeItem || skipping) return;
     setSkipping(true);
     try {
       await source.skipUpscaledCrop(name, activeItem.file);
@@ -218,7 +218,7 @@ export function CropPage() {
             ? '等待 SeedVR2 放大完成'
             : `${activeItem.source_size[0]} × ${activeItem.source_size[1]} · ${activeItem.source_variant === 'hr_src' ? 'SeedVR2 放大图' : activeItem.source_variant === 'norm' ? '几何整理图' : '原图'}`
           : '等待图片'}</p>
-        <Button size="sm" icon="restore" onClick={restore} disabled={!activeItem || !activeItem.cropped || activeItem.upscale_pending}>恢复放大图</Button>
+        <Button size="sm" icon="restore" onClick={restore} disabled={!activeItem || !activeItem.cropped}>恢复放大图</Button>
       </section>
       <section className={styles.section}>
         <span className={styles.label}>说明</span>
@@ -243,10 +243,10 @@ export function CropPage() {
             <>
               <Button size="sm" icon="chevron-left" onClick={() => { const previous = readyItems[Math.max(0, readyItems.findIndex((item) => item.file === activeItem?.file) - 1)]; if (previous) setActiveFile(previous.file); }} disabled={!readyItems.length}>上一张</Button>
               <Button size="sm" onClick={nextItem} disabled={!readyItems.length}>下一张</Button>
-              <Button size="sm" onClick={() => void skip()} disabled={!activeItem || activeItem.upscale_pending || skipping}>跳过裁剪</Button>
-              <Button size="sm" variant="primary" onClick={() => void saveCrop(false)} disabled={!activeItem || activeItem.upscale_pending || saving}>保存裁剪</Button>
-              <Button size="sm" variant="accent" onClick={() => void saveCrop(true)} disabled={!activeItem || activeItem.upscale_pending || saving}>保存并下一张</Button>
-              <Button size="sm" variant="accent" icon="check" onClick={() => void finish()} disabled={finishing || !items.length || Boolean(status?.upscale_needed)}>完成裁剪遍</Button>
+              <Button size="sm" onClick={() => void skip()} disabled={!activeItem || skipping}>跳过裁剪</Button>
+              <Button size="sm" variant="primary" onClick={() => void saveCrop(false)} disabled={!activeItem || saving}>保存裁剪</Button>
+              <Button size="sm" variant="accent" onClick={() => void saveCrop(true)} disabled={!activeItem || saving}>保存并下一张</Button>
+              <Button size="sm" variant="accent" icon="check" onClick={() => void finish()} disabled={finishing || !items.length}>完成裁剪遍</Button>
             </>
           }
         />
@@ -271,20 +271,20 @@ export function CropPage() {
               <div className={styles.pendingNotice}>
                 <div>
                   <strong>{status?.upscale_needed} 张等待 SeedVR2 放大</strong>
-                  <span>已完成的图片已经出现在下面，可以先裁剪；全部放大结束后再点「完成裁剪遍」。</span>
+                  <span>仍可先裁剪现有像素或完成裁剪遍；放大完成后请重新裁剪/重建以同步最终像素。</span>
                 </div>
                 <Button size="sm" variant="accent" icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>查看放大进度</Button>
               </div>
             )}
             <div className={styles.workspace}>
               <div className={styles.canvas}>
-                {activeItem && !activeItem.upscale_pending ? (
+                {activeItem ? (
                   <CropCanvas src={activeItem.source_url} width={activeItem.source_size[0]} height={activeItem.source_size[1]} box={cropBox} aspect={effectiveAspect} onChange={setCropBox} alt={activeItem.file} />
                 ) : (
                   <div className={styles.waitingCanvas}>
                     <Icon name="upscale" size={22} />
                     <strong>等待 SeedVR2 放大</strong>
-                    <span>{activeItem?.file} 完成后会自动出现在裁剪画布。</span>
+                    <span>仍有图片等待处理；可回到放大页查看进度。</span>
                   </div>
                 )}
               </div>

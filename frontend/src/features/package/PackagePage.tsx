@@ -65,7 +65,12 @@ export function PackagePage() {
   const captioned = items.filter((item) => item.captioned).length;
   const pendingCount = dataset?.pending_sync?.count ?? 0;
   const staleItems = items.filter((item) => item.stale);
-  const needsRebuild = staleItems.length > 0;
+  const missingCount = dataset?.missing_from_raw?.length ?? 0;
+  const rejectedRawCount = dataset?.rejected_raw?.length ?? 0;
+  const stalePixels = staleItems.filter(
+    (item) => !(dataset?.missing_from_raw ?? []).includes(String(item.src || '')),
+  ).length;
+  const needsRebuild = staleItems.length > 0 || missingCount > 0;
   const built = Boolean(dataset) && dataset?.built !== false;
   const presetChoices = presetsQuery.data?.presets ?? [];
 
@@ -327,7 +332,7 @@ export function PackagePage() {
                 <div><Icon name="list" size={14} /><span>preflight.md / .json</span></div>
                 <div><Icon name="folder" size={14} /><span>jpg + txt 成对文件</span></div>
               </div>
-              <Button size="sm" icon="download" onClick={() => setExportOpen(true)} disabled={needsRebuild}>导出 zip</Button>
+              <Button size="sm" icon="download" onClick={() => setExportOpen(true)}>导出 zip</Button>
             </InspectorSection>
             <InspectorSection>
               <span className={styles.inspectorLabel}>数据集操作</span>
@@ -349,8 +354,8 @@ export function PackagePage() {
               <>
                 <Button icon="refresh" onClick={normalize} disabled={!built || Boolean(busy) || !preset}>{busy === 'normalize' ? '整理中…' : '几何整理'}</Button>
                 <Button icon="package" onClick={createPack} disabled={!built || Boolean(busy) || !preset}>{busy === 'pack' ? '生成中…' : '生成训练包'}</Button>
-                <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={!built || needsRebuild}>进入训练</Button>
-                <Button variant="primary" icon="download" onClick={() => setExportOpen(true)} disabled={!built || needsRebuild}>导出 .zip</Button>
+                <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={!built}>进入训练</Button>
+                <Button variant="primary" icon="download" onClick={() => setExportOpen(true)} disabled={!built}>导出 .zip</Button>
               </>
             }
           />
@@ -394,11 +399,15 @@ export function PackagePage() {
                 ]}
               />
 
-              {staleItems.length > 0 && (
+              {needsRebuild && (
                 <div className={styles.staleNotice}>
                   <div>
-                    <strong>{staleItems.length} 张高清图尚未写入训练包</strong>
-                    <span>当前数据集文件仍是原图；重建后才会使用 SeedVR2 放大/裁剪后的尺寸和像素。</span>
+                    <strong>图像已变更，数据集待重建</strong>
+                    <span>
+                      {stalePixels > 0 ? `${stalePixels} 张像素已变更；` : ''}
+                      {missingCount > 0 ? `${missingCount} 张原图已移出${rejectedRawCount ? `（其中 ${rejectedRawCount} 张在 _rejected/，可恢复）` : ''}；` : ''}
+                      当前成对文件仍是旧内容；继续查看/导出/训练会使用旧副本，重建后才会同步最新像素与增删。
+                    </span>
                   </div>
                   <Button size="sm" variant="accent" icon="refresh" onClick={() => setRebuildOpen(true)}>重建数据集</Button>
                 </div>
@@ -435,7 +444,7 @@ export function PackagePage() {
                   <Button icon="crop" onClick={() => navigate(`/project/${encodeURIComponent(name)}/curate`)} disabled={!dataset?.has_raw}>继续裁剪</Button>
                   <Button icon="upscale" onClick={() => navigate(`/project/${encodeURIComponent(name)}/upscale`)}>继续放大</Button>
                   <Button icon="caption" onClick={() => navigate(`/project/${encodeURIComponent(name)}/caption`)}>补打标</Button>
-                  <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)} disabled={needsRebuild}>进入训练</Button>
+                  <Button variant="accent" icon="play" onClick={() => navigate(`/project/${encodeURIComponent(name)}/train`)}>进入训练</Button>
                 </div>
               </div>
 
@@ -511,7 +520,7 @@ export function PackagePage() {
         )}
       </Modal>
 
-      <ConfirmDialog open={deleteItemOpen} title={`删除 ${editorItem?.file || ''}？`} message="图片和对应 .txt 会从数据集目录删除，无法恢复。" confirmLabel="删除图片" dangerous onClose={() => setDeleteItemOpen(false)} onConfirm={deleteItem} />
+      <ConfirmDialog open={deleteItemOpen} title={`删除 ${editorItem?.file || ''}？`} message="图片和对应 .txt 会从数据集目录移除；若存在原始采集，对应原图会移入 _rejected/ 可恢复，数据集需重建。" confirmLabel="删除图片" dangerous onClose={() => setDeleteItemOpen(false)} onConfirm={deleteItem} />
       <ConfirmDialog open={rebuildOpen} title="按最佳衍生图重建？" message="数据集会按当前触发词与最佳像素（_hr > _norm > 原图）重新生成；直接上传到数据集目录或手工修改的文件会丢失。" confirmLabel="重建" onClose={() => setRebuildOpen(false)} onConfirm={rebuild} />
       <ConfirmDialog open={discardOpen} title="丢弃采集记录？" message="原始图片与当前记录都会被删除，此操作不可恢复。" confirmLabel="确认丢弃" dangerous onClose={() => setDiscardOpen(false)} onConfirm={discardRaw} />
       <ConfirmDialog

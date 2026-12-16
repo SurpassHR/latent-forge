@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ReviewFolder, ReviewFoldersState, ReviewItem, ReviewSession } from '../../api/types';
+import type { RawListing, ReviewFolder, ReviewFoldersState, ReviewItem, ReviewSession } from '../../api/types';
 import { useDataset, useJobs, usePresets } from '../../api/hooks';
 import { useStudioSource } from '../../app/DataSourceContext';
 import { useWorkspaceNavigate } from '../../app/useWorkspaceNavigate';
@@ -121,7 +121,10 @@ export function CuratePage() {
   const dragDepth = useRef(0);
   const job = jobsQuery.data?.find((entry) => entry.name === name && entry.status === 'review');
   const liveJob = jobsQuery.data?.find((entry) => entry.name === name && ['queued', 'running', 'review'].includes(entry.status));
-  const rawMode = !job && Boolean(datasetQuery.data?.has_raw) && !liveJob;
+  // Raw images remain editable even while a fetch/caption job is running and
+  // after assembly. A review job keeps its own round controls; everything
+  // else uses the durable raw collection.
+  const rawMode = !job && Boolean(datasetQuery.data?.has_raw);
   // Review batches can take extra images too (paste / drop / picker), like i2i.
   const canImport = rawMode || Boolean(job && job.status === 'review');
   const canReview = canReopenReview(datasetQuery.data, jobsQuery.data ?? []);
@@ -186,7 +189,7 @@ export function CuratePage() {
     && selectableImages.every((item) => selection.includes(item.file));
   const rawPreset = rawQuery.data?.preset || '';
   const preset = presetsQuery.data?.presets.find((entry) => entry.id === (review?.preset || rawPreset));
-  const rejected = review?.rejected ?? [];
+  const rejected = rawMode ? (rawQuery.data?.rejected ?? []) : (review?.rejected ?? []);
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
     let unfiled = 0;
@@ -237,7 +240,7 @@ export function CuratePage() {
   }, [exportOpen, selectedImages.length]);
 
   useEffect(() => {
-    if (!review || mode !== 'grid') return;
+    if ((!review && !rawMode) || mode !== 'grid') return;
     const keydown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.matches('input, textarea, select, [contenteditable="true"]')) return;
@@ -491,8 +494,61 @@ export function CuratePage() {
     }
   };
 
+  const invalidateRaw = async () => {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: queryKeys.raw(name) }),
+      client.invalidateQueries({ queryKey: queryKeys.dataset(name) }),
+      client.invalidateQueries({ queryKey: queryKeys.datasets }),
+    ]);
+  };
+
+  const updateRawCache = (updater: (current: RawListing) => RawListing) => {
+    client.setQueryData<RawListing>(queryKeys.raw(name), (current) => current ? updater(current) : current);
+  };
+
   const exclude = async (files: string[]) => {
-    if (!job || !review || !files.length) return;
+    if (!files.length) return;
+    if (rawMode) {
+      const unique = [...new Set(files)];
+      const snapshot = client.getQueryData<RawListing>(queryKeys.raw(name));
+      updateRawCache((current) => ({
+        ...current,
+        items: current.items.filter((item) => !unique.includes(item.file)),
+        rejected: [...new Set([...current.rejected, ...unique])].sort(),
+        rejected_count: new Set([...current.rejected, ...unique]).size,
+      }));
+      clearSelection();
+      try {
+        const result = await source.rejectRawFiles(name, unique);
+        await invalidateRaw();
+        const changed = result.changed ?? unique;
+        if (changed.length) {
+          pushToast({
+            message: `已排除 ${changed.length} 张（移入 _rejected/，可撤销；下游需重新裁剪/组装）`,
+            action: {
+              label: '撤销',
+              run: async () => {
+                try {
+                  await source.restoreRawFiles(name, changed);
+                  await invalidateRaw();
+                  pushToast({ message: `已恢复 ${changed.length} 张`, tone: 'success' });
+                } catch (error) {
+                  pushToast({ message: error instanceof Error ? error.message : '恢复失败', tone: 'danger' });
+                }
+              },
+            },
+            duration: 8000,
+          });
+        } else {
+          pushToast({ message: `${unique.length} 张已在排除列表中，无需重复移动` });
+        }
+      } catch (error) {
+        if (snapshot) client.setQueryData(queryKeys.raw(name), snapshot);
+        pushToast({ message: error instanceof Error ? error.message : '排除失败', tone: 'danger' });
+      }
+      return;
+    }
+    if (!job || !review) return;
     const unique = [...new Set(files)];
     const snapshot = review;
     updateReviewCache((current) => ({
@@ -522,10 +578,17 @@ export function CuratePage() {
   };
 
   const restoreAll = async () => {
-    if (!job || !rejected.length) return;
+    if (!rejected.length) return;
     try {
-      await source.restoreFiles(job.id, rejected);
-      await client.invalidateQueries({ queryKey: queryKeys.review(job.id) });
+      if (rawMode) {
+        await source.restoreRawFiles(name, rejected);
+        await invalidateRaw();
+      } else if (job) {
+        await source.restoreFiles(job.id, rejected);
+        await client.invalidateQueries({ queryKey: queryKeys.review(job.id) });
+      } else {
+        return;
+      }
       pushToast({ message: `已恢复 ${rejected.length} 张`, tone: 'success' });
     } catch (error) {
       pushToast({ message: error instanceof Error ? error.message : '恢复失败', tone: 'danger' });
@@ -760,7 +823,7 @@ export function CuratePage() {
   };
 
   const viewItems = items;
-  const allRejected = review && items.length === 0 && rejected.length > 0;
+  const allRejected = Boolean(review || rawMode) && items.length === 0 && rejected.length > 0;
   const cropProjected = activeItem ? projectedSize(cropBox, activeItem.width, activeItem.height) : [0, 0] as [number, number];
   const cropBucket = activeItem && preset ? bucketFit(cropProjected[0], cropProjected[1], preset) : null;
   const cropRatio = activeItem ? aspectOfBox(cropBox, activeItem.width, activeItem.height) : 0;
@@ -851,7 +914,7 @@ export function CuratePage() {
                 {mode === 'crop' ? `${activeIndex + 1} / ${items.length}` : selection.length ? `已选 ${selection.length} 张` : activeItem ? `当前 ${activeIndex + 1} / ${items.length}` : '等待素材'}
               </span>
             }
-            center={review ? `第 ${review.round + 1} 轮 · ${liveJob?.stage === 'crop' ? '等待裁剪' : review.crop_done ? '已审核' : '审核中'}${rejected.length ? ` · 已排除 ${rejected.length}` : ''}` : rawMode ? `数据集原图 · ${items.length} 张` : liveJob ? stageLabel(liveJob.stage) : '暂无审核任务'}
+            center={review ? `第 ${review.round + 1} 轮 · ${liveJob?.stage === 'crop' ? '等待裁剪' : review.crop_done ? '已审核' : '审核中'}${rejected.length ? ` · 已排除 ${rejected.length}` : ''}` : rawMode ? `数据集原图 · ${items.length} 张${rejected.length ? ` · 已排除 ${rejected.length}` : ''}${liveJob ? ` · ${stageLabel(liveJob.stage)}` : ''}` : liveJob ? stageLabel(liveJob.stage) : '暂无审核任务'}
             progress={review ? (review.crop_done ? 0.72 : 0.32) : liveJob?.progress}
             actions={
               mode === 'crop' ? (
@@ -876,6 +939,8 @@ export function CuratePage() {
                   {selectedImages.length > 0 && (
                     <Button icon="download" onClick={openExport}>导出所选 ({selectedImages.length})</Button>
                   )}
+                  {selection.length > 0 && <Button variant="quiet" onClick={clearSelection}>清空选择</Button>}
+                  {selection.length > 0 && <Button variant="danger" icon="reject" onClick={() => void exclude(selection)}>排除 {selection.length}</Button>}
                   {canReview
                     ? <Button variant="primary" icon="restore" onClick={reopenReview} disabled={reopening}>{reopening ? '正在提交…' : '提交人工审核'}</Button>
                     : <Button variant="accent" icon="package" onClick={() => navigate(`/project/${encodeURIComponent(name)}/package`)}>去组装</Button>}
@@ -919,8 +984,8 @@ export function CuratePage() {
             title="审核"
             description={rawMode
                 ? canReview
-                  ? '这批采集还没有经过人工审核。先在联系表里排除不要的图，再提交人工审核。'
-                  : '在联系表里检查数据集原图；裁剪与放大在后续阶段完成。'
+                  ? '这批采集还没有经过人工审核。可随时排除或恢复图片（移入 _rejected/），再提交人工审核。'
+                  : '在联系表里检查、导入、排除或恢复数据集原图；图像变更后下游裁剪/放大/打标与已组装数据集会提示重新处理。'
                 : review && !review.upscale
                   ? '先在联系表里排除不要的图。这个批次没有启用 SeedVR2 放大，确认后会直接进入裁剪门；不需要裁剪时可在裁剪页标记完成。'
                   : '先在联系表里排除不要的图。确认后进入 SeedVR2 放大，再单独裁剪放大图。'}
@@ -937,6 +1002,7 @@ export function CuratePage() {
                 <>
                   <Badge tone="accent" dot>数据集原图</Badge>
                   <span className={styles.count}><b>{items.length}</b> 张原图</span>
+                  {rejected.length > 0 && <span className={styles.rejectedCount}>{rejected.length} 张已排除</span>}
                 </>
               )}
               {canImport && (
@@ -1017,10 +1083,14 @@ export function CuratePage() {
           ) : allRejected ? (
             <EmptyState
               icon="reject"
-              title="这一轮没有保留的素材"
-              action={<Button variant="accent" icon="refresh" onClick={() => setRefetchOpen(true)}>补抓替换</Button>}
+              title={rawMode ? '原图已全部排除' : '这一轮没有保留的素材'}
+              action={rawMode
+                ? <Button variant="accent" icon="restore" onClick={() => void restoreAll()}>恢复全部已排除 ({rejected.length})</Button>
+                : <Button variant="accent" icon="refresh" onClick={() => setRefetchOpen(true)}>补抓替换</Button>}
             >
-              可以补回已排除的数量，或者放弃本轮任务。被排除的文件仍在 `_rejected/`。
+              {rawMode
+                ? '被排除的原图仍在 `_rejected/`，可随时恢复；下游数据集不会自动覆盖，需重新组装。'
+                : '可以补回已排除的数量，或者放弃本轮任务。被排除的文件仍在 `_rejected/`。'}
             </EmptyState>
           ) : mode === 'crop' && activeItem ? (
             <div className={styles.cropWorkspace}>
@@ -1055,7 +1125,7 @@ export function CuratePage() {
                     onDragStart={(event) => beginItemDrag(item.file, event)}
                     onDragEnd={() => setFolderDropTarget(null)}
                     duplicating={duplicating === item.file}
-                    canReject={Boolean(job)}
+                    canReject={Boolean(job) || rawMode}
                     canDuplicate={Boolean(job) && item.media === 'image'}
                   />
                 ))}
@@ -1568,7 +1638,7 @@ function CurateInspector({
             )}
             <Button size="sm" icon="zoom" onClick={onPreview}>预览</Button>
             {activeItem.media === 'image' && <Button size="sm" icon="crop" onClick={onCrop}>裁剪</Button>}
-            {!rawMode && <Button size="sm" variant="danger" icon="reject" onClick={onReject}>排除</Button>}
+            {activeItem.media === 'image' && <Button size="sm" variant="danger" icon="reject" onClick={onReject}>排除</Button>}
           </div>
           {activeItem.tags.length > 0 && (
             <div className={styles.tags}>{activeItem.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
@@ -1594,13 +1664,13 @@ function CurateInspector({
         <p className={styles.inspectorHint}>决定裁剪进桶估算、几何整理和 kohya 桶参数。补抓后仍沿用这里的选择。</p>
       </InspectorSection>
 
-      {!rawMode && <InspectorSection>
+      {(!rawMode || rejected.length > 0) && <InspectorSection>
         <span className={styles.inspectorLabel}>批次控制</span>
         <div className={styles.stackButtons}>
           {rejected.length > 0 && <Button size="sm" icon="restore" onClick={onRestoreAll}>恢复全部已排除 ({rejected.length})</Button>}
-          {canRefetch && <Button size="sm" icon="refresh" onClick={onRefetch}>补抓替换</Button>}
-          <Button size="sm" onClick={onPark}>暂存，稍后处理</Button>
-          <Button size="sm" variant="danger" icon="trash" onClick={onCancel}>放弃任务</Button>
+          {!rawMode && canRefetch && <Button size="sm" icon="refresh" onClick={onRefetch}>补抓替换</Button>}
+          {!rawMode && <Button size="sm" onClick={onPark}>暂存，稍后处理</Button>}
+          {!rawMode && <Button size="sm" variant="danger" icon="trash" onClick={onCancel}>放弃任务</Button>}
         </div>
       </InspectorSection>}
 

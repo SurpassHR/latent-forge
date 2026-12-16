@@ -86,8 +86,10 @@ def test_review_export_validates_round_and_image_type(client, stub_fetch,  # noq
     outside_round = client.post("/api/review/review_export_validation/export.zip", json={
         "job_id": job.id, "files": [names[1]],
     })
-    assert outside_round.status_code == 404
-    assert "不在当前审核轮次" in outside_round.json()["error"]
+    # review_files no longer hides or blocks active raw images from export.
+    assert outside_round.status_code == 200, outside_round.text
+    with zipfile.ZipFile(io.BytesIO(outside_round.content)) as archive:
+        assert archive.namelist() == [names[1]]
 
 
 def test_directory_export_is_atomic_has_a_manifest_and_never_overwrites(

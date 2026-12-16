@@ -365,6 +365,14 @@ class ApiStudioDataSource implements StudioDataSource {
   getRawListing(name: string) {
     return request<RawListing>(`/api/raw/${pathPart(name)}`);
   }
+  rejectRawFiles(name: string, files: string[]) {
+    return json<{ ok: boolean; name: string; rejected: string[]; changed: string[]; rejected_count: number; images: number }>(
+      `/api/raw/${pathPart(name)}/reject`, 'POST', { files });
+  }
+  restoreRawFiles(name: string, files: string[]) {
+    return json<{ ok: boolean; name: string; rejected: string[]; restored: string[]; changed: string[]; rejected_count: number; images: number }>(
+      `/api/raw/${pathPart(name)}/restore`, 'POST', { files });
+  }
   duplicateDatasetItem(name: string, file: string) {
     return json<DatasetDuplicateResult>(
       `/api/datasets/${pathPart(name)}/items/${pathPart(file)}/duplicate`,

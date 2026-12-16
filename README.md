@@ -467,7 +467,8 @@ latent-forge/
 - `GET/POST /api/jobs/{id}/review` 审核列表/提交（`action: "approve" | "refetch"`，
   refetch 把已删除/已排除的数量重新抓取替换并循环审核；
   **approve 需先过裁剪门禁**：没有本轮的 `crop_done` 标记时返回 400，
-  「确认，开始打标」在界面上同样是禁用的）；响应含 `rejected` 当前批次已排除文件名 ·
+  「确认，开始打标」在界面上同样是禁用的）；响应含 `rejected` 当前批次已排除文件名，
+  列表始终展示 raw 中全部活动媒体（`review_files` 仅是历史快照提示，不作为图片操作白名单） ·
   `POST /api/jobs/{id}/review/reject` 批量排除 `{files: string[]}` ·
   `POST /api/jobs/{id}/review/restore` 批量恢复已排除文件名 ·
   `POST /api/jobs/{id}/review/{file}/duplicate` 复制本轮图片为新的 `NNNN.<ext>` 条目
@@ -488,7 +489,7 @@ latent-forge/
   不进入任何数据集导出 zip。
   · `POST /api/review/{name}/export.zip` 下载所选审核图片的扁平 zip；
   `POST /api/review/{name}/export` 把所选图片写入本机目录（新建时间戳子目录 + `manifest.json`，
-  仅限本机调用）。传入当前审核任务的 `job_id` 时只允许本轮的保留图片；视频和已排除项不会导出；
+  仅限本机调用）。视频和已排除项不会导出；活动原图不受 `review_files` 快照限制；
   不传 `job_id` 时可导出数据集原图审核模式中的图片。`POST /api/jobs/{id}/review/export[.zip]`
   是同一能力的任务路径别名。
 - `WS /ws/jobs/{id}` 实时事件
@@ -496,8 +497,10 @@ latent-forge/
   · `GET /api/datasets/{name}` 明细（已组装返回 `built: true`、`mtime`、`last_sync` 和
   `pending_sync: {count, files[]}`；`pending_sync` 只列顶层 raw 图片与 `items.json.src` 的差集，
   不打开图片，也不包含 `_rejected` / `_original` / `_hr` / `_hr_src` / `_norm`；未组装时返回原始抓取视图，
-  `has_raw` = 是否还有原始采集目录）
+  `has_raw` = 是否还有原始采集目录。已组装明细还返回 `needs_rebuild` / `stale` /
+  `stale_reason` / `missing_from_raw` / `rejected_raw`，原图增删改后提示重建但不阻止继续操作）
 - `PATCH /api/datasets/{name}/items/{file}` 编辑标注 · `DELETE` 删除单图 ·
+  （若存在 raw 源图，会将其移入 `_rejected/` 可恢复，并标记数据集待重建）
   `POST .../items/{file}/duplicate` 复制为下一个空闲 `NNNN.<ext>`（流式 `.part` 写入，
   同步更新 `items.json` / `dataset_info.json`，不覆盖已有文件；裁剪状态与 `_original/` 一并复制，
   i2i 单张会返回 409，需复制整个 start/end 配对）
@@ -514,7 +517,10 @@ latent-forge/
   选中的文件夹（相对路径当文件名传）或单个 `.zip` 会先落到临时目录再走同一条导入路径，
   zip 里的目录层级与 `__MACOSX` 会被忽略、同名文件计入 `skipped`
 - `GET /api/raw/{name}` 某个采集的原图清单（裁剪工作台用：顶层 `preset`，`items` 带媒体/尺寸/
-  是否已裁剪；处理后 URL 可用 `cropV` 失效缓存）
+  是否已裁剪；处理后 URL 可用 `cropV` 失效缓存；另返回 `rejected` / `rejected_count`）
+  · `POST /api/raw/{name}/reject` 批量排除 `{files}`（移入 `_rejected/`，不覆盖、失效
+  `_norm`/`_hr`/`_hr_src` 衍生、标签 verdict 更新为 reject）·
+  `POST /api/raw/{name}/restore` 批量恢复已排除图片（不覆盖活动文件，恢复标签 verdict 为 keep）
   · `POST /api/raw/{name}/{file}/crop` 数据集级裁剪（无需审核任务，就地裁 + `_original/` 备份 +
   失效 `_norm`/`_hr`；`{x,y,w,h}` 取当前图比例框）· `DELETE .../crop` 恢复原图
 - `GET /api/datasets/{name}/crop` 放大图裁剪清单（`_hr_src` 为源、`_hr` 为最终）·
@@ -524,7 +530,8 @@ latent-forge/
   · `POST /api/datasets/{name}/sync-pending` 把 `pending_sync` 中的原图增量并入已组装数据集
   （复用 `append_to_dataset`，只追加 `src` 不存在的新条目并保留现有编号/caption；重复调用幂等，
   返回 `appended`、`counts` 与最新 `pending_sync`）
-  · `POST /api/datasets/{name}/stages/caption` 重跑打标（`{mode?, force?}`）
+  · `POST /api/datasets/{name}/stages/caption` 重跑打标（`{mode?, force?}`；上游裁剪/放大未完成时
+  在响应的 `warnings` 中提醒，仍允许执行）
   · `POST .../stages/normalize` 几何整理（`{preset, no_trim?, force?}`）
   · `POST .../stages/pack` 生成训练包（`{preset, repeats?, batch_size?, tag_dropout?}`）
   · `POST .../stages/upscale` 等比放大（`{preset, base_url?, workflow?, force?}`，返回 job_id；

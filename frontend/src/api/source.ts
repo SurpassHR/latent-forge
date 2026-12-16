@@ -170,6 +170,8 @@ export interface StudioDataSource {
   extractEvenFrames(jobId: string, file: string, count: number): Promise<string[]>;
 
   getRawListing(name: string): Promise<RawListing>;
+  rejectRawFiles(name: string, files: string[]): Promise<{ ok: boolean; name: string; rejected: string[]; changed: string[]; rejected_count: number; images: number }>;
+  restoreRawFiles(name: string, files: string[]): Promise<{ ok: boolean; name: string; rejected: string[]; restored: string[]; changed: string[]; rejected_count: number; images: number }>;
   duplicateDatasetItem(name: string, file: string): Promise<DatasetDuplicateResult>;
   importRawImages(name: string, files: File[], origin: 'picker' | 'drop' | 'paste'): Promise<RawImportResult>;
   cropRawItem(

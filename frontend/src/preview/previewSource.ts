@@ -383,6 +383,7 @@ class PreviewDataSource implements StudioDataSource {
     chibi_sprite_sheet: 'Anime',
   };
   private rawCrops = new Map<string, { width: number; height: number; src_size: [number, number]; cropV: number }>();
+  private rawRejected = new Map<string, DatasetItem[]>();
   private reviewFolders = new Map<string, ReviewFoldersState>();
   private reviewFolderSeq = 0;
   private agentSessions = new Map<string, AgentSession>([[`preview-agent-saved`, {
@@ -1087,9 +1088,12 @@ class PreviewDataSource implements StudioDataSource {
 
   async getRawListing(name: string): Promise<RawListing> {
     const items = this.itemsByProject[name] ?? [];
+    const rejected = (this.rawRejected.get(name) ?? []).map((item) => item.file).sort();
     return {
       name,
       preset: 'sdxl',
+      rejected,
+      rejected_count: rejected.length,
       items: items.map((item) => {
         const crop = this.rawCrops.get(`${name}/${item.file}`);
         return {
@@ -1104,6 +1108,65 @@ class PreviewDataSource implements StudioDataSource {
           cropV: crop?.cropV || 0,
         };
       }),
+    };
+  }
+
+  async rejectRawFiles(name: string, files: string[]) {
+    const items = this.itemsByProject[name] ?? [];
+    const parked = this.rawRejected.get(name) ?? [];
+    const unique = [...new Set(files)];
+    const conflicts = unique.filter((file) => {
+      const active = items.some((item) => item.file === file);
+      const rejected = parked.some((item) => item.file === file);
+      return active && rejected;
+    });
+    if (conflicts.length) throw new Error('_rejected/ 中已有同名文件，未移动任何内容');
+    const changed: string[] = [];
+    for (const file of unique) {
+      const index = items.findIndex((item) => item.file === file);
+      if (index < 0) {
+        if (!parked.some((item) => item.file === file)) throw new Error(`not found: ${file}`);
+        continue;
+      }
+      const [item] = items.splice(index, 1);
+      parked.push(item);
+      changed.push(file);
+    }
+    parked.sort((a, b) => a.file.localeCompare(b.file));
+    this.rawRejected.set(name, parked);
+    this.itemsByProject[name] = items;
+    const rejected = parked.map((item) => item.file).sort();
+    return { ok: true, name, rejected, changed, rejected_count: rejected.length, images: items.length };
+  }
+
+  async restoreRawFiles(name: string, files: string[]) {
+    const items = this.itemsByProject[name] ?? [];
+    const parked = this.rawRejected.get(name) ?? [];
+    const unique = [...new Set(files)];
+    const conflicts = unique.filter((file) => (
+      items.some((item) => item.file === file) && parked.some((item) => item.file === file)
+    ));
+    if (conflicts.length) throw new Error('raw/ 中已有同名文件，拒绝覆盖');
+    const restored: string[] = [];
+    for (const file of unique) {
+      const activeExists = items.some((item) => item.file === file);
+      const index = parked.findIndex((item) => item.file === file);
+      if (activeExists) {
+        if (index >= 0) throw new Error('raw/ 中已有同名文件，拒绝覆盖');
+        continue;
+      }
+      if (index < 0) throw new Error(`not found: ${file}`);
+      const [item] = parked.splice(index, 1);
+      items.push(item);
+      restored.push(file);
+    }
+    items.sort((a, b) => a.file.localeCompare(b.file));
+    this.itemsByProject[name] = items;
+    this.rawRejected.set(name, parked);
+    const rejected = parked.map((item) => item.file).sort();
+    return {
+      ok: true, name, rejected, restored, changed: restored,
+      rejected_count: rejected.length, images: items.length,
     };
   }
 

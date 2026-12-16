@@ -86,6 +86,13 @@ export function LibraryPage() {
   const [mergeDeleteSources, setMergeDeleteSources] = useState(true);
   const [createError, setCreateError] = useState<string | null>(null);
   const [collapsedSeries, setCollapsedSeries] = useState<string[]>([]);
+  const configDataset = useMemo(() => (configProject ? {
+    name: configProject.name, trigger: configProject.trigger,
+    scheme: configProject.scheme,
+    series: configProject.series,
+    type: configProject.type, edit_instruction: configProject.edit_instruction,
+    caption_mode: configProject.i2i?.caption_mode,
+  } : null), [configProject]);
   const datasets = datasetsQuery.data ?? [];
   const jobs = jobsQuery.data ?? [];
   const seriesOptions = useMemo(() => collectSeriesOptions(datasets), [datasets]);
@@ -711,13 +718,7 @@ export function LibraryPage() {
       </ConfirmDialog>
 
       <DatasetConfigModal
-        dataset={configProject ? {
-          name: configProject.name, trigger: configProject.trigger,
-          scheme: configProject.scheme,
-          series: configProject.series,
-          type: configProject.type, edit_instruction: configProject.edit_instruction,
-          caption_mode: configProject.i2i?.caption_mode,
-        } : null}
+        dataset={configDataset}
         open={Boolean(configProject)}
         onClose={() => setConfigProject(null)}
         onSaved={(result) => {

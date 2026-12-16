@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { StudioProvider } from '@xmsthc/studio-ui';
 import { DataSourceProvider } from '../../app/DataSourceContext';
+import { queryKeys } from '../../app/query';
 import { appLabels } from '../../app/uiLabels';
 import type { StudioDataSource } from '../../api/source';
 import type { BulkDeleteDatasetsResult, DatasetDetail, DatasetSummary, JobSummary, SchemeResponse } from '../../api/types';
@@ -111,21 +112,24 @@ function makeSource(initial: DatasetSummary[], initialJobs: JobSummary[] = []) {
 
 function renderLibrary(source: StudioDataSource) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
-  return render(
-    <DataSourceProvider source={source}>
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/library']}>
-          <StudioProvider labels={appLabels}>
-            <Routes>
-              <Route path="/library" element={<LibraryPage />} />
-              <Route path="/project/:name/:stage" element={<div>project-route</div>} />
-              <Route path="/collect" element={<div>collect-route</div>} />
-            </Routes>
-          </StudioProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    </DataSourceProvider>,
-  );
+  return {
+    ...render(
+      <DataSourceProvider source={source}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/library']}>
+            <StudioProvider labels={appLabels}>
+              <Routes>
+                <Route path="/library" element={<LibraryPage />} />
+                <Route path="/project/:name/:stage" element={<div>project-route</div>} />
+                <Route path="/collect" element={<div>collect-route</div>} />
+              </Routes>
+            </StudioProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DataSourceProvider>,
+    ),
+    client,
+  };
 }
 
 describe('LibraryPage series directories', () => {
@@ -518,5 +522,62 @@ describe('LibraryPage series directories', () => {
     await waitFor(() => expect(calls.deleteDataset).toHaveBeenCalledWith('assembled', true));
     expect(calls.discardRaw).not.toHaveBeenCalled();
     expect(await screen.findByText('还没有数据集')).toBeInTheDocument();
+  });
+
+  it('keeps dataset config edits and an open series menu through a datasets refetch', async () => {
+    const user = userEvent.setup();
+    const { source, calls } = makeSource([
+      makeDataset({ name: 'demo', trigger: 'miku', scheme: 'anime_character', series: 'Miku' }),
+    ]);
+    const { client } = renderLibrary(source);
+    await screen.findByText('demo');
+
+    const card = screen.getByRole('article', { name: '数据集 demo' });
+    await user.click(within(card).getByRole('button', { name: '数据集配置' }));
+    const dialog = await screen.findByRole('dialog', { name: '数据集配置' });
+    const nameInput = within(dialog).getByRole('textbox', { name: '数据集名称' });
+    const triggerInput = within(dialog).getByRole('textbox', { name: '触发词' });
+    const seriesInput = within(dialog).getByRole('combobox', { name: '系列' });
+    await waitFor(() => expect(seriesInput).toHaveValue('Miku'));
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'renamed_demo');
+    await user.clear(triggerInput);
+    await user.type(triggerInput, 'new_trigger');
+    await user.click(seriesInput);
+    const listbox = await screen.findByRole('listbox', { name: '系列选项' });
+    await within(listbox).findByRole('option', { name: 'Miku' });
+    await user.clear(seriesInput);
+    await user.type(seriesInput, 'Draft Series');
+    expect(seriesInput).toHaveAttribute('aria-expanded', 'true');
+
+    calls.listDatasets.mockImplementation(async () => [
+      makeDataset({
+        name: 'demo', trigger: 'server_trigger', scheme: 'realistic_photo', series: 'Server Series',
+      }),
+      makeDataset({ name: 'extra', trigger: 'extra_trigger', series: 'New Server Series' }),
+    ]);
+    await act(async () => {
+      await client.refetchQueries({ queryKey: queryKeys.datasets });
+    });
+
+    await waitFor(() => expect(
+      within(screen.getByRole('listbox', { name: '系列选项' })).getByRole('option', { name: 'Server Series' }),
+    ).toBeInTheDocument());
+    expect(nameInput).toHaveValue('renamed_demo');
+    expect(triggerInput).toHaveValue('new_trigger');
+    expect(seriesInput).toHaveValue('Draft Series');
+    expect(seriesInput).toHaveAttribute('aria-expanded', 'true');
+
+    await user.keyboard('{Escape}');
+    const saveButton = within(dialog).getByRole('button', { name: '保存配置' });
+    expect(saveButton).toBeEnabled();
+    await user.click(saveButton);
+    await waitFor(() => expect(calls.updateDatasetConfig).toHaveBeenCalledWith(
+      'demo',
+      expect.objectContaining({
+        name: 'renamed_demo', trigger: 'new_trigger', series: 'Draft Series',
+      }),
+    ));
   });
 });

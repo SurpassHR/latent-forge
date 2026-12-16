@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, Field, Icon, Input, Modal, Select, useToast } from '@xmsthc/studio-ui';
 import { useStudioSource } from '../app/DataSourceContext';
@@ -8,13 +8,23 @@ import type { DatasetConfigResult } from '../api/types';
 import { collectSeriesOptions, SeriesField, seriesNameError } from './SeriesField';
 import styles from './DatasetConfigModal.module.css';
 
+type DatasetConfigTarget = {
+  name: string;
+  trigger?: string;
+  scheme?: string;
+  series?: string;
+  type?: 't2i' | 'i2i';
+  edit_instruction?: string;
+  caption_mode?: string;
+};
+
 export function DatasetConfigModal({
   dataset,
   open,
   onClose,
   onSaved,
 }: {
-  dataset: { name: string; trigger?: string; scheme?: string; series?: string; type?: 't2i' | 'i2i'; edit_instruction?: string; caption_mode?: string } | null;
+  dataset: DatasetConfigTarget | null;
   open: boolean;
   onClose: () => void;
   onSaved?: (result: DatasetConfigResult) => void;
@@ -32,20 +42,48 @@ export function DatasetConfigModal({
   const [captionMode, setCaptionMode] = useState('long');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [initial, setInitial] = useState<DatasetConfigTarget | null>(null);
+  const datasetRef = useRef(dataset);
+  const targetName = dataset?.name;
 
   useEffect(() => {
-    if (!open || !dataset) return;
-    setName(dataset.name);
-    setTrigger(dataset.trigger || '');
-    setScheme(dataset.scheme || '');
-    setSeries(dataset.series || '');
-    setEditInstruction(dataset.edit_instruction || '');
-    setCaptionMode(dataset.caption_mode || 'long');
+    datasetRef.current = dataset;
+  });
+
+  // Initialise only for a newly opened modal or a different target dataset.
+  // Background query refreshes may pass a new object for the same dataset, but
+  // must not overwrite edits or validation state.
+  useEffect(() => {
+    if (!open) {
+      setInitial(null);
+      return;
+    }
+    const target = datasetRef.current;
+    if (!target) {
+      setInitial(null);
+      return;
+    }
+    setName(target.name);
+    setTrigger(target.trigger || '');
+    setScheme(target.scheme || '');
+    setSeries(target.series || '');
+    setEditInstruction(target.edit_instruction || '');
+    setCaptionMode(target.caption_mode || 'long');
+    setInitial({
+      name: target.name,
+      trigger: target.trigger || '',
+      scheme: target.scheme || '',
+      series: target.series || '',
+      type: target.type,
+      edit_instruction: target.edit_instruction || '',
+      caption_mode: target.caption_mode || 'long',
+    });
     setError('');
-  }, [dataset, open]);
+  }, [open, targetName]);
 
   const save = async () => {
     if (!dataset || saving) return;
+    const target = dataset;
     const nextName = name.trim();
     if (!nextName) {
       setError('数据集名不能为空');
@@ -59,19 +97,19 @@ export function DatasetConfigModal({
     setSaving(true);
     setError('');
     try {
-      const result = await source.updateDatasetConfig(dataset.name, {
+      const result = await source.updateDatasetConfig(target.name, {
         name: nextName,
         trigger: trigger.trim(),
         scheme,
         series: series.trim(),
-        ...(dataset.type === 'i2i' ? {
+        ...(target.type === 'i2i' ? {
           edit_instruction: editInstruction.trim(),
           caption_mode: captionMode,
         } : {}),
       });
       await Promise.all([
         client.invalidateQueries({ queryKey: queryKeys.datasets }),
-        client.invalidateQueries({ queryKey: queryKeys.dataset(dataset.name) }),
+        client.invalidateQueries({ queryKey: queryKeys.dataset(target.name) }),
         client.invalidateQueries({ queryKey: queryKeys.dataset(result.name) }),
         client.invalidateQueries({ queryKey: queryKeys.jobs }),
         client.invalidateQueries({ queryKey: queryKeys.trainingQueue }),
@@ -88,7 +126,7 @@ export function DatasetConfigModal({
           ? `触发词已更新${result.captions_updated ? `，${result.captions_updated} 个 caption 已重写` : ''}`
           : result.series_changed
           ? (result.series ? `系列已更新为「${result.series}」` : '已清除系列分组')
-          : dataset.type === 'i2i'
+          : target.type === 'i2i'
           ? 'i2i 配置已更新'
           : '数据集配置已更新',
         tone: 'success',
@@ -102,19 +140,22 @@ export function DatasetConfigModal({
     }
   };
 
-  const dirty = Boolean(dataset) && (
-    name.trim() !== dataset?.name
-    || trigger.trim() !== (dataset?.trigger || '')
-    || scheme !== (dataset?.scheme || '')
-    || series.trim() !== (dataset?.series || '')
+  const dirty = Boolean(dataset && initial) && (
+    name.trim() !== (initial?.name || '')
+    || trigger.trim() !== (initial?.trigger || '')
+    || scheme !== (initial?.scheme || '')
+    || series.trim() !== (initial?.series || '')
     || (dataset?.type === 'i2i' && (
-      editInstruction.trim() !== (dataset?.edit_instruction || '')
-      || captionMode !== (dataset?.caption_mode || 'long')
+      editInstruction.trim() !== (initial?.edit_instruction || '')
+      || captionMode !== (initial?.caption_mode || 'long')
     ))
   );
   const selectedScheme = schemesQuery.data?.schemes.find((item) => item.id === scheme);
-  const schemeChanged = Boolean(dataset) && scheme !== (dataset?.scheme || '');
-  const seriesOptions = collectSeriesOptions(datasetsQuery.data);
+  const schemeChanged = Boolean(initial) && scheme !== (initial?.scheme || '');
+  const seriesOptions = useMemo(
+    () => collectSeriesOptions(datasetsQuery.data),
+    [datasetsQuery.data],
+  );
   const seriesIssue = seriesNameError(series);
 
   return (

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useWorkspaceNavigate } from './useWorkspaceNavigate';
 import { workspaceStagePath } from './workspaceRoutes';
 import { AppShell, type StageNavState } from '../components/AppShell';
@@ -56,6 +56,21 @@ export function ProjectWorkspace({
   const dataset = datasetQuery.data;
   const jobs = jobsQuery.data ?? [];
   const [configOpen, setConfigOpen] = useState(false);
+  const hasDataset = Boolean(dataset);
+  const datasetTrigger = dataset?.trigger;
+  const datasetScheme = dataset?.scheme;
+  const datasetSeries = dataset?.series;
+  const datasetType = dataset?.type;
+  const datasetEditInstruction = dataset?.edit_instruction;
+  const datasetCaptionMode = dataset?.caption_mode;
+  const configDataset = useMemo(() => (hasDataset ? {
+    name, trigger: datasetTrigger, scheme: datasetScheme,
+    series: datasetSeries, type: datasetType,
+    edit_instruction: datasetEditInstruction, caption_mode: datasetCaptionMode,
+  } : null), [
+    hasDataset, name, datasetTrigger, datasetScheme, datasetSeries,
+    datasetType, datasetEditInstruction, datasetCaptionMode,
+  ]);
   const pipeline = dataset?.type === 'i2i' ? PIPELINE_I2I : PIPELINE_T2I;
   const i2i = dataset?.i2i;
   const i2iPairs = i2i?.pairs.length ?? 0;
@@ -172,13 +187,7 @@ export function ProjectWorkspace({
       )}
     </AppShell>
     <DatasetConfigModal
-      dataset={dataset ? {
-        name, trigger: dataset.trigger, type: dataset.type,
-        scheme: dataset.scheme,
-        series: dataset.series,
-        edit_instruction: dataset.edit_instruction,
-        caption_mode: dataset.caption_mode,
-      } : null}
+      dataset={configDataset}
       open={configOpen}
       onClose={() => setConfigOpen(false)}
       onSaved={(result) => {

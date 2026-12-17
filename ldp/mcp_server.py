@@ -47,6 +47,12 @@ from .crop import (aspect_crop_plan, crop_aspect, crop_fractions,
                    restore_image)
 from .curate import curate
 from .fetch import count_images, fetch_multi
+from .flow_automation import (
+    DEFAULT_FLOW_DATASET as FLOW_DEFAULT_DATASET,
+    DEFAULT_SOURCE_DATASET as FLOW_DEFAULT_SOURCE_DATASET,
+    ChromeAppleScriptDriver,
+    FlowConverter,
+)
 from .frames import extract as extract_frames, probe_dir
 from .ingest import import_dataset, import_dir
 from .normalize import normalize_dir
@@ -139,6 +145,16 @@ def studio_url() -> str:
     return os.environ.get("LDP_STUDIO_URL") or DEFAULT_STUDIO_URL
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def _tags(text: str) -> list[str]:
     return [t for t in (text or "").replace(",", " ").split() if t]
 
@@ -203,13 +219,20 @@ def _check_sources(sources: list[str]) -> list[str]:
 
 # ------------------------------------------------------- the stdio server
 
-def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPServer:
+def build_server(*, data: Path | None = None, studio: str | None = None,
+                 flow_driver_factory=None,
+                 flow_source_dir: Path | None = None) -> MCPServer:
     """Build the MCP server; ``studio`` is probed to decide which tools to expose.
 
     ``data`` / ``studio`` are injectable so tests (and future hosts) can point
     the tools somewhere else without touching the environment.
     """
     data_root = Path(data) if data is not None else data_dir()
+    flow_source_root = (
+        Path(flow_source_dir) if flow_source_dir is not None else
+        Path(os.environ.get("LDP_FLOW_SOURCE_DIR")
+             or (data_root / "raw" / FLOW_DEFAULT_SOURCE_DATASET))
+    )
     # studio="" means "don't even ask": no probe, no connection error at startup
     probe = studio_url() if studio is None else studio
     client = StudioClient(probe or DEFAULT_STUDIO_URL)
@@ -563,6 +586,28 @@ def build_server(*, data: Path | None = None, studio: str | None = None) -> MCPS
                                  workspace.dataset_dir(data_root, name),
                                  trigger=trigger, min_short=min_short)
         return {"ok": True, "name": name, **summary, "dataset": card(name)}
+
+    @tool("Google Flow 自动转换：只需传源图片文件名 image 与 Flow 规范宽高比 aspect"
+          "（8:1/4:1/21:9/16:9/3:2/4:3/5:4/1:8/1:4/9:16/2:3/3:4/4:5/1:1，不支持 2:1/1:2）。"
+          "在固定 Flow 项目内按文件名查找已有素材，缺失时才从源目录上传；设置并核对"
+          "图片模式 / Nano Banana 3 / 1K / x2 / 默认思考等级（中）与目标比例，使用固定"
+          "提示词生成并下载两张 1K 原始大小，落盘到新 raw 数据集。已成功且有完整两张输出"
+          "的源图会幂等跳过；失败可重试，绝不覆盖已有文件。需要已登录 Chrome 中的 Flow 项目"
+          "标签页，以及 macOS「辅助功能」与 Chrome「允许来自 Apple 事件的 JavaScript」权限。")
+    def ldp_flow_convert(image: str, aspect: str, dataset: str = "",
+                         dry_run: bool = False) -> dict:
+        chosen = dataset.strip() or os.environ.get("LDP_FLOW_DATASET") or FLOW_DEFAULT_DATASET
+        converter = FlowConverter(
+            data_dir=data_root,
+            source_dir=flow_source_root,
+            dataset=chosen,
+            source_dataset=FLOW_DEFAULT_SOURCE_DATASET,
+            driver_factory=flow_driver_factory or ChromeAppleScriptDriver,
+            generation_timeout=_env_float("LDP_FLOW_TIMEOUT", 600.0),
+            download_timeout=_env_float("LDP_FLOW_DOWNLOAD_TIMEOUT", 180.0),
+            poll_interval=_env_float("LDP_FLOW_POLL_INTERVAL", 2.0),
+        )
+        return converter.convert(image, aspect, dry_run=dry_run)
 
     @tool("写入逐张审核标注（动画帧没有 booru 标签，构图只能靠这一步）："
                              "labels 是 {文件名: {framing, angle, background, outfit, expression, verdict, note}}；"

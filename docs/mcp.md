@@ -138,6 +138,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_frames` | 本地视频抽帧：`videos` 传文件/目录；场景切分 + 长镜头每 `interval` 秒补采 + 黑屏剔除 + dhash 去重，每集最多 `per_episode` 帧；`probe_only=True` 只出每集 12 帧探测条（`_probe/`），用来先定 OP/ED 区间、确认有没有烧录字幕/台标 |
 | `ldp_import` | 导入本地图片目录（官方动画版权绘、手工截图）：md5 + dhash 去重、写 `meta.jsonl`（尺寸/哈希/来源路径）；`include_txt=true`（默认 `false`）只复制实际接受图片的同名 `.txt` |
 | `ldp_import_dataset` | 导入现成的 kohya 成对数据集目录（`01.jpg` + `01.txt`）：txt 当 caption 收进 `captions.json`，立刻组装 `data/dataset/<名>`，之后可裁剪 / 放大 / 重打标 / 生成训练包；`trigger` 已在行首会挪进触发词字段，同名拒绝 |
+| `ldp_flow_convert` | 在固定 Google Flow 项目内按文件名选择已有素材（缺失才上传），核对并设置目标宽高比、图片模式、`Nano Banana 3`、1K、x2 与默认思考等级，原样填入固定 Rick and Morty 提示词，生成并下载两张 **1K 原始大小**到新 raw 数据集；幂等跳过已成功源图，不覆盖已有文件，返回输出路径/尺寸/来源与错误指引 |
 | `ldp_label` | 逐张审核标注：`{文件名: {framing, angle, background, outfit, expression, verdict, note}}` → `labels.json`；不带 `labels` 时只回覆盖率与未标列表。动画帧没有 booru 标签，构图/角度只能靠这一步 |
 | `ldp_crop` | 裁掉烧录字幕或按比例居中裁图：`bottom` 切底部一条（`0.11` = 底部 11%），`box=[x,y,w,h]` 自定义裁剪框，`aspect="auto"` 为每个文件按当前像素尺寸匹配最接近的完整比例表（8:1、4:1、21:9、2:1、16:9、3:2、4:3、5:4、1:1、1:8、1:4、1:2、9:16、2:3、3:4、4:5），或传规范比例如 `"2:1"` 最大居中裁剪。`aspect` 与 `box`/`bottom` 互斥；`dry_run=True` 不改盘，返回原尺寸、匹配比例、裁剪后尺寸和 box。原图备份进 `_original/`、记账到 `crops.json`（含 `aspect`/`matched_aspect`/`ratio`）、失效的 `_norm`/`_hr` 自动清掉，`restore=True` 还原。只裁显式列出的文件 |
 | `ldp_reject` | 把明确列出的图移入 `_rejected/`，不覆盖同名文件；单步替代手写 `mv` |
@@ -150,6 +151,44 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 `data/raw/<name>/`。目标已有同名 `.txt` 时不覆盖，图片与本次 `.txt` 会一起改用 `_1`、`_2` 后缀；
 默认 `include_txt=false` 保持旧导入与去重行为。之前未带 txt 导入、但目标里已有同 basename 图片时，
 再跑一次 `include_txt=true` 会只补缺失的同名 txt（md5 完全相同的重复图）；已有 txt 仍不覆盖。
+
+**Google Flow 自动转换**只用传图片文件名与规范宽高比：
+
+```text
+ldp_flow_convert(image="google_07370d19bb947346.jpeg", aspect="3:2")
+```
+
+可选 `dataset` 指定新的 `data/raw/<dataset>/`，`dry_run=true` 只校验并返回计划。CLI 等价入口：
+`python scripts/flow_convert.py --image <filename> --aspect <ratio> [--dataset <name>] [--dry-run]`；
+`--batch jobs.json` 支持每项 `{"image": ..., "aspect": ...}` 的清单，`--concurrency` 只接受 1 或 2
+（硬上限 2）。默认输出到 `data/raw/rickmorty_style_edit_v1_flow_targets/`，按
+`<source_stem>__flow_01.<ext>` / `<source_stem>__flow_02.<ext>` 命名，并生成 `flow_converted.json`、
+`meta.jsonl`、`dataset_info.json` 与 `manifest.json`。固定流程为图片模式、`Nano Banana 3`、1K、x2、
+默认思考等级（中）；下载只选「1K 原始大小」。Flow 不支持的 `2:1` / `1:2` 会明确报错，不会悄悄改用
+最近比例；图片不缩放，比例以 Flow 设置的规范比例生成。
+
+真实 driver 在 macOS 上通过 Apple Events JavaScript 操作**已登录 Google Chrome 中固定 Flow 项目的
+现有标签页**（不会复制 profile/cookie，也不会另开标签页），并用 macOS Accessibility 的真实按键
+动作触发「开始生成」，用 CoreGraphics 鼠标事件在结果图上依次点开「下载 → 1K 原始大小」。首次使用需：
+
+1. 在 Chrome 菜单「显示 → 开发者 → 允许来自 Apple 事件的 JavaScript」开启 JS 权限；
+2. 在「系统设置 → 隐私与安全性 → 辅助功能」允许运行脚本的终端/osascript；
+3. 保持已登录的 Flow 项目标签页打开（Chrome 159 默认禁用默认 profile 的 CDP 调试端口，因此走这个
+   不复制 profile 的本机 bridge）。
+
+Flow 的虚拟滚动图库会把新结果放在可视列表顶部或底部，driver 会定位对应 `media-id` 的图块；生成后若
+页面跳到项目内 `/edit/<id>`，会通过 Flow 自己的返回按钮回到项目库。连续下载 x2 若触发 Chrome 的
+「下载多个文件 / multiple files」权限提示，driver 会用同一 Accessibility 通道在确认属于本次 Flow 下载时
+选择「允许」；若系统拒绝权限或页面改版，则返回 `browser_unavailable` / `ui_verification_failed` /
+`download_failed` 与修复提示，不会假装成功。
+
+生成成功后会先把两张结果的 `media_ids` 写入 `flow_converted.json`；若下载或发布中断，再次调用会直接
+续传这两个结果，不会重复生成。已下载但因上次失败仍在 Chrome 下载目录中的同 `media-id` 原图会被优先
+移入暂存区复用。下载到 1K 时 3:2 的实测尺寸为 `1248×832`（约 1.04MP），工具会拒绝比例不符或像素量
+超过 1K 档阈值（2.5MP）的结果，不会改用 2K/4K 高清重塑。可用 `LDP_DATA_DIR`、`LDP_FLOW_SOURCE_DIR`、
+`LDP_FLOW_DATASET`、`LDP_FLOW_TIMEOUT`（默认 600 秒）、`LDP_FLOW_DOWNLOAD_TIMEOUT`（默认 180 秒）与
+`FLOW_DOWNLOADS_DIR`（Chrome 的实际下载目录，默认 `~/Downloads`）调整运行位置；下载文件会立即移入
+数据集暂存 `.part` 并校验后再发布，不依赖随机下载文件名。
 
 ### Studio（web 后端在运行时才注册）
 

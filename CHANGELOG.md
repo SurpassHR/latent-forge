@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### 移除 latent-forge 内的 Modal 部署代码
+
+- 删除 `modal/seedvr2/`、`docs/seedvr2-modal.md` 与 `tests/test_seedvr2_modal.py`：Modal App 部署不再由 latent-forge 承担，Studio 只保留对已部署 worker 的调用配置。
+
 ### Raw 审核模式排除/恢复与全阶段图像 CRUD
 
 - rawMode 原图审核页现在支持单张 tile / 检查器「排除」、多选「排除 N」、键盘 X 与撤销；新增

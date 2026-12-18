@@ -406,7 +406,6 @@ latent-forge/
 │   ├── migrations/      # 旧 JSON/SQLite 迁移墓碑
 │   └── agent/           # Agent 会话、Pi 快照、workspace，以及 runtime/ 独立 Pi 配置（auth 0600）
 ├── artifacts/           # 实验产物（gitignored；可丢弃，需 manifest）
-├── modal/seedvr2/       # 专用 Modal T4 headless ComfyUI + SeedVR2
 └── models/              # JoyCaption GGUF
 ```
 

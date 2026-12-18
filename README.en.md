@@ -157,8 +157,7 @@ latent-forge/
 ├── pi_runtime/            # pinned Pi Agent Node sidecar
 ├── docs/                  # design, API, workflow, and operational notes
 ├── data/                  # local datasets, exports, queues, agent state (gitignored)
-├── artifacts/             # disposable experiment outputs (gitignored)
-└── modal/seedvr2/         # optional Modal SeedVR2 deployment
+└── artifacts/             # disposable experiment outputs (gitignored)
 ```
 
 See the Chinese README for the detailed directory tree and environment-specific notes.

@@ -23,6 +23,12 @@ COMFY_DIR = "/opt/ComfyUI"
 MODEL_DIR = "/models/SEEDVR2"
 COMFY_COMMIT = "b15932a526cc935e81ac021feecaa906d42b3cbc"
 SEEDVR2_COMMIT = "4490bd1f482e026674543386bb2a4d176da245b9"
+TORCH_VERSION = "2.14.1"
+TORCHVISION_VERSION = "0.29.1"
+CUDA_WHEEL_TAG = "cu130"
+CUDA_WHEEL_INDEX = "https://download.pytorch.org/whl/cu130"
+CONSTRAINTS_PATH = "/opt/seedvr2-constraints.txt"
+GPU_FALLBACKS = ["L4", "A10G"]
 
 workspace = modal.Volume.from_name("lora-seedvr2-models", create_if_missing=True)
 
@@ -30,18 +36,31 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git", "git-lfs", "libgl1", "libglib2.0-0", "ffmpeg", "build-essential")
     .pip_install(
-        "torch==2.7.1",
-        "torchvision==0.22.1",
-        index_url="https://download.pytorch.org/whl/cu126",
+        f"torch=={TORCH_VERSION}+{CUDA_WHEEL_TAG}",
+        f"torchvision=={TORCHVISION_VERSION}+{CUDA_WHEEL_TAG}",
+        index_url=CUDA_WHEEL_INDEX,
+    )
+    .run_commands(
+        f"printf '%s\\n' 'torch=={TORCH_VERSION}+{CUDA_WHEEL_TAG}' "
+        f"'torchvision=={TORCHVISION_VERSION}+{CUDA_WHEEL_TAG}' > {CONSTRAINTS_PATH}",
     )
     .run_commands(
         f"git clone https://github.com/SurpassHR/ComfyUI-Playground.git {COMFY_DIR}",
         f"cd {COMFY_DIR} && git checkout {COMFY_COMMIT}",
-        f"cd {COMFY_DIR} && python -m pip install -r requirements.txt",
+        f"cd {COMFY_DIR} && python -m pip install --constraint {CONSTRAINTS_PATH} -r requirements.txt",
         f"git clone https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler.git "
         f"{COMFY_DIR}/custom_nodes/seedvr2_videoupscaler",
         f"cd {COMFY_DIR}/custom_nodes/seedvr2_videoupscaler && git checkout {SEEDVR2_COMMIT}",
-        f"cd {COMFY_DIR} && python -m pip install -r custom_nodes/seedvr2_videoupscaler/requirements.txt",
+        f"cd {COMFY_DIR} && python -m pip install --constraint {CONSTRAINTS_PATH} "
+        f"-r custom_nodes/seedvr2_videoupscaler/requirements.txt",
+        (
+            "python -c \"import torch, torchvision; "
+            f"assert torch.__version__ == '{TORCH_VERSION}+{CUDA_WHEEL_TAG}', torch.__version__; "
+            f"assert torchvision.__version__ == '{TORCHVISION_VERSION}+{CUDA_WHEEL_TAG}', "
+            "torchvision.__version__; "
+            "assert torch.version.cuda and torch.version.cuda.startswith('13.'), "
+            "torch.version.cuda\""
+        ),
     )
 )
 
@@ -81,7 +100,7 @@ def _wait_port(port: int, timeout: float = 600.0) -> None:
     raise TimeoutError(f"ComfyUI did not become ready on port {port}")
 
 
-@app.cls(gpu="T4", max_containers=1, scaledown_window=300, startup_timeout=900,
+@app.cls(gpu=GPU_FALLBACKS, max_containers=1, scaledown_window=300, startup_timeout=900,
          volumes={"/models": workspace})
 class ComfyUI:
     @modal.enter()
@@ -94,6 +113,17 @@ class ComfyUI:
             elif model_link.is_dir():
                 shutil.rmtree(model_link)
         model_link.symlink_to(MODEL_DIR, target_is_directory=True)
+        subprocess.run(
+            [
+                "python",
+                "-c",
+                "import torch; cap = torch.cuda.get_device_capability(0); "
+                "print(f'SeedVR2 runtime: torch={torch.__version__} "
+                "cuda={torch.version.cuda} gpu={torch.cuda.get_device_name(0)} "
+                "capability={cap[0]}.{cap[1]}', flush=True)",
+            ],
+            check=True,
+        )
         self.proc = subprocess.Popen(
             ["python", "main.py", "--listen", "0.0.0.0", "--port", "8000",
              "--disable-auto-launch"],

@@ -16,6 +16,7 @@ from ..db import (
     DEFAULT_APP_SETTINGS,
     DEFAULT_PROMPT_SETTINGS,
     DEFAULT_SIDEBAR_ORDER,
+    fetch_collection_sources_map,
     fetch_job_system_stats,
     get_conn,
     get_kv,
@@ -55,8 +56,9 @@ def build_workspace_snapshot() -> dict:
             serialize_asset(r)
             for r in conn.execute("SELECT * FROM assets ORDER BY created_at DESC").fetchall()
         ]
+        sources_map = fetch_collection_sources_map(conn)
         collections = [
-            serialize_collection(r)
+            serialize_collection(r, source_ids=sources_map.get(str(r["id"]), []))
             for r in conn.execute("SELECT * FROM collections ORDER BY created_at ASC").fetchall()
         ]
         collection_names = {c["id"]: c["name"] for c in collections}

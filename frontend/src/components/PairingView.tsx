@@ -99,6 +99,9 @@ export const PairingView: React.FC<PairingViewProps> = ({
     () => i2iCollections.find((c) => c.id === activeCollectionId) || null,
     [i2iCollections, activeCollectionId]
   );
+  const isMergedActive = Boolean(
+    activeCollection && (activeCollection.sourceCollectionIds?.length ?? 0) > 0
+  );
 
   const [pairingState, setPairingState] = useState<PairingState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -282,6 +285,10 @@ export const PairingView: React.FC<PairingViewProps> = ({
   const handleUnpair = useCallback(
     async (pair: PairingPairItem) => {
       if (!activeCollectionId || busy) return;
+      if (pair.isInherited || isMergedActive) {
+        onToast(`合并数据集为只读视图，请前往源数据集“${pair.sourceCollectionName || '子数据集'}”拆开`);
+        return;
+      }
       setBusy(true);
       try {
         const res = await apiClient.deletePairingPair(activeCollectionId, pair.id);
@@ -342,6 +349,10 @@ export const PairingView: React.FC<PairingViewProps> = ({
 
   const handleUploadFiles = useCallback(
     async (side: PairingSide, files: FileList | File[]) => {
+      if (isMergedActive) {
+        onToast('合并数据集为只读视图，不允许直接上传素材，请前往对应源子数据集操作');
+        return;
+      }
       if (!activeCollectionId || files.length === 0) return;
       setBusy(true);
       try {
@@ -405,16 +416,28 @@ export const PairingView: React.FC<PairingViewProps> = ({
   const handleSaveInstruction = useCallback(
     async (pairId: string, instruction: string) => {
       if (!activeCollectionId) return;
+      const targetPair = pairingState?.pairs.find((p) => p.id === pairId);
+      const ownerCollectionId = targetPair?.sourceCollectionId || activeCollectionId;
       try {
-        const res = await apiClient.updatePairingPair(activeCollectionId, pairId, instruction);
-        setPairingState(res);
-        onPairsSynced?.(activeCollectionId, res.pairs);
-        onToast('已保存编辑指令');
+        const res = await apiClient.updatePairingPair(ownerCollectionId, pairId, instruction);
+        if (ownerCollectionId === activeCollectionId) {
+          setPairingState(res);
+          onPairsSynced?.(activeCollectionId, res.pairs);
+        } else {
+          onPairsSynced?.(ownerCollectionId, res.pairs);
+          const refreshed = await apiClient.getPairingState(activeCollectionId);
+          setPairingState(refreshed);
+        }
+        onToast(
+          ownerCollectionId === activeCollectionId
+            ? '已保存编辑指令'
+            : `已同步更新源数据集“${targetPair?.sourceCollectionName || ''}”的指令`
+        );
       } catch (err) {
         onToast(`保存指令失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [activeCollectionId, onToast]
+    [activeCollectionId, onPairsSynced, onToast, pairingState?.pairs]
   );
 
   useEffect(() => {
@@ -604,6 +627,40 @@ export const PairingView: React.FC<PairingViewProps> = ({
         )}
       </div>
 
+      {isMergedActive && activeCollection && (
+        <div className="merged-sources-bar" style={{ marginBottom: 12 }}>
+          <div className="merged-sources-lead">
+            <MaterialIcon name="lock" size={15} style={{ color: '#a8c7fa' }} />
+            <span>
+              动态关联 · 只读 · {activeCollection.sourceCollectionIds?.length || 0} 个子数据集
+            </span>
+            <span className="merged-sources-hint">
+              （合并数据集不允许直接修改或配对，点击子数据集跳转编辑）
+            </span>
+          </div>
+          <div className="merged-sources-chips">
+            {(activeCollection.sourceCollectionIds || []).map((sid) => {
+              const srcCol = collections.find((c) => c.id === sid);
+              const isTrashed = !srcCol || srcCol.trashed;
+              return (
+                <button
+                  key={sid}
+                  type="button"
+                  className={`merged-source-chip ${isTrashed ? 'trashed' : ''}`}
+                  disabled={isTrashed}
+                  onClick={() => {
+                    if (!isTrashed) onSelectCollection(sid);
+                  }}
+                >
+                  <span>{srcCol?.name || sid}</span>
+                  {isTrashed && <span className="merged-source-count">回收站</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {loading && !pairingState ? (
         <div className="pairing-empty-state">
           <span className="pairing-empty-desc">正在加载配对工作区…</span>
@@ -619,15 +676,17 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   点选或拖拽右侧目标图后弹出对比与指令确认，确定后加入已配对条带
                 </span>
               </div>
-              <button
-                type="button"
-                className="pairing-btn"
-                disabled={undoStack.length === 0 || busy}
-                onClick={handleUndo}
-              >
-                <MaterialIcon name="undo" size={15} />
-                <span>撤销 (Ctrl/⌘Z)</span>
-              </button>
+              {!isMergedActive && (
+                <button
+                  type="button"
+                  className="pairing-btn"
+                  disabled={undoStack.length === 0 || busy}
+                  onClick={handleUndo}
+                >
+                  <MaterialIcon name="undo" size={15} />
+                  <span>撤销 (Ctrl/⌘Z)</span>
+                </button>
+              )}
             </div>
 
             {pairs.length === 0 ? (
@@ -640,6 +699,14 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   <div key={pair.id} className="pairing-pair-card">
                     <div className="pairing-pair-meta">
                       <span className="pairing-pair-num">#{pair.pairNumber}</span>
+                      {pair.isInherited && (
+                        <span
+                          className="pair-source-chip"
+                          title={`动态关联自“${pair.sourceCollectionName || '子数据集'}”`}
+                        >
+                          {pair.sourceCollectionName || '关联'}
+                        </span>
+                      )}
                       <span className="pairing-pair-ratio">{pair.startAsset.aspectRatio}</span>
                     </div>
                     <div className="pairing-pair-thumbs">
@@ -663,16 +730,23 @@ export const PairingView: React.FC<PairingViewProps> = ({
                         className="pairing-mini-btn"
                         onClick={() => setCompareModal({ kind: 'existing', pairId: pair.id })}
                       >
-                        对比 / 指令
+                        {isMergedActive ? '只读查看' : '对比 / 指令'}
                       </button>
-                      <button
-                        type="button"
-                        className="pairing-mini-btn danger"
-                        disabled={busy}
-                        onClick={() => handleUnpair(pair)}
-                      >
-                        拆开
-                      </button>
+                      {!isMergedActive && (
+                        <button
+                          type="button"
+                          className="pairing-mini-btn danger"
+                          disabled={busy || Boolean(pair.isInherited)}
+                          title={
+                            pair.isInherited
+                              ? `来自“${pair.sourceCollectionName || '子数据集'}”，请在源数据集中拆开`
+                              : '拆开此配对'
+                          }
+                          onClick={() => handleUnpair(pair)}
+                        >
+                          {pair.isInherited ? '关联' : '拆开'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -681,7 +755,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
           </section>
 
           {/* Fixed-Height Hover Preview Bar (always mounted so pools never jump on hover) */}
-          {(() => {
+          {!isMergedActive && (() => {
             if (selectedStartAsset && hoveredEndAsset) {
               const diff = ratioDiffPct(selectedStartAsset, hoveredEndAsset);
               const ok = diff <= ASPECT_TOLERANCE_PCT;
@@ -747,7 +821,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
           })()}
 
           {/* Dual Pool Split Workspace */}
-          <div className="pairing-pools-grid">
+          {!isMergedActive && <div className="pairing-pools-grid">
             {/* Start Pool */}
             <section
               className={`pairing-panel pairing-pool-panel ${
@@ -1062,7 +1136,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                 </div>
               )}
             </section>
-          </div>
+          </div>}
         </>
       )}
 
@@ -1120,7 +1194,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   >
                     按住看原图 (Space)
                   </button>
-                  {!modalView.isPending && modalView.pair && (
+                  {!modalView.isPending && modalView.pair && !modalView.pair.isInherited && (
                     <button
                       type="button"
                       className="pairing-btn"
@@ -1197,19 +1271,29 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   <input
                     type="text"
                     autoFocus={modalView.isPending}
+                    readOnly={!modalView.isPending && (isMergedActive || Boolean(modalView.pair?.isInherited))}
                     className="pairing-compare-input"
                     value={modalInstruction}
-                    onChange={(e) => setModalInstruction(e.target.value)}
+                    onChange={(e) => {
+                      if (!modalView.isPending && (isMergedActive || Boolean(modalView.pair?.isInherited))) {
+                        return;
+                      }
+                      setModalInstruction(e.target.value);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         if (modalView.isPending) {
                           handleConfirmPendingPair();
-                        } else if (modalView.pair) {
+                        } else if (modalView.pair && !isMergedActive && !modalView.pair.isInherited) {
                           handleSaveInstruction(modalView.pair.id, modalInstruction);
                         }
                       }
                     }}
-                    placeholder="输入编辑指令（留空则导出时回退到 End 图打标内容）…"
+                    placeholder={
+                      !modalView.isPending && (isMergedActive || modalView.pair?.isInherited)
+                        ? '只读视图，请前往对应源子数据集修改指令'
+                        : '输入编辑指令（留空则导出时回退到 End 图打标内容）…'
+                    }
                   />
                   {modalView.isPending && (
                     <button
@@ -1221,21 +1305,36 @@ export const PairingView: React.FC<PairingViewProps> = ({
                       取消
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="editor-primary-pill"
-                    style={{ height: 36, padding: '0 16px', fontSize: 12.5 }}
-                    disabled={busy}
-                    onClick={() => {
-                      if (modalView.isPending) {
-                        handleConfirmPendingPair();
-                      } else if (modalView.pair) {
-                        handleSaveInstruction(modalView.pair.id, modalInstruction);
-                      }
-                    }}
-                  >
-                    {modalView.isPending ? '确认配对' : '保存指令'}
-                  </button>
+                  {!modalView.isPending && (isMergedActive || modalView.pair?.isInherited) ? (
+                    <button
+                      type="button"
+                      className="editor-primary-pill"
+                      style={{ height: 36, padding: '0 16px', fontSize: 12.5 }}
+                      onClick={() => {
+                        const targetId = modalView.pair?.sourceCollectionId;
+                        setCompareModal(null);
+                        if (targetId) onSelectCollection(targetId);
+                      }}
+                    >
+                      前往源数据集
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="editor-primary-pill"
+                      style={{ height: 36, padding: '0 16px', fontSize: 12.5 }}
+                      disabled={busy}
+                      onClick={() => {
+                        if (modalView.isPending) {
+                          handleConfirmPendingPair();
+                        } else if (modalView.pair) {
+                          handleSaveInstruction(modalView.pair.id, modalInstruction);
+                        }
+                      }}
+                    >
+                      {modalView.isPending ? '确认配对' : '保存指令'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

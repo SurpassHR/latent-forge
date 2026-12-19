@@ -48,6 +48,7 @@ class CollectionCreateIn(BaseModel):
     name: str = "未命名的集合"
     parentId: str | None = None
     datasetType: DatasetType = "normal"
+    sourceCollectionIds: list[str] | None = None
 
 
 class CollectionFromSelectionIn(BaseModel):
@@ -66,6 +67,7 @@ class CollectionPatchIn(BaseModel):
     triggerWord: str | None = None
     scheme: Literal["anime_character", "real_person", "style", "scenery"] | None = None
     captionMode: Literal["long", "short", "tags"] | None = None
+    sourceCollectionIds: list[str] | None = None
 
 
 class CollectionExportIn(BaseModel):

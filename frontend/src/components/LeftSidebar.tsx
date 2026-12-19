@@ -1,12 +1,22 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import {
   getDatasetTypeMeta,
   type ActiveRoute,
   type CollectionItem,
+  type CollectionSortConfig,
+  type CollectionSortField,
   type ServerInstance,
   type SidebarNavItemId,
 } from '../types/flow';
+
+const SIDEBAR_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }> = [
+  { field: 'updated', label: '修改日期' },
+  { field: 'created', label: '创建日期' },
+  { field: 'name', label: '名称' },
+  { field: 'type', label: '数据集类型' },
+  { field: 'count', label: '素材数量' },
+];
 
 interface LeftSidebarProps {
   route: ActiveRoute;
@@ -36,6 +46,9 @@ interface LeftSidebarProps {
   onOpenTrash: () => void;
   onCollectionContextMenu: (e: React.MouseEvent, colId: string) => void;
   getCollectionCoverUrl: (id: string) => string | undefined;
+  collectionSort?: CollectionSortConfig;
+  onCollectionSortChange?: (next: CollectionSortConfig) => void;
+  sortCollections?: (list: CollectionItem[]) => CollectionItem[];
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
@@ -66,17 +79,44 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onOpenTrash,
   onCollectionContextMenu,
   getCollectionCoverUrl,
+  collectionSort,
+  onCollectionSortChange,
+  sortCollections,
 }) => {
   const asideRef = useRef<HTMLElement>(null);
+  const sortPopoverRef = useRef<HTMLDivElement>(null);
   const resizeStartRef = useRef<{ y: number; h: number } | null>(null);
   const suppressClickRef = useRef(false);
+  const [sortOpen, setSortOpen] = useState(false);
   const [dragNavId, setDragNavId] = useState<SidebarNavItemId | null>(null);
   const [dropHint, setDropHint] = useState<{
     targetId: SidebarNavItemId;
     position: 'before' | 'after';
   } | null>(null);
 
-  const rootCollections = collections.filter((c) => !c.trashed && c.parentId === null);
+  useEffect(() => {
+    if (!sortOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (sortPopoverRef.current && !sortPopoverRef.current.contains(e.target as Node)) {
+        setSortOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setSortOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [sortOpen]);
+
+  const rawRootCollections = collections.filter((c) => !c.trashed && c.parentId === null);
+  const rootCollections = sortCollections ? sortCollections(rawRootCollections) : rawRootCollections;
   const onlineServers = servers.filter((s) => s.status === 'online').length;
   const anyServerStarting = servers.some((s) => s.status === 'starting' || s.status === 'stopping');
   const serverStatusTone = anyServerStarting ? 'starting' : onlineServers > 0 ? 'online' : 'offline';
@@ -213,6 +253,58 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <>
                 <span className="nav-label">库</span>
                 <div className="nav-row-actions" onClick={(e) => e.stopPropagation()}>
+                  {collectionSort && onCollectionSortChange && (
+                    <div ref={sortPopoverRef} style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        className="mini-icon-btn"
+                        title={`排序：${SIDEBAR_SORT_OPTIONS.find((o) => o.field === collectionSort.field)?.label || '修改日期'}（${collectionSort.direction === 'asc' ? '升序' : '降序'}）`}
+                        aria-label="集合排序"
+                        onClick={() => setSortOpen((v) => !v)}
+                      >
+                        <MaterialIcon name="sort" size={16} />
+                      </button>
+                      {sortOpen && (
+                        <div className="sidebar-sort-popover" role="menu" aria-label="集合排序选项">
+                          {SIDEBAR_SORT_OPTIONS.map((opt) => {
+                            const active = collectionSort.field === opt.field;
+                            return (
+                              <button
+                                key={opt.field}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                className={`sidebar-sort-item ${active ? 'active' : ''}`}
+                                onClick={() => {
+                                  if (active) {
+                                    onCollectionSortChange({
+                                      field: opt.field,
+                                      direction: collectionSort.direction === 'asc' ? 'desc' : 'asc',
+                                    });
+                                  } else {
+                                    onCollectionSortChange({
+                                      field: opt.field,
+                                      direction:
+                                        opt.field === 'name' || opt.field === 'type' ? 'asc' : 'desc',
+                                    });
+                                  }
+                                  setSortOpen(false);
+                                }}
+                              >
+                                <span>{opt.label}</span>
+                                {active && (
+                                  <MaterialIcon
+                                    name={collectionSort.direction === 'asc' ? 'arrow_upward' : 'arrow_downward'}
+                                    size={13}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <button
                     type="button"
                     className="mini-icon-btn"
@@ -249,7 +341,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               style={{ maxHeight: `${libraryTreeHeight}px` }}
             >
               {rootCollections.map((col) => {
-                const children = collections.filter((c) => !c.trashed && c.parentId === col.id);
+                const rawChildren = collections.filter((c) => !c.trashed && c.parentId === col.id);
+                const children = sortCollections ? sortCollections(rawChildren) : rawChildren;
                 const cover = getCollectionCoverUrl(col.id);
                 const isActive = route === 'collection' && activeCollectionId === col.id;
                 const isDrop = dropTargetCollectionId === col.id;
@@ -291,6 +384,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       >
                         {getDatasetTypeMeta(col.datasetType).shortLabel}
                       </span>
+                      {(col.sourceCollectionIds?.length ?? 0) > 0 && (
+                        <span
+                          className="collection-merged-mini"
+                          title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
+                        >
+                          <MaterialIcon name="link" size={11} />
+                        </span>
+                      )}
                       {col.triggerWord && (
                         <span
                           style={{

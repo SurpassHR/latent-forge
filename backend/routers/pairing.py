@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from ..db import get_conn
+from ..db import assert_not_merged_collection, get_conn
 from ..schemas import (
     PairingPairCreateIn,
     PairingPairPatchIn,
@@ -70,6 +70,10 @@ async def upload_pool_files(
         ).fetchone()
         if not col:
             raise HTTPException(status_code=404, detail=f"Collection not found: {collection_id}")
+        try:
+            assert_not_merged_collection(conn, collection_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     created: list[dict[str, Any]] = []
     for f in files:
@@ -125,6 +129,8 @@ def update_pair(
         return pairing_service.update_pair(collection_id, pair_id, body.instruction)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/{collection_id}/pairs/{pair_id}")
@@ -133,3 +139,5 @@ def delete_pair(collection_id: str, pair_id: str) -> dict[str, Any]:
         return pairing_service.delete_pair(collection_id, pair_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

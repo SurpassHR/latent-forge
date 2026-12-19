@@ -7,7 +7,14 @@ import time
 from typing import Any
 import uuid
 
-from ..db import get_conn, serialize_asset, serialize_collection
+from ..db import (
+    assert_not_merged_collection,
+    fetch_collection_source_ids,
+    get_conn,
+    serialize_asset,
+    serialize_collection,
+    touch_collections_updated_at,
+)
 from ..events import event_bus
 from . import dataset_service
 
@@ -92,7 +99,10 @@ def _ensure_i2i_collection(conn, collection_id: str):
             (collection_id,),
         )
         col = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
-        event_bus.publish("collection.updated", {"collection": serialize_collection(col)})
+        event_bus.publish(
+            "collection.updated",
+            {"collection": serialize_collection(col, source_ids=fetch_collection_source_ids(conn, collection_id))},
+        )
     return col
 
 
@@ -115,20 +125,8 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
         (collection_id,),
     ).fetchall()
 
-    pair_rows = conn.execute(
-        """
-        SELECT ip.id AS pair_id, ip.pair_index, ip.instruction, ip.created_at AS pair_created_at,
-               ip.start_asset_id, ip.end_asset_id
-        FROM i2i_pairs ip
-        JOIN assets sa ON sa.id = ip.start_asset_id
-        JOIN assets ea ON ea.id = ip.end_asset_id
-        WHERE ip.collection_id = ?
-          AND sa.trashed = 0 AND sa.kind = 'image'
-          AND ea.trashed = 0 AND ea.kind = 'image'
-        ORDER BY ip.pair_index ASC, ip.created_at ASC
-        """,
-        (collection_id,),
-    ).fetchall()
+    source_ids = fetch_collection_source_ids(conn, collection_id)
+    pair_rows = dataset_service.resolve_i2i_pair_rows(conn, collection_id)
 
     asset_ids_needed = {
         r["start_asset_id"] for r in pair_rows
@@ -142,9 +140,10 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
         ).fetchall():
             pair_asset_map[ar["id"]] = ar
 
-    paired_start_ids = {r["start_asset_id"] for r in pair_rows}
+    own_pair_rows = [r for r in pair_rows if not r["is_inherited"]]
+    paired_start_ids = {r["start_asset_id"] for r in own_pair_rows}
     end_pair_counts: dict[str, int] = {}
-    for r in pair_rows:
+    for r in own_pair_rows:
         end_id = r["end_asset_id"]
         end_pair_counts[end_id] = end_pair_counts.get(end_id, 0) + 1
 
@@ -173,22 +172,28 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
         pairs.append(
             {
                 "id": pr["pair_id"],
-                "pairNumber": f"{int(pr['pair_index']):04d}",
-                "pairIndex": int(pr["pair_index"]),
+                "pairNumber": pr["pair_number"],
+                "pairIndex": int(pr["display_index"]),
                 "startAsset": serialize_asset(s_row),
                 "endAsset": serialize_asset(e_row),
                 "instruction": pr["instruction"] or "",
                 "ratioDiffPct": round(diff, 2),
                 "ratioCompatible": diff <= ASPECT_TOLERANCE * 100.0,
                 "createdAt": int(pr["pair_created_at"]),
+                "sourceCollectionId": pr["owner_collection_id"],
+                "sourceCollectionName": pr["source_collection_name"],
+                "isInherited": bool(pr["is_inherited"]),
             }
         )
 
     end_used = sum(1 for row in end_pool if end_pair_counts.get(row["id"], 0) > 0)
     end_unused = len(end_pool) - end_used
+    inherited_count = sum(1 for pr in pairs if pr["isInherited"])
 
     return {
-        "collection": serialize_collection(col),
+        "collection": serialize_collection(col, source_ids=source_ids),
+        "isMerged": bool(source_ids),
+        "sourceCollectionIds": source_ids,
         "startPool": start_pool,
         "endPool": end_pool,
         "pairs": pairs,
@@ -201,6 +206,8 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
             "endUsed": end_used,
             "endAvailable": len(end_pool),
             "paired": len(pairs),
+            "ownPaired": len(pairs) - inherited_count,
+            "inheritedPaired": inherited_count,
         },
     }
 
@@ -249,6 +256,7 @@ def add_pool_assets(collection_id: str, side: str, asset_ids: list[str]) -> dict
     clean_ids = list(dict.fromkeys([aid for aid in asset_ids if aid]))
 
     with get_conn() as conn:
+        assert_not_merged_collection(conn, collection_id)
         _ensure_i2i_collection(conn, collection_id)
         if clean_ids:
             placeholders = ",".join("?" for _ in clean_ids)
@@ -271,6 +279,7 @@ def add_pool_assets(collection_id: str, side: str, asset_ids: list[str]) -> dict
                     """,
                     (f"pool_{uuid.uuid4().hex[:10]}", collection_id, side, aid, now_ms + idx),
                 )
+            touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
 
@@ -316,6 +325,7 @@ def remove_pool_asset(collection_id: str, side: str, asset_id: str) -> dict[str,
         ).fetchone()
         if not col:
             raise KeyError(f"Collection not found: {collection_id}")
+        assert_not_merged_collection(conn, collection_id)
         in_pair = conn.execute(
             f"SELECT id FROM i2i_pairs WHERE collection_id = ? AND {col_name} = ?",
             (collection_id, asset_id),
@@ -326,6 +336,7 @@ def remove_pool_asset(collection_id: str, side: str, asset_id: str) -> dict[str,
             "DELETE FROM i2i_pool_items WHERE collection_id = ? AND side = ? AND asset_id = ?",
             (collection_id, side, asset_id),
         )
+        touch_collections_updated_at(conn, [collection_id])
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
 
@@ -341,6 +352,7 @@ def create_pair(
 ) -> dict[str, Any]:
     now_ms = int(time.time() * 1000)
     with get_conn() as conn:
+        assert_not_merged_collection(conn, collection_id)
         _ensure_i2i_collection(conn, collection_id)
         start_row = conn.execute(
             "SELECT * FROM assets WHERE id = ? AND trashed = 0 AND kind = 'image'",
@@ -410,6 +422,7 @@ def create_pair(
                     "该 Start 已经配对，同一集合内每张 Start 只能使用一次"
                 ) from exc
             raise
+        touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
 
@@ -419,6 +432,7 @@ def create_pair(
 
 def update_pair(collection_id: str, pair_id: str, instruction: str) -> dict[str, Any]:
     with get_conn() as conn:
+        assert_not_merged_collection(conn, collection_id)
         row = conn.execute(
             "SELECT id FROM i2i_pairs WHERE id = ? AND collection_id = ?",
             (pair_id, collection_id),
@@ -429,6 +443,7 @@ def update_pair(collection_id: str, pair_id: str, instruction: str) -> dict[str,
             "UPDATE i2i_pairs SET instruction = ? WHERE id = ? AND collection_id = ?",
             (str(instruction or "").strip(), pair_id, collection_id),
         )
+        touch_collections_updated_at(conn, [collection_id])
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
 
@@ -438,6 +453,7 @@ def update_pair(collection_id: str, pair_id: str, instruction: str) -> dict[str,
 
 def delete_pair(collection_id: str, pair_id: str) -> dict[str, Any]:
     with get_conn() as conn:
+        assert_not_merged_collection(conn, collection_id)
         row = conn.execute(
             "SELECT id FROM i2i_pairs WHERE id = ? AND collection_id = ?",
             (pair_id, collection_id),
@@ -448,6 +464,7 @@ def delete_pair(collection_id: str, pair_id: str) -> dict[str, Any]:
             "DELETE FROM i2i_pairs WHERE id = ? AND collection_id = ?",
             (pair_id, collection_id),
         )
+        touch_collections_updated_at(conn, [collection_id])
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
 

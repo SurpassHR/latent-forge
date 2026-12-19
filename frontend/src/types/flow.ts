@@ -16,6 +16,13 @@ export type SidebarNavItemId = 'library' | 'pairing' | 'training' | 'servers';
 export type EditorSubMode = 'view' | 'edit' | 'crop';
 export type CropPreset = '16:9' | '9:16' | '1:1' | '2:3' | '3:4' | 'free';
 export type SortMode = 'newest' | 'oldest' | 'title-asc' | 'title-desc';
+export type CollectionSortField = 'updated' | 'created' | 'name' | 'type' | 'count';
+export type SortDirection = 'asc' | 'desc';
+
+export interface CollectionSortConfig {
+  field: CollectionSortField;
+  direction: SortDirection;
+}
 
 export type ImageModelId = 'flux-dev' | 'sdxl-base';
 export type VideoModelId = 'wan-2.1';
@@ -112,6 +119,7 @@ export interface MediaAsset {
   ingredientIds?: string[];
   thumbnailUrl: string;
   originalThumbnailUrl?: string;
+  sha256?: string | null;
   previewTint?: string;
   favorite: boolean;
   collectionId: string | null; // null = root library
@@ -142,6 +150,7 @@ export interface CollectionItem {
   favorite: boolean;
   dateGroup: string;
   createdAt: number;
+  updatedAt?: number;
   trashed: boolean;
   expanded?: boolean;
 
@@ -150,6 +159,7 @@ export interface CollectionItem {
   triggerWord?: string;
   scheme?: DatasetScheme;
   captionMode?: CaptionMode;
+  sourceCollectionIds?: string[];
 }
 
 export interface AppSettings {
@@ -157,6 +167,7 @@ export interface AppSettings {
   gridSize: GridSize;
   showTileDetails: boolean;
   clearPromptOnSubmit: boolean;
+  collectionSort?: CollectionSortConfig;
 }
 
 export interface AdvancedFilters {
@@ -269,8 +280,23 @@ export interface FizgigLauncherConfig {
   stop_timeout_seconds: number;
 }
 
+export interface ColabFizgigConfig {
+  colab_server_id: string;
+  local_port: number;
+  remote_port: number;
+  drive_mount: boolean;
+  drive_cache_dir: string;
+  model_families: string;
+  prefetch_models: boolean;
+  ssh_identity: string;
+  auto_stop_after_train: boolean;
+  modal_project_dir: string;
+}
+
 export interface FizgigServerConfig {
+  launcher_mode?: 'ssh' | 'colab';
   launcher: FizgigLauncherConfig;
+  colab_fizgig?: ColabFizgigConfig;
 }
 
 export interface ModalServerConfig {
@@ -322,7 +348,10 @@ export interface ModalRuntimeState {
   fizgigUrl?: string;
   tunnelActive?: boolean;
   driveMounted?: boolean;
+  driveAuthWaiting?: boolean;
   driveCacheDir?: string;
+  colabServerId?: string;
+  colabServerName?: string;
 }
 
 export interface ComfyServerConfig {
@@ -813,6 +842,9 @@ export interface PairingPairItem {
   ratioDiffPct: number;
   ratioCompatible: boolean;
   createdAt: number;
+  sourceCollectionId?: string;
+  sourceCollectionName?: string;
+  isInherited?: boolean;
 }
 
 export interface PairingProjectSummary {
@@ -841,10 +873,15 @@ export interface ResolvedI2IPair {
   startAsset: MediaAsset;
   endAsset: MediaAsset;
   instruction: string;
+  sourceCollectionId?: string;
+  sourceCollectionName?: string;
+  isInherited?: boolean;
 }
 
 export interface PairingState {
   collection: CollectionItem;
+  isMerged?: boolean;
+  sourceCollectionIds?: string[];
   startPool: MediaAsset[];
   endPool: MediaAsset[];
   pairs: PairingPairItem[];
@@ -857,6 +894,8 @@ export interface PairingState {
     endUsed: number;
     endAvailable: number;
     paired: number;
+    ownPaired?: number;
+    inheritedPaired?: number;
   };
   createdPairId?: string;
 }

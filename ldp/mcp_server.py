@@ -723,8 +723,14 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
         )
         return {k: asset.get(k) for k in keys if k in asset}
 
-    def _descendant_collection_ids(collections: list[dict], root_id: str) -> list[str]:
+    def _descendant_collection_ids(
+        collections: list[dict],
+        root_id: str,
+        *,
+        include_sources: bool = True,
+    ) -> list[str]:
         children_map: dict[str, list[str]] = {}
+        sources_map: dict[str, list[str]] = {}
         known_ids: set[str] = set()
         for col in collections:
             cid = str(col.get("id") or "")
@@ -734,6 +740,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             pid = col.get("parentId")
             if pid:
                 children_map.setdefault(str(pid), []).append(cid)
+            if include_sources:
+                for sid in col.get("sourceCollectionIds") or []:
+                    if sid:
+                        sources_map.setdefault(cid, []).append(str(sid))
         if root_id not in known_ids:
             raise ValueError(f"未找到集合：{root_id}")
         result: list[str] = []
@@ -746,7 +756,53 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             seen.add(cur)
             result.append(cur)
             queue.extend(children_map.get(cur, []))
+            if include_sources:
+                for sid in sources_map.get(cur, []):
+                    if sid in known_ids and sid not in seen:
+                        queue.append(sid)
         return result
+
+    def _resolved_collection_counts(
+        collections: list[dict],
+        assets: list[dict],
+        pairs: list[dict],
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        col_by_id = {str(c.get("id") or ""): c for c in collections if c.get("id")}
+        direct_assets: dict[str, set[str]] = {}
+        for a in assets:
+            if a.get("trashed"):
+                continue
+            cid = a.get("collectionId")
+            aid = a.get("id")
+            if cid and aid:
+                direct_assets.setdefault(str(cid), set()).add(str(aid))
+        direct_pairs: dict[str, list[tuple[str, str]]] = {}
+        for p in pairs:
+            cid = p.get("collectionId")
+            sid = str(p.get("startAssetId") or "")
+            eid = str(p.get("endAssetId") or "")
+            if cid and sid and eid:
+                direct_pairs.setdefault(str(cid), []).append((sid, eid))
+
+        asset_counts: dict[str, int] = {}
+        pair_counts: dict[str, int] = {}
+        for cid, col in col_by_id.items():
+            if col.get("trashed"):
+                continue
+            src_ids = [str(s) for s in (col.get("sourceCollectionIds") or []) if s]
+            if not src_ids:
+                asset_counts[cid] = len(direct_assets.get(cid, set()))
+                pair_counts[cid] = len(direct_pairs.get(cid, []))
+                continue
+            chain = _descendant_collection_ids(collections, cid, include_sources=True)
+            merged_assets: set[str] = set()
+            merged_pairs: set[tuple[str, str]] = set()
+            for member_id in chain:
+                merged_assets.update(direct_assets.get(member_id, set()))
+                merged_pairs.update(direct_pairs.get(member_id, []))
+            asset_counts[cid] = len(merged_assets)
+            pair_counts[cid] = len(merged_pairs)
+        return asset_counts, pair_counts
 
     def _resolve_target_asset_ids(
         asset_ids: list[str] | None,
@@ -811,17 +867,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             servers = ws.get("servers") or []
             jobs = ws.get("trainingJobs") or []
 
-            asset_counts_by_col: dict[str, int] = {}
+            asset_counts_by_col, pair_counts_by_col = _resolved_collection_counts(
+                collections, assets, pairs
+            )
             active_assets = [a for a in assets if not a.get("trashed")]
-            for a in active_assets:
-                cid = a.get("collectionId")
-                if cid:
-                    asset_counts_by_col[cid] = asset_counts_by_col.get(cid, 0) + 1
-            pair_counts_by_col: dict[str, int] = {}
-            for p in pairs:
-                cid = p.get("collectionId")
-                if cid:
-                    pair_counts_by_col[cid] = pair_counts_by_col.get(cid, 0) + 1
 
             return {
                 "projectTitle": ws.get("projectTitle"),
@@ -876,28 +925,20 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             }
 
         @tool("列出工作区集合（含资产数、I2I 配对数、trigger/scheme/captionMode）；"
-              "可按 include_trashed 与 dataset_type (t2i|t2i_val|i2i|i2i_val) 过滤。")
+              "可按 include_trashed 与 dataset_type (normal|t2i|t2i_val|i2i|i2i_val) 过滤。")
         def studio_list_collections(
             include_trashed: bool = False, dataset_type: str = ""
         ) -> dict:
-            valid_types = {"t2i", "t2i_val", "i2i", "i2i_val"}
+            valid_types = {"normal", "t2i", "t2i_val", "i2i", "i2i_val"}
             if dataset_type and dataset_type not in valid_types:
-                raise ValueError("dataset_type 只能是 t2i / t2i_val / i2i / i2i_val")
+                raise ValueError("dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val")
             ws = client.workspace()
+            collections = ws.get("collections") or []
             assets = ws.get("assets") or []
             pairs = ws.get("i2iPairs") or []
-            asset_counts: dict[str, int] = {}
-            for a in assets:
-                if not a.get("trashed") and a.get("collectionId"):
-                    cid = a["collectionId"]
-                    asset_counts[cid] = asset_counts.get(cid, 0) + 1
-            pair_counts: dict[str, int] = {}
-            for p in pairs:
-                cid = p.get("collectionId")
-                if cid:
-                    pair_counts[cid] = pair_counts.get(cid, 0) + 1
+            asset_counts, pair_counts = _resolved_collection_counts(collections, assets, pairs)
             items = []
-            for c in ws.get("collections") or []:
+            for c in collections:
                 if not include_trashed and c.get("trashed"):
                     continue
                 if dataset_type and c.get("datasetType") != dataset_type:
@@ -909,16 +950,16 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 })
             return {"count": len(items), "collections": items}
 
-        @tool("创建集合（支持 dataset_type=t2i|t2i_val|i2i|i2i_val 与 parent_id）；"
+        @tool("创建集合（支持 dataset_type=normal|t2i|t2i_val|i2i|i2i_val 与 parent_id）；"
               "非 i2i 训练集可同时传 asset_ids 直接从选中资产建集。")
         def studio_create_collection(
             name: str,
-            dataset_type: str = "t2i",
+            dataset_type: str = "normal",
             parent_id: str | None = None,
             asset_ids: list[str] | None = None,
         ) -> dict:
-            if dataset_type not in {"t2i", "t2i_val", "i2i", "i2i_val"}:
-                raise ValueError("dataset_type 只能是 t2i / t2i_val / i2i / i2i_val")
+            if dataset_type not in {"normal", "t2i", "t2i_val", "i2i", "i2i_val"}:
+                raise ValueError("dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val")
             if asset_ids:
                 if dataset_type == "i2i":
                     raise ValueError(

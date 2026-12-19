@@ -280,3 +280,46 @@ def test_colab_runtime_unauthenticated_probe_and_start(tmp_path: Path) -> None:
     assert st["phase"] == "error"
     assert st["authenticated"] is False
     assert "sessions" in st["auth_hint"]
+
+
+def test_colab_runtime_reuses_existing_session_on_allocation_refused(tmp_path: Path) -> None:
+    cli = _make_fake_cli(tmp_path)
+    state_dir = tmp_path / "rt-reuse"
+    state_dir.mkdir()
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "latent-forge",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+        "auto_stop": True,
+        "idle_timeout_minutes": 60,
+        "startup_timeout_seconds": 30,
+    }
+    probe_json = (
+        f"{colab_runtime.PROBE_MARKER}"
+        + json.dumps({"device": "NVIDIA L4", "gpu_name": "NVIDIA L4", "accelerator_kind": "gpu"})
+    )
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: cfg,
+        create_session=lambda c, on_line: (
+            1,
+            "[colab] Creating session 'latent-forge'... [colab] Allocation refused (precondition failed). Too many active sessions.",
+        ),
+        stop_session=lambda c: (0, "stopped"),
+        probe_session=lambda c: (0, probe_json),
+        list_sessions=lambda c: (
+            0,
+            "[latent-forge] gpu-l4-s-test | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+        ),
+        get_usage=lambda c: (0, ""),
+        get_url=lambda c: (0, "https://colab.research.google.com/notebooks/test"),
+        autostart=False,
+        probe_interval=0.02,
+    )
+
+    rt.start(wait=True)
+    st = rt.status()
+    assert st["phase"] == "ready"
+    assert st["device"] == "NVIDIA L4"
+    assert any("直接复用" in line for line in st["logs"])

@@ -152,6 +152,7 @@ export const CollectionTransferModal: React.FC<CollectionTransferModalProps> = (
     return collections.filter((c) => {
       if (c.trashed) return false;
       if (excludeCollectionId && c.id === excludeCollectionId) return false;
+      if (direction === 'push' && (c.sourceCollectionIds?.length ?? 0) > 0) return false;
       if (direction === 'pull' && getCollectionAssetCount(c.id) === 0) return false;
       if (!q) return true;
       const hay = `${c.name} ${c.triggerWord || ''}`.toLowerCase();

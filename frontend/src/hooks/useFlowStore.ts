@@ -17,6 +17,7 @@ import {
   type AppSettings,
   type CaptionMode,
   type CollectionItem,
+  type CollectionSortConfig,
   type CropBox,
   type DatasetScheme,
   type DatasetType,
@@ -40,6 +41,95 @@ import {
 } from '../types/flow';
 
 const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
+
+const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
+const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
+  'library',
+  'collection',
+  'pairing',
+  'training',
+  'servers',
+  'import',
+  'trash',
+  'edit',
+]);
+const VALID_EDITOR_SUB_MODES = new Set<EditorSubMode>(['view', 'edit', 'crop']);
+
+interface StoredNavState {
+  route: ActiveRoute;
+  activeCollectionId: string | null;
+  activePairingCollectionId: string | null;
+  editingAssetId: string | null;
+  editorSubMode: EditorSubMode;
+}
+
+const DEFAULT_NAV_STATE: StoredNavState = {
+  route: 'library',
+  activeCollectionId: null,
+  activePairingCollectionId: null,
+  editingAssetId: null,
+  editorSubMode: 'view',
+};
+
+function readStoredNavState(): StoredNavState {
+  if (typeof window === 'undefined') return DEFAULT_NAV_STATE;
+  try {
+    const raw = window.localStorage.getItem(NAV_STATE_STORAGE_KEY);
+    if (!raw) return DEFAULT_NAV_STATE;
+    const parsed = JSON.parse(raw) as Partial<StoredNavState>;
+    const route =
+      typeof parsed.route === 'string' && VALID_ACTIVE_ROUTES.has(parsed.route as ActiveRoute)
+        ? (parsed.route as ActiveRoute)
+        : 'library';
+    const editorSubMode =
+      typeof parsed.editorSubMode === 'string' &&
+      VALID_EDITOR_SUB_MODES.has(parsed.editorSubMode as EditorSubMode)
+        ? (parsed.editorSubMode as EditorSubMode)
+        : 'view';
+    const activeCollectionId =
+      typeof parsed.activeCollectionId === 'string' && parsed.activeCollectionId.trim()
+        ? parsed.activeCollectionId
+        : null;
+    const activePairingCollectionId =
+      typeof parsed.activePairingCollectionId === 'string' &&
+      parsed.activePairingCollectionId.trim()
+        ? parsed.activePairingCollectionId
+        : null;
+    const editingAssetId =
+      typeof parsed.editingAssetId === 'string' && parsed.editingAssetId.trim()
+        ? parsed.editingAssetId
+        : null;
+    if (route === 'collection' && !activeCollectionId) {
+      return { ...DEFAULT_NAV_STATE, activePairingCollectionId };
+    }
+    if (route === 'edit' && !editingAssetId) {
+      return {
+        ...DEFAULT_NAV_STATE,
+        route: activeCollectionId ? 'collection' : 'library',
+        activeCollectionId,
+        activePairingCollectionId,
+      };
+    }
+    return {
+      route,
+      activeCollectionId,
+      activePairingCollectionId,
+      editingAssetId,
+      editorSubMode,
+    };
+  } catch {
+    return DEFAULT_NAV_STATE;
+  }
+}
+
+function writeStoredNavState(state: StoredNavState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(NAV_STATE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
 
 function normalizeSidebarOrder(raw?: SidebarNavItemId[]): SidebarNavItemId[] {
   const valid: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
@@ -75,6 +165,19 @@ const DEFAULT_FILTERS: AdvancedFilters = {
   resolutions: [],
   forgeStates: [],
   sortBy: 'newest',
+};
+
+const DEFAULT_COLLECTION_SORT: CollectionSortConfig = {
+  field: 'updated',
+  direction: 'desc',
+};
+
+const DATASET_TYPE_SORT_RANK: Record<DatasetType, number> = {
+  t2i: 0,
+  i2i: 1,
+  t2i_val: 2,
+  i2i_val: 3,
+  normal: 4,
 };
 
 function syncAssetsWithUpscaleJob(
@@ -160,13 +263,31 @@ export function useFlowStore() {
     INITIAL_AGENT_SESSIONS[0]?.id || 'ses-default-1'
   );
 
-  // Navigation & UI state
-  const [route, setRoute] = useState<ActiveRoute>('library');
-  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
-  const [activePairingCollectionId, setActivePairingCollectionId] = useState<string | null>(null);
+  // Navigation & UI state (persisted across reloads)
+  const initialNav = useMemo(() => readStoredNavState(), []);
+  const [route, setRoute] = useState<ActiveRoute>(initialNav.route);
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(
+    initialNav.activeCollectionId
+  );
+  const [activePairingCollectionId, setActivePairingCollectionId] = useState<string | null>(
+    initialNav.activePairingCollectionId
+  );
   const [pairingRefreshTick, setPairingRefreshTick] = useState(0);
-  const [editingAssetId, setEditingAssetId] = useState<string | null>(null);
-  const [editorSubMode, setEditorSubMode] = useState<EditorSubMode>('view');
+  const [editingAssetId, setEditingAssetId] = useState<string | null>(initialNav.editingAssetId);
+  const [editorSubMode, setEditorSubMode] = useState<EditorSubMode>(initialNav.editorSubMode);
+  const navStateRef = useRef<StoredNavState>(initialNav);
+
+  useEffect(() => {
+    const next: StoredNavState = {
+      route,
+      activeCollectionId,
+      activePairingCollectionId,
+      editingAssetId,
+      editorSubMode,
+    };
+    navStateRef.current = next;
+    writeStoredNavState(next);
+  }, [route, activeCollectionId, activePairingCollectionId, editingAssetId, editorSubMode]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [libraryTreeExpanded, setLibraryTreeExpanded] = useState(true);
   const [libraryTreeHeight, setLibraryTreeHeight] = useState(250);
@@ -282,6 +403,30 @@ export function useFlowStore() {
         if (!active) return;
         hydratedRef.current = true;
         applySnapshot(snap);
+        const nav = navStateRef.current;
+        const liveCollections = new Set(
+          (snap.collections || []).filter((c) => !c.trashed).map((c) => c.id)
+        );
+        const liveAssets = new Set(
+          (snap.assets || []).filter((a) => !a.trashed).map((a) => a.id)
+        );
+        const validCollectionId =
+          nav.activeCollectionId && liveCollections.has(nav.activeCollectionId)
+            ? nav.activeCollectionId
+            : null;
+        if (nav.activeCollectionId && !validCollectionId) {
+          setActiveCollectionId(null);
+        }
+        if (nav.activePairingCollectionId && !liveCollections.has(nav.activePairingCollectionId)) {
+          setActivePairingCollectionId(null);
+        }
+        if (nav.route === 'collection' && !validCollectionId) {
+          setRoute('library');
+        } else if (nav.route === 'edit' && (!nav.editingAssetId || !liveAssets.has(nav.editingAssetId))) {
+          setEditingAssetId(null);
+          setEditorSubMode('view');
+          setRoute(validCollectionId ? 'collection' : 'library');
+        }
         const hasActiveJob = (snap.trainingJobs || []).some(
           (j) =>
             j.phase === 'modal_starting' ||
@@ -451,18 +596,86 @@ export function useFlowStore() {
     [collections]
   );
 
+  const getEffectiveCollectionIds = useCallback(
+    (rootId: string, includeSources = true): string[] => {
+      const colById = new Map(collections.map((c) => [c.id, c]));
+      const result: string[] = [];
+      const seen = new Set<string>();
+      const queue = [rootId];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        if (seen.has(curr)) continue;
+        const col = colById.get(curr);
+        if (curr !== rootId && (!col || col.trashed)) continue;
+        seen.add(curr);
+        result.push(curr);
+        for (const child of collections) {
+          if (!child.trashed && child.parentId === curr && !seen.has(child.id)) {
+            queue.push(child.id);
+          }
+        }
+        if (includeSources && col?.sourceCollectionIds?.length) {
+          for (const srcId of col.sourceCollectionIds) {
+            const srcCol = colById.get(srcId);
+            if (srcCol && !srcCol.trashed && !seen.has(srcId)) {
+              queue.push(srcId);
+            }
+          }
+        }
+      }
+      return result;
+    },
+    [collections]
+  );
+
+  const getResolvedCollectionAssets = useCallback(
+    (collectionId: string, deduplicateSha256?: boolean): MediaAsset[] => {
+      const col = collections.find((c) => c.id === collectionId);
+      const shouldDedup =
+        deduplicateSha256 ?? ((col?.sourceCollectionIds?.length ?? 0) > 0);
+      const effIds = getEffectiveCollectionIds(collectionId, true);
+      if (effIds.length === 0) return [];
+      const priority = new Map<string, number>();
+      effIds.forEach((id, idx) => priority.set(id, idx));
+      const matched = assets.filter(
+        (a) => !a.trashed && a.collectionId && priority.has(a.collectionId)
+      );
+      matched.sort((a, b) => {
+        const pa = priority.get(a.collectionId || '') ?? 999999;
+        const pb = priority.get(b.collectionId || '') ?? 999999;
+        if (pa !== pb) return pa - pb;
+        return a.createdAt - b.createdAt;
+      });
+      if (!shouldDedup) return matched;
+      const out: MediaAsset[] = [];
+      const seenShas = new Set<string>();
+      for (const a of matched) {
+        const sha = (a.sha256 || '').trim();
+        if (sha) {
+          if (seenShas.has(sha)) continue;
+          seenShas.add(sha);
+        }
+        out.push(a);
+      }
+      return out;
+    },
+    [assets, collections, getEffectiveCollectionIds]
+  );
+
   const syncCollectionI2IPairs = useCallback(
     (collectionId: string, pairs: PairingPairItem[]) => {
-      const nextRows: I2IPairRef[] = pairs.map((p) => ({
-        id: p.id,
-        collectionId,
-        pairNumber: p.pairNumber,
-        pairIndex: p.pairIndex,
-        startAssetId: p.startAsset.id,
-        endAssetId: p.endAsset.id,
-        instruction: p.instruction || '',
-        createdAt: p.createdAt,
-      }));
+      const nextRows: I2IPairRef[] = pairs
+        .filter((p) => !p.isInherited)
+        .map((p) => ({
+          id: p.id,
+          collectionId,
+          pairNumber: p.pairNumber,
+          pairIndex: p.pairIndex,
+          startAssetId: p.startAsset.id,
+          endAssetId: p.endAsset.id,
+          instruction: p.instruction || '',
+          createdAt: p.createdAt,
+        }));
       setI2IPairs((prev) => [
         ...prev.filter((r) => r.collectionId !== collectionId),
         ...nextRows,
@@ -473,29 +686,77 @@ export function useFlowStore() {
 
   const getResolvedCollectionPairs = useCallback(
     (collectionId: string): ResolvedI2IPair[] => {
+      const colById = new Map(collections.map((c) => [c.id, c]));
+      const orderedIds: string[] = [];
+      const seenCols = new Set<string>();
+      const queue = [collectionId];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        if (seenCols.has(curr)) continue;
+        const col = colById.get(curr);
+        if (curr !== collectionId && (!col || col.trashed)) continue;
+        seenCols.add(curr);
+        orderedIds.push(curr);
+        if (col?.sourceCollectionIds?.length) {
+          for (const srcId of col.sourceCollectionIds) {
+            const srcCol = colById.get(srcId);
+            if (srcCol && !srcCol.trashed && !seenCols.has(srcId)) {
+              queue.push(srcId);
+            }
+          }
+        }
+      }
+      const priority = new Map<string, number>();
+      orderedIds.forEach((id, idx) => priority.set(id, idx));
+
       const byId = new Map<string, MediaAsset>();
       for (const a of assets) {
         if (!a.trashed && a.kind === 'image') byId.set(a.id, a);
       }
+
+      const relevant = i2iPairs.filter((ref) => priority.has(ref.collectionId));
+      relevant.sort((a, b) => {
+        const pa = priority.get(a.collectionId) ?? 999999;
+        const pb = priority.get(b.collectionId) ?? 999999;
+        if (pa !== pb) return pa - pb;
+        return a.pairIndex - b.pairIndex;
+      });
+
       const out: ResolvedI2IPair[] = [];
-      for (const ref of i2iPairs) {
-        if (ref.collectionId !== collectionId) continue;
+      const seenIdPairs = new Set<string>();
+      const seenShaPairs = new Set<string>();
+      const isMerged = orderedIds.length > 1;
+      for (const ref of relevant) {
         const startAsset = byId.get(ref.startAssetId);
         const endAsset = byId.get(ref.endAssetId);
         if (!startAsset || !endAsset) continue;
+        const idKey = `${startAsset.id}::${endAsset.id}`;
+        const sSha = (startAsset.sha256 || '').trim();
+        const eSha = (endAsset.sha256 || '').trim();
+        const shaKey = sSha && eSha ? `${sSha}::${eSha}` : '';
+        if (isMerged) {
+          if (seenIdPairs.has(idKey)) continue;
+          if (shaKey && seenShaPairs.has(shaKey)) continue;
+          seenIdPairs.add(idKey);
+          if (shaKey) seenShaPairs.add(shaKey);
+        }
+        const displayIdx = out.length + 1;
+        const isInherited = ref.collectionId !== collectionId;
         out.push({
           id: ref.id,
-          pairNumber: ref.pairNumber,
-          pairIndex: ref.pairIndex,
+          pairNumber: isMerged ? String(displayIdx).padStart(4, '0') : ref.pairNumber,
+          pairIndex: isMerged ? displayIdx : ref.pairIndex,
           startAsset,
           endAsset,
           instruction: ref.instruction || '',
+          sourceCollectionId: ref.collectionId,
+          sourceCollectionName: colById.get(ref.collectionId)?.name || '',
+          isInherited,
         });
       }
-      out.sort((a, b) => a.pairIndex - b.pairIndex);
       return out;
     },
-    [assets, i2iPairs]
+    [assets, collections, i2iPairs]
   );
 
   const getCollectionAssetCount = useCallback(
@@ -503,12 +764,11 @@ export function useFlowStore() {
       const col = collections.find((c) => c.id === collectionId);
       if (col?.datasetType === 'i2i') {
         const pairCount = getResolvedCollectionPairs(collectionId).length;
-        if (pairCount > 0) return pairCount;
+        if (pairCount > 0 || (col.sourceCollectionIds?.length ?? 0) > 0) return pairCount;
       }
-      const ids = new Set(getDescendantCollectionIds(collectionId));
-      return assets.filter((a) => !a.trashed && a.collectionId && ids.has(a.collectionId)).length;
+      return getResolvedCollectionAssets(collectionId).length;
     },
-    [assets, collections, getDescendantCollectionIds, getResolvedCollectionPairs]
+    [collections, getResolvedCollectionAssets, getResolvedCollectionPairs]
   );
 
   const getCollectionCoverUrl = useCallback(
@@ -520,11 +780,10 @@ export function useFlowStore() {
           return pairs[0].endAsset.thumbnailUrl || pairs[0].startAsset.thumbnailUrl;
         }
       }
-      const ids = new Set(getDescendantCollectionIds(collectionId));
-      const found = assets.find((a) => !a.trashed && a.collectionId && ids.has(a.collectionId));
-      return found?.thumbnailUrl;
+      const resolved = getResolvedCollectionAssets(collectionId);
+      return resolved[0]?.thumbnailUrl;
     },
-    [assets, collections, getDescendantCollectionIds, getResolvedCollectionPairs]
+    [collections, getResolvedCollectionAssets, getResolvedCollectionPairs]
   );
 
   const openCollection = useCallback(
@@ -1004,16 +1263,26 @@ export function useFlowStore() {
     async (
       name = '未命名的集合',
       parentId: string | null = activeCollectionId,
-      datasetType: DatasetType = 'normal'
+      datasetType: DatasetType = 'normal',
+      sourceCollectionIds?: string[]
     ) => {
       try {
-        const created = await apiClient.createCollection(name, parentId, datasetType);
+        const created = await apiClient.createCollection(
+          name,
+          parentId,
+          datasetType,
+          sourceCollectionIds
+        );
         setCollections((prev) => upsertById(prev, created, true));
         const meta = getDatasetTypeMeta(datasetType);
+        const mergeSuffix =
+          created.sourceCollectionIds && created.sourceCollectionIds.length > 0
+            ? `（已关联 ${created.sourceCollectionIds.length} 个子数据集）`
+            : '';
         showToast(
           datasetType === 'normal'
-            ? `已创建集合“${created.name}”`
-            : `已创建 ${meta.label}“${created.name}”`
+            ? `已创建集合“${created.name}”${mergeSuffix}`
+            : `已创建 ${meta.label}“${created.name}”${mergeSuffix}`
         );
         return created;
       } catch (err) {
@@ -1294,6 +1563,7 @@ export function useFlowStore() {
         triggerWord?: string;
         scheme?: DatasetScheme;
         captionMode?: CaptionMode;
+        sourceCollectionIds?: string[];
       }
     ) => {
       apiClient
@@ -1507,6 +1777,30 @@ export function useFlowStore() {
         setServers((prev) => upsertById(prev, upd));
       } catch (err) {
         showToast(`切换失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const releaseServerInstance = useCallback(
+    async (id: string) => {
+      try {
+        const upd = await apiClient.releaseServer(id);
+        setServers((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`释放失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const confirmColabDriveAuth = useCallback(
+    async (id: string) => {
+      try {
+        const upd = await apiClient.confirmColabDriveAuth(id);
+        setServers((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`确认授权失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
     [showToast]
@@ -1833,10 +2127,55 @@ export function useFlowStore() {
   );
 
   // Visible filtered assets & collections for current view
+  const collectionSort: CollectionSortConfig = appSettings.collectionSort || DEFAULT_COLLECTION_SORT;
+
+  const setCollectionSort = useCallback(
+    (next: CollectionSortConfig) => {
+      setAppSettings((prev) => ({ ...prev, collectionSort: next }));
+    },
+    [setAppSettings]
+  );
+
+  const sortCollections = useCallback(
+    (list: CollectionItem[]): CollectionItem[] => {
+      const mul = collectionSort.direction === 'asc' ? 1 : -1;
+      return [...list].sort((a, b) => {
+        if (collectionSort.field === 'name') {
+          return (
+            a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }) * mul
+          );
+        }
+        if (collectionSort.field === 'created') {
+          const diff = a.createdAt - b.createdAt;
+          if (diff !== 0) return diff * mul;
+          return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+        }
+        if (collectionSort.field === 'type') {
+          const ra = DATASET_TYPE_SORT_RANK[(a.datasetType || 'normal') as DatasetType] ?? 9;
+          const rb = DATASET_TYPE_SORT_RANK[(b.datasetType || 'normal') as DatasetType] ?? 9;
+          if (ra !== rb) return (ra - rb) * mul;
+          return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+        }
+        if (collectionSort.field === 'count') {
+          const diff = getCollectionAssetCount(a.id) - getCollectionAssetCount(b.id);
+          if (diff !== 0) return diff * mul;
+          return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+        }
+        // Default: 'updated'
+        const ua = a.updatedAt ?? a.createdAt;
+        const ub = b.updatedAt ?? b.createdAt;
+        const diff = ua - ub;
+        if (diff !== 0) return diff * mul;
+        return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+      });
+    },
+    [collectionSort, getCollectionAssetCount]
+  );
+
   const visibleCollections = useMemo(() => {
     if (route === 'trash') return [];
     const targetParent = route === 'collection' ? activeCollectionId : null;
-    return collections.filter((c) => {
+    const filtered = collections.filter((c) => {
       if (c.trashed) return false;
       if (c.parentId !== targetParent) return false;
       if (filterTab === 'image' || filterTab === 'uploaded') {
@@ -1851,14 +2190,29 @@ export function useFlowStore() {
       }
       return true;
     });
-  }, [route, activeCollectionId, collections, filterTab, advancedFilters, searchQuery]);
+    return sortCollections(filtered);
+  }, [route, activeCollectionId, collections, filterTab, advancedFilters, searchQuery, sortCollections]);
 
   const visibleAssets = useMemo(() => {
+    const activeCol =
+      route === 'collection' && activeCollectionId
+        ? collections.find((c) => c.id === activeCollectionId) || null
+        : null;
+    const isMergedView = Boolean(
+      activeCol && (activeCol.sourceCollectionIds?.length ?? 0) > 0 && activeCol.datasetType !== 'i2i'
+    );
+    const mergedSourceSet = isMergedView && activeCol
+      ? new Set(getResolvedCollectionAssets(activeCol.id, true).map((a) => a.id))
+      : null;
     const targetCol = route === 'collection' ? activeCollectionId : null;
     const filtered = assets.filter((a) => {
       if (route === 'trash') return a.trashed;
       if (a.trashed) return false;
-      if (a.collectionId !== targetCol) return false;
+      if (mergedSourceSet) {
+        if (!mergedSourceSet.has(a.id)) return false;
+      } else if (a.collectionId !== targetCol) {
+        return false;
+      }
 
       if (filterTab === 'image' && a.kind !== 'image') return false;
       if (filterTab === 'uploaded' && a.origin !== 'uploaded') return false;
@@ -1919,7 +2273,7 @@ export function useFlowStore() {
     else if (advancedFilters.sortBy === 'title-desc')
       sorted.sort((a, b) => b.title.localeCompare(a.title));
     return sorted;
-  }, [assets, route, activeCollectionId, filterTab, advancedFilters, searchQuery]);
+  }, [assets, collections, route, activeCollectionId, getResolvedCollectionAssets, filterTab, advancedFilters, searchQuery]);
 
   const allActiveAssets = useMemo(() => assets.filter((a) => !a.trashed), [assets]);
   const trashedAssets = useMemo(() => assets.filter((a) => a.trashed), [assets]);
@@ -1974,6 +2328,8 @@ export function useFlowStore() {
     i2iPairs,
     activeCollectionPairs,
     getResolvedCollectionPairs,
+    getResolvedCollectionAssets,
+    getEffectiveCollectionIds,
     syncCollectionI2IPairs,
     appSettings,
     setAppSettings,
@@ -2070,6 +2426,8 @@ export function useFlowStore() {
     servers,
     testServerInstance,
     toggleServerPower,
+    releaseServerInstance,
+    confirmColabDriveAuth,
     selectServerInstance,
     addServerInstance,
     updateServerInstance,
@@ -2099,6 +2457,9 @@ export function useFlowStore() {
     sendAgentMessage,
     executeImport,
     resetDemo,
+    collectionSort,
+    setCollectionSort,
+    sortCollections,
     visibleCollections,
     visibleAssets,
   };

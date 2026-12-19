@@ -4,6 +4,8 @@ import {
   getDatasetTypeMeta,
   type AppSettings,
   type CollectionItem,
+  type CollectionSortConfig,
+  type CollectionSortField,
   type DragState,
   type FilterTab,
   type MarqueeState,
@@ -11,12 +13,29 @@ import {
   type ResolvedI2IPair,
 } from '../types/flow';
 
+const COLLECTION_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }> = [
+  { field: 'updated', label: '修改日期' },
+  { field: 'created', label: '创建日期' },
+  { field: 'name', label: '名称' },
+  { field: 'type', label: '数据集类型' },
+  { field: 'count', label: '素材数量' },
+];
+
+function formatShortDateTime(ts?: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 interface WorkspaceCanvasProps {
   route: 'library' | 'collection';
   filterTab: FilterTab;
   assets: MediaAsset[];
   allActiveAssets: MediaAsset[];
   collections: CollectionItem[];
+  allCollections?: CollectionItem[];
   appSettings: AppSettings;
   selectedIds: string[];
   dragState: DragState;
@@ -50,6 +69,8 @@ interface WorkspaceCanvasProps {
   onUpdateAssetCaption?: (id: string, caption: string) => void;
   getCollectionAssetCount: (id: string) => number;
   getCollectionCoverUrl: (id: string) => string | undefined;
+  collectionSort?: CollectionSortConfig;
+  onCollectionSortChange?: (next: CollectionSortConfig) => void;
 }
 
 const GRID_HEIGHTS = {
@@ -236,6 +257,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   assets,
   allActiveAssets,
   collections,
+  allCollections,
   appSettings,
   selectedIds,
   dragState,
@@ -269,6 +291,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onUpdateAssetCaption,
   getCollectionAssetCount,
   getCollectionCoverUrl,
+  collectionSort,
+  onCollectionSortChange,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [batchValPrompt, setBatchValPrompt] = useState('');
@@ -281,11 +305,34 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     additive: false,
   });
   const [detailAssetId, setDetailAssetId] = useState<string | null>(null);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
   const initialSelectedBeforeMarquee = useRef<string[]>([]);
   const lastClickedIdRef = useRef<string | null>(null);
   const suppressNextClickRef = useRef(false);
 
   const rowHeight = GRID_HEIGHTS[appSettings.gridSize];
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setSortMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setSortMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [sortMenuOpen]);
 
   useEffect(() => {
     if (!detailAssetId) return;
@@ -580,12 +627,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       }
     });
   } else {
-    // Place `test` collection right after first 2 assets (matching live screenshot order!)
-    const firstAssets = assets.slice(0, 2);
-    const restAssets = assets.slice(2);
-    firstAssets.forEach((a) => entries.push({ kind: 'asset', item: a }));
+    // Keep sorted collections grouped cleanly together so sort order is immediately visible
     collections.forEach((c) => entries.push({ kind: 'collection', item: c }));
-    restAssets.forEach((a) => entries.push({ kind: 'asset', item: a }));
+    assets.forEach((a) => entries.push({ kind: 'asset', item: a }));
   }
 
   const detailAsset = allActiveAssets.find((a) => a.id === detailAssetId) || null;
@@ -605,9 +649,92 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       <div className="section-header-row">
         <h2 className="section-date-heading">今天</h2>
         <div className="section-divider-line" />
+        {collections.length > 0 && collectionSort && onCollectionSortChange && (
+          <div
+            ref={sortMenuRef}
+            className={`dataset-sort-control ${sortMenuOpen ? 'open' : ''}`}
+            data-no-marquee
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="dataset-sort-trigger"
+              aria-haspopup="menu"
+              aria-expanded={sortMenuOpen}
+              aria-label="数据集排序字段"
+              onClick={() => setSortMenuOpen((v) => !v)}
+            >
+              <MaterialIcon name="sort" size={15} style={{ color: 'rgba(255,255,255,0.62)' }} />
+              <span>
+                {COLLECTION_SORT_OPTIONS.find((o) => o.field === collectionSort.field)?.label ||
+                  '修改日期'}
+              </span>
+              <MaterialIcon
+                name="expand_more"
+                size={15}
+                className={`dataset-sort-caret ${sortMenuOpen ? 'open' : ''}`}
+              />
+            </button>
+            <span className="dataset-sort-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="dataset-sort-dir-btn"
+              title={collectionSort.direction === 'asc' ? '当前升序，点击切换降序' : '当前降序，点击切换升序'}
+              aria-label={collectionSort.direction === 'asc' ? '切换为降序' : '切换为升序'}
+              onClick={() =>
+                onCollectionSortChange({
+                  ...collectionSort,
+                  direction: collectionSort.direction === 'asc' ? 'desc' : 'asc',
+                })
+              }
+            >
+              <MaterialIcon
+                name={collectionSort.direction === 'asc' ? 'arrow_upward' : 'arrow_downward'}
+                size={15}
+              />
+            </button>
+            {sortMenuOpen && (
+              <div className="dataset-sort-popover" role="menu" aria-label="数据集排序选项">
+                {COLLECTION_SORT_OPTIONS.map((opt) => {
+                  const active = collectionSort.field === opt.field;
+                  return (
+                    <button
+                      key={opt.field}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      className={`sidebar-sort-item ${active ? 'active' : ''}`}
+                      onClick={() => {
+                        if (active) {
+                          onCollectionSortChange({
+                            field: opt.field,
+                            direction: collectionSort.direction === 'asc' ? 'desc' : 'asc',
+                          });
+                        } else {
+                          const defaultDir =
+                            opt.field === 'name' || opt.field === 'type' ? 'asc' : 'desc';
+                          onCollectionSortChange({ field: opt.field, direction: defaultDir });
+                        }
+                        setSortMenuOpen(false);
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      {active && (
+                        <MaterialIcon
+                          name={collectionSort.direction === 'asc' ? 'arrow_upward' : 'arrow_downward'}
+                          size={13}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
         {route === 'collection' && activeCollection && (
           <div className="section-header-actions">
-            {onOpenPullFromCollection && (
+            {onOpenPullFromCollection && (activeCollection.sourceCollectionIds?.length ?? 0) === 0 && (
               <button
                 type="button"
                 className="pairing-btn"
@@ -686,6 +813,65 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           </div>
         )}
       </div>
+
+      {route === 'collection' &&
+        activeCollection &&
+        (activeCollection.sourceCollectionIds?.length ?? 0) > 0 && (() => {
+          const colMap = new Map((allCollections || collections).map((c) => [c.id, c]));
+          const sourceIds = activeCollection.sourceCollectionIds || [];
+          return (
+            <div className="merged-sources-bar" data-no-marquee>
+              <div className="merged-sources-lead">
+                <MaterialIcon name="lock" size={15} style={{ color: '#a8c7fa' }} />
+                <span>动态关联 · 只读 · {sourceIds.length} 个子数据集</span>
+                <span className="merged-sources-hint">（不允许直接修改内容，请前往对应子数据集操作）</span>
+              </div>
+              <div className="merged-sources-chips">
+                {sourceIds.map((sid) => {
+                  const srcCol = colMap.get(sid);
+                  const isTrashed = !srcCol || srcCol.trashed;
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      className={`merged-source-chip ${isTrashed ? 'trashed' : ''}`}
+                      disabled={isTrashed}
+                      title={isTrashed ? '源子数据集已移至回收站' : `跳转到子数据集“${srcCol.name}”`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isTrashed) onOpenCollection(sid);
+                      }}
+                    >
+                      <span>{srcCol?.name || sid}</span>
+                      {isTrashed ? (
+                        <span className="merged-source-count">回收站</span>
+                      ) : (
+                        <span className="merged-source-count">
+                          {getCollectionAssetCount(sid)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {onOpenDatasetConfig && (
+                  <button
+                    type="button"
+                    className="merged-source-manage-btn"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenDatasetConfig(activeCollection);
+                    }}
+                  >
+                    <MaterialIcon name="tune" size={13} />
+                    <span>管理关联</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
       {isValidationView && activeCollection && (
         <section className="val-dataset-section">
@@ -837,6 +1023,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 >
                   <div className="library-i2i-card-head">
                     <span className="pairing-pair-num">#{pair.pairNumber}</span>
+                    {pair.isInherited && (
+                      <span
+                        className="pair-source-chip"
+                        title={`动态关联自“${pair.sourceCollectionName || '子数据集'}”`}
+                      >
+                        {pair.sourceCollectionName || '关联'}
+                      </span>
+                    )}
                     <span className="pairing-pair-ratio">
                       {pair.endAsset.dimensions || pair.endAsset.aspectRatio}
                     </span>
@@ -1041,6 +1235,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         <span className={`collection-type-badge inline type-${col.datasetType || 't2i'}`}>
                           {getDatasetTypeMeta(col.datasetType).shortLabel}
                         </span>
+                        {(col.sourceCollectionIds?.length ?? 0) > 0 && (
+                          <span className="collection-merged-badge">
+                            <MaterialIcon name="link" size={12} />
+                            <span>合并 · {col.sourceCollectionIds!.length} 源</span>
+                          </span>
+                        )}
                       </div>
                       <div className="batch-actions-bar">
                         <button
@@ -1053,7 +1253,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="batch-meta-line">集合 · 包含 {count} 项媒体内容</div>
+                    <div className="batch-meta-line">
+                      集合 · 包含 {count} {col.datasetType === 'i2i' ? '对配对' : '项媒体内容'}
+                      {(() => {
+                        const dt = formatShortDateTime(col.updatedAt ?? col.createdAt);
+                        return dt ? ` · 更新于 ${dt}` : '';
+                      })()}
+                    </div>
                   </div>
                 </div>
               );
@@ -1276,6 +1482,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       <span className={`collection-type-badge type-${col.datasetType || 't2i'}`}>
                         {getDatasetTypeMeta(col.datasetType).shortLabel}
                       </span>
+                      {(col.sourceCollectionIds?.length ?? 0) > 0 && (
+                        <span
+                          className="collection-merged-badge"
+                          title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
+                        >
+                          <MaterialIcon name="link" size={12} />
+                          <span>{col.sourceCollectionIds!.length} 源</span>
+                        </span>
+                      )}
                       <span className="collection-count-badge">
                         <MaterialIcon name="photo_library" size={13} />
                         <span>{count}</span>
@@ -1481,6 +1696,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       >
                         {asset.title}
                       </button>
+                      {route === 'collection' &&
+                        activeCollection &&
+                        (activeCollection.sourceCollectionIds?.length ?? 0) > 0 &&
+                        asset.collectionId &&
+                        asset.collectionId !== activeCollection.id && (() => {
+                          const srcCol = (allCollections || collections).find(
+                            (c) => c.id === asset.collectionId
+                          );
+                          return (
+                            <span
+                              className="asset-source-chip"
+                              title={`来自子数据集“${srcCol?.name || asset.collectionId}”`}
+                            >
+                              {srcCol?.name || '关联'}
+                            </span>
+                          );
+                        })()}
                     </div>
                   )}
                 </div>

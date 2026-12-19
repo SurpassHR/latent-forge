@@ -32,6 +32,7 @@ interface HeaderBarProps {
   onTriggerUpload: () => void;
   onCreateCollection: () => void;
   onCreatePairingProject: () => void;
+  onCreateMergedDataset?: () => void;
   onToast: (msg: string) => void;
   onResetDemo: () => void;
 }
@@ -61,6 +62,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onTriggerUpload,
   onCreateCollection,
   onCreatePairingProject,
+  onCreateMergedDataset,
   onToast,
   onResetDemo,
 }) => {
@@ -684,6 +686,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   <MaterialIcon name="compare" size={18} style={{ color: '#34d399' }} />
                   <span>新建 I2I 配对</span>
                 </button>
+                {onCreateMergedDataset && (
+                  <button
+                    type="button"
+                    className="menu-item-btn"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      onCreateMergedDataset();
+                    }}
+                  >
+                    <MaterialIcon name="link" size={18} style={{ color: '#a8c7fa' }} />
+                    <span>新建合并数据集</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="menu-item-btn"

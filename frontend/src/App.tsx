@@ -7,6 +7,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { CropModal } from './components/CropModal';
 import {
   DatasetConfigModal,
+  MergeDatasetModal,
   PushTrainModal,
 } from './components/ForgeModals';
 import { HeaderBar } from './components/HeaderBar';
@@ -118,6 +119,10 @@ export function App() {
     | { kind: 'fromSelection'; assetIds: string[] }
     | { kind: 'pairing' }
   >(null);
+  const [mergeModal, setMergeModal] = useState<null | {
+    initialMode: 't2i' | 'i2i';
+    initialSourceIds: string[];
+  }>(null);
   const [transferModal, setTransferModal] = useState<
     | null
     | { kind: 'assets'; assetIds: string[] }
@@ -140,6 +145,7 @@ export function App() {
   const hasOpenModal = Boolean(
     renameTarget ||
       pendingCreateCollection ||
+      mergeModal ||
       transferModal ||
       datasetConfigColId ||
       pushTrainTarget ||
@@ -147,8 +153,24 @@ export function App() {
       captionModalAssetId ||
       comparingPair
   );
+  const activeCollectionForGuard =
+    (store.route === 'collection' || store.route === 'edit') && store.activeCollectionId
+      ? store.collections.find((c) => c.id === store.activeCollectionId) || null
+      : null;
+  const isActiveMergedReadOnly = Boolean(
+    activeCollectionForGuard && (activeCollectionForGuard.sourceCollectionIds?.length ?? 0) > 0
+  );
+  const blockMergedMutation = useCallback(
+    (actionLabel = '修改') => {
+      store.showToast(`合并数据集为只读视图，不允许直接${actionLabel}，请前往对应的源子数据集操作`);
+    },
+    [store]
+  );
+
   const canPasteToWorkspace =
-    !hasOpenModal && (store.route === 'library' || store.route === 'collection');
+    !hasOpenModal &&
+    !isActiveMergedReadOnly &&
+    (store.route === 'library' || store.route === 'collection');
 
   // Keyboard shortcuts (Escape, Cmd/Ctrl+A, Backspace/Delete, macOS Ctrl+V image paste fallback)
   useEffect(() => {
@@ -171,6 +193,11 @@ export function App() {
         if (pendingCreateCollection) {
           e.preventDefault();
           setPendingCreateCollection(null);
+          return;
+        }
+        if (mergeModal) {
+          e.preventDefault();
+          setMergeModal(null);
           return;
         }
         if (comparingPair) {
@@ -285,6 +312,10 @@ export function App() {
         (store.route === 'library' || store.route === 'collection')
       ) {
         e.preventDefault();
+        if (isActiveMergedReadOnly) {
+          blockMergedMutation('删除内容');
+          return;
+        }
         store.trashAssets(store.selectedIds);
       }
     };
@@ -297,6 +328,7 @@ export function App() {
     contextMenu.open,
     cropModalAssetId,
     datasetConfigColId,
+    mergeModal,
     pendingCreateCollection,
     pushTrainTarget,
     renameTarget,
@@ -370,15 +402,22 @@ export function App() {
         const dragAssetIds = assetIds.filter((id) => !colIdSet.has(id));
         if (hit.type === 'collection' && hit.id) {
           const targetId = hit.id === '__root__' ? null : hit.id;
-          if (dragAssetIds.length > 0) {
-            if (ev.altKey) {
-              store.copyAssetsToCollection(dragAssetIds, targetId);
-            } else {
-              store.moveAssetsToCollection(dragAssetIds, targetId);
+          const targetColObj = targetId
+            ? store.collections.find((c) => c.id === targetId)
+            : null;
+          if (targetColObj && (targetColObj.sourceCollectionIds?.length ?? 0) > 0) {
+            store.showToast('合并数据集为只读视图，不能拖入素材或子集合');
+          } else {
+            if (dragAssetIds.length > 0) {
+              if (ev.altKey) {
+                store.copyAssetsToCollection(dragAssetIds, targetId);
+              } else {
+                store.moveAssetsToCollection(dragAssetIds, targetId);
+              }
             }
-          }
-          if (dragCollectionIds.length > 0) {
-            store.moveCollectionsToParent(dragCollectionIds, targetId);
+            if (dragCollectionIds.length > 0) {
+              store.moveCollectionsToParent(dragCollectionIds, targetId);
+            }
           }
         } else if (hit.type === 'prompt' && dragAssetIds.length > 0) {
           store.addAssetToPrompt(dragAssetIds);
@@ -483,6 +522,10 @@ export function App() {
         if (e.defaultPrevented || store.route === 'pairing') return;
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
           e.preventDefault();
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('上传素材');
+            return;
+          }
           store.addUploadedFiles(e.dataTransfer.files);
         }
       }}
@@ -496,7 +539,11 @@ export function App() {
         hidden
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            store.addUploadedFiles(e.target.files);
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('上传素材');
+            } else {
+              store.addUploadedFiles(e.target.files);
+            }
             e.target.value = '';
           }
         }}
@@ -543,6 +590,12 @@ export function App() {
         }
         onCreatePairingProject={() => {
           setPendingCreateCollection({ kind: 'pairing' });
+        }}
+        onCreateMergedDataset={() => {
+          setMergeModal({
+            initialMode: activeCollection?.datasetType === 'i2i' ? 'i2i' : 't2i',
+            initialSourceIds: [],
+          });
         }}
         onToast={store.showToast}
         onResetDemo={store.resetDemo}
@@ -598,6 +651,9 @@ export function App() {
             })
           }
           getCollectionCoverUrl={store.getCollectionCoverUrl}
+          collectionSort={store.collectionSort}
+          onCollectionSortChange={store.setCollectionSort}
+          sortCollections={store.sortCollections}
         />
 
         <main className="workspace-main">
@@ -657,6 +713,8 @@ export function App() {
               servers={store.servers}
               onTest={store.testServerInstance}
               onTogglePower={store.toggleServerPower}
+              onRelease={store.releaseServerInstance}
+              onConfirmDriveAuth={store.confirmColabDriveAuth}
               onSelect={store.selectServerInstance}
               onUpdate={store.updateServerInstance}
               onAdd={store.addServerInstance}
@@ -684,6 +742,7 @@ export function App() {
                 assets={store.visibleAssets}
                 allActiveAssets={store.allActiveAssets}
                 collections={store.visibleCollections}
+                allCollections={store.collections}
                 appSettings={store.appSettings}
                 selectedIds={store.selectedIds}
                 dragState={dragState}
@@ -691,9 +750,13 @@ export function App() {
                 onStartDrag={handleStartDrag}
                 onOpenAsset={(id, mode) => {
                   if (mode === 'crop') {
+                    if (isActiveMergedReadOnly) {
+                      blockMergedMutation('裁剪');
+                      return;
+                    }
                     setCropModalAssetId(id);
                   } else {
-                    store.openAssetEditor(id, mode || 'view');
+                    store.openAssetEditor(id, isActiveMergedReadOnly ? 'view' : mode || 'view');
                   }
                 }}
                 onOpenCollection={store.openCollection}
@@ -703,10 +766,34 @@ export function App() {
                 onAddToPrompt={store.addAssetToPrompt}
                 onDownloadAsset={(a) => downloadAssetMock(a)}
                 onDownloadCollection={(c) => store.showToast(`已打包下载集合“${c.name}”`)}
-                onTrashAssets={store.trashAssets}
-                onUpscaleAssets={(ids) => store.upscaleAssets(ids)}
-                onCaptionAssets={(ids) => store.captionAssets(ids)}
-                onOpenCaptionModal={(id) => setCaptionModalAssetId(id)}
+                onTrashAssets={(ids) => {
+                  if (isActiveMergedReadOnly) {
+                    blockMergedMutation('删除内容');
+                    return;
+                  }
+                  store.trashAssets(ids);
+                }}
+                onUpscaleAssets={(ids) => {
+                  if (isActiveMergedReadOnly) {
+                    blockMergedMutation('放大');
+                    return;
+                  }
+                  store.upscaleAssets(ids);
+                }}
+                onCaptionAssets={(ids) => {
+                  if (isActiveMergedReadOnly) {
+                    blockMergedMutation('打标');
+                    return;
+                  }
+                  store.captionAssets(ids);
+                }}
+                onOpenCaptionModal={(id) => {
+                  if (isActiveMergedReadOnly) {
+                    blockMergedMutation('编辑描述');
+                    return;
+                  }
+                  setCaptionModalAssetId(id);
+                }}
                 onAssetContextMenu={(e, id) => {
                   const activeSel = store.selectedIds.includes(id) ? store.selectedIds : [id];
                   setContextMenu({
@@ -764,9 +851,17 @@ export function App() {
                 onOpenPullFromCollection={(col) =>
                   setTransferModal({ kind: 'collection-pull', collection: col })
                 }
-                onUpdateAssetCaption={store.updateAssetCaption}
+                onUpdateAssetCaption={(id, cap) => {
+                  if (isActiveMergedReadOnly) {
+                    blockMergedMutation('编辑描述');
+                    return;
+                  }
+                  store.updateAssetCaption(id, cap);
+                }}
                 getCollectionAssetCount={store.getCollectionAssetCount}
                 getCollectionCoverUrl={store.getCollectionCoverUrl}
+                collectionSort={store.collectionSort}
+                onCollectionSortChange={store.setCollectionSort}
               />
 
               {(() => {
@@ -917,17 +1012,65 @@ export function App() {
           onSubModeChange={store.setEditorSubMode}
           onSelectAsset={(id) => store.openAssetEditor(id, 'view')}
           onBack={store.navigateBack}
-          onRename={store.renameAsset}
+          onRename={(id, nextTitle) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('重命名');
+              return;
+            }
+            store.renameAsset(id, nextTitle);
+          }}
           onToggleFavorite={store.toggleFavoriteAsset}
           onDownload={(a) => downloadAssetMock(a)}
-          onTrash={(id) => store.trashAssets([id])}
+          onTrash={(id) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('删除内容');
+              return;
+            }
+            store.trashAssets([id]);
+          }}
           onReusePrompt={store.reusePromptFromAsset}
-          onRunEdit={(prompt) => store.submitPrompt(prompt, 'image')}
-          onUpscaleAsset={(id) => store.upscaleAssets([id])}
-          onApplyCrop={store.applyAssetCrop}
-          onRestoreCrop={store.restoreAssetCrop}
-          onOpenCropModal={(id) => setCropModalAssetId(id)}
-          onOpenCaptionModal={(id) => setCaptionModalAssetId(id)}
+          onRunEdit={(prompt) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('生成内容');
+              return;
+            }
+            store.submitPrompt(prompt, 'image');
+          }}
+          onUpscaleAsset={(id) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('放大');
+              return;
+            }
+            store.upscaleAssets([id]);
+          }}
+          onApplyCrop={(id, box) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('裁剪');
+              return;
+            }
+            store.applyAssetCrop(id, box);
+          }}
+          onRestoreCrop={(id) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('恢复裁剪');
+              return;
+            }
+            store.restoreAssetCrop(id);
+          }}
+          onOpenCropModal={(id) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('裁剪');
+              return;
+            }
+            setCropModalAssetId(id);
+          }}
+          onOpenCaptionModal={(id) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('编辑描述');
+              return;
+            }
+            setCaptionModalAssetId(id);
+          }}
         />
       )}
 
@@ -1029,20 +1172,50 @@ export function App() {
         onFavoriteCollection={store.toggleFavoriteCollection}
         onReusePrompt={store.reusePromptFromAsset}
         onUpscaleAssets={(ids) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('放大');
+            return;
+          }
           const batch = ids.length > 0 ? ids : store.selectedIds;
           store.upscaleAssets(batch);
         }}
         onCaptionAssets={(ids) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('打标');
+            return;
+          }
           const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
           store.captionAssets(batch);
         }}
-        onOpenCaptionAsset={(id) => setCaptionModalAssetId(id)}
-        onCropAsset={(id) => setCropModalAssetId(id)}
+        onOpenCaptionAsset={(id) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('编辑描述');
+            return;
+          }
+          setCaptionModalAssetId(id);
+        }}
+        onCropAsset={(id) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('裁剪');
+            return;
+          }
+          setCropModalAssetId(id);
+        }}
         onAutoCropAssets={(ids) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('裁剪');
+            return;
+          }
           const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
           store.autoCropAssets(batch);
         }}
-        onRestoreCropAsset={store.restoreAssetCrop}
+        onRestoreCropAsset={(id) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('恢复裁剪');
+            return;
+          }
+          store.restoreAssetCrop(id);
+        }}
         onAddToPrompt={(ids) => {
           const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
           store.addAssetToPrompt(batch);
@@ -1070,8 +1243,20 @@ export function App() {
           const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
           store.sendAssetsToPairing(batch, side);
         }}
-        onDuplicateAsset={store.duplicateAsset}
-        onRenameAsset={(a) => setRenameTarget({ kind: 'asset', id: a.id, value: a.title })}
+        onDuplicateAsset={(id) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('复制素材');
+            return;
+          }
+          store.duplicateAsset(id);
+        }}
+        onRenameAsset={(a) => {
+          if (isActiveMergedReadOnly) {
+            blockMergedMutation('重命名');
+            return;
+          }
+          setRenameTarget({ kind: 'asset', id: a.id, value: a.title });
+        }}
         onRenameCollection={(c: CollectionItem) =>
           setRenameTarget({ kind: 'collection', id: c.id, value: c.name })
         }
@@ -1079,7 +1264,13 @@ export function App() {
           const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
           const assetBatch = batch.filter((id) => store.allActiveAssets.some((a) => a.id === id));
           const colBatch = batch.filter((id) => store.collections.some((c) => c.id === id));
-          if (assetBatch.length > 0) store.trashAssets(assetBatch);
+          if (assetBatch.length > 0) {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('删除内容');
+            } else {
+              store.trashAssets(assetBatch);
+            }
+          }
           colBatch.forEach((cid) => store.trashCollection(cid));
         }}
         onTrashCollection={store.trashCollection}
@@ -1089,6 +1280,33 @@ export function App() {
             parentId: store.route === 'collection' ? store.activeCollectionId : null,
           })
         }
+        onCreateMergedDataset={() =>
+          setMergeModal({
+            initialMode: activeCollection?.datasetType === 'i2i' ? 'i2i' : 't2i',
+            initialSourceIds: [],
+          })
+        }
+        canMergeSelectedCollections={(() => {
+          const selectedCols = store.selectedIds
+            .map((id) => store.collections.find((c) => !c.trashed && c.id === id))
+            .filter(Boolean) as CollectionItem[];
+          if (selectedCols.length < 2) return false;
+          const allI2i = selectedCols.every((c) => c.datasetType === 'i2i');
+          const allT2iCompat = selectedCols.every(
+            (c) => (c.datasetType || 'normal') === 'normal' || c.datasetType === 't2i'
+          );
+          return allI2i || allT2iCompat;
+        })()}
+        onCreateMergedFromSelection={() => {
+          const selectedCols = store.selectedIds
+            .map((id) => store.collections.find((c) => !c.trashed && c.id === id))
+            .filter(Boolean) as CollectionItem[];
+          const allI2i = selectedCols.length > 0 && selectedCols.every((c) => c.datasetType === 'i2i');
+          setMergeModal({
+            initialMode: allI2i ? 'i2i' : 't2i',
+            initialSourceIds: selectedCols.map((c) => c.id),
+          });
+        }}
         onTriggerUpload={() => fileInputRef.current?.click()}
         onCreateCollectionFromSelection={() => {
           setPendingCreateCollection({
@@ -1251,32 +1469,56 @@ export function App() {
         }}
       />
 
+      <MergeDatasetModal
+        open={!!mergeModal}
+        initialMode={mergeModal?.initialMode || 't2i'}
+        initialSourceIds={mergeModal?.initialSourceIds || []}
+        allCollections={store.collections}
+        getCollectionAssetCount={store.getCollectionAssetCount}
+        getResolvedCollectionAssets={store.getResolvedCollectionAssets}
+        getResolvedCollectionPairs={store.getResolvedCollectionPairs}
+        onClose={() => setMergeModal(null)}
+        onCreate={async ({ name, datasetType, triggerWord, sourceCollectionIds }) => {
+          const created = await store.createCollection(
+            name,
+            null,
+            datasetType,
+            sourceCollectionIds
+          );
+          if (created && triggerWord) {
+            store.updateCollectionDatasetConfig(created.id, { triggerWord });
+          }
+          if (created) {
+            store.clearSelection();
+            store.openCollection(created.id);
+          }
+        }}
+      />
+
       {(() => {
         const cfgCol = store.collections.find((c) => c.id === datasetConfigColId) || null;
-        const cfgIds = new Set(cfgCol ? store.getDescendantCollectionIds(cfgCol.id) : []);
-        const cfgDirectAssets = store.allActiveAssets.filter(
-          (a) => a.collectionId && cfgIds.has(a.collectionId)
-        );
+        const cfgResolvedAssets = cfgCol ? store.getResolvedCollectionAssets(cfgCol.id) : [];
         const cfgPairs =
           cfgCol?.datasetType === 'i2i' ? store.getResolvedCollectionPairs(cfgCol.id) : [];
-        const itemCount = cfgPairs.length > 0 ? cfgPairs.length : cfgDirectAssets.length;
-        const upscaledCount =
-          cfgPairs.length > 0
-            ? cfgPairs.filter((p) => p.endAsset.upscaled).length
-            : cfgDirectAssets.filter((a) => a.upscaled).length;
-        const captionedCount =
-          cfgPairs.length > 0
-            ? cfgPairs.filter(
-                (p) => Boolean(p.instruction.trim()) || p.endAsset.captionStatus === 'done'
-              ).length
-            : cfgDirectAssets.filter((a) => a.captionStatus === 'done').length;
+        const isI2iMode = cfgCol?.datasetType === 'i2i';
+        const itemCount = isI2iMode ? cfgPairs.length : cfgResolvedAssets.length;
+        const upscaledCount = isI2iMode
+          ? cfgPairs.filter((p) => p.endAsset.upscaled).length
+          : cfgResolvedAssets.filter((a) => a.upscaled).length;
+        const captionedCount = isI2iMode
+          ? cfgPairs.filter(
+              (p) => Boolean(p.instruction.trim()) || p.endAsset.captionStatus === 'done'
+            ).length
+          : cfgResolvedAssets.filter((a) => a.captionStatus === 'done').length;
         return (
           <DatasetConfigModal
             open={!!datasetConfigColId}
             collection={cfgCol}
+            allCollections={store.collections}
             itemCount={itemCount}
             upscaledCount={upscaledCount}
             captionedCount={captionedCount}
+            getCollectionAssetCount={store.getCollectionAssetCount}
             onClose={() => setDatasetConfigColId(null)}
             onSave={store.updateCollectionDatasetConfig}
             onExportZip={store.exportCollectionDataset}
@@ -1301,6 +1543,7 @@ export function App() {
             collections={store.collections}
             allActiveAssets={store.allActiveAssets}
             getDescendantCollectionIds={store.getDescendantCollectionIds}
+            getResolvedCollectionAssets={store.getResolvedCollectionAssets}
             getResolvedCollectionPairs={store.getResolvedCollectionPairs}
             servers={store.servers}
             onOpenCollection={(colId) => {
@@ -1330,23 +1573,42 @@ export function App() {
           .getResolvedCollectionPairs(comparingPair.collectionId)
           .find((item) => item.id === comparingPair.pairId);
         if (!pair) return null;
+        const isMergedCompare =
+          Boolean(pair.isInherited) ||
+          Boolean(
+            (store.collections.find((c) => c.id === comparingPair.collectionId)
+              ?.sourceCollectionIds?.length ?? 0) > 0
+          );
+        const ownerColId = pair.sourceCollectionId || comparingPair.collectionId;
         return (
           <PairCompareModal
             pairNumber={pair.pairNumber}
+            subtitle={
+              isMergedCompare
+                ? `只读视图 · 来自源子数据集“${pair.sourceCollectionName || '子数据集'}”，不允许在此修改`
+                : undefined
+            }
+            readOnlyInstruction={isMergedCompare}
+            primaryActionLabel={isMergedCompare ? '前往源数据集' : undefined}
             startAsset={pair.startAsset}
             endAsset={pair.endAsset}
             instruction={pair.instruction}
             busy={comparingBusy}
             onClose={() => setComparingPair(null)}
             onSave={async (nextInst) => {
+              if (isMergedCompare) {
+                setComparingPair(null);
+                if (pair.sourceCollectionId) store.openCollection(pair.sourceCollectionId);
+                return;
+              }
               setComparingBusy(true);
               try {
                 const res = await apiClient.updatePairingPair(
-                  comparingPair.collectionId,
+                  ownerColId,
                   pair.id,
                   nextInst
                 );
-                store.syncCollectionI2IPairs(comparingPair.collectionId, res.pairs);
+                store.syncCollectionI2IPairs(ownerColId, res.pairs);
                 store.showToast('已保存编辑指令');
               } catch (err) {
                 store.showToast(`保存指令失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1354,19 +1616,26 @@ export function App() {
                 setComparingBusy(false);
               }
             }}
-            onUnpair={async () => {
-              setComparingBusy(true);
-              try {
-                const res = await apiClient.deletePairingPair(comparingPair.collectionId, pair.id);
-                store.syncCollectionI2IPairs(comparingPair.collectionId, res.pairs);
-                setComparingPair(null);
-                store.showToast('已拆开该配对');
-              } catch (err) {
-                store.showToast(`拆开配对失败：${err instanceof Error ? err.message : String(err)}`);
-              } finally {
-                setComparingBusy(false);
-              }
-            }}
+            onUnpair={
+              isMergedCompare
+                ? undefined
+                : async () => {
+                    setComparingBusy(true);
+                    try {
+                      const res = await apiClient.deletePairingPair(
+                        ownerColId,
+                        pair.id
+                      );
+                      store.syncCollectionI2IPairs(ownerColId, res.pairs);
+                      setComparingPair(null);
+                      store.showToast('已拆开该配对');
+                    } catch (err) {
+                      store.showToast(`拆开配对失败：${err instanceof Error ? err.message : String(err)}`);
+                    } finally {
+                      setComparingBusy(false);
+                    }
+                  }
+            }
           />
         );
       })()}

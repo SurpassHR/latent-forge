@@ -36,11 +36,20 @@ from ..db import (
     fetch_collection_names,
     fetch_job_system_stats,
     get_conn,
+    is_merged_collection,
     serialize_training_job,
 )
 from ..events import event_bus
 from . import colab_manager, modal_bridge, modal_manager
-from .dataset_service import _ascii_slug, _compose_caption, export_collection_zip, get_descendant_collection_ids
+from .dataset_service import (
+    _ascii_slug,
+    _compose_caption,
+    export_collection_zip,
+    get_descendant_collection_ids,
+    get_effective_collection_ids,
+    resolve_dataset_asset_rows,
+    resolve_i2i_pair_rows,
+)
 
 _DISPATCH_LOCK = threading.RLock()
 _ACTIVE_STOP_EVENTS: dict[str, threading.Event] = {}
@@ -686,33 +695,9 @@ def _build_fizgig_dataset_zips(
         is_i2i = train_mode == "i2i" or (col["dataset_type"] or "t2i") == "i2i"
 
         if is_i2i:
-            rows = conn.execute(
-                """
-                SELECT ip.instruction,
-                       sa.current_path AS start_path,
-                       ea.current_path AS end_path,
-                       ea.caption AS end_caption,
-                       ea.title AS end_title
-                FROM i2i_pairs ip
-                JOIN assets sa ON sa.id = ip.start_asset_id
-                JOIN assets ea ON ea.id = ip.end_asset_id
-                WHERE ip.collection_id = ? AND sa.trashed = 0 AND ea.trashed = 0
-                ORDER BY ip.pair_index ASC, ip.created_at ASC
-                """,
-                (collection_id,),
-            ).fetchall()
+            rows = resolve_i2i_pair_rows(conn, collection_id)
         else:
-            ids = get_descendant_collection_ids(conn, collection_id)
-            placeholders = ",".join("?" for _ in ids)
-            rows = conn.execute(
-                f"""
-                SELECT current_path, caption, title
-                FROM assets
-                WHERE trashed = 0 AND kind = 'image' AND collection_id IN ({placeholders})
-                ORDER BY created_at ASC
-                """,
-                ids,
-            ).fetchall()
+            rows = resolve_dataset_asset_rows(conn, collection_id, kind="image")
 
     target_zip = tmp_dir / f"{slug}.zip"
     if is_i2i:
@@ -2378,16 +2363,13 @@ def enqueue_job(
             else f"{trigger}, clean studio framing"
         )
         if effective_train_mode == "i2i":
-            pair_row = conn.execute(
-                """
-                SELECT instruction FROM i2i_pairs
-                WHERE collection_id = ? AND TRIM(instruction) != ''
-                ORDER BY pair_index ASC, created_at ASC LIMIT 1
-                """,
-                (dataset_id,),
-            ).fetchone()
-            if pair_row and str(pair_row["instruction"] or "").strip():
-                fallback_prompt = str(pair_row["instruction"]).strip()
+            resolved_pairs = resolve_i2i_pair_rows(conn, dataset_id)
+            first_inst = next(
+                (str(p["instruction"] or "").strip() for p in resolved_pairs if str(p["instruction"] or "").strip()),
+                "",
+            )
+            if first_inst:
+                fallback_prompt = first_inst
 
         clean_prompts: list[str] = []
         if resolved_val_id:
@@ -2401,7 +2383,7 @@ def enqueue_job(
             val_type = str(val_col["dataset_type"] or "t2i_val")
             resolved_ref_col_id = resolved_val_id
 
-            val_col_ids = get_descendant_collection_ids(conn, resolved_val_id)
+            val_col_ids = get_effective_collection_ids(conn, resolved_val_id, include_sources=True)
             placeholders = ",".join("?" for _ in val_col_ids)
             val_assets = conn.execute(
                 f"""
@@ -2443,27 +2425,21 @@ def enqueue_job(
             raw_prompts = normalise_prompts(sample_prompts)
             if not raw_prompts:
                 if effective_train_mode == "i2i":
-                    rows = conn.execute(
-                        """
-                        SELECT instruction FROM i2i_pairs
-                        WHERE collection_id = ? AND TRIM(instruction) != ''
-                        ORDER BY pair_index ASC, created_at ASC LIMIT 4
-                        """,
-                        (dataset_id,),
-                    ).fetchall()
-                    raw_prompts = [str(r["instruction"]).strip() for r in rows]
+                    resolved_pairs = resolve_i2i_pair_rows(conn, dataset_id)
+                    raw_prompts = [
+                        str(p["instruction"]).strip()
+                        for p in resolved_pairs
+                        if str(p["instruction"] or "").strip()
+                    ][:4]
                 else:
-                    ds_ids = get_descendant_collection_ids(conn, dataset_id)
-                    ph = ",".join("?" for _ in ds_ids)
-                    rows = conn.execute(
-                        f"""
-                        SELECT caption FROM assets
-                        WHERE trashed = 0 AND kind = 'image' AND collection_id IN ({ph}) AND TRIM(caption) != ''
-                        ORDER BY created_at ASC LIMIT 4
-                        """,
-                        ds_ids,
-                    ).fetchall()
-                    raw_prompts = [str(r["caption"]).strip() for r in rows]
+                    resolved_assets = resolve_dataset_asset_rows(
+                        conn, dataset_id, kind="image"
+                    )
+                    raw_prompts = [
+                        str(r["caption"]).strip()
+                        for r in resolved_assets
+                        if str(r["caption"] or "").strip()
+                    ][:4]
             clean_prompts = [ensure_trigger(p, trigger) for p in raw_prompts if p.strip()]
             if not clean_prompts:
                 clean_prompts = [ensure_trigger(fallback_prompt, trigger)]
@@ -2472,7 +2448,7 @@ def enqueue_job(
         # (leave untouched if already present; prepend at start if missing).
         raw_col_trigger = str(col["trigger_word"] or "").strip()
         trigger_patched_count = 0
-        if raw_col_trigger:
+        if raw_col_trigger and not is_merged_collection(conn, dataset_id):
             if effective_train_mode == "i2i":
                 pair_rows = conn.execute(
                     """
@@ -3946,12 +3922,14 @@ def sync_hf_token_to_host(
             resolved_server_name = str(srv_row["name"] or "")
             if ".modal.run" in str(srv_row["url"] or "").lower() or str(srv_row["kind"] or "").lower() == "modal":
                 raise ValueError("Modal 节点自动使用环境变量/Secret，无需 SSH 同步 Token")
-            if str(srv_row["kind"] or "").lower() == "colab":
-                res = colab_manager.sync_hf_token_to_colab(resolved_server_id, tok)
+            linked_colab = colab_manager.find_colab_server_for_training(resolved_server_id)
+            if linked_colab is not None:
+                colab_id = str(linked_colab["id"])
+                res = colab_manager.sync_hf_token_to_colab(colab_id, tok)
                 now_ms = int(time.time() * 1000)
                 record = {
                     "serverId": resolved_server_id,
-                    "serverName": resolved_server_name or "Colab",
+                    "serverName": resolved_server_name or str(linked_colab.get("name") or "Colab"),
                     "host": f"colab:{res.get('sessionName', '')}",
                     "mode": "600",
                     "size": len(tok),
@@ -4157,7 +4135,7 @@ def upload_job_to_hf(
                 err_txt = str(exc)
                 if "404" in err_txt:
                     raise RuntimeError(
-                        "训练机 Fizgig 尚未应用 fizgig-hf-upload.patch 补丁，无法从训练机直传 HF"
+                        "训练机 Fizgig 尚未更新到包含 HF 直传接口的版本（>= b60745b），无法从训练机直传 HF"
                     ) from exc
                 raise
 

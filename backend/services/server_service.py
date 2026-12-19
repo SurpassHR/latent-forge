@@ -33,6 +33,8 @@ def _attach_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         return modal_manager.attach_modal_runtime(server_dict)
     if kind == "colab":
         return colab_manager.attach_colab_runtime(server_dict)
+    if kind == "fizgig":
+        return colab_manager.attach_linked_colab_runtime(server_dict)
     return server_dict
 
 
@@ -131,6 +133,27 @@ def test_server(server_id: str) -> dict[str, Any]:
         if not row:
             raise KeyError(f"Server not found: {server_id}")
         srv = dict(row)
+
+    if srv["kind"] == "fizgig":
+        linked_colab = colab_manager.find_colab_server_for_training(server_id)
+        if linked_colab is not None:
+            colab_id = str(linked_colab["id"])
+            colab_ser = colab_manager.probe_colab(colab_id)
+            rt = colab_ser.get("runtime") or {}
+            next_status = (
+                "online"
+                if (colab_ser.get("status") == "online" and rt.get("fizgigReady"))
+                else str(colab_ser.get("status") or "offline")
+            )
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE servers SET status = ?, latency_ms = ? WHERE id = ?",
+                    (next_status, colab_ser.get("latencyMs"), server_id),
+                )
+                upd = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+            serialized = _attach_runtime(serialize_server(upd))
+            event_bus.publish("server.updated", {"server": serialized})
+            return serialized
 
     if srv["kind"] == "colab":
         return colab_manager.probe_colab(server_id)
@@ -315,6 +338,32 @@ def toggle_power(server_id: str) -> dict[str, Any]:
             raise KeyError(f"Server not found: {server_id}")
         srv = dict(row)
 
+    if srv["kind"] == "fizgig":
+        linked_colab = colab_manager.find_colab_server_for_training(server_id)
+        if linked_colab is not None:
+            colab_id = str(linked_colab["id"])
+            if srv["status"] in ("online", "starting") or colab_manager.is_running_or_starting(colab_id):
+                try:
+                    colab_ser = colab_manager.stop_colab(colab_id)
+                except colab_runtime.ColabRuntimeError as exc:
+                    event_bus.publish("toast", {"message": f"停止失败：{exc}"})
+                    raise
+            else:
+                try:
+                    colab_ser = colab_manager.start_colab(colab_id)
+                except colab_runtime.ColabRuntimeError as exc:
+                    event_bus.publish("toast", {"message": f"启动失败：{exc}"})
+                    raise
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE servers SET status = ?, latency_ms = NULL WHERE id = ?",
+                    (colab_ser.get("status") or "offline", server_id),
+                )
+                upd = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+            serialized = _attach_runtime(serialize_server(upd))
+            event_bus.publish("server.updated", {"server": serialized})
+            return serialized
+
     if srv["kind"] == "colab":
         if srv["status"] in ("online", "starting") or colab_manager.is_running_or_starting(server_id):
             try:
@@ -360,6 +409,41 @@ def toggle_power(server_id: str) -> dict[str, Any]:
         },
     )
     return serialized
+
+
+def release_server(server_id: str) -> dict[str, Any]:
+    """Force-stop and release remote compute session even when local status is offline."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Server not found: {server_id}")
+        srv = dict(row)
+
+    if srv["kind"] == "colab":
+        try:
+            return colab_manager.stop_colab(server_id)
+        except colab_runtime.ColabRuntimeError as exc:
+            event_bus.publish("toast", {"message": f"释放失败：{exc}"})
+            raise
+
+    if srv["kind"] == "fizgig":
+        linked_colab = colab_manager.find_colab_server_for_training(server_id)
+        if linked_colab is not None:
+            colab_ser = colab_manager.stop_colab(str(linked_colab["id"]))
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE servers SET status = ?, latency_ms = NULL WHERE id = ?",
+                    (colab_ser.get("status") or "stopping", server_id),
+                )
+                upd = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+            serialized = _attach_runtime(serialize_server(upd))
+            event_bus.publish("server.updated", {"server": serialized})
+            return serialized
+
+    if srv["kind"] == "modal":
+        return modal_manager.stop_modal(server_id)
+
+    return toggle_power(server_id)
 
 
 def select_server(server_id: str) -> list[dict[str, Any]]:

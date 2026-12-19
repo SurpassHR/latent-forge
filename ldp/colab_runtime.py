@@ -8,10 +8,12 @@ returns cleanly with an actionable terminal login hint instead of blocking.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -630,6 +632,27 @@ def looks_session_exists(output: str) -> bool:
     )
 
 
+def looks_allocation_refused(output: str) -> bool:
+    lowered = ANSI_RE.sub("", output or "").lower()
+    return (
+        "allocation refused" in lowered
+        or "too many active sessions" in lowered
+        or "precondition failed" in lowered
+    )
+
+
+def _session_in_list(session_name: str, rows: list[str]) -> bool:
+    target = session_name.strip().lower()
+    if not target:
+        return False
+    bracket = f"[{target}]"
+    for row in rows:
+        low = row.strip().lower()
+        if low.startswith(bracket) or re.match(rf"^{re.escape(target)}(?:\s|$|\|)", low):
+            return True
+    return False
+
+
 def parse_probe_output(text: str) -> dict[str, Any] | None:
     cleaned = ANSI_RE.sub("", text or "")
     for line in reversed(cleaned.splitlines()):
@@ -813,6 +836,7 @@ class ColabRuntime:
             )
         self._owned = bool(self._state.get("owned")) or interrupted
         self._logs: list[str] = list(self._state.get("logs") or [])[-240:]
+        self._last_log_save_at: float = 0.0
         self._error = str(self._state.get("error") or "")
         self._detail = str(self._state.get("detail") or "")
         self._started_at = self._state.get("started_at")
@@ -840,6 +864,7 @@ class ColabRuntime:
         self._fizgig_ready = bool(self._state.get("fizgig_ready"))
         self._fizgig_url = str(self._state.get("fizgig_url") or "")
         self._drive_mounted = bool(self._state.get("drive_mounted"))
+        self._drive_auth_waiting = False
         self._holds: dict[str, str] = {}
         self._thread: threading.Thread | None = None
         self._monitor: threading.Thread | None = None
@@ -904,7 +929,7 @@ class ColabRuntime:
         raw["fizgig_enabled"] = _as_bool(raw.get("fizgig_enabled"), False)
         raw["local_port"] = _as_int(raw.get("local_port"), DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535)
         raw["remote_port"] = _as_int(raw.get("remote_port"), DEFAULT_REMOTE_PORT, minimum=1024, maximum=65535)
-        raw["drive_mount"] = _as_bool(raw.get("drive_mount"), True)
+        raw["drive_mount"] = _as_bool(raw.get("drive_mount"), False)
         raw["drive_cache_dir"] = str(raw.get("drive_cache_dir") or DEFAULT_DRIVE_CACHE_DIR).strip() or DEFAULT_DRIVE_CACHE_DIR
         raw["model_families"] = str(raw.get("model_families") or DEFAULT_MODEL_FAMILIES).strip() or DEFAULT_MODEL_FAMILIES
         raw["prefetch_models"] = _as_bool(raw.get("prefetch_models"), False)
@@ -914,12 +939,16 @@ class ColabRuntime:
         raw["configured"] = configured
         return raw
 
-    def _log(self, line: str) -> None:
+    def _log(self, line: str, *, flush_state: bool = False) -> None:
         cleaned = _clean_line(line)
         if not cleaned:
             return
+        now = self._clock()
         with self._lock:
             self._logs = [*self._logs[-239:], cleaned]
+            if flush_state or (now - self._last_log_save_at) >= 0.8:
+                self._last_log_save_at = now
+                self._save_state_locked()
 
     # -- status ---------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -942,7 +971,7 @@ class ColabRuntime:
             elif phase == "mounting_drive":
                 detail = "正在挂载 Google Drive 模型缓存…"
             elif phase == "bootstrapping_fizgig":
-                detail = "正在 Colab 上部署 Fizgig 与补丁（对齐 modal-fizgig）…"
+                detail = "正在 Colab 上拉取 Fizgig 源码并安装依赖…"
             elif phase == "starting_fizgig":
                 detail = "正在启动 Fizgig 训练服务…"
             elif phase == "opening_tunnel":
@@ -979,6 +1008,7 @@ class ColabRuntime:
                 "fizgig_url": self._fizgig_url,
                 "tunnel_active": bool(self._tunnel_proc is not None and self._tunnel_proc.poll() is None) if self._tunnel_proc is not None else bool(self._fizgig_ready),
                 "drive_mounted": bool(self._drive_mounted),
+                "drive_auth_waiting": bool(self._drive_auth_waiting),
                 "drive_cache_dir": str(config["drive_cache_dir"]),
                 "auto_stop_wait": wait,
                 "holds": [
@@ -1029,6 +1059,7 @@ class ColabRuntime:
                 self._fizgig_ready = False
                 self._fizgig_url = ""
                 self._drive_mounted = False
+                self._drive_auth_waiting = False
                 self._started_at = self._clock()
                 self._ready_at = None
                 self._stopped_at = None
@@ -1073,6 +1104,34 @@ class ColabRuntime:
                     raise ColabRuntimeError(f"Colab 认证未完成：{hint}")
                 if looks_session_exists(output):
                     self._log(f"会话 {session_name} 已存在，直接进入远端探活")
+                elif looks_allocation_refused(output):
+                    reused = False
+                    active_rows: list[str] = []
+                    try:
+                        s_code, s_out = self._list_sessions(config)
+                        if s_code == 0:
+                            active_rows = parse_sessions_output(s_out)
+                            if _session_in_list(session_name, active_rows):
+                                self._log(f"检测到会话 {session_name} 已在运行中，直接复用并继续部署")
+                                reused = True
+                    except Exception:
+                        active_rows = []
+                    if not reused:
+                        try:
+                            p_code, p_out = self._probe_session(config)
+                            if p_code == 0 and parse_probe_output(p_out) is not None:
+                                self._log(f"探活成功，复用现有会话 {session_name} 并继续部署")
+                                reused = True
+                        except Exception:
+                            pass
+                    if not reused:
+                        tail = _clean_line(output).strip()[-500:]
+                        extra = ""
+                        if active_rows:
+                            extra = f"；当前活跃会话：{'、'.join(active_rows[:3])}"
+                        raise ColabRuntimeError(
+                            f"colab new 退出码 {code}{extra}" + (f"；{tail}" if tail else "")
+                        )
                 else:
                     tail = _clean_line(output).strip()[-500:]
                     raise ColabRuntimeError(
@@ -1131,7 +1190,7 @@ class ColabRuntime:
             drive_mounted = False
 
             if config.get("fizgig_enabled"):
-                if config.get("drive_mount", True):
+                if config.get("drive_mount", False):
                     with self._lock:
                         self._phase = "mounting_drive"
                         self._detail = "正在挂载 Google Drive 模型缓存…"
@@ -1142,16 +1201,26 @@ class ColabRuntime:
                         return
                     if dm_code == 0:
                         drive_mounted = True
-                        self._log("Google Drive 已挂载")
+                        self._log("Google Drive 已挂载", flush_state=True)
                     else:
+                        dm_clean = _clean_line(dm_out).strip()
+                        if "could not be propagated" in dm_clean.lower():
+                            dm_hint = "HTTP 400（授权尚未完成或选错 Google 账号）"
+                        else:
+                            dm_hint = dm_clean[-240:]
                         self._log(
-                            f"Google Drive 挂载未完成（将回退到本地 SSD 缓存）：{_clean_line(dm_out).strip()[-240:]}"
+                            f"Google Drive 挂载未完成（将回退到本地 SSD 缓存）：{dm_hint}",
+                            flush_state=True,
                         )
+                    with self._lock:
+                        self._drive_auth_waiting = False
+                else:
+                    self._log("已关闭 Google Drive 挂载，模型缓存使用本地 SSD（Hugging Face 直拉）", flush_state=True)
 
                 with self._lock:
                     self._drive_mounted = drive_mounted
                     self._phase = "bootstrapping_fizgig"
-                    self._detail = "正在部署 Fizgig 源码、补丁与依赖…"
+                    self._detail = "正在拉取 Fizgig 源码并安装依赖…"
                     self._save_state_locked()
                 bs_code, bs_out = self._bootstrap_fizgig(config, self._log)
                 if self._cancel.is_set():
@@ -1167,18 +1236,22 @@ class ColabRuntime:
                     try:
                         hf_tok = str(self._hf_token_getter() or "").strip()
                         if hf_tok:
+                            self._log("正在同步 Hugging Face 令牌至 Colab VM (0600)…", flush_state=True)
                             tok_code, tok_out = self._sync_hf_token_fn(config, hf_tok)
                             if tok_code == 0:
-                                self._log("已同步 Hugging Face 令牌至 Colab VM (0600)")
+                                self._log("已同步 Hugging Face 令牌至 Colab VM (0600)", flush_state=True)
                             else:
-                                self._log(f"HF 令牌同步警告：{_clean_line(tok_out).strip()[-180:]}")
+                                self._log(f"HF 令牌同步警告：{_clean_line(tok_out).strip()[-180:]}", flush_state=True)
+                        else:
+                            self._log("未配置 Hugging Face 令牌，跳过同步", flush_state=True)
                     except Exception as exc:  # noqa: BLE001
-                        self._log(f"HF 令牌同步跳过：{_clean_line(str(exc))}")
+                        self._log(f"HF 令牌同步跳过：{_clean_line(str(exc))}", flush_state=True)
 
                 with self._lock:
                     self._phase = "starting_fizgig"
                     self._detail = "正在启动 Fizgig 训练服务…"
                     self._save_state_locked()
+                self._log(f"准备通过 SSH 启动远端 Fizgig 服务 (127.0.0.1:{int(config['remote_port'])})…", flush_state=True)
                 sv_code, sv_out = self._start_fizgig_service(config, self._log)
                 if self._cancel.is_set():
                     return
@@ -1308,6 +1381,13 @@ class ColabRuntime:
                     f"colab stop 退出码 {code}" + (f"；{tail}" if tail else "")
                 )
             usage_text, usage_info = self._refresh_usage(config)
+            active_sessions: list[str] = []
+            try:
+                s_code, s_out = self._list_sessions(config)
+                if s_code == 0 and not looks_unauthenticated(s_out):
+                    active_sessions = parse_sessions_output(s_out)
+            except Exception:  # noqa: BLE001
+                active_sessions = []
             with self._lock:
                 self._phase = "stopped"
                 self._owned = False
@@ -1320,6 +1400,7 @@ class ColabRuntime:
                 self._fizgig_ready = False
                 self._fizgig_url = ""
                 self._drive_mounted = False
+                self._active_sessions = active_sessions
                 if usage_text:
                     self._usage = usage_text
                 if usage_info is not None:
@@ -1330,7 +1411,7 @@ class ColabRuntime:
                     else "Colab 会话已停止，算力资源已释放"
                 )
                 self._save_state_locked()
-            self._log(self._detail)
+            self._log(self._detail, flush_state=True)
         except Exception as exc:  # noqa: BLE001
             error = _clean_line(str(exc))
             with self._lock:
@@ -1558,12 +1639,18 @@ class ColabRuntime:
                 "session_url": "",
             }
 
-        # Authenticated, but target session is not currently active
-        detail = (
-            f"已认证，会话「{session_name}」当前未运行（可点击「唤醒启动」申请 {config['accelerator']}）"
-            if looks_session_missing(p_out)
-            else f"已认证，会话「{session_name}」未就绪：{_clean_line(p_out).strip()[-200:]}"
-        )
+        # Authenticated, but target session is not currently ready
+        session_exists = _session_in_list(s_out, session_name)
+        if session_exists:
+            detail = (
+                f"检测到活动会话「{session_name}」正在运行（内核探测未就绪：{_clean_line(p_out).strip()[-180:]})"
+            )
+        elif looks_session_missing(p_out):
+            detail = (
+                f"已认证，会话「{session_name}」当前未运行（可点击「唤醒启动」申请 {config['accelerator']}）"
+            )
+        else:
+            detail = f"已认证，会话「{session_name}」未就绪：{_clean_line(p_out).strip()[-200:]}"
         with self._lock:
             self._authenticated = True
             self._auth_hint = ""
@@ -1663,33 +1750,135 @@ class ColabRuntime:
                 return
         self.stop(wait=wait, auto=True)
 
+    def confirm_drive_auth(self) -> bool:
+        """Send Enter to a waiting `colab drivemount` stdin after browser consent."""
+        with self._lock:
+            proc = self._proc
+            waiting = self._drive_auth_waiting
+            if proc is None or proc.poll() is not None or proc.stdin is None:
+                self._drive_auth_waiting = False
+                self._save_state_locked()
+                return False
+            try:
+                proc.stdin.write(b"\n")
+                proc.stdin.flush()
+            except OSError:
+                self._drive_auth_waiting = False
+                self._save_state_locked()
+                return False
+            self._drive_auth_waiting = False
+            self._detail = "已确认授权，正在向 Colab VM 传递 Google Drive 凭证…"
+            self._save_state_locked()
+        self._log("已确认 Google Drive 授权，继续挂载…", flush_state=True)
+        return waiting or True
+
     # -- default Fizgig / Drive / SSH tunnel adapters -------------------
+    def _check_drive_mounted_dir(
+        self, config: dict[str, Any], on_line: Callable[[str], None] | None = None
+    ) -> bool | None:
+        """Check whether /content/drive/MyDrive exists without crashing on slow kernels."""
+        try:
+            ssh_res = subprocess.run(
+                build_ssh_exec_command(
+                    config, "test -d /content/drive/MyDrive && echo DRIVE_OK || echo DRIVE_NO"
+                ),
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if ssh_res.returncode == 0:
+                out = ssh_res.stdout or ""
+                if "DRIVE_OK" in out:
+                    return True
+                if "DRIVE_NO" in out:
+                    return False
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            if on_line is not None:
+                on_line(f"SSH 检测 Drive 挂载状态超时/跳过：{exc}")
+
+        try:
+            exec_res = subprocess.run(
+                build_exec_command(config, timeout=15),
+                input="import os; print('DRIVE_OK' if os.path.isdir('/content/drive/MyDrive') else 'DRIVE_NO')\n",
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=25,
+            )
+            if exec_res.returncode == 0:
+                out = exec_res.stdout or ""
+                if "DRIVE_OK" in out:
+                    return True
+                if "DRIVE_NO" in out:
+                    return False
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            if on_line is not None:
+                on_line(f"内核检测 Drive 挂载状态超时/跳过：{exc}")
+        return None
+
     def _run_mount_drive(
         self, config: dict[str, Any], on_line: Callable[[str], None]
     ) -> tuple[int, str]:
-        check = subprocess.run(
-            build_exec_command(config, timeout=15),
-            input="import os; print('DRIVE_OK' if os.path.isdir('/content/drive/MyDrive') else 'DRIVE_NO')\n",
-            env=_colab_env(),
-            capture_output=True,
-            text=True,
-            timeout=25,
-        )
-        if check.returncode == 0 and "DRIVE_OK" in (check.stdout or ""):
+        if self._check_drive_mounted_dir(config, on_line=on_line) is True:
             on_line("检测到 Google Drive 已挂载 (/content/drive/MyDrive)")
             return 0, "already mounted"
-        return self._stream_command(build_drivemount_command(config, "/content/drive"), on_line=on_line, timeout=600)
+
+        def _on_drive_prompt() -> None:
+            with self._lock:
+                self._drive_auth_waiting = True
+                self._detail = (
+                    "请在浏览器完成 Google Drive 授权（选择与 colab whoami 相同的账号），"
+                    "完成后点击「我已授权，继续挂载」"
+                )
+                self._save_state_locked()
+            self._log(
+                "等待你在浏览器中完成 Google Drive 授权，完成后请点击卡片上的「我已授权，继续挂载」按钮",
+                flush_state=True,
+            )
+
+        code, out = self._stream_command(
+            build_drivemount_command(config, "/content/drive"),
+            on_line=on_line,
+            timeout=600,
+            stdin_pipe=True,
+            interactive_prompt="press enter after you have granted access",
+            on_prompt=_on_drive_prompt,
+        )
+        lowered = _clean_line(out).lower()
+        if code != 0 or "mount failed" in lowered or "could not be propagated" in lowered:
+            return (code or 1), out
+        verified = self._check_drive_mounted_dir(config, on_line=on_line)
+        if verified is False:
+            return 1, out or "Drive mount directory /content/drive/MyDrive not found"
+        return 0, out
 
     def _run_bootstrap_fizgig(
         self, config: dict[str, Any], on_line: Callable[[str], None]
     ) -> tuple[int, str]:
         import colab_fizgig
+        from colab_fizgig import bootstrap as colab_bootstrap
 
         bs_path = colab_fizgig.bootstrap_file()
-        p_refs, p_hf = colab_fizgig.patch_files(
-            modal_project_dir=str(config.get("modal_project_dir") or "")
-        )
-        prep_cmd = f"mkdir -p {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
+        patch_names = tuple(getattr(colab_bootstrap, "PATCH_NAMES", ()))
+        uploads: list[tuple[Path, str]] = [
+            (bs_path, f"{REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py"),
+        ]
+        prep_cmd = f"mkdir -p {REMOTE_FIZGIG_BUNDLE_DIR}"
+        if patch_names:
+            p_refs, p_hf = colab_fizgig.patch_files(
+                modal_project_dir=str(config.get("modal_project_dir") or "")
+            )
+            prep_cmd = f"mkdir -p {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
+            by_name = {p_refs.name: p_refs, p_hf.name: p_hf}
+            for name in patch_names:
+                patch_path = by_name.get(name)
+                if patch_path is not None and patch_path.is_file():
+                    uploads.append(
+                        (patch_path, f"{REMOTE_FIZGIG_BUNDLE_DIR}/patches/{name}")
+                    )
+
         mk = subprocess.run(
             build_ssh_exec_command(config, prep_cmd),
             stdin=subprocess.DEVNULL,
@@ -1701,11 +1890,7 @@ class ColabRuntime:
         if mk.returncode != 0:
             return mk.returncode, (mk.stderr or mk.stdout or "")
 
-        for local_f, remote_f in (
-            (bs_path, f"{REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py"),
-            (p_refs, f"{REMOTE_FIZGIG_BUNDLE_DIR}/patches/fizgig-sample-refs.patch"),
-            (p_hf, f"{REMOTE_FIZGIG_BUNDLE_DIR}/patches/fizgig-hf-upload.patch"),
-        ):
+        for local_f, remote_f in uploads:
             if not local_f.is_file():
                 continue
             on_line(f"上传 {local_f.name} -> {remote_f}")
@@ -1722,9 +1907,10 @@ class ColabRuntime:
 
         setup_cmd = (
             f"python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py setup "
-            f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
-            f"--patches-dir {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
+            f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)}"
         )
+        if patch_names:
+            setup_cmd += f" --patches-dir {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
         code, out = self._stream_command(
             build_ssh_exec_command(config, setup_cmd),
             on_line=on_line,
@@ -1734,12 +1920,17 @@ class ColabRuntime:
             return code, out
 
         if config.get("prefetch_models") and config.get("model_families"):
+            dl_drive_dir = (
+                str(config.get("drive_cache_dir") or DEFAULT_DRIVE_CACHE_DIR)
+                if config.get("drive_mount", False)
+                else ""
+            )
             dl_cmd = (
                 f"python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py download "
                 f"--families {shlex.quote(str(config['model_families']))} "
                 f"--workspace {shlex.quote(REMOTE_FIZGIG_WORKSPACE)} "
                 f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
-                f"--drive-cache-dir {shlex.quote(str(config.get('drive_cache_dir') or DEFAULT_DRIVE_CACHE_DIR))}"
+                f"--drive-cache-dir {shlex.quote(dl_drive_dir)}"
             )
             on_line(f"预拉取模型族至缓存：{config['model_families']}")
             dl_code, dl_out = self._stream_command(
@@ -1755,24 +1946,43 @@ class ColabRuntime:
         self, config: dict[str, Any], on_line: Callable[[str], None]
     ) -> tuple[int, str]:
         remote_port = int(config["remote_port"])
-        drive_dir = str(config.get("drive_cache_dir") or DEFAULT_DRIVE_CACHE_DIR) if config.get("drive_mount", True) else ""
-        remote_cmd = (
-            f"mkdir -p {REMOTE_FIZGIG_WORKSPACE} && "
-            f"pkill -f 'colab-fizgig/bootstrap.py serve' >/dev/null 2>&1 || true; "
-            f"nohup python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py serve "
-            f"--host 127.0.0.1 --port {remote_port} "
-            f"--workspace {shlex.quote(REMOTE_FIZGIG_WORKSPACE)} "
-            f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
-            f"--drive-cache-dir {shlex.quote(drive_dir)} "
-            f"> {REMOTE_FIZGIG_WORKSPACE}/fizgig_server.log 2>&1 < /dev/null & "
-            f"sleep 1 && echo FIZGIG_LAUNCHED"
+        drive_dir = str(config.get("drive_cache_dir") or DEFAULT_DRIVE_CACHE_DIR) if config.get("drive_mount", False) else ""
+        log_path = f"{REMOTE_FIZGIG_WORKSPACE}/fizgig_server.log"
+        serve_argv = [
+            "python3",
+            f"{REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py",
+            "serve",
+            "--replace",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(remote_port),
+            "--workspace",
+            REMOTE_FIZGIG_WORKSPACE,
+            "--source",
+            REMOTE_FIZGIG_SOURCE,
+            "--drive-cache-dir",
+            drive_dir,
+        ]
+        launcher_code = (
+            "import os, subprocess, sys; "
+            "os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True); "
+            "log = open(sys.argv[1], 'ab', buffering=0); "
+            "p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=log, "
+            "stderr=subprocess.STDOUT, start_new_session=True, close_fds=True); "
+            "log.close(); "
+            "print(f'FIZGIG_LAUNCHED pid={p.pid}', flush=True)"
         )
+        remote_cmd = shlex.join(["python3", "-c", launcher_code, log_path, *serve_argv])
         on_line(f"启动远端 Fizgig 服务 (127.0.0.1:{remote_port})")
-        return self._stream_command(
+        code, out = self._stream_command(
             build_ssh_exec_command(config, remote_cmd),
             on_line=on_line,
             timeout=60,
         )
+        if code != 0:
+            on_line(f"远端启动命令退出码 {code}")
+        return code, out
 
     def _run_open_tunnel(
         self, config: dict[str, Any], on_line: Callable[[str], None]
@@ -1944,16 +2154,19 @@ class ColabRuntime:
         *,
         on_line: Callable[[str], None],
         timeout: float,
+        stdin_pipe: bool = False,
+        interactive_prompt: str = "",
+        on_prompt: Callable[[], None] | None = None,
     ) -> tuple[int, str]:
         try:
             proc = subprocess.Popen(
                 command,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if stdin_pipe else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 env=_colab_env(),
-                text=True,
-                bufsize=1,
+                text=False,
+                bufsize=0,
                 start_new_session=True,
             )
         except OSError as exc:
@@ -1962,18 +2175,75 @@ class ColabRuntime:
             self._proc = proc
         lines: list[str] = []
         deadline = time.monotonic() + timeout
+        sel = selectors.DefaultSelector()
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        buf = ""
+        prompted = False
+        prompt_needle = interactive_prompt.lower().strip()
         try:
             assert proc.stdout is not None
-            for raw in proc.stdout:
-                line = _clean_line(raw)
-                if line:
-                    lines.append(line)
-                    on_line(line)
-                if time.monotonic() > deadline:
+            fd = proc.stdout.fileno()
+            sel.register(fd, selectors.EVENT_READ)
+            while True:
+                if self._cancel.is_set():
+                    self._terminate(proc)
+                    return -1, "\n".join(lines)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     self._terminate(proc)
                     raise ColabRuntimeError("Colab 命令执行超时")
+                events = sel.select(timeout=min(0.5, remaining))
+                if not events:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                buf += decoder.decode(chunk)
+                while "\n" in buf or "\r" in buf:
+                    nl_idx = buf.find("\n")
+                    cr_idx = buf.find("\r")
+                    if nl_idx == -1:
+                        sep = cr_idx
+                    elif cr_idx == -1:
+                        sep = nl_idx
+                    else:
+                        sep = min(nl_idx, cr_idx)
+                    raw_line = buf[:sep]
+                    buf = buf[sep + 1 :]
+                    line = _clean_line(raw_line)
+                    if line:
+                        lines.append(line)
+                        on_line(line)
+                if (
+                    prompt_needle
+                    and not prompted
+                    and prompt_needle in buf.lower()
+                ):
+                    prompted = True
+                    line = _clean_line(buf)
+                    if line:
+                        lines.append(line)
+                        on_line(line)
+                    buf = ""
+                    if on_prompt is not None:
+                        on_prompt()
+            tail = _clean_line(buf + decoder.decode(b"", final=True))
+            if tail:
+                lines.append(tail)
+                on_line(tail)
             code = proc.wait(timeout=max(1, deadline - time.monotonic()))
         finally:
+            try:
+                sel.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if stdin_pipe and proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:  # noqa: BLE001
+                    pass
             with self._lock:
                 if self._proc is proc:
                     self._proc = None

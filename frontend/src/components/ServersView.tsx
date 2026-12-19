@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import type {
   CaptionServerConfig,
@@ -38,6 +38,8 @@ interface ServersViewProps {
   servers: ServerInstance[];
   onTest: (id: string) => Promise<void> | void;
   onTogglePower: (id: string) => Promise<void> | void;
+  onRelease?: (id: string) => Promise<void> | void;
+  onConfirmDriveAuth?: (id: string) => Promise<void> | void;
   onSelect: (id: string) => Promise<void> | void;
   onUpdate: (id: string, patch: ServerPatch) => Promise<void> | void;
   onAdd: (input: ServerCreateInput) => Promise<ServerInstance | null>;
@@ -53,7 +55,7 @@ const KIND_META: Record<
   fizgig: {
     kicker: 'FIZGIG',
     title: 'Fizgig 训练',
-    subtitle: '每个实例是一套独立的 Fizgig 部署，拥有自己的连接地址、鉴权与本机/SSH 启动器。',
+    subtitle: '统一管理所有 Fizgig 训练实例（本机/SSH 如 myhost、Modal、Google Colab），独立于底层算力设置。',
     tabLabel: 'Fizgig 训练',
   },
   modal: {
@@ -155,7 +157,11 @@ function shortGpuId(value?: string): string {
 function defaultFizgigConfig(srv?: ServerInstance): FizgigServerConfig {
   const raw = (srv?.config || {}) as Partial<FizgigServerConfig>;
   const l = raw.launcher || ({} as FizgigServerConfig['launcher']);
+  const cf = raw.colab_fizgig || ({} as NonNullable<FizgigServerConfig['colab_fizgig']>);
+  const mode: 'ssh' | 'colab' =
+    raw.launcher_mode === 'colab' || Boolean(cf.colab_server_id) ? 'colab' : 'ssh';
   return {
+    launcher_mode: mode,
     launcher: {
       host: l.host || '',
       workdir: l.workdir || '',
@@ -165,7 +171,28 @@ function defaultFizgigConfig(srv?: ServerInstance): FizgigServerConfig {
       startup_timeout_seconds: l.startup_timeout_seconds || 600,
       stop_timeout_seconds: l.stop_timeout_seconds || 60,
     },
+    colab_fizgig: {
+      colab_server_id: cf.colab_server_id || '',
+      local_port: cf.local_port ?? 18082,
+      remote_port: cf.remote_port ?? 8081,
+      drive_mount: cf.drive_mount ?? false,
+      drive_cache_dir: cf.drive_cache_dir || '/content/drive/MyDrive/fizgig_cache',
+      model_families: cf.model_families || 'moss_image,krea2',
+      prefetch_models: Boolean(cf.prefetch_models),
+      ssh_identity: cf.ssh_identity || '',
+      auto_stop_after_train: cf.auto_stop_after_train ?? true,
+      modal_project_dir: cf.modal_project_dir || '',
+    },
   };
+}
+
+function fizgigDeployKind(srv: ServerInstance): 'colab' | 'modal' | 'ssh' {
+  const cfg = defaultFizgigConfig(srv);
+  if (cfg.launcher_mode === 'colab' || cfg.colab_fizgig?.colab_server_id) return 'colab';
+  if (/\.modal\.run/i.test(srv.url || '') || /\.modal\.run/i.test(cfg.launcher.health_url || '')) {
+    return 'modal';
+  }
+  return 'ssh';
 }
 
 function defaultModalConfig(srv?: ServerInstance): ModalServerConfig {
@@ -208,7 +235,7 @@ function defaultColabConfig(srv?: ServerInstance): ColabServerConfig {
     fizgig_enabled: Boolean(raw.fizgig_enabled),
     local_port: raw.local_port ?? 18082,
     remote_port: raw.remote_port ?? 8081,
-    drive_mount: raw.drive_mount ?? true,
+    drive_mount: raw.drive_mount ?? false,
     drive_cache_dir: raw.drive_cache_dir || '/content/drive/MyDrive/fizgig_cache',
     model_families: raw.model_families || 'moss_image,krea2',
     prefetch_models: Boolean(raw.prefetch_models),
@@ -288,20 +315,77 @@ function openableWebUrl(srv: ServerInstance): string | null {
   return raw;
 }
 
+const SERVERS_TAB_STORAGE_KEY = 'latent_forge_servers_tab_v1';
+const VALID_SERVER_TABS = new Set<'all' | ServerKind>([
+  'all',
+  'fizgig',
+  'modal',
+  'colab',
+  'comfyui',
+  'caption',
+]);
+
+function readStoredServersTab(): 'all' | ServerKind {
+  if (typeof window === 'undefined') return 'all';
+  try {
+    const raw = window.localStorage.getItem(SERVERS_TAB_STORAGE_KEY);
+    if (raw && VALID_SERVER_TABS.has(raw as 'all' | ServerKind)) {
+      return raw as 'all' | ServerKind;
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return 'all';
+}
+
+function colabSessionSummary(srv: ServerInstance): {
+  hasActive: boolean;
+  known: boolean;
+  count: number;
+  sessions: string[];
+  rateHourly: number | null;
+} {
+  const sessions = srv.runtime?.activeSessions || [];
+  const assignments = srv.runtime?.usageInfo?.activeAssignments;
+  const rateHourly = srv.runtime?.usageInfo?.rateHourly ?? null;
+  const count = Math.max(sessions.length, typeof assignments === 'number' ? assignments : 0);
+  const hasActive = count > 0 || (rateHourly != null && rateHourly > 0);
+  const known =
+    hasActive ||
+    srv.runtime?.authenticated === true ||
+    typeof assignments === 'number';
+  return { hasActive, known, count, sessions, rateHourly };
+}
+
 export const ServersView: React.FC<ServersViewProps> = ({
   servers,
   onTest,
   onTogglePower,
+  onRelease,
+  onConfirmDriveAuth,
   onSelect,
   onUpdate,
   onAdd,
   onDelete,
 }) => {
-  const [activeTab, setActiveTab] = useState<'all' | ServerKind>('all');
+  const [activeTab, setActiveTabState] = useState<'all' | ServerKind>(() => readStoredServersTab());
+  const setActiveTab = useCallback((next: 'all' | ServerKind) => {
+    setActiveTabState(next);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(SERVERS_TAB_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }, []);
   const [gpuCatalog, setGpuCatalog] = useState<ModalGpuOption[]>(FALLBACK_GPU_CATALOG);
   const [colabCatalog, setColabCatalog] = useState<ColabAcceleratorOption[]>(FALLBACK_COLAB_CATALOG);
   const [selectedByKind, setSelectedByKind] = useState<Partial<Record<ServerKind, string>>>({});
   const [busyId, setBusyId] = useState('');
+  const [logModalServerId, setLogModalServerId] = useState<string | null>(null);
+  const [logCopied, setLogCopied] = useState(false);
+  const logPreRef = useRef<HTMLPreElement | null>(null);
 
   // Create new instance modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -320,7 +404,8 @@ export const ServersView: React.FC<ServersViewProps> = ({
   const [createColabAccel, setCreateColabAccel] = useState('T4');
   const [createColabAuthMode, setCreateColabAuthMode] = useState<'oauth2' | 'adc'>('oauth2');
   const [createColabCliPath, setCreateColabCliPath] = useState('');
-  const [createColabFizgigEnabled, setCreateColabFizgigEnabled] = useState(true);
+  const [createFizgigMode, setCreateFizgigMode] = useState<'ssh' | 'colab'>('ssh');
+  const [createFizgigColabId, setCreateFizgigColabId] = useState('');
   const [createColabLocalPort, setCreateColabLocalPort] = useState(18082);
 
   // Per-instance editor drafts hydrated when active tab / selected instance changes
@@ -353,16 +438,31 @@ export const ServersView: React.FC<ServersViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!createOpen) return;
+    if (!createOpen && !logModalServerId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      setCreateOpen(false);
+      if (logModalServerId) {
+        setLogModalServerId(null);
+      } else {
+        setCreateOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [createOpen]);
+  }, [createOpen, logModalServerId]);
+
+  const logModalServer = logModalServerId
+    ? servers.find((s) => s.id === logModalServerId) || null
+    : null;
+  const logModalLines = logModalServer?.runtime?.logs || [];
+
+  useEffect(() => {
+    if (!logModalServerId || !logPreRef.current) return;
+    const el = logPreRef.current;
+    el.scrollTop = el.scrollHeight;
+  }, [logModalServerId, logModalLines.length]);
 
   const currentKind: ServerKind | null = activeTab === 'all' ? null : activeTab;
   const kindServers = currentKind ? servers.filter((s) => s.kind === currentKind) : [];
@@ -432,7 +532,8 @@ export const ServersView: React.FC<ServersViewProps> = ({
     setCreateColabAccel('T4');
     setCreateColabAuthMode('oauth2');
     setCreateColabCliPath('');
-    setCreateColabFizgigEnabled(true);
+    setCreateFizgigMode('ssh');
+    setCreateFizgigColabId(servers.find((s) => s.kind === 'colab')?.id || '');
     setCreateColabLocalPort(18082);
     setCreateProjectDir('');
     setCreateModelName(kind === 'caption' ? 'llama-joycaption-beta-one-Q4_K' : '');
@@ -502,8 +603,31 @@ export const ServersView: React.FC<ServersViewProps> = ({
     let url = createUrl.trim();
 
     if (kind === 'fizgig') {
-      config = { launcher: { start_command: createStartCmd.trim() } };
-      url = url || 'http://127.0.0.1:18081';
+      if (createFizgigMode === 'colab') {
+        const port = Math.max(1024, Number(createColabLocalPort) || 18082);
+        const linkedColab = servers.find((s) => s.id === createFizgigColabId);
+        gpu = linkedColab?.gpu || gpu;
+        config = {
+          launcher_mode: 'colab',
+          launcher: { start_command: '' },
+          colab_fizgig: {
+            colab_server_id: createFizgigColabId,
+            local_port: port,
+            remote_port: 8081,
+            drive_mount: false,
+            drive_cache_dir: '/content/drive/MyDrive/fizgig_cache',
+            model_families: 'moss_image,krea2',
+            prefetch_models: false,
+            ssh_identity: '',
+            auto_stop_after_train: true,
+            modal_project_dir: '',
+          },
+        };
+        url = url || `http://127.0.0.1:${port}`;
+      } else {
+        config = { launcher_mode: 'ssh', launcher: { start_command: createStartCmd.trim() } };
+        url = url || 'http://127.0.0.1:18081';
+      }
     } else if (kind === 'modal') {
       const shortId = shortGpuId(createGpu);
       config = {
@@ -525,18 +649,9 @@ export const ServersView: React.FC<ServersViewProps> = ({
         auto_stop: true,
         idle_timeout_minutes: 60,
         startup_timeout_seconds: 300,
-        fizgig_enabled: createColabFizgigEnabled,
-        local_port: Math.max(1024, Number(createColabLocalPort) || 18082),
-        remote_port: 8081,
-        drive_mount: true,
-        drive_cache_dir: '/content/drive/MyDrive/fizgig_cache',
-        model_families: 'moss_image,krea2',
-        prefetch_models: false,
-        auto_stop_after_train: true,
+        fizgig_enabled: false,
       };
-      url = createColabFizgigEnabled
-        ? `http://127.0.0.1:${Math.max(1024, Number(createColabLocalPort) || 18082)}`
-        : url || 'https://colab.research.google.com';
+      url = url || 'https://colab.research.google.com';
     } else if (kind === 'comfyui') {
       config = { max_short_edge: createMaxShortEdge, color_correction: 'lab' };
       url = url || 'http://127.0.0.1:8188';
@@ -807,20 +922,59 @@ export const ServersView: React.FC<ServersViewProps> = ({
                             {srv.kind === 'modal' && typeof srv.runtime?.activeContainers === 'number' && srv.runtime.activeContainers > 0 && (
                               <span className="forge-micro-badge hr">活跃容器 {srv.runtime.activeContainers}</span>
                             )}
+                            {srv.kind === 'fizgig' && (() => {
+                              const deploy = fizgigDeployKind(srv);
+                              if (deploy === 'colab') {
+                                return (
+                                  <>
+                                    <span className="forge-micro-badge captioned">Google Colab</span>
+                                    {srv.runtime?.driveMounted && (
+                                      <span className="forge-micro-badge hr">Drive 缓存</span>
+                                    )}
+                                  </>
+                                );
+                              }
+                              if (deploy === 'modal') {
+                                return <span className="forge-micro-badge">Modal</span>;
+                              }
+                              return <span className="forge-micro-badge">本机 / SSH</span>;
+                            })()}
                             {srv.kind === 'colab' && srv.runtime?.authenticated === true && (
                               <span className="forge-micro-badge captioned">已认证</span>
                             )}
                             {srv.kind === 'colab' && srv.runtime?.authenticated === false && (
                               <span className="forge-micro-badge warn">未登录</span>
                             )}
-                            {srv.kind === 'colab' && srv.runtime?.fizgigEnabled && (
-                              <span className={`forge-micro-badge ${srv.runtime?.fizgigReady ? 'hr' : ''}`}>
-                                {srv.runtime?.fizgigReady ? 'Fizgig 就绪' : 'Fizgig'}
-                              </span>
-                            )}
-                            {srv.kind === 'colab' && srv.runtime?.driveMounted && (
-                              <span className="forge-micro-badge captioned">Drive 缓存</span>
-                            )}
+                            {srv.kind === 'colab' && (() => {
+                              const sInfo = colabSessionSummary(srv);
+                              if (!sInfo.known) return null;
+                              if (sInfo.hasActive) {
+                                return (
+                                  <span
+                                    className="forge-micro-badge"
+                                    style={{
+                                      background: 'rgba(242,139,130,0.16)',
+                                      borderColor: 'rgba(242,139,130,0.45)',
+                                      color: '#f28b82',
+                                      fontWeight: 500,
+                                    }}
+                                    title={sInfo.sessions.join('\n') || '远端存在计费中的 Colab 会话'}
+                                  >
+                                    ● 有活动会话{sInfo.count > 0 ? ` (${sInfo.count})` : ''}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span
+                                  className="forge-micro-badge"
+                                  style={{
+                                    color: 'rgba(255,255,255,0.5)',
+                                  }}
+                                >
+                                  ○ 无活动会话
+                                </span>
+                              );
+                            })()}
                             {srv.kind === 'colab' && srv.runtime?.usageInfo?.balance != null && (
                               <span className="forge-micro-badge">
                                 余额 {srv.runtime.usageInfo.balance.toFixed(2)} CU
@@ -849,6 +1003,18 @@ export const ServersView: React.FC<ServersViewProps> = ({
                             <span>{instanceSummaryEndpoint(srv)}</span>
                             {srv.latencyMs != null && <span>延迟 {srv.latencyMs}ms</span>}
                           </div>
+                          {srv.kind === 'colab' && (srv.runtime?.activeSessions?.length ?? 0) > 0 && (
+                            <div
+                              style={{
+                                fontSize: 11.5,
+                                color: '#f28b82',
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              活动会话：{srv.runtime!.activeSessions!.join(' | ')}
+                            </div>
+                          )}
                           {(srv.kind === 'modal' || srv.kind === 'colab') &&
                             (srv.status === 'starting' ||
                               srv.status === 'stopping' ||
@@ -932,6 +1098,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           >
                             检测
                           </button>
+                          {(srv.kind === 'colab' || srv.kind === 'modal') && (
+                            <button
+                              type="button"
+                              className="server-config-btn"
+                              onClick={() => setLogModalServerId(srv.id)}
+                              title={srv.kind === 'colab' ? '查看 Colab CLI 日志' : '查看运行日志'}
+                            >
+                              <MaterialIcon name="terminal" size={14} />
+                              <span>日志</span>
+                            </button>
+                          )}
                           {(() => {
                             const webUrl = openableWebUrl(srv);
                             if (!webUrl) return null;
@@ -949,6 +1126,47 @@ export const ServersView: React.FC<ServersViewProps> = ({
                               </a>
                             );
                           })()}
+                          {srv.kind === 'colab' &&
+                            onConfirmDriveAuth &&
+                            srv.runtime?.driveAuthWaiting && (
+                              <button
+                                type="button"
+                                className="server-config-btn"
+                                style={{
+                                  background: '#a8c7fa',
+                                  color: '#062e6f',
+                                  borderColor: 'transparent',
+                                  fontWeight: 600,
+                                }}
+                                title="在浏览器完成 Google Drive 授权后点击继续挂载"
+                                onClick={() => onConfirmDriveAuth(srv.id)}
+                              >
+                                <MaterialIcon name="check_circle" size={14} />
+                                <span>我已授权，继续挂载</span>
+                              </button>
+                            )}
+                          {srv.kind === 'colab' &&
+                            onRelease &&
+                            colabSessionSummary(srv).hasActive &&
+                            srv.status !== 'online' &&
+                            srv.status !== 'starting' &&
+                            srv.status !== 'stopping' && (
+                              <button
+                                type="button"
+                                className="server-config-btn"
+                                style={{
+                                  background: 'rgba(242,139,130,0.2)',
+                                  color: '#f28b82',
+                                  borderColor: 'rgba(242,139,130,0.45)',
+                                  fontWeight: 500,
+                                }}
+                                title="立即停止并释放远端计费中的 Colab 会话"
+                                onClick={() => onRelease(srv.id)}
+                              >
+                                <MaterialIcon name="stop_circle" size={14} />
+                                <span>释放会话</span>
+                              </button>
+                            )}
                           {(srv.kind === 'modal' || srv.kind === 'colab' || srv.kind === 'fizgig') && (
                             <button
                               type="button"
@@ -1060,9 +1278,19 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           {st.label}
                         </span>
                         {item.tokenSet && <span className="forge-micro-badge">令牌</span>}
-                        {fzCfg?.launcher.start_command && (
-                          <span className="forge-micro-badge">启动器</span>
-                        )}
+                        {fzCfg && (() => {
+                          const deploy = fizgigDeployKind(item);
+                          return (
+                            <>
+                              <span className={`forge-micro-badge ${deploy === 'colab' ? 'captioned' : ''}`}>
+                                {deploy === 'colab' ? 'Google Colab' : deploy === 'modal' ? 'Modal' : '本机 / SSH'}
+                              </span>
+                              {deploy === 'ssh' && fzCfg.launcher.start_command && (
+                                <span className="forge-micro-badge">启动器</span>
+                              )}
+                            </>
+                          );
+                        })()}
                         {mdCfg && (
                           <span className="forge-micro-badge">
                             {mdCfg.auto_gpu ? `自动 · ${mdCfg.gpu}` : mdCfg.gpu}
@@ -1121,6 +1349,34 @@ export const ServersView: React.FC<ServersViewProps> = ({
                         >
                           {STATUS_LABELS[selected.status].label}
                         </span>
+                        {selected.kind === 'colab' && (() => {
+                          const sInfo = colabSessionSummary(selected);
+                          if (!sInfo.known) return null;
+                          if (sInfo.hasActive) {
+                            return (
+                              <span
+                                className="forge-micro-badge"
+                                style={{
+                                  background: 'rgba(242,139,130,0.16)',
+                                  borderColor: 'rgba(242,139,130,0.45)',
+                                  color: '#f28b82',
+                                  fontWeight: 500,
+                                }}
+                                title={sInfo.sessions.join('\n') || '远端存在计费中的 Colab 会话'}
+                              >
+                                ● 有活动会话{sInfo.count > 0 ? ` (${sInfo.count})` : ''}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span
+                              className="forge-micro-badge"
+                              style={{ color: 'rgba(255,255,255,0.5)' }}
+                            >
+                              ○ 无活动会话
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -1133,6 +1389,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
                         <MaterialIcon name="refresh" size={14} />
                         <span>检测连通性</span>
                       </button>
+                      {(selected.kind === 'colab' || selected.kind === 'modal') && (
+                        <button
+                          type="button"
+                          className="server-config-btn"
+                          onClick={() => setLogModalServerId(selected.id)}
+                          title={selected.kind === 'colab' ? '查看 Colab CLI 日志' : '查看运行日志'}
+                        >
+                          <MaterialIcon name="terminal" size={14} />
+                          <span>CLI 日志</span>
+                        </button>
+                      )}
                       {(() => {
                         const webUrl = openableWebUrl(selected);
                         if (!webUrl) return null;
@@ -1150,6 +1417,47 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           </a>
                         );
                       })()}
+                      {selected.kind === 'colab' &&
+                        onConfirmDriveAuth &&
+                        selected.runtime?.driveAuthWaiting && (
+                          <button
+                            type="button"
+                            className="server-config-btn"
+                            style={{
+                              background: '#a8c7fa',
+                              color: '#062e6f',
+                              borderColor: 'transparent',
+                              fontWeight: 600,
+                            }}
+                            title="在浏览器完成 Google Drive 授权后点击继续挂载"
+                            onClick={() => onConfirmDriveAuth(selected.id)}
+                          >
+                            <MaterialIcon name="check_circle" size={14} />
+                            <span>我已授权，继续挂载</span>
+                          </button>
+                        )}
+                      {selected.kind === 'colab' &&
+                        onRelease &&
+                        colabSessionSummary(selected).hasActive &&
+                        selected.status !== 'online' &&
+                        selected.status !== 'starting' &&
+                        selected.status !== 'stopping' && (
+                          <button
+                            type="button"
+                            className="server-config-btn"
+                            style={{
+                              background: 'rgba(242,139,130,0.2)',
+                              color: '#f28b82',
+                              borderColor: 'rgba(242,139,130,0.45)',
+                              fontWeight: 500,
+                            }}
+                            title="立即停止并释放远端计费中的 Colab 会话"
+                            onClick={() => onRelease(selected.id)}
+                          >
+                            <MaterialIcon name="stop_circle" size={14} />
+                            <span>释放会话</span>
+                          </button>
+                        )}
                       {(selected.kind === 'modal' || selected.kind === 'colab' || selected.kind === 'fizgig') && (
                         <button
                           type="button"
@@ -1267,123 +1575,312 @@ export const ServersView: React.FC<ServersViewProps> = ({
                       </div>
 
                       <div className="server-section-block">
-                        <div className="server-kicker">02 · 本机 / SSH 启动器</div>
-                        <div className="server-config-grid">
-                          <label className="server-config-field">
-                            <span>SSH host（留空=本机）</span>
-                            <input
-                              className="server-config-input"
-                              value={fizgigDraft.launcher.host}
-                              onChange={(e) =>
-                                setFizgigDraft((p) => ({
-                                  launcher: { ...p.launcher, host: e.target.value },
-                                }))
-                              }
-                              placeholder="留空=本机"
-                            />
-                          </label>
-                          <label className="server-config-field">
-                            <span>工作目录</span>
-                            <input
-                              className="server-config-input"
-                              value={fizgigDraft.launcher.workdir}
-                              onChange={(e) =>
-                                setFizgigDraft((p) => ({
-                                  launcher: { ...p.launcher, workdir: e.target.value },
-                                }))
-                              }
-                              placeholder="/opt/fizgig"
-                            />
-                          </label>
-                          <label className="server-config-field">
-                            <span>健康检查 URL</span>
-                            <input
-                              className="server-config-input"
-                              value={fizgigDraft.launcher.health_url}
-                              onChange={(e) =>
-                                setFizgigDraft((p) => ({
-                                  launcher: { ...p.launcher, health_url: e.target.value },
-                                }))
-                              }
-                              placeholder="留空时用上面的 Web URL"
-                            />
-                          </label>
-                          <label className="server-config-field">
-                            <span>GPU 规格说明</span>
-                            <input
-                              className="server-config-input"
-                              value={draftGpu}
-                              onChange={(e) => setDraftGpu(e.target.value)}
-                              placeholder="NVIDIA RTX 4090 (24GB)"
-                            />
-                          </label>
-                        </div>
-                        <label className="server-config-field">
-                          <span>启动命令</span>
-                          <textarea
-                            className="server-config-textarea"
-                            rows={2}
-                            value={fizgigDraft.launcher.start_command}
-                            onChange={(e) =>
+                        <div className="server-kicker">02 · 部署后端与启动配置</div>
+                        <div className="segmented-group" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: 4 }}>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${fizgigDraft.launcher_mode !== 'colab' ? 'active' : ''}`}
+                            onClick={() =>
+                              setFizgigDraft((p) => ({ ...p, launcher_mode: 'ssh' }))
+                            }
+                          >
+                            本机 / SSH / Modal
+                          </button>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${fizgigDraft.launcher_mode === 'colab' ? 'active' : ''}`}
+                            onClick={() =>
                               setFizgigDraft((p) => ({
-                                launcher: { ...p.launcher, start_command: e.target.value },
+                                ...p,
+                                launcher_mode: 'colab',
+                                colab_fizgig: {
+                                  ...(p.colab_fizgig || {
+                                    colab_server_id: '',
+                                    local_port: 18082,
+                                    remote_port: 8081,
+                                    drive_mount: false,
+                                    drive_cache_dir: '/content/drive/MyDrive/fizgig_cache',
+                                    model_families: 'moss_image,krea2',
+                                    prefetch_models: false,
+                                    ssh_identity: '',
+                                    auto_stop_after_train: true,
+                                    modal_project_dir: '',
+                                  }),
+                                  colab_server_id:
+                                    p.colab_fizgig?.colab_server_id ||
+                                    servers.find((s) => s.kind === 'colab')?.id ||
+                                    '',
+                                },
                               }))
                             }
-                            placeholder="bash /opt/aigate/20_start_fizgig.sh"
-                          />
-                        </label>
-                        <label className="server-config-field">
-                          <span>停止命令</span>
-                          <textarea
-                            className="server-config-textarea"
-                            rows={2}
-                            value={fizgigDraft.launcher.stop_command}
-                            onChange={(e) =>
-                              setFizgigDraft((p) => ({
-                                launcher: { ...p.launcher, stop_command: e.target.value },
-                              }))
-                            }
-                            placeholder="pkill -f 'bootstrap.py serve'"
-                          />
-                        </label>
-                        <div className="server-config-grid">
-                          <label className="server-config-field">
-                            <span>启动超时（秒）</span>
-                            <input
-                              type="number"
-                              min={30}
-                              max={7200}
-                              className="server-config-input"
-                              value={fizgigDraft.launcher.startup_timeout_seconds}
-                              onChange={(e) =>
-                                setFizgigDraft((p) => ({
-                                  launcher: {
-                                    ...p.launcher,
-                                    startup_timeout_seconds: Math.max(30, Number(e.target.value) || 30),
-                                  },
-                                }))
-                              }
-                            />
-                          </label>
-                          <label className="server-config-field">
-                            <span>停止超时（秒）</span>
-                            <input
-                              type="number"
-                              min={5}
-                              max={600}
-                              className="server-config-input"
-                              value={fizgigDraft.launcher.stop_timeout_seconds}
-                              onChange={(e) =>
-                                setFizgigDraft((p) => ({
-                                  launcher: {
-                                    ...p.launcher,
-                                    stop_timeout_seconds: Math.max(5, Number(e.target.value) || 5),
-                                  },
-                                }))
-                              }
-                            />
-                          </label>
+                          >
+                            Google Colab（Drive + HF）
+                          </button>
                         </div>
+
+                        {fizgigDraft.launcher_mode === 'colab' ? (
+                          (() => {
+                            const cf = fizgigDraft.colab_fizgig!;
+                            const colabServers = servers.filter((s) => s.kind === 'colab');
+                            const updateCf = (patch: Partial<typeof cf>) =>
+                              setFizgigDraft((p) => ({
+                                ...p,
+                                launcher_mode: 'colab',
+                                colab_fizgig: { ...(p.colab_fizgig || cf), ...patch },
+                              }));
+                            return (
+                              <>
+                                <div className="server-config-grid">
+                                  <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
+                                    <span>绑定的 Colab 算力实例</span>
+                                    <select
+                                      className="flow-select form-field"
+                                      aria-label="绑定 Colab 算力实例"
+                                      value={cf.colab_server_id}
+                                      onChange={(e) => updateCf({ colab_server_id: e.target.value })}
+                                    >
+                                      {colabServers.length === 0 ? (
+                                        <option value="">（尚未添加 Colab 算力实例，请先到「Colab 算力」创建）</option>
+                                      ) : (
+                                        colabServers.map((cs) => (
+                                          <option key={cs.id} value={cs.id}>
+                                            {cs.name}（{cs.gpu || 'GPU'} · {cs.status === 'online' ? '在线' : '离线'}）
+                                          </option>
+                                        ))
+                                      )}
+                                    </select>
+                                  </label>
+                                  <label className="server-config-field">
+                                    <span>本地隧道端口 (local_port)</span>
+                                    <input
+                                      type="number"
+                                      min={1024}
+                                      max={65535}
+                                      className="server-config-input"
+                                      value={cf.local_port}
+                                      onChange={(e) => {
+                                        const port = Math.max(1024, Number(e.target.value) || 18082);
+                                        updateCf({ local_port: port });
+                                        setDraftUrl(`http://127.0.0.1:${port}`);
+                                      }}
+                                    />
+                                  </label>
+                                  <label className="server-config-field">
+                                    <span>Colab 远端端口 (remote_port)</span>
+                                    <input
+                                      type="number"
+                                      min={1024}
+                                      max={65535}
+                                      className="server-config-input"
+                                      value={cf.remote_port}
+                                      onChange={(e) =>
+                                        updateCf({
+                                          remote_port: Math.max(1024, Number(e.target.value) || 8081),
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                  <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
+                                    <span>Google Drive 模型缓存目录</span>
+                                    <input
+                                      className="server-config-input"
+                                      value={cf.drive_cache_dir}
+                                      onChange={(e) => updateCf({ drive_cache_dir: e.target.value })}
+                                      placeholder="/content/drive/MyDrive/fizgig_cache"
+                                    />
+                                  </label>
+                                  <label className="server-config-field">
+                                    <span>预拉取模型族 (逗号分隔)</span>
+                                    <input
+                                      className="server-config-input"
+                                      value={cf.model_families}
+                                      onChange={(e) => updateCf({ model_families: e.target.value })}
+                                      placeholder="moss_image,krea2"
+                                    />
+                                  </label>
+                                  <label className="server-config-field">
+                                    <span>SSH 私钥路径（可选）</span>
+                                    <input
+                                      className="server-config-input"
+                                      value={cf.ssh_identity}
+                                      onChange={(e) => updateCf({ ssh_identity: e.target.value })}
+                                      placeholder="留空自动使用 ~/.ssh/id_ed25519"
+                                    />
+                                  </label>
+                                  <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
+                                    <span>modal-fizgig 目录（可选：已合入上游，通常留空）</span>
+                                    <input
+                                      className="server-config-input"
+                                      value={cf.modal_project_dir}
+                                      onChange={(e) => updateCf({ modal_project_dir: e.target.value })}
+                                      placeholder="留空直接拉取上游 SurpassHR/Fizgig-MOSS-Image-Edit"
+                                    />
+                                  </label>
+                                </div>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={cf.drive_mount}
+                                      onChange={(e) => updateCf({ drive_mount: e.target.checked })}
+                                    />
+                                    <span>启动时挂载 Google Drive 持久化模型缓存（未挂载时回退本地 SSD）</span>
+                                  </label>
+                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={cf.prefetch_models}
+                                      onChange={(e) => updateCf({ prefetch_models: e.target.checked })}
+                                    />
+                                    <span>启动时自动预拉取指定模型族到缓存目录</span>
+                                  </label>
+                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={cf.auto_stop_after_train}
+                                      onChange={(e) => updateCf({ auto_stop_after_train: e.target.checked })}
+                                    />
+                                    <span>训练完成并归档 Hugging Face 后自动停止 Colab 释放算力</span>
+                                  </label>
+                                </div>
+                                {selected.runtime && (
+                                  <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.68)', display: 'flex', gap: 10, flexWrap: 'wrap', paddingTop: 4 }}>
+                                    <span>算力实例：{selected.runtime.colabServerName || cf.colab_server_id || '未绑定'}</span>
+                                    <span>隧道：{selected.runtime.tunnelActive ? '已建立' : '未启动'}</span>
+                                    <span>Fizgig：{selected.runtime.fizgigReady ? '就绪' : '未就绪'}</span>
+                                    <span>Drive：{selected.runtime.driveMounted ? '已挂载' : '本地回退'}</span>
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            <div className="server-config-grid">
+                              <label className="server-config-field">
+                                <span>SSH host（留空=本机）</span>
+                                <input
+                                  className="server-config-input"
+                                  value={fizgigDraft.launcher.host}
+                                  onChange={(e) =>
+                                    setFizgigDraft((p) => ({
+                                      ...p,
+                                      launcher: { ...p.launcher, host: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="留空=本机"
+                                />
+                              </label>
+                              <label className="server-config-field">
+                                <span>工作目录</span>
+                                <input
+                                  className="server-config-input"
+                                  value={fizgigDraft.launcher.workdir}
+                                  onChange={(e) =>
+                                    setFizgigDraft((p) => ({
+                                      ...p,
+                                      launcher: { ...p.launcher, workdir: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="/opt/fizgig"
+                                />
+                              </label>
+                              <label className="server-config-field">
+                                <span>健康检查 URL</span>
+                                <input
+                                  className="server-config-input"
+                                  value={fizgigDraft.launcher.health_url}
+                                  onChange={(e) =>
+                                    setFizgigDraft((p) => ({
+                                      ...p,
+                                      launcher: { ...p.launcher, health_url: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="留空时用上面的 Web URL"
+                                />
+                              </label>
+                              <label className="server-config-field">
+                                <span>GPU 规格说明</span>
+                                <input
+                                  className="server-config-input"
+                                  value={draftGpu}
+                                  onChange={(e) => setDraftGpu(e.target.value)}
+                                  placeholder="NVIDIA RTX 4090 (24GB)"
+                                />
+                              </label>
+                            </div>
+                            <label className="server-config-field">
+                              <span>启动命令</span>
+                              <textarea
+                                className="server-config-textarea"
+                                rows={2}
+                                value={fizgigDraft.launcher.start_command}
+                                onChange={(e) =>
+                                  setFizgigDraft((p) => ({
+                                    ...p,
+                                    launcher: { ...p.launcher, start_command: e.target.value },
+                                  }))
+                                }
+                                placeholder="bash /opt/aigate/20_start_fizgig.sh"
+                              />
+                            </label>
+                            <label className="server-config-field">
+                              <span>停止命令</span>
+                              <textarea
+                                className="server-config-textarea"
+                                rows={2}
+                                value={fizgigDraft.launcher.stop_command}
+                                onChange={(e) =>
+                                  setFizgigDraft((p) => ({
+                                    ...p,
+                                    launcher: { ...p.launcher, stop_command: e.target.value },
+                                  }))
+                                }
+                                placeholder="pkill -f 'bootstrap.py serve'"
+                              />
+                            </label>
+                            <div className="server-config-grid">
+                              <label className="server-config-field">
+                                <span>启动超时（秒）</span>
+                                <input
+                                  type="number"
+                                  min={30}
+                                  max={7200}
+                                  className="server-config-input"
+                                  value={fizgigDraft.launcher.startup_timeout_seconds}
+                                  onChange={(e) =>
+                                    setFizgigDraft((p) => ({
+                                      ...p,
+                                      launcher: {
+                                        ...p.launcher,
+                                        startup_timeout_seconds: Math.max(30, Number(e.target.value) || 30),
+                                      },
+                                    }))
+                                  }
+                                />
+                              </label>
+                              <label className="server-config-field">
+                                <span>停止超时（秒）</span>
+                                <input
+                                  type="number"
+                                  min={5}
+                                  max={600}
+                                  className="server-config-input"
+                                  value={fizgigDraft.launcher.stop_timeout_seconds}
+                                  onChange={(e) =>
+                                    setFizgigDraft((p) => ({
+                                      ...p,
+                                      launcher: {
+                                        ...p.launcher,
+                                        stop_timeout_seconds: Math.max(5, Number(e.target.value) || 5),
+                                      },
+                                    }))
+                                  }
+                                />
+                              </label>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1916,133 +2413,42 @@ export const ServersView: React.FC<ServersViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="server-section-block">
-                        <div className="server-kicker">02b · COLAB FIZGIG 训练服务（Google Drive 缓存 + HF 自动归档）</div>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 500 }}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(colabDraft.fizgig_enabled)}
-                            onChange={(e) =>
-                              setColabDraft((p) => ({ ...p, fizgig_enabled: e.target.checked }))
-                            }
-                          />
-                          <span>启用 Fizgig 训练服务（对齐 modal-fizgig + 补丁，通过 colab ssh 本地隧道接入）</span>
-                        </label>
-                        {colabDraft.fizgig_enabled && (
-                          <>
-                            <div className="server-config-grid">
-                              <label className="server-config-field">
-                                <span>本地隧道端口 (local_port)</span>
-                                <input
-                                  type="number"
-                                  min={1024}
-                                  max={65535}
-                                  className="server-config-input"
-                                  value={colabDraft.local_port ?? 18082}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({
-                                      ...p,
-                                      local_port: Math.max(1024, Number(e.target.value) || 18082),
-                                    }))
-                                  }
-                                />
-                              </label>
-                              <label className="server-config-field">
-                                <span>Colab 远端端口 (remote_port)</span>
-                                <input
-                                  type="number"
-                                  min={1024}
-                                  max={65535}
-                                  className="server-config-input"
-                                  value={colabDraft.remote_port ?? 8081}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({
-                                      ...p,
-                                      remote_port: Math.max(1024, Number(e.target.value) || 8081),
-                                    }))
-                                  }
-                                />
-                              </label>
-                              <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
-                                <span>Google Drive 模型缓存目录</span>
-                                <input
-                                  className="server-config-input"
-                                  value={colabDraft.drive_cache_dir || '/content/drive/MyDrive/fizgig_cache'}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, drive_cache_dir: e.target.value }))
-                                  }
-                                  placeholder="/content/drive/MyDrive/fizgig_cache"
-                                />
-                              </label>
-                              <label className="server-config-field">
-                                <span>预拉取模型族 (逗号分隔)</span>
-                                <input
-                                  className="server-config-input"
-                                  value={colabDraft.model_families || 'moss_image,krea2'}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, model_families: e.target.value }))
-                                  }
-                                  placeholder="moss_image,krea2"
-                                />
-                              </label>
-                              <label className="server-config-field">
-                                <span>SSH 私钥路径（可选，需 ed25519/ecdsa）</span>
-                                <input
-                                  className="server-config-input"
-                                  value={colabDraft.ssh_identity || ''}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, ssh_identity: e.target.value }))
-                                  }
-                                  placeholder="留空自动使用 ~/.ssh/id_ed25519"
-                                />
-                              </label>
-                              <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
-                                <span>modal-fizgig 目录（可选：优先读取外部 patches）</span>
-                                <input
-                                  className="server-config-input"
-                                  value={colabDraft.modal_project_dir || ''}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, modal_project_dir: e.target.value }))
-                                  }
-                                  placeholder="留空使用内置 colab_fizgig/patches"
-                                />
-                              </label>
+                      {(() => {
+                        const linkedFizgigs = servers.filter(
+                          (s) =>
+                            s.kind === 'fizgig' &&
+                            (s.config as Partial<FizgigServerConfig> | undefined)?.colab_fizgig?.colab_server_id === selected.id
+                        );
+                        return (
+                          <div className="server-section-block" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.68)' }}>
+                              {linkedFizgigs.length > 0 ? (
+                                <>
+                                  已绑定 Fizgig 训练服务：
+                                  <strong style={{ color: '#e8eaed' }}>
+                                    {linkedFizgigs.map((f) => f.name).join('、')}
+                                  </strong>
+                                </>
+                              ) : (
+                                <>Fizgig 训练服务已独立至「Fizgig 训练」标签页，与 Modal / myhost 统一管理。</>
+                              )}
                             </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={colabDraft.drive_mount ?? true}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, drive_mount: e.target.checked }))
-                                  }
-                                />
-                                <span>启动时挂载 Google Drive 持久化模型缓存（未挂载时回退本地 SSD）</span>
-                              </label>
-                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(colabDraft.prefetch_models)}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, prefetch_models: e.target.checked }))
-                                  }
-                                />
-                                <span>启动时自动预拉取指定模型族到缓存目录</span>
-                              </label>
-                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={colabDraft.auto_stop_after_train ?? true}
-                                  onChange={(e) =>
-                                    setColabDraft((p) => ({ ...p, auto_stop_after_train: e.target.checked }))
-                                  }
-                                />
-                                <span>训练完成并归档 Hugging Face 后自动停止 Colab 释放算力</span>
-                              </label>
-                            </div>
-                          </>
-                        )}
-                      </div>
+                            <button
+                              type="button"
+                              className="server-config-btn"
+                              onClick={() => {
+                                setActiveTab('fizgig');
+                                if (linkedFizgigs[0]) {
+                                  setSelectedByKind((prev) => ({ ...prev, fizgig: linkedFizgigs[0].id }));
+                                }
+                              }}
+                            >
+                              <MaterialIcon name="arrow_forward" size={14} />
+                              <span>{linkedFizgigs.length > 0 ? '前往 Fizgig 配置' : '去 Fizgig 训练页添加'}</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       <div className="server-section-block">
                         <div className="server-kicker">03 · COLAB RUNTIME & CONNECTIVITY LOGS</div>
@@ -2917,37 +3323,76 @@ export const ServersView: React.FC<ServersViewProps> = ({
                       placeholder="留空自动查找 colab"
                     />
                   </label>
-                  <label className="server-config-field">
-                    <span>本地 Fizgig 隧道端口</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="server-config-input"
-                      value={createColabLocalPort}
-                      onChange={(e) => setCreateColabLocalPort(Number(e.target.value) || 18082)}
-                    />
-                  </label>
-                  <label style={{ gridColumn: '1 / -1', display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
-                    <input
-                      type="checkbox"
-                      checked={createColabFizgigEnabled}
-                      onChange={(e) => setCreateColabFizgigEnabled(e.target.checked)}
-                    />
-                    <span>启用 Fizgig 训练服务（Google Drive 模型缓存 + SSH 隧道 + 训完归档 HF 自动释放）</span>
-                  </label>
                 </>
               )}
 
               {createKind === 'fizgig' && (
-                <label className="server-config-field">
-                  <span>GPU 规格</span>
-                  <input
-                    className="server-config-input"
-                    value={createGpu}
-                    onChange={(e) => setCreateGpu(e.target.value)}
-                  />
-                </label>
+                <>
+                  <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
+                    <span>部署后端</span>
+                    <select
+                      className="flow-select form-field"
+                      value={createFizgigMode}
+                      onChange={(e) => {
+                        const m = e.target.value === 'colab' ? 'colab' : 'ssh';
+                        setCreateFizgigMode(m);
+                        if (m === 'colab') {
+                          setCreateUrl(`http://127.0.0.1:${createColabLocalPort || 18082}`);
+                          if (!createFizgigColabId) {
+                            setCreateFizgigColabId(servers.find((s) => s.kind === 'colab')?.id || '');
+                          }
+                        } else {
+                          setCreateUrl('http://127.0.0.1:18081');
+                        }
+                      }}
+                    >
+                      <option value="ssh">本机 / SSH / Modal（URL 指向 *.modal.run 自动关联 Modal）</option>
+                      <option value="colab">Google Colab（Drive 缓存 + SSH 隧道 + HF 归档）</option>
+                    </select>
+                  </label>
+                  {createFizgigMode === 'colab' ? (
+                    <>
+                      <label className="server-config-field">
+                        <span>绑定 Colab 实例</span>
+                        <select
+                          className="flow-select form-field"
+                          value={createFizgigColabId}
+                          onChange={(e) => setCreateFizgigColabId(e.target.value)}
+                        >
+                          {servers.filter((s) => s.kind === 'colab').map((cs) => (
+                            <option key={cs.id} value={cs.id}>
+                              {cs.name}（{cs.gpu || 'GPU'}）
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="server-config-field">
+                        <span>本地隧道端口</span>
+                        <input
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          className="server-config-input"
+                          value={createColabLocalPort}
+                          onChange={(e) => {
+                            const port = Number(e.target.value) || 18082;
+                            setCreateColabLocalPort(port);
+                            setCreateUrl(`http://127.0.0.1:${port}`);
+                          }}
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <label className="server-config-field">
+                      <span>GPU 规格</span>
+                      <input
+                        className="server-config-input"
+                        value={createGpu}
+                        onChange={(e) => setCreateGpu(e.target.value)}
+                      />
+                    </label>
+                  )}
+                </>
               )}
 
               {createKind === 'comfyui' && (
@@ -3045,6 +3490,113 @@ export const ServersView: React.FC<ServersViewProps> = ({
                   onClick={handleCreateSubmit}
                 >
                   保存并添加实例
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Runtime / CLI Log Modal */}
+      {logModalServer && (
+        <div
+          className="flow-modal-backdrop"
+          onClick={() => setLogModalServerId(null)}
+        >
+          <div
+            className="flow-modal-card server-log-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${logModalServer.name} CLI 日志`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="server-log-modal-header">
+              <div className="server-log-modal-title">
+                <MaterialIcon name="terminal" size={18} style={{ color: '#a8c7fa', flexShrink: 0 }} />
+                <h3>{logModalServer.name} · CLI 日志</h3>
+                <span
+                  className="forge-micro-badge"
+                  style={{ color: STATUS_LABELS[logModalServer.status].color, flexShrink: 0 }}
+                >
+                  {STATUS_LABELS[logModalServer.status].label}
+                </span>
+              </div>
+              <div className="server-log-modal-actions">
+                <button
+                  type="button"
+                  className="server-config-btn"
+                  disabled={logModalLines.length === 0}
+                  onClick={() => {
+                    const text = logModalLines.join('\n');
+                    navigator.clipboard
+                      ?.writeText(text)
+                      .then(() => {
+                        setLogCopied(true);
+                        window.setTimeout(() => setLogCopied(false), 1600);
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  <MaterialIcon name={logCopied ? 'check' : 'content_copy'} size={14} />
+                  <span>{logCopied ? '已复制' : '复制'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  onClick={() => setLogModalServerId(null)}
+                  aria-label="关闭日志窗口"
+                >
+                  <MaterialIcon name="close" size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="server-log-modal-meta">
+              <span>阶段：{logModalServer.runtime?.phase || '—'}</span>
+              {logModalServer.runtime?.detail && (
+                <span
+                  style={{
+                    color: logModalServer.runtime?.error ? '#f28b82' : 'rgba(255,255,255,0.72)',
+                  }}
+                >
+                  {logModalServer.runtime.detail}
+                </span>
+              )}
+            </div>
+
+            {logModalLines.length > 0 ? (
+              <pre ref={logPreRef} className="modal-runtime-logs server-log-modal-pre">
+                {logModalLines.join('\n')}
+              </pre>
+            ) : (
+              <div className="server-log-modal-empty">暂无 CLI 日志输出</div>
+            )}
+
+            <div className="server-create-footer">
+              <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.5)' }}>
+                共 {logModalLines.length} 行 · 实时同步（按 Esc 关闭）
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {logModalLines.length > 0 && (
+                  <button
+                    type="button"
+                    className="server-config-btn"
+                    onClick={() => {
+                      if (logPreRef.current) {
+                        logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
+                      }
+                    }}
+                  >
+                    <MaterialIcon name="vertical_align_bottom" size={14} />
+                    <span>滚动到底部</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="server-config-btn"
+                  onClick={() => setLogModalServerId(null)}
+                >
+                  关闭
                 </button>
               </div>
             </div>

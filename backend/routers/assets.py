@@ -11,7 +11,14 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from ..config import blobs_dir
-from ..db import get_conn, serialize_asset, serialize_collection
+from ..db import (
+    assert_not_merged_collection,
+    fetch_collection_sources_map,
+    get_conn,
+    serialize_asset,
+    serialize_collection,
+    touch_collections_updated_at,
+)
 from ..events import event_bus
 from ..schemas import (
     AssetPatchIn,
@@ -37,6 +44,13 @@ async def upload_assets(
     files: list[UploadFile] = File(...),
     collectionId: str | None = Form(None),
 ) -> dict[str, Any]:
+    target_col = collectionId or None
+    if target_col:
+        with get_conn() as conn:
+            try:
+                assert_not_merged_collection(conn, target_col)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     created: list[dict[str, Any]] = []
     for f in files:
         raw = await f.read()
@@ -55,6 +69,12 @@ async def upload_assets(
 
 @router.post("/api/assets/generate")
 def generate_assets(body: PromptGenerateIn) -> dict[str, Any]:
+    if body.collectionId:
+        with get_conn() as conn:
+            try:
+                assert_not_merged_collection(conn, body.collectionId)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     created = media_service.generate_prompt_assets(
         prompt=body.prompt,
         mode=body.mode,
@@ -83,9 +103,20 @@ def move_assets(body: MoveAssetsIn) -> dict[str, Any]:
             ).fetchone()
             if not col:
                 raise HTTPException(status_code=404, detail="Target collection not found")
+            try:
+                assert_not_merged_collection(conn, body.collectionId)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        old_col_rows = conn.execute(
+            f"SELECT DISTINCT collection_id FROM assets WHERE id IN ({placeholders})",
+            body.assetIds,
+        ).fetchall()
         conn.execute(
             f"UPDATE assets SET collection_id = ? WHERE id IN ({placeholders})",
             [body.collectionId, *body.assetIds],
+        )
+        touch_collections_updated_at(
+            conn, [*(r["collection_id"] for r in old_col_rows), body.collectionId]
         )
         rows = conn.execute(
             f"SELECT * FROM assets WHERE id IN ({placeholders})", body.assetIds
@@ -98,6 +129,12 @@ def move_assets(body: MoveAssetsIn) -> dict[str, Any]:
 
 @router.post("/api/assets/copy")
 def copy_assets(body: MoveAssetsIn) -> dict[str, Any]:
+    if body.collectionId:
+        with get_conn() as conn:
+            try:
+                assert_not_merged_collection(conn, body.collectionId)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         return media_service.copy_assets_to_collection(body.assetIds, body.collectionId)
     except KeyError as exc:
@@ -118,6 +155,7 @@ def trash_assets(body: BatchAssetIdsIn) -> dict[str, Any]:
         rows = conn.execute(
             f"SELECT * FROM assets WHERE id IN ({placeholders})", body.assetIds
         ).fetchall()
+        touch_collections_updated_at(conn, [r["collection_id"] for r in rows], ts_ms=now_ms)
     updated = [serialize_asset(r) for r in rows]
     for a in updated:
         event_bus.publish("asset.updated", {"asset": a})
@@ -168,9 +206,13 @@ def restore_all_trash() -> dict[str, Any]:
         conn.execute("UPDATE collections SET trashed = 0 WHERE trashed = 1")
         rows = conn.execute("SELECT * FROM assets ORDER BY created_at DESC").fetchall()
         col_rows = conn.execute("SELECT * FROM collections ORDER BY created_at ASC").fetchall()
+        sources_map = fetch_collection_sources_map(conn)
     return {
         "assets": [serialize_asset(r) for r in rows],
-        "collections": [serialize_collection(r) for r in col_rows],
+        "collections": [
+            serialize_collection(r, source_ids=sources_map.get(str(r["id"]), []))
+            for r in col_rows
+        ],
     }
 
 
@@ -212,10 +254,17 @@ def patch_asset(asset_id: str, body: AssetPatchIn) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Asset not found")
+        if "collectionId" in payload and payload["collectionId"]:
+            try:
+                assert_not_merged_collection(conn, payload["collectionId"])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         if sets:
             params.append(asset_id)
             conn.execute(f"UPDATE assets SET {', '.join(sets)} WHERE id = ?", params)
         upd = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if any(k in payload for k in ("title", "collectionId", "caption")):
+            touch_collections_updated_at(conn, [row["collection_id"], upd["collection_id"]])
     serialized = serialize_asset(upd)
     event_bus.publish("asset.updated", {"asset": serialized})
     return serialized

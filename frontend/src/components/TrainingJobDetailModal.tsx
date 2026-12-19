@@ -231,9 +231,27 @@ function logLineClass(text: string): string {
 
 const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [wrapWidth, setWrapWidth] = useState<number>(680);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = Math.round(el.clientWidth);
+      if (next > 0) setWrapWidth(next);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   if (points.length < 2) return null;
 
-  const w = 680;
+  const w = Math.max(320, wrapWidth);
   const h = 160;
   const padLeft = 52;
   const padRight = 14;
@@ -283,10 +301,19 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
         </span>
       </div>
       <div
+        ref={wrapRef}
         className="train-loss-chart-wrap"
         onPointerMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          const relSvgX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * w;
+          const svgEl = svgRef.current;
+          const ctm = svgEl?.getScreenCTM();
+          let relSvgX: number;
+          if (ctm) {
+            const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+            relSvgX = pt.x;
+          } else {
+            const rect = e.currentTarget.getBoundingClientRect();
+            relSvgX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * w;
+          }
           const targetStep = minStep + ((relSvgX - padLeft) / plotW) * stepSpan;
           let bestIdx = 0;
           let bestDist = Infinity;
@@ -301,7 +328,7 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
         }}
         onPointerLeave={() => setHoverIdx(null)}
       >
-        <svg viewBox={`0 0 ${w} ${h}`} className="train-loss-chart">
+        <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="train-loss-chart">
           {yTicks.map((t, i) => (
             <g key={i}>
               <line

@@ -10,7 +10,15 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from ..config import exports_dir
-from ..db import get_conn, serialize_asset, serialize_collection
+from ..db import (
+    assert_not_merged_collection,
+    fetch_collection_source_ids,
+    fetch_collection_sources_map,
+    get_conn,
+    serialize_asset,
+    serialize_collection,
+    touch_collections_updated_at,
+)
 from ..events import event_bus
 from ..schemas import (
     CollectionCreateIn,
@@ -28,25 +36,36 @@ router = APIRouter(prefix="/api", tags=["collections"])
 def list_collections() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM collections ORDER BY created_at ASC").fetchall()
-        return [serialize_collection(r) for r in rows]
+        sources_map = fetch_collection_sources_map(conn)
+        return [serialize_collection(r, source_ids=sources_map.get(str(r["id"]), [])) for r in rows]
 
 
 @router.post("/collections")
 def create_collection(body: CollectionCreateIn) -> dict[str, Any]:
     col_id = f"col-{uuid.uuid4().hex[:10]}"
     now_ms = int(time.time() * 1000)
-    with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO collections (
-                id, name, parent_id, favorite, date_group, created_at, trashed,
-                expanded, dataset_type, trigger_word, scheme, caption_mode
-            ) VALUES (?, ?, ?, 0, '今天', ?, 0, 1, ?, '', 'style', 'long')
-            """,
-            (col_id, body.name.strip() or "未命名的集合", body.parentId, now_ms, body.datasetType),
-        )
-        row = conn.execute("SELECT * FROM collections WHERE id = ?", (col_id,)).fetchone()
-    serialized = serialize_collection(row)
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO collections (
+                    id, name, parent_id, favorite, date_group, created_at, updated_at, trashed,
+                    expanded, dataset_type, trigger_word, scheme, caption_mode
+                ) VALUES (?, ?, ?, 0, '今天', ?, ?, 0, 1, ?, '', 'style', 'long')
+                """,
+                (col_id, body.name.strip() or "未命名的集合", body.parentId, now_ms, now_ms, body.datasetType),
+            )
+            source_ids: list[str] = []
+            if body.sourceCollectionIds is not None:
+                source_ids = dataset_service.validate_and_set_collection_sources(
+                    conn, col_id, body.datasetType, body.sourceCollectionIds
+                )
+            row = conn.execute("SELECT * FROM collections WHERE id = ?", (col_id,)).fetchone()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    serialized = serialize_collection(row, source_ids=source_ids)
     event_bus.publish("collection.updated", {"collection": serialized})
     return serialized
 
@@ -59,11 +78,11 @@ def create_collection_from_selection(body: CollectionFromSelectionIn) -> dict[st
         conn.execute(
             """
             INSERT INTO collections (
-                id, name, parent_id, favorite, date_group, created_at, trashed,
+                id, name, parent_id, favorite, date_group, created_at, updated_at, trashed,
                 expanded, dataset_type, trigger_word, scheme, caption_mode
-            ) VALUES (?, ?, ?, 0, '今天', ?, 0, 1, ?, '', 'style', 'long')
+            ) VALUES (?, ?, ?, 0, '今天', ?, ?, 0, 1, ?, '', 'style', 'long')
             """,
-            (col_id, body.name.strip() or "未命名的集合", body.parentId, now_ms, body.datasetType),
+            (col_id, body.name.strip() or "未命名的集合", body.parentId, now_ms, now_ms, body.datasetType),
         )
         moved_assets: list[dict[str, Any]] = []
         if body.assetIds:
@@ -106,15 +125,39 @@ def patch_collection(collection_id: str, body: CollectionPatchIn) -> dict[str, A
             val = int(bool(payload[k])) if k in ("favorite", "expanded") else payload[k]
             params.append(val)
 
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Collection not found")
-        if sets:
-            params.append(collection_id)
-            conn.execute(f"UPDATE collections SET {', '.join(sets)} WHERE id = ?", params)
-        upd = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
-    serialized = serialize_collection(upd)
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Collection not found")
+            effective_type = str(
+                payload.get("datasetType", row["dataset_type"] or "normal") or "normal"
+            ).strip()
+            if "sourceCollectionIds" in payload and payload["sourceCollectionIds"] is not None:
+                source_ids = dataset_service.validate_and_set_collection_sources(
+                    conn, collection_id, effective_type, list(payload["sourceCollectionIds"])
+                )
+            elif "datasetType" in payload:
+                dataset_service.validate_existing_sources_for_type(
+                    conn, collection_id, effective_type
+                )
+                source_ids = fetch_collection_source_ids(conn, collection_id)
+            else:
+                source_ids = fetch_collection_source_ids(conn, collection_id)
+            if sets:
+                params.append(collection_id)
+                conn.execute(f"UPDATE collections SET {', '.join(sets)} WHERE id = ?", params)
+            has_content_change = any(
+                k not in ("favorite", "expanded") for k in payload.keys()
+            )
+            if has_content_change:
+                touch_collections_updated_at(conn, [collection_id])
+            upd = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    serialized = serialize_collection(upd, source_ids=source_ids)
     event_bus.publish("collection.updated", {"collection": serialized})
     return serialized
 
@@ -141,6 +184,16 @@ def delete_collection(collection_id: str) -> dict[str, Any]:
                 f"UPDATE assets SET trashed = 1, trashed_at = ? WHERE collection_id IN ({placeholders}) AND trashed = 0",
                 [now_ms, *ids],
             )
+        sources_map = fetch_collection_sources_map(conn)
+        trashed_rows = conn.execute(
+            f"SELECT * FROM collections WHERE id IN ({placeholders})", ids
+        ).fetchall()
+        trashed_serialized = [
+            serialize_collection(r, source_ids=sources_map.get(str(r["id"]), []))
+            for r in trashed_rows
+        ]
+    for col_item in trashed_serialized:
+        event_bus.publish("collection.updated", {"collection": col_item})
     return {"trashedIds": ids, "trashedAssetIds": asset_ids, "trashedAt": now_ms}
 
 
@@ -194,6 +247,16 @@ def restore_collection(collection_id: str) -> dict[str, Any]:
                 f"UPDATE assets SET trashed = 0, trashed_at = NULL WHERE collection_id IN ({placeholders}) AND trashed = 1",
                 restored_col_ids,
             )
+        sources_map = fetch_collection_sources_map(conn)
+        restored_rows = conn.execute(
+            f"SELECT * FROM collections WHERE id IN ({placeholders})", restored_col_ids
+        ).fetchall()
+        restored_serialized = [
+            serialize_collection(r, source_ids=sources_map.get(str(r["id"]), []))
+            for r in restored_rows
+        ]
+    for col_item in restored_serialized:
+        event_bus.publish("collection.updated", {"collection": col_item})
     return {
         "restoredCollectionIds": restored_col_ids,
         "restoredAssetIds": restored_asset_ids,
@@ -222,6 +285,10 @@ def transfer_collection_assets(
             ).fetchone()
             if not dst_col:
                 raise HTTPException(status_code=404, detail="Target collection not found")
+            try:
+                assert_not_merged_collection(conn, body.targetCollectionId)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         source_ids = (
             dataset_service.get_descendant_collection_ids(conn, collection_id)
@@ -250,6 +317,7 @@ def transfer_collection_assets(
                 f"UPDATE assets SET collection_id = ? WHERE id IN ({ap})",
                 [body.targetCollectionId, *asset_ids],
             )
+            touch_collections_updated_at(conn, [*source_ids, body.targetCollectionId])
             upd_rows = conn.execute(
                 f"SELECT * FROM assets WHERE id IN ({ap})", asset_ids
             ).fetchall()

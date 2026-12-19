@@ -166,11 +166,17 @@ export const apiClient = {
   createCollection: (
     name: string,
     parentId: string | null,
-    datasetType: DatasetType = 'normal'
+    datasetType: DatasetType = 'normal',
+    sourceCollectionIds?: string[]
   ) =>
     req<CollectionItem>('/api/collections', {
       method: 'POST',
-      body: JSON.stringify({ name, parentId, datasetType }),
+      body: JSON.stringify({
+        name,
+        parentId,
+        datasetType,
+        ...(sourceCollectionIds && sourceCollectionIds.length > 0 ? { sourceCollectionIds } : {}),
+      }),
     }),
   createCollectionFromSelection: (assetIds: string[], name: string, parentId: string | null) =>
     req<{ collection: CollectionItem; assets: MediaAsset[] }>(
@@ -191,6 +197,7 @@ export const apiClient = {
       triggerWord: string;
       scheme: DatasetScheme;
       captionMode: CaptionMode;
+      sourceCollectionIds: string[];
     }>
   ) =>
     req<CollectionItem>(`/api/collections/${encodeURIComponent(id)}`, {
@@ -273,6 +280,12 @@ export const apiClient = {
     req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   toggleServerPower: (id: string) =>
     req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/power`, { method: 'POST' }),
+  releaseServer: (id: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/release`, { method: 'POST' }),
+  confirmColabDriveAuth: (id: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/drive-auth-confirm`, {
+      method: 'POST',
+    }),
   selectServer: (id: string) =>
     req<ServerInstance[]>(`/api/servers/${encodeURIComponent(id)}/select`, { method: 'POST' }),
   addServer: (input: {

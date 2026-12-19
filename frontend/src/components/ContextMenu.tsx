@@ -42,6 +42,9 @@ interface ContextMenuProps {
   onTrashAssets: (ids: string[]) => void;
   onTrashCollection: (id: string) => void;
   onCreateCollection: () => void;
+  onCreateMergedDataset?: () => void;
+  onCreateMergedFromSelection?: () => void;
+  canMergeSelectedCollections?: boolean;
   onTriggerUpload: () => void;
   onCreateCollectionFromSelection: () => void;
   onBatchDownloadSelection: () => void;
@@ -82,6 +85,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onTrashAssets,
   onTrashCollection,
   onCreateCollection,
+  onCreateMergedDataset,
+  onCreateMergedFromSelection,
+  canMergeSelectedCollections = false,
   onTriggerUpload,
   onCreateCollectionFromSelection,
   onBatchDownloadSelection,
@@ -815,6 +821,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <span>新建集合</span>
           </button>
 
+          {canMergeSelectedCollections && onCreateMergedFromSelection && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              onClick={() => {
+                onCreateMergedFromSelection();
+                onClose();
+              }}
+            >
+              <MaterialIcon name="link" size={18} style={{ color: '#a8c7fa' }} />
+              <span>动态合并所选集合…</span>
+            </button>
+          )}
+
           {onOpenTransferAssets && (
             <button
               type="button"
@@ -1080,6 +1101,20 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <MaterialIcon name="folder" size={18} />
             <span>新建集合</span>
           </button>
+          {onCreateMergedDataset && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              onClick={() => {
+                onCreateMergedDataset();
+                onClose();
+              }}
+            >
+              <MaterialIcon name="link" size={18} style={{ color: '#a8c7fa' }} />
+              <span>新建合并数据集</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

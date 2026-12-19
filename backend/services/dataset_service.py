@@ -9,11 +9,13 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
+from typing import Any
 import uuid
 import zipfile
 
 from ..config import exports_dir
-from ..db import get_conn
+from ..db import fetch_collection_source_ids, fetch_collection_sources_map, get_conn
 
 
 def get_descendant_collection_ids(conn: sqlite3.Connection, root_id: str) -> list[str]:
@@ -37,6 +39,324 @@ def get_descendant_collection_ids(conn: sqlite3.Connection, root_id: str) -> lis
         result.append(cur)
         stack.extend(children_map.get(cur, []))
     return result
+
+
+def compatible_source_types(target_dataset_type: str) -> set[str]:
+    dtype = (target_dataset_type or "normal").strip()
+    if dtype == "i2i":
+        return {"i2i"}
+    if dtype in {"t2i", "t2i_val"}:
+        return {"normal", "t2i"}
+    if dtype == "i2i_val":
+        return {"normal", "i2i_val"}
+    return set()
+
+
+def _has_source_cycle(
+    sources_map: dict[str, list[str]], merged_id: str, candidate_source_ids: list[str]
+) -> bool:
+    """Return True if setting merged_id -> candidate_source_ids introduces a cycle."""
+    # BFS from each candidate through existing source links; if we reach merged_id -> cycle
+    stack = list(candidate_source_ids)
+    seen: set[str] = set()
+    while stack:
+        cur = stack.pop()
+        if cur == merged_id:
+            return True
+        if cur in seen:
+            continue
+        seen.add(cur)
+        for nxt in sources_map.get(cur, []):
+            if nxt not in seen:
+                stack.append(nxt)
+    return False
+
+
+def validate_and_set_collection_sources(
+    conn: sqlite3.Connection,
+    merged_id: str,
+    target_dataset_type: str,
+    source_ids: list[str],
+) -> list[str]:
+    """Validate linked source IDs and replace collection_sources rows atomically."""
+    clean_ids: list[str] = []
+    seen_input: set[str] = set()
+    for raw_id in source_ids:
+        sid = str(raw_id or "").strip()
+        if not sid or sid in seen_input:
+            continue
+        seen_input.add(sid)
+        clean_ids.append(sid)
+
+    if not clean_ids:
+        conn.execute(
+            "DELETE FROM collection_sources WHERE merged_collection_id = ?",
+            (merged_id,),
+        )
+        return []
+
+    allowed_types = compatible_source_types(target_dataset_type)
+    if not allowed_types:
+        raise ValueError("请先将集合类型设置为 T2I 训练集或 I2I 训练集后再关联子数据集")
+
+    if merged_id in clean_ids:
+        raise ValueError("合并数据集不能关联自身")
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    rows = conn.execute(
+        f"SELECT id, name, dataset_type, trashed FROM collections WHERE id IN ({placeholders})",
+        clean_ids,
+    ).fetchall()
+    by_id = {str(r["id"]): r for r in rows}
+
+    for sid in clean_ids:
+        row = by_id.get(sid)
+        if not row:
+            raise KeyError(f"关联的子数据集不存在：{sid}")
+        src_type = str(row["dataset_type"] or "normal").strip()
+        if src_type not in allowed_types:
+            raise ValueError(
+                f"子数据集“{row['name']}”类型（{src_type}）与当前合并数据集类型（{target_dataset_type}）不兼容"
+            )
+
+    sources_map = fetch_collection_sources_map(conn)
+    if _has_source_cycle(sources_map, merged_id, clean_ids):
+        raise ValueError("检测到循环关联，不能形成环形子数据集引用")
+
+    now_ms = int(time.time() * 1000)
+    conn.execute(
+        "DELETE FROM collection_sources WHERE merged_collection_id = ?",
+        (merged_id,),
+    )
+    for idx, sid in enumerate(clean_ids):
+        conn.execute(
+            """
+            INSERT INTO collection_sources (
+                merged_collection_id, source_collection_id, sort_order, added_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (merged_id, sid, idx, now_ms + idx),
+        )
+    return clean_ids
+
+
+def validate_existing_sources_for_type(
+    conn: sqlite3.Connection,
+    merged_id: str,
+    target_dataset_type: str,
+) -> None:
+    """Reject switching dataset_type if existing linked sources become incompatible."""
+    existing_ids = fetch_collection_source_ids(conn, merged_id)
+    if not existing_ids:
+        return
+    allowed_types = compatible_source_types(target_dataset_type)
+    if not allowed_types:
+        raise ValueError(
+            "该数据集当前关联了子数据集，请先在「动态关联」中清空关联后再切换类型"
+        )
+    placeholders = ",".join("?" for _ in existing_ids)
+    rows = conn.execute(
+        f"SELECT id, name, dataset_type FROM collections WHERE id IN ({placeholders})",
+        existing_ids,
+    ).fetchall()
+    incompatible = [
+        str(r["name"])
+        for r in rows
+        if str(r["dataset_type"] or "normal").strip() not in allowed_types
+    ]
+    if incompatible:
+        joined = "、".join(incompatible)
+        raise ValueError(
+            f"已关联的子数据集（{joined}）与新类型（{target_dataset_type}）不兼容，请先移除不兼容的子数据集"
+        )
+
+
+def get_effective_collection_ids(
+    conn: sqlite3.Connection, root_id: str, *, include_sources: bool = True
+) -> list[str]:
+    """Return ordered unique non-trashed collection IDs including descendants and linked sources."""
+    col_rows = conn.execute(
+        "SELECT id, parent_id, trashed FROM collections"
+    ).fetchall()
+    trashed_map = {str(r["id"]): bool(r["trashed"]) for r in col_rows}
+    children_map: dict[str, list[str]] = {}
+    for r in col_rows:
+        if r["trashed"]:
+            continue
+        pid = r["parent_id"]
+        if pid:
+            children_map.setdefault(str(pid), []).append(str(r["id"]))
+
+    sources_map = fetch_collection_sources_map(conn) if include_sources else {}
+
+    result: list[str] = []
+    queue = [root_id]
+    seen: set[str] = set()
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
+            continue
+        if cur != root_id and trashed_map.get(cur, True):
+            continue
+        seen.add(cur)
+        result.append(cur)
+        for child_id in children_map.get(cur, []):
+            if child_id not in seen:
+                queue.append(child_id)
+        if include_sources:
+            for src_id in sources_map.get(cur, []):
+                if src_id not in seen and not trashed_map.get(src_id, True):
+                    queue.append(src_id)
+    return result
+
+
+def resolve_dataset_asset_rows(
+    conn: sqlite3.Connection,
+    collection_id: str,
+    *,
+    kind: str | None = None,
+    deduplicate_sha256: bool | None = None,
+) -> list[sqlite3.Row]:
+    """Resolve active assets across own subtree and dynamically linked source datasets."""
+    has_sources = bool(fetch_collection_source_ids(conn, collection_id))
+    should_dedup = has_sources if deduplicate_sha256 is None else deduplicate_sha256
+    eff_ids = get_effective_collection_ids(conn, collection_id, include_sources=True)
+    if not eff_ids:
+        return []
+    priority = {cid: idx for idx, cid in enumerate(eff_ids)}
+    placeholders = ",".join("?" for _ in eff_ids)
+    kind_clause = "AND kind = ?" if kind else ""
+    params: list[Any] = list(eff_ids)
+    if kind:
+        params.append(kind)
+    rows = conn.execute(
+        f"""
+        SELECT * FROM assets
+        WHERE trashed = 0 AND collection_id IN ({placeholders}) {kind_clause}
+        ORDER BY created_at ASC, id ASC
+        """,
+        params,
+    ).fetchall()
+    rows.sort(key=lambda r: (priority.get(str(r["collection_id"]), 999999), int(r["created_at"]), str(r["id"])))
+
+    if not should_dedup:
+        return rows
+    out: list[sqlite3.Row] = []
+    seen_shas: set[str] = set()
+    for r in rows:
+        sha = str(r["sha256"] or "").strip()
+        if sha:
+            if sha in seen_shas:
+                continue
+            seen_shas.add(sha)
+        out.append(r)
+    return out
+
+
+def resolve_i2i_pair_rows(
+    conn: sqlite3.Connection,
+    collection_id: str,
+    *,
+    deduplicate: bool | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve active I2I pairs across the collection and recursively linked I2I sources."""
+    col_rows = conn.execute("SELECT id, name, trashed FROM collections").fetchall()
+    trashed_map = {str(r["id"]): bool(r["trashed"]) for r in col_rows}
+    name_map = {str(r["id"]): str(r["name"]) for r in col_rows}
+    sources_map = fetch_collection_sources_map(conn)
+
+    ordered_ids: list[str] = []
+    queue = [collection_id]
+    seen_cols: set[str] = set()
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen_cols:
+            continue
+        if cur != collection_id and trashed_map.get(cur, True):
+            continue
+        seen_cols.add(cur)
+        ordered_ids.append(cur)
+        for src_id in sources_map.get(cur, []):
+            if src_id not in seen_cols and not trashed_map.get(src_id, True):
+                queue.append(src_id)
+
+    if not ordered_ids:
+        return []
+
+    priority = {cid: idx for idx, cid in enumerate(ordered_ids)}
+    placeholders = ",".join("?" for _ in ordered_ids)
+    raw_rows = conn.execute(
+        f"""
+        SELECT ip.id AS pair_id,
+               ip.collection_id AS owner_collection_id,
+               ip.pair_index,
+               ip.instruction,
+               ip.created_at AS pair_created_at,
+               ip.start_asset_id,
+               ip.end_asset_id,
+               sa.current_path AS start_path,
+               sa.sha256 AS start_sha256,
+               ea.current_path AS end_path,
+               ea.sha256 AS end_sha256,
+               ea.caption AS end_caption,
+               ea.title AS end_title
+        FROM i2i_pairs ip
+        JOIN assets sa ON sa.id = ip.start_asset_id
+        JOIN assets ea ON ea.id = ip.end_asset_id
+        WHERE ip.collection_id IN ({placeholders})
+          AND sa.trashed = 0 AND sa.kind = 'image'
+          AND ea.trashed = 0 AND ea.kind = 'image'
+        ORDER BY ip.pair_index ASC, ip.created_at ASC
+        """,
+        ordered_ids,
+    ).fetchall()
+    raw_rows.sort(
+        key=lambda r: (
+            priority.get(str(r["owner_collection_id"]), 999999),
+            int(r["pair_index"]),
+            int(r["pair_created_at"]),
+        )
+    )
+
+    out: list[dict[str, Any]] = []
+    should_dedup = (len(ordered_ids) > 1) if deduplicate is None else deduplicate
+    seen_id_pairs: set[tuple[str, str]] = set()
+    seen_sha_pairs: set[tuple[str, str]] = set()
+    for r in raw_rows:
+        sid = str(r["start_asset_id"])
+        eid = str(r["end_asset_id"])
+        s_sha = str(r["start_sha256"] or "").strip()
+        e_sha = str(r["end_sha256"] or "").strip()
+        if should_dedup:
+            if (sid, eid) in seen_id_pairs:
+                continue
+            if s_sha and e_sha and (s_sha, e_sha) in seen_sha_pairs:
+                continue
+            seen_id_pairs.add((sid, eid))
+            if s_sha and e_sha:
+                seen_sha_pairs.add((s_sha, e_sha))
+        owner_id = str(r["owner_collection_id"])
+        display_idx = len(out) + 1
+        out.append(
+            {
+                "pair_id": str(r["pair_id"]),
+                "owner_collection_id": owner_id,
+                "source_collection_name": name_map.get(owner_id, ""),
+                "is_inherited": owner_id != collection_id,
+                "pair_index": int(r["pair_index"]) if owner_id == collection_id else display_idx,
+                "display_index": display_idx,
+                "pair_number": f"{(int(r['pair_index']) if owner_id == collection_id and len(ordered_ids) == 1 else display_idx):04d}",
+                "start_asset_id": sid,
+                "end_asset_id": eid,
+                "start_path": str(r["start_path"]),
+                "end_path": str(r["end_path"]),
+                "instruction": str(r["instruction"] or ""),
+                "end_caption": str(r["end_caption"] or ""),
+                "end_title": str(r["end_title"] or ""),
+                "pair_created_at": int(r["pair_created_at"]),
+            }
+        )
+    return out
 
 
 def _ascii_slug(name: str) -> str:
@@ -110,35 +430,26 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
         if not col:
             raise KeyError(f"Collection not found: {collection_id}")
         dataset_type = (col["dataset_type"] or "t2i").strip()
-        if dataset_type == "i2i":
-            pairs = conn.execute(
-                """
-                SELECT ip.instruction,
-                       sa.current_path AS start_path,
-                       ea.current_path AS end_path,
-                       ea.caption AS end_caption,
-                       ea.title AS end_title
-                FROM i2i_pairs ip
-                JOIN assets sa ON sa.id = ip.start_asset_id
-                JOIN assets ea ON ea.id = ip.end_asset_id
-                WHERE ip.collection_id = ?
-                  AND sa.trashed = 0 AND ea.trashed = 0
-                ORDER BY ip.pair_index ASC, ip.created_at ASC
-                """,
-                (collection_id,),
+        direct_source_ids = fetch_collection_source_ids(conn, collection_id)
+        source_meta: list[dict[str, str]] = []
+        if direct_source_ids:
+            ph_src = ",".join("?" for _ in direct_source_ids)
+            srows = conn.execute(
+                f"SELECT id, name, dataset_type, trashed FROM collections WHERE id IN ({ph_src})",
+                direct_source_ids,
             ).fetchall()
+            sby = {str(r["id"]): r for r in srows}
+            for sid in direct_source_ids:
+                sr = sby.get(sid)
+                if sr and not sr["trashed"]:
+                    source_meta.append(
+                        {"id": sid, "name": str(sr["name"]), "datasetType": str(sr["dataset_type"] or "normal")}
+                    )
+        if dataset_type == "i2i":
+            pairs = resolve_i2i_pair_rows(conn, collection_id)
             assets = []
         else:
-            ids = get_descendant_collection_ids(conn, collection_id)
-            placeholders = ",".join("?" for _ in ids)
-            assets = conn.execute(
-                f"""
-                SELECT * FROM assets
-                WHERE trashed = 0 AND collection_id IN ({placeholders})
-                ORDER BY created_at ASC
-                """,
-                ids,
-            ).fetchall()
+            assets = resolve_dataset_asset_rows(conn, collection_id)
             pairs = []
 
     if dataset_type == "i2i" and not pairs:
@@ -227,6 +538,9 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
         "datasetType": dataset_type,
         "layout": "start-end" if dataset_type == "i2i" else "flat",
         "pairCount": exported_count if dataset_type == "i2i" else None,
+        "isMerged": bool(direct_source_ids),
+        "sourceCollectionIds": direct_source_ids,
+        "sourceCollections": source_meta,
         "triggerWord": trigger,
         "prependTrigger": prepend_trigger,
         "archive": {

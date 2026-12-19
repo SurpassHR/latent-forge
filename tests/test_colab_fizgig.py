@@ -210,3 +210,300 @@ def test_colab_runtime_fizgig_lifecycle_and_queue_hold(tmp_path: Path) -> None:
     assert st_done["drive_mounted"] is False
     assert tunnel.terminated is True
     assert "stop" in steps
+
+
+def test_legacy_colab_fizgig_migrates_to_standalone_fizgig_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend import db
+    from backend.services import colab_manager, server_service
+
+    monkeypatch.setenv("LATENT_FORGE_DATA_DIR", str(tmp_path / "data"))
+    db._INITIALIZED_PATH = None
+    db.init_db(force=True)
+    try:
+        # Simulate a legacy Colab server row with fizgig_enabled=true
+        with db.get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO servers (
+                    id, kind, name, url, status, active, gpu, auto_stop_idle,
+                    token_set, config_json, created_at
+                ) VALUES (?, 'colab', ?, ?, 'offline', 0, 'A100-40GB', 1, 0, ?, 1000)
+                """,
+                (
+                    "srv-colab-legacy1",
+                    "My Colab A100",
+                    "http://127.0.0.1:18099",
+                    json.dumps(
+                        {
+                            "session_name": "fz-a100",
+                            "accelerator": "A100-40GB",
+                            "fizgig_enabled": True,
+                            "local_port": 18099,
+                            "remote_port": 8081,
+                            "drive_mount": True,
+                            "drive_cache_dir": "/content/drive/MyDrive/my_cache",
+                            "model_families": "moss_image",
+                        }
+                    ),
+                ),
+            )
+
+        # Re-run init_db() -> idempotent migration splits Colab Fizgig into standalone fizgig row
+        db.init_db(force=True)
+        servers = server_service.list_servers()
+        colab_row = next(s for s in servers if s["id"] == "srv-colab-legacy1")
+        assert colab_row["config"]["fizgig_enabled"] is False
+
+        linked_fz = [
+            s
+            for s in servers
+            if s["kind"] == "fizgig"
+            and (s.get("config") or {}).get("colab_fizgig", {}).get("colab_server_id")
+            == "srv-colab-legacy1"
+        ]
+        assert len(linked_fz) == 1
+        fz = linked_fz[0]
+        assert fz["url"] == "http://127.0.0.1:18099"
+        assert fz["config"]["launcher_mode"] == "colab"
+        assert fz["config"]["colab_fizgig"]["drive_cache_dir"] == "/content/drive/MyDrive/my_cache"
+        assert fz["runtime"]["colabServerId"] == "srv-colab-legacy1"
+        assert fz["runtime"]["fizgigEnabled"] is True
+
+        # Training lookup resolves linked Colab compute row from standalone Fizgig ID
+        resolved = colab_manager.find_colab_server_for_training(fz["id"])
+        assert resolved is not None and resolved["id"] == "srv-colab-legacy1"
+        resolved_cfg = colab_manager.resolve_colab_config(resolved)
+        assert resolved_cfg["fizgig_enabled"] is True
+        assert resolved_cfg["local_port"] == 18099
+        assert resolved_cfg["drive_cache_dir"] == "/content/drive/MyDrive/my_cache"
+
+        # Running init_db() again must not duplicate the migrated Fizgig entry
+        db.init_db(force=True)
+        linked_fz_after = [
+            s
+            for s in server_service.list_servers()
+            if s["kind"] == "fizgig"
+            and (s.get("config") or {}).get("colab_fizgig", {}).get("colab_server_id")
+            == "srv-colab-legacy1"
+        ]
+        assert len(linked_fz_after) == 1
+    finally:
+        db._INITIALIZED_PATH = None
+
+
+def test_filter_requirements_strips_inline_comments_and_normalizes(tmp_path: Path) -> None:
+    req = tmp_path / "requirements.txt"
+    req.write_text(
+        "\n".join(
+            [
+                "# full line comment",
+                "huggingface-hub==0.34.3",
+                "hf_xet>=1.0 # Xet-backed repos transfer much faster",
+                "packaging==25.0 # Explicit — used for Version parsing",
+                "psutil>=5.9\t# system-RAM checks",
+                "nvidia-ml-py>=12.0 # fast GPU VRAM reads",
+                "colorama; sys_platform == 'win32' # windows only",
+                "torch>=2.5 # should skip when torch present",
+                "git+https://example.com/pkg.git#egg=mypkg # keep egg fragment",
+                "--extra-index-url https://example.com/simple",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pkgs = bootstrap._filter_requirements(req, skip_torch=True)
+    assert pkgs == [
+        "huggingface-hub==0.34.3",
+        "hf_xet>=1.0",
+        "packaging==25.0",
+        "psutil>=5.9",
+        "nvidia-ml-py>=12.0",
+        "git+https://example.com/pkg.git#egg=mypkg",
+    ]
+    # Also ensure no '#' comment leaks into any requirement line
+    for item in pkgs[:-1]:
+        assert "#" not in item
+
+
+def test_setup_fizgig_pulls_upstream_without_patches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    assert bootstrap.PATCH_NAMES == ()
+    assert bootstrap.FIZGIG_COMMIT == "b60745b77a890e0ee566161b6f9f3664c511d76f"
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git_env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        "HOME": str(tmp_path),
+    }
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=cwd, env=git_env, text=True
+        ).strip()
+
+    git(origin, "init", "-b", "main")
+    (origin / "server.py").write_text("v1\n", encoding="utf-8")
+    git(origin, "add", ".")
+    git(origin, "commit", "-m", "v1")
+
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "--depth", "1", f"file://{origin}", str(clone))
+    # Simulate an old locally patched clone (modified tracked file + untracked added file)
+    (clone / "server.py").write_text("v1-patched\n", encoding="utf-8")
+    (clone / "hf_upload.py").write_text("old-untracked\n", encoding="utf-8")
+    (clone / "user_data").mkdir()
+    (clone / "user_data" / "keep.txt").write_text("keep\n", encoding="utf-8")
+
+    # Upstream advances with the merged patches
+    (origin / "server.py").write_text("v2\n", encoding="utf-8")
+    (origin / "hf_upload.py").write_text("v2-upstream\n", encoding="utf-8")
+    git(origin, "add", ".")
+    git(origin, "commit", "-m", "v2")
+    new_head = git(origin, "rev-parse", "HEAD")
+
+    monkeypatch.setattr(bootstrap, "FIZGIG_COMMIT", new_head)
+    monkeypatch.setattr(bootstrap, "FIZGIG_REF", "main")
+    bootstrap.setup_fizgig(source=clone, install_deps=False)
+
+    assert git(clone, "rev-parse", "HEAD") == new_head
+    assert (clone / "server.py").read_text(encoding="utf-8") == "v2\n"
+    assert (clone / "hf_upload.py").read_text(encoding="utf-8") == "v2-upstream\n"
+    assert (clone / "user_data" / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_start_fizgig_service_uses_replace_without_pkill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    captured: list[list[str]] = []
+    cli = _make_fake_cli(tmp_path)
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "lf-fz",
+        "auth_mode": "oauth2",
+        "remote_port": 8081,
+        "local_port": 18082,
+        "drive_mount": True,
+        "drive_cache_dir": "/content/drive/MyDrive/fizgig_cache",
+    }
+    rt = colab_runtime.ColabRuntime(lambda: tmp_path, config_getter=lambda: cfg, autostart=False)
+    monkeypatch.setattr(
+        rt,
+        "_stream_command",
+        lambda cmd, on_line, timeout=60: (captured.append(cmd), (0, "FIZGIG_LAUNCHED"))[1],
+    )
+
+    code, out = rt._run_start_fizgig_service(cfg, lambda _msg: None)
+    assert code == 0 and out == "FIZGIG_LAUNCHED"
+    assert len(captured) == 1
+    remote_cmd = captured[0][-1]
+    assert "pkill" not in remote_cmd
+    assert "--replace" in remote_cmd
+    assert "close_fds=True" in remote_cmd
+    assert "start_new_session=True" in remote_cmd
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    bootstrap._stop_previous_serve(ws)
+    assert (ws / "fizgig_server.pid").read_text(encoding="utf-8").strip() == str(os.getpid())
+
+
+def test_stream_command_times_out_when_stdout_silent(tmp_path: Path) -> None:
+    import sys
+
+    rt = colab_runtime.ColabRuntime(lambda: tmp_path, config_getter=lambda: {}, autostart=False)
+    lines: list[str] = []
+    with pytest.raises(colab_runtime.ColabRuntimeError, match="超时"):
+        rt._stream_command(
+            [sys.executable, "-c", "import time; print('LAUNCHED', flush=True); time.sleep(10)"],
+            on_line=lines.append,
+            timeout=0.6,
+        )
+    assert lines == ["LAUNCHED"]
+
+
+def test_stop_worker_refreshes_active_sessions(tmp_path: Path) -> None:
+    cli = _make_fake_cli(tmp_path)
+    state_dir = tmp_path / "rt"
+    state_dir.mkdir()
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "lf-fz",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+    }
+    listed = {"calls": 0}
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: cfg,
+        stop_session=lambda c: (0, "stopped"),
+        list_sessions=lambda c: (listed.__setitem__("calls", listed["calls"] + 1), (0, "No active sessions"))[1],
+        get_usage=lambda c: (0, "Current balance: 198.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"),
+        autostart=False,
+    )
+    rt._active_sessions = ["[lf-fz] gpu-l4 | Hardware: L4"]
+    rt._stop_worker()
+    st = rt.status()
+    assert listed["calls"] == 1
+    assert st["active_sessions"] == []
+    assert st["usage_info"]["active_assignments"] == 0
+
+
+def test_stream_command_waits_for_drive_auth_confirmation(tmp_path: Path) -> None:
+    import sys
+    import threading
+
+    rt = colab_runtime.ColabRuntime(lambda: tmp_path, config_getter=lambda: {}, autostart=False)
+    lines: list[str] = []
+    prompted = threading.Event()
+
+    def _on_prompt() -> None:
+        rt._drive_auth_waiting = True
+        prompted.set()
+
+    def _confirm_later() -> None:
+        assert prompted.wait(timeout=3.0)
+        assert rt.confirm_drive_auth() is True
+
+    script = (
+        "import sys; "
+        "sys.stdout.write('Press Enter after you have granted access... '); "
+        "sys.stdout.flush(); "
+        "sys.stdin.readline(); "
+        "print('DRIVE_AUTH_RESUMED', flush=True)"
+    )
+    t = threading.Thread(target=_confirm_later, daemon=True)
+    t.start()
+    code, out = rt._stream_command(
+        [sys.executable, "-c", script],
+        on_line=lines.append,
+        timeout=5.0,
+        stdin_pipe=True,
+        interactive_prompt="press enter after you have granted access",
+        on_prompt=_on_prompt,
+    )
+    t.join(timeout=2.0)
+    assert code == 0
+    assert "DRIVE_AUTH_RESUMED" in out
+    assert rt._drive_auth_waiting is False
+
+
+def test_resolve_hf_token_safe_uses_studio_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.services import colab_manager, training_service
+
+    monkeypatch.setattr(
+        training_service,
+        "get_hf_download_token",
+        lambda: "  hf_test_token_dummy_12345  ",
+    )
+    assert colab_manager._resolve_hf_token_safe() == "hf_test_token_dummy_12345"

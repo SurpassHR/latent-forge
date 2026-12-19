@@ -19,7 +19,7 @@ from ldp.crop import fraction_box, max_centered_aspect_fractions, nearest_aspect
 from ldp.media import IMAGE_EXTS, ImageValidationError, probe_image
 
 from ..config import blobs_dir, thumbs_dir
-from ..db import get_conn, serialize_asset
+from ..db import get_conn, serialize_asset, touch_collections_updated_at
 from ..events import event_bus
 
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
@@ -142,6 +142,7 @@ def save_uploaded_file(
             ),
         )
         row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
 
     serialized = serialize_asset(row)
     event_bus.publish("asset.created", {"asset": serialized})
@@ -261,6 +262,7 @@ def generate_prompt_assets(
                 ),
             )
             row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         serialized = serialize_asset(row)
         event_bus.publish("asset.created", {"asset": serialized})
         created.append(serialized)
@@ -312,6 +314,7 @@ def apply_crop(asset_id: str, x: float, y: float, w: float, h: float) -> dict[st
             ),
         )
         updated = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        touch_collections_updated_at(conn, [updated["collection_id"]])
 
     serialized = serialize_asset(updated)
     event_bus.publish("asset.updated", {"asset": serialized})
@@ -467,6 +470,7 @@ def _clone_asset_row(
             ),
         )
         new_row = conn.execute("SELECT * FROM assets WHERE id = ?", (new_id,)).fetchone()
+        touch_collections_updated_at(conn, [target_collection_id], ts_ms=now_ms)
 
     serialized = serialize_asset(new_row)
     event_bus.publish("asset.created", {"asset": serialized})

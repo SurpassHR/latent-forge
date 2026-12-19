@@ -1,8 +1,9 @@
 """Bootstrap, configure, prefetch models, and run Fizgig on Google Colab.
 
 Aligned with modal-fizgig:
-- Source: SurpassHR/Fizgig-MOSS-Image-Edit @ aa23c8852ec1438d15c6447a4b34c42ef1aab627
-- Patches: fizgig-sample-refs.patch + fizgig-hf-upload.patch
+- Source: SurpassHR/Fizgig-MOSS-Image-Edit @ b60745b77a890e0ee566161b6f9f3664c511d76f
+- Upstream already includes sample-refs and Hugging Face upload/restore endpoints;
+  no runtime patches are applied by default.
 - Workspace: fast local SSD (/content/fizgig)
 - Persistent cache: Google Drive (/content/drive/MyDrive/fizgig_cache) when mounted,
   with graceful fallback to local cache (/content/fizgig-cache).
@@ -17,8 +18,10 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 FIZGIG_SOURCE_URL = os.environ.get(
     "FIZGIG_SOURCE_URL",
@@ -27,7 +30,7 @@ FIZGIG_SOURCE_URL = os.environ.get(
 FIZGIG_REF = os.environ.get("FIZGIG_REF", "main")
 FIZGIG_COMMIT = os.environ.get(
     "FIZGIG_COMMIT",
-    "aa23c8852ec1438d15c6447a4b34c42ef1aab627",
+    "b60745b77a890e0ee566161b6f9f3664c511d76f",
 )
 DEFAULT_FAMILIES = "moss_image,krea2"
 DEFAULT_WORKSPACE = Path(os.environ.get("FIZGIG_WORKSPACE", "/content/fizgig"))
@@ -36,7 +39,7 @@ DEFAULT_DRIVE_CACHE = Path(
     os.environ.get("FIZGIG_DRIVE_CACHE_DIR", "/content/drive/MyDrive/fizgig_cache")
 )
 DEFAULT_LOCAL_CACHE = Path(os.environ.get("FIZGIG_LOCAL_CACHE_DIR", "/content/fizgig-cache"))
-PATCH_NAMES = ("fizgig-sample-refs.patch", "fizgig-hf-upload.patch")
+PATCH_NAMES: tuple[str, ...] = ()
 _SKIP_REQ_PKGS_IF_TORCH = frozenset({"torch", "torchvision", "torchaudio"})
 _WINDOWS_ONLY_PKGS = frozenset({"pywin32", "triton-windows", "colorama", "msvc-runtime"})
 _PKG_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
@@ -221,16 +224,35 @@ def _has_working_torch() -> bool:
         return False
 
 
+def _strip_req_comment(raw: str) -> str:
+    """Strip pip-style inline comments (` # ...`) without breaking URL `#egg=` fragments."""
+    in_quote: str | None = None
+    for idx, ch in enumerate(raw):
+        if ch in ("'", '"'):
+            if in_quote == ch:
+                in_quote = None
+            elif in_quote is None:
+                in_quote = ch
+        elif ch == "#" and in_quote is None:
+            if idx == 0 or raw[idx - 1].isspace():
+                return raw[:idx].strip()
+    return raw.strip()
+
+
+def _normalize_pkg_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip().lower())
+
+
 def _filter_requirements(req_file: Path, *, skip_torch: bool) -> list[str]:
     lines: list[str] = []
     for raw in req_file.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or line.startswith(("--", "-r", "-f")):
+        line = _strip_req_comment(raw)
+        if not line or line.startswith(("--", "-r", "-f")):
             continue
         if "sys_platform == 'win32'" in line or 'sys_platform == "win32"' in line:
             continue
         match = _PKG_NAME_RE.match(line)
-        pkg = match.group(1).lower().replace("_", "-") if match else ""
+        pkg = _normalize_pkg_name(match.group(1)) if match else ""
         if pkg in _WINDOWS_ONLY_PKGS:
             continue
         if skip_torch and pkg in _SKIP_REQ_PKGS_IF_TORCH:
@@ -287,6 +309,25 @@ def setup_fizgig(
     head = subprocess.check_output(
         ["git", "-C", str(src), "rev-parse", "HEAD"], text=True
     ).strip()
+    if head.lower() != FIZGIG_COMMIT.lower() and not PATCH_NAMES:
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        print(
+            f"[fizgig-colab] updating HEAD={head[:12]} -> {FIZGIG_REF} ({FIZGIG_COMMIT[:12]})",
+            flush=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(src), "fetch", "--depth", "1", "origin", FIZGIG_REF],
+            env=env,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(src), "reset", "--hard", "FETCH_HEAD"],
+            check=True,
+        )
+        head = subprocess.check_output(
+            ["git", "-C", str(src), "rev-parse", "HEAD"], text=True
+        ).strip()
     if head.lower() != FIZGIG_COMMIT.lower():
         print(
             f"[fizgig-colab] warning: HEAD={head[:12]} differs from pinned {FIZGIG_COMMIT[:12]}",
@@ -304,9 +345,15 @@ def setup_fizgig(
     pkgs: list[str] = []
     if req_file.is_file():
         pkgs = _filter_requirements(req_file, skip_torch=skip_torch)
+    present_pkgs = {
+        _normalize_pkg_name(m.group(1))
+        for p in pkgs
+        if (m := _PKG_NAME_RE.match(p))
+    }
     for core in ("huggingface_hub", "safetensors", "bitsandbytes", "accelerate", "transformers", "diffusers"):
-        if not any(re.match(rf"^{re.escape(core)}(?:[<>=!~\[;\s]|$)", p, re.I) for p in pkgs):
+        if _normalize_pkg_name(core) not in present_pkgs:
             pkgs.append(core)
+            present_pkgs.add(_normalize_pkg_name(core))
 
     uv = shutil.which("uv")
     if uv:
@@ -355,6 +402,77 @@ def download_models(
     return subprocess.run(command, cwd=source, env=env, check=False).returncode
 
 
+def _stop_previous_serve(workspace: Path) -> None:
+    """Stop any prior Fizgig serve python process without killing the launching shell."""
+    ws = Path(workspace)
+    pid_file = ws / "fizgig_server.pid"
+    me = {os.getpid(), os.getppid()}
+    candidates: set[int] = set()
+
+    if pid_file.is_file():
+        try:
+            old_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if old_pid > 1 and old_pid not in me:
+                candidates.add(old_pid)
+        except (OSError, ValueError):
+            pass
+
+    proc_dir = Path("/proc")
+    if proc_dir.is_dir():
+        for entry in proc_dir.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid <= 1 or pid in me:
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            args = [p for p in raw.decode("utf-8", errors="ignore").split("\0") if p]
+            if (
+                args
+                and "python" in os.path.basename(args[0]).lower()
+                and any(a.endswith("bootstrap.py") for a in args)
+                and "serve" in args
+            ):
+                candidates.add(pid)
+
+    stopped: list[int] = []
+    for pid in sorted(candidates):
+        try:
+            os.kill(pid, signal.SIGTERM)
+            stopped.append(pid)
+        except OSError:
+            continue
+
+    if stopped:
+        deadline = time.monotonic() + 3.0
+        remaining = list(stopped)
+        while remaining and time.monotonic() < deadline:
+            still: list[int] = []
+            for pid in remaining:
+                try:
+                    os.kill(pid, 0)
+                    still.append(pid)
+                except OSError:
+                    continue
+            if not still:
+                break
+            remaining = still
+            time.sleep(0.1)
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                continue
+
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = pid_file.with_name(pid_file.name + ".tmp")
+    tmp.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    os.replace(tmp, pid_file)
+
+
 def serve(
     *,
     host: str = "127.0.0.1",
@@ -363,7 +481,10 @@ def serve(
     source: Path = DEFAULT_SOURCE,
     drive_cache_dir: Path | None = None,
     local_cache_dir: Path = DEFAULT_LOCAL_CACHE,
+    replace: bool = False,
 ) -> None:
+    if replace:
+        _stop_previous_serve(workspace)
     _, models_root, hf_cache_root, using_drive = prepare_workspace(
         workspace=workspace,
         source=source,
@@ -401,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare and run Fizgig on Google Colab")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    setup_p = sub.add_parser("setup", help="Clone pinned Fizgig, apply patches, install deps")
+    setup_p = sub.add_parser("setup", help="Clone/update Fizgig from upstream and install deps")
     setup_p.add_argument("--source", default=str(DEFAULT_SOURCE))
     setup_p.add_argument("--patches-dir", default="")
     setup_p.add_argument("--no-install-deps", action="store_true")
@@ -425,6 +546,7 @@ def main(argv: list[str] | None = None) -> int:
     srv_p.add_argument("--workspace", default=str(DEFAULT_WORKSPACE))
     srv_p.add_argument("--source", default=str(DEFAULT_SOURCE))
     srv_p.add_argument("--drive-cache-dir", default=str(DEFAULT_DRIVE_CACHE))
+    srv_p.add_argument("--replace", action="store_true", help="Stop any previous bootstrap.py serve first")
 
     args = parser.parse_args(argv)
     if args.command == "setup":
@@ -463,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
         workspace=Path(args.workspace),
         source=Path(args.source),
         drive_cache_dir=drive_arg,
+        replace=bool(args.replace),
     )
     return 0
 

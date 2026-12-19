@@ -74,6 +74,7 @@ def init_db(*, force: bool = False) -> None:
                     favorite INTEGER NOT NULL DEFAULT 0,
                     date_group TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
+                    updated_at INTEGER,
                     trashed INTEGER NOT NULL DEFAULT 0,
                     expanded INTEGER NOT NULL DEFAULT 1,
                     dataset_type TEXT NOT NULL DEFAULT 'normal',
@@ -221,9 +222,31 @@ def init_db(*, force: bool = False) -> None:
                     key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS collection_sources (
+                    merged_collection_id TEXT NOT NULL,
+                    source_collection_id TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    added_at INTEGER NOT NULL,
+                    PRIMARY KEY (merged_collection_id, source_collection_id),
+                    FOREIGN KEY (merged_collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+                    FOREIGN KEY (source_collection_id) REFERENCES collections(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_collection_sources_source
+                    ON collection_sources(source_collection_id);
                 """
             )
             _migrate_i2i_pairs_shared_end(conn)
+            col_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(collections)").fetchall()
+            }
+            if "updated_at" not in col_cols:
+                conn.execute("ALTER TABLE collections ADD COLUMN updated_at INTEGER")
+            conn.execute(
+                "UPDATE collections SET updated_at = created_at WHERE updated_at IS NULL"
+            )
             srv_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(servers)").fetchall()
@@ -254,8 +277,104 @@ def init_db(*, force: bool = False) -> None:
                 if col_name not in job_cols:
                     conn.execute(f"ALTER TABLE training_jobs ADD COLUMN {col_name} {col_def}")
             _seed_defaults_if_empty(conn)
+            _migrate_colab_fizgig_servers(conn)
             conn.commit()
         _INITIALIZED_PATH = target
+
+
+def _migrate_colab_fizgig_servers(conn: sqlite3.Connection) -> None:
+    """Split legacy Colab servers with fizgig_enabled=true into standalone Fizgig entries."""
+    fizgig_rows = conn.execute(
+        "SELECT id, config_json FROM servers WHERE kind = 'fizgig'"
+    ).fetchall()
+    linked_colab_ids: set[str] = set()
+    for fr in fizgig_rows:
+        try:
+            fcfg = json.loads(fr["config_json"] or "{}")
+        except (TypeError, ValueError):
+            fcfg = {}
+        if isinstance(fcfg, dict):
+            cf = fcfg.get("colab_fizgig")
+            if isinstance(cf, dict) and cf.get("colab_server_id"):
+                linked_colab_ids.add(str(cf["colab_server_id"]).strip())
+
+    colab_rows = conn.execute(
+        "SELECT * FROM servers WHERE kind = 'colab'"
+    ).fetchall()
+    now_ms = int(time.time() * 1000)
+    for cr in colab_rows:
+        colab_id = str(cr["id"])
+        try:
+            ccfg = json.loads(cr["config_json"] or "{}")
+        except (TypeError, ValueError):
+            ccfg = {}
+        if not isinstance(ccfg, dict) or not ccfg.get("fizgig_enabled"):
+            continue
+        if colab_id not in linked_colab_ids:
+            local_port = int(ccfg.get("local_port") or 18082)
+            remote_port = int(ccfg.get("remote_port") or 8081)
+            short_id = colab_id.replace("srv-", "")[:10]
+            new_fizgig_id = f"srv-fizgig-colab-{short_id}"
+            exists = conn.execute(
+                "SELECT 1 FROM servers WHERE id = ?", (new_fizgig_id,)
+            ).fetchone()
+            if not exists:
+                fizgig_cfg = {
+                    "launcher_mode": "colab",
+                    "launcher": {
+                        "host": "",
+                        "workdir": "",
+                        "start_command": "",
+                        "stop_command": "",
+                        "health_url": "",
+                        "startup_timeout_seconds": 600,
+                        "stop_timeout_seconds": 60,
+                    },
+                    "colab_fizgig": {
+                        "colab_server_id": colab_id,
+                        "local_port": local_port,
+                        "remote_port": remote_port,
+                        "drive_mount": bool(ccfg.get("drive_mount", False)),
+                        "drive_cache_dir": str(
+                            ccfg.get("drive_cache_dir") or "/content/drive/MyDrive/fizgig_cache"
+                        ),
+                        "model_families": str(ccfg.get("model_families") or "moss_image,krea2"),
+                        "prefetch_models": bool(ccfg.get("prefetch_models", False)),
+                        "ssh_identity": str(ccfg.get("ssh_identity") or ""),
+                        "auto_stop_after_train": bool(ccfg.get("auto_stop_after_train", True)),
+                        "modal_project_dir": str(ccfg.get("modal_project_dir") or ""),
+                    },
+                }
+                conn.execute(
+                    """
+                    INSERT INTO servers (
+                        id, kind, name, url, status, active, latency_ms, gpu,
+                        auto_stop_idle, token_set, auth_token, auth_password, password_set,
+                        config_json, model_name, created_at
+                    ) VALUES (?, 'fizgig', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        new_fizgig_id,
+                        f"Colab · Fizgig ({cr['name']})",
+                        f"http://127.0.0.1:{local_port}",
+                        cr["status"] or "offline",
+                        cr["latency_ms"],
+                        cr["gpu"],
+                        int(bool(ccfg.get("auto_stop_after_train", True))),
+                        int(bool(cr["token_set"])),
+                        cr["auth_token"],
+                        cr["auth_password"],
+                        int(bool(cr["password_set"])),
+                        json.dumps(fizgig_cfg, ensure_ascii=False),
+                        now_ms,
+                    ),
+                )
+        # Clear fizgig_enabled on Colab row so Colab settings stay pure compute config
+        ccfg["fizgig_enabled"] = False
+        conn.execute(
+            "UPDATE servers SET config_json = ? WHERE id = ?",
+            (json.dumps(ccfg, ensure_ascii=False), colab_id),
+        )
 
 
 def _i2i_pairs_has_unique_end(conn: sqlite3.Connection) -> bool:
@@ -516,6 +635,7 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "ingredientIds": ingredient_ids,
         "thumbnailUrl": f"/media/{r['id']}/thumb?v={ver}",
         "originalThumbnailUrl": f"/media/{r['id']}/orig" if r.get("crop_box_json") or r.get("hr_path") else None,
+        "sha256": r.get("sha256"),
         "favorite": bool(r["favorite"]),
         "collectionId": r.get("collection_id"),
         "dateGroup": r["date_group"],
@@ -532,7 +652,11 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def serialize_collection(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+def serialize_collection(
+    row: sqlite3.Row | dict[str, Any],
+    *,
+    source_ids: list[str] | None = None,
+) -> dict[str, Any]:
     r = dict(row)
     return {
         "id": r["id"],
@@ -541,13 +665,100 @@ def serialize_collection(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "favorite": bool(r["favorite"]),
         "dateGroup": r["date_group"],
         "createdAt": r["created_at"],
+        "updatedAt": int(r.get("updated_at") or r["created_at"]),
         "trashed": bool(r["trashed"]),
         "expanded": bool(r["expanded"]),
         "datasetType": r.get("dataset_type") or "normal",
         "triggerWord": r.get("trigger_word") or "",
         "scheme": r.get("scheme") or "style",
         "captionMode": r.get("caption_mode") or "long",
+        "sourceCollectionIds": list(source_ids) if source_ids is not None else [],
     }
+
+
+def fetch_collection_sources_map(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    rows = conn.execute(
+        """
+        SELECT merged_collection_id, source_collection_id
+        FROM collection_sources
+        ORDER BY sort_order ASC, added_at ASC
+        """
+    ).fetchall()
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["merged_collection_id"]), []).append(str(r["source_collection_id"]))
+    return out
+
+
+def fetch_collection_source_ids(conn: sqlite3.Connection, collection_id: str) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT source_collection_id
+        FROM collection_sources
+        WHERE merged_collection_id = ?
+        ORDER BY sort_order ASC, added_at ASC
+        """,
+        (collection_id,),
+    ).fetchall()
+    return [str(r["source_collection_id"]) for r in rows]
+
+
+MERGED_READONLY_ERROR = "合并数据集为只读视图，不允许直接修改内容，请前往对应的源子数据集操作"
+
+
+def is_merged_collection(conn: sqlite3.Connection, collection_id: str | None) -> bool:
+    if not collection_id:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM collection_sources WHERE merged_collection_id = ? LIMIT 1",
+        (collection_id,),
+    ).fetchone()
+    return row is not None
+
+
+def assert_not_merged_collection(conn: sqlite3.Connection, collection_id: str | None) -> None:
+    if is_merged_collection(conn, collection_id):
+        raise ValueError(MERGED_READONLY_ERROR)
+
+
+def touch_collections_updated_at(
+    conn: sqlite3.Connection,
+    collection_ids: list[str | None],
+    *,
+    ts_ms: int | None = None,
+) -> list[str]:
+    """Update updated_at on collections and propagate upward to linked merged datasets."""
+    seeds = [str(cid).strip() for cid in collection_ids if cid and str(cid).strip()]
+    if not seeds:
+        return []
+    now_ms = int(ts_ms if ts_ms is not None else time.time() * 1000)
+    rev_rows = conn.execute(
+        "SELECT merged_collection_id, source_collection_id FROM collection_sources"
+    ).fetchall()
+    rev_map: dict[str, list[str]] = {}
+    for r in rev_rows:
+        rev_map.setdefault(str(r["source_collection_id"]), []).append(
+            str(r["merged_collection_id"])
+        )
+    visited: list[str] = []
+    seen: set[str] = set()
+    stack = list(seeds)
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        visited.append(cur)
+        for parent_merged in rev_map.get(cur, []):
+            if parent_merged not in seen:
+                stack.append(parent_merged)
+    if visited:
+        ph = ",".join("?" for _ in visited)
+        conn.execute(
+            f"UPDATE collections SET updated_at = ? WHERE id IN ({ph})",
+            [now_ms, *visited],
+        )
+    return visited
 
 
 def deep_merge_dicts(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -578,6 +789,7 @@ def default_server_config(kind: str, row: dict[str, Any]) -> dict[str, Any]:
     """Return kind-specific default configuration matching main's multi-instance schema."""
     if kind == "fizgig":
         return {
+            "launcher_mode": "ssh",
             "launcher": {
                 "host": "",
                 "workdir": "",
@@ -586,7 +798,19 @@ def default_server_config(kind: str, row: dict[str, Any]) -> dict[str, Any]:
                 "health_url": "",
                 "startup_timeout_seconds": 600,
                 "stop_timeout_seconds": 60,
-            }
+            },
+            "colab_fizgig": {
+                "colab_server_id": "",
+                "local_port": 18082,
+                "remote_port": 8081,
+                "drive_mount": False,
+                "drive_cache_dir": "/content/drive/MyDrive/fizgig_cache",
+                "model_families": "moss_image,krea2",
+                "prefetch_models": False,
+                "ssh_identity": "",
+                "auto_stop_after_train": True,
+                "modal_project_dir": "",
+            },
         }
     if kind == "modal":
         return {
@@ -624,7 +848,7 @@ def default_server_config(kind: str, row: dict[str, Any]) -> dict[str, Any]:
             "fizgig_enabled": False,
             "local_port": colab_runtime.DEFAULT_LOCAL_PORT,
             "remote_port": colab_runtime.DEFAULT_REMOTE_PORT,
-            "drive_mount": True,
+            "drive_mount": False,
             "drive_cache_dir": colab_runtime.DEFAULT_DRIVE_CACHE_DIR,
             "model_families": colab_runtime.DEFAULT_MODEL_FAMILIES,
             "prefetch_models": False,

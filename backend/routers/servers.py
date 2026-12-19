@@ -9,7 +9,7 @@ from ldp.colab_runtime import ColabRuntimeError
 from ldp.modal_runtime import ModalRuntimeError
 
 from ..schemas import ServerCreateIn, ServerPatchIn
-from ..services import modal_bridge, server_service
+from ..services import colab_manager, modal_bridge, server_service
 
 router = APIRouter(prefix="/api/servers", tags=["servers"])
 
@@ -78,6 +78,26 @@ def toggle_server_power(server_id: str) -> dict:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ModalRuntimeError, ColabRuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{server_id}/release")
+def release_server(server_id: str) -> dict:
+    try:
+        return server_service.release_server(server_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ModalRuntimeError, ColabRuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{server_id}/drive-auth-confirm")
+def confirm_colab_drive_auth(server_id: str) -> dict:
+    try:
+        return colab_manager.confirm_drive_auth(server_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ColabRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

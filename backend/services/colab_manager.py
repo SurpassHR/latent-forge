@@ -74,9 +74,61 @@ def _cached_cli_version(cli_resolved: str) -> str:
     return ver
 
 
+def _parse_fizgig_colab_section(srv: dict[str, Any]) -> dict[str, Any] | None:
+    """Return colab_fizgig dict if a Fizgig server is configured to run on Google Colab."""
+    if str(srv.get("kind") or "") != "fizgig":
+        return None
+    raw_cfg = srv.get("config")
+    if isinstance(raw_cfg, dict):
+        parsed = raw_cfg
+    else:
+        try:
+            parsed = json.loads(srv.get("config_json") or "{}")
+        except (TypeError, ValueError):
+            parsed = {}
+    if not isinstance(parsed, dict):
+        return None
+    mode = str(parsed.get("launcher_mode") or "").strip().lower()
+    cf = parsed.get("colab_fizgig")
+    if mode == "colab" and isinstance(cf, dict):
+        return cf
+    if isinstance(cf, dict) and str(cf.get("colab_server_id") or "").strip():
+        return cf
+    return None
+
+
+def find_linked_fizgig_servers(colab_server_id: str) -> list[dict[str, Any]]:
+    """Return all Fizgig servers linked to ``colab_server_id``."""
+    cid = str(colab_server_id or "").strip()
+    if not cid:
+        return []
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM servers WHERE kind = 'fizgig' ORDER BY active DESC, created_at ASC"
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        cf = _parse_fizgig_colab_section(item)
+        if cf and str(cf.get("colab_server_id") or "").strip() == cid:
+            out.append(item)
+    return out
+
+
 def resolve_colab_config(srv: dict[str, Any], *, include_version: bool = False) -> dict[str, Any]:
-    """Resolve Colab config from SQLite row or serialized dict."""
+    """Resolve Colab config from SQLite row or serialized dict.
+
+    If a standalone Fizgig server links to this Colab instance, its ``colab_fizgig``
+    settings take precedence so Colab compute config stays decoupled from Fizgig.
+    """
     cfg = _parse_server_config(srv)
+    colab_id = str(srv.get("id") or "").strip()
+    linked_fizgig_list = find_linked_fizgig_servers(colab_id) if colab_id else []
+    linked_cf = _parse_fizgig_colab_section(linked_fizgig_list[0]) if linked_fizgig_list else None
+    fizgig_src = linked_cf if linked_cf is not None else cfg
+    fizgig_enabled = (
+        True if linked_cf is not None else colab_runtime._as_bool(cfg.get("fizgig_enabled"), False)
+    )
     raw_accel = cfg.get("accelerator") or srv.get("gpu") or colab_runtime.DEFAULT_ACCELERATOR
     accelerator = colab_runtime.normalize_accelerator_id(raw_accel)
     auto_stop_raw = srv.get("auto_stop_idle")
@@ -117,26 +169,26 @@ def resolve_colab_config(srv: dict[str, Any], *, include_version: bool = False) 
         "startup_timeout_seconds": colab_runtime._as_int(
             cfg.get("startup_timeout_seconds"), 300, minimum=30, maximum=1800
         ),
-        "fizgig_enabled": colab_runtime._as_bool(cfg.get("fizgig_enabled"), False),
+        "fizgig_enabled": fizgig_enabled,
         "local_port": colab_runtime._as_int(
-            cfg.get("local_port"), colab_runtime.DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535
+            fizgig_src.get("local_port"), colab_runtime.DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535
         ),
         "remote_port": colab_runtime._as_int(
-            cfg.get("remote_port"), colab_runtime.DEFAULT_REMOTE_PORT, minimum=1024, maximum=65535
+            fizgig_src.get("remote_port"), colab_runtime.DEFAULT_REMOTE_PORT, minimum=1024, maximum=65535
         ),
-        "drive_mount": colab_runtime._as_bool(cfg.get("drive_mount"), True),
+        "drive_mount": colab_runtime._as_bool(fizgig_src.get("drive_mount"), False),
         "drive_cache_dir": (
-            str(cfg.get("drive_cache_dir") or colab_runtime.DEFAULT_DRIVE_CACHE_DIR).strip()
+            str(fizgig_src.get("drive_cache_dir") or colab_runtime.DEFAULT_DRIVE_CACHE_DIR).strip()
             or colab_runtime.DEFAULT_DRIVE_CACHE_DIR
         ),
         "model_families": (
-            str(cfg.get("model_families") or colab_runtime.DEFAULT_MODEL_FAMILIES).strip()
+            str(fizgig_src.get("model_families") or colab_runtime.DEFAULT_MODEL_FAMILIES).strip()
             or colab_runtime.DEFAULT_MODEL_FAMILIES
         ),
-        "prefetch_models": colab_runtime._as_bool(cfg.get("prefetch_models"), False),
-        "ssh_identity": str(cfg.get("ssh_identity") or "").strip(),
-        "auto_stop_after_train": colab_runtime._as_bool(cfg.get("auto_stop_after_train"), True),
-        "modal_project_dir": str(cfg.get("modal_project_dir") or "").strip(),
+        "prefetch_models": colab_runtime._as_bool(fizgig_src.get("prefetch_models"), False),
+        "ssh_identity": str(fizgig_src.get("ssh_identity") or "").strip(),
+        "auto_stop_after_train": colab_runtime._as_bool(fizgig_src.get("auto_stop_after_train"), True),
+        "modal_project_dir": str(fizgig_src.get("modal_project_dir") or "").strip(),
         "configured": bool(cli_resolved) and session_valid,
         "config_error": config_error,
     }
@@ -184,13 +236,9 @@ def _queue_summary_for_server(server_id: str) -> dict[str, Any]:
 
 
 def _resolve_hf_token_safe() -> str:
-    try:
-        from . import training_service
+    from . import training_service
 
-        tok, _ = training_service._resolve_hf_token()
-        return str(tok or "").strip()
-    except Exception:
-        return ""
+    return str(training_service.get_hf_download_token() or "").strip()
 
 
 def _build_runtime(server_id: str) -> colab_runtime.ColabRuntime:
@@ -308,7 +356,7 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         detail = str(st.get("detail") or "")
         error = str(st.get("error") or "")
         device = str(st.get("device") or "")
-        logs = [str(line) for line in (st.get("logs") or [])[-40:]]
+        logs = [str(line) for line in (st.get("logs") or [])[-240:]]
         auto_stop_wait = st.get("auto_stop_wait")
         authenticated = st.get("authenticated")
         auth_hint = str(st.get("auth_hint") or "")
@@ -321,9 +369,10 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         fizgig_url = str(st.get("fizgig_url") or "")
         tunnel_active = bool(st.get("tunnel_active"))
         drive_mounted = bool(st.get("drive_mounted"))
+        drive_auth_waiting = bool(st.get("drive_auth_waiting"))
     else:
         persisted = _read_persisted_state(sid)
-        phase = str(
+        raw_phase = str(
             persisted.get("phase")
             or (
                 "ready"
@@ -331,12 +380,24 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
                 else ("stopped" if cfg["configured"] else "unconfigured")
             )
         )
-        if phase in colab_runtime.ACTIVE_PHASES:
-            phase = "stopped" if cfg["configured"] else "unconfigured"
-        detail = str(persisted.get("detail") or (cfg["config_error"] if not cfg["configured"] else ""))
+        was_interrupted = raw_phase in colab_runtime.ACTIVE_PHASES
+        phase = (
+            ("stopped" if cfg["configured"] else "unconfigured")
+            if was_interrupted
+            else raw_phase
+        )
+        if was_interrupted:
+            detail = "后台服务已重启，上次启动任务已中断，请重新点击启动"
+            if server_dict.get("status") in {"starting", "stopping"}:
+                server_dict["status"] = "offline"
+        else:
+            detail = str(
+                persisted.get("detail")
+                or (cfg["config_error"] if not cfg["configured"] else "")
+            )
         error = str(persisted.get("error") or "")
         device = str(persisted.get("device") or "")
-        logs = [str(line) for line in (persisted.get("logs") or [])[-40:]]
+        logs = [str(line) for line in (persisted.get("logs") or [])[-240:]]
         auto_stop_wait = None
         authenticated = persisted.get("authenticated")
         auth_hint = str(persisted.get("auth_hint") or "")
@@ -357,6 +418,7 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         fizgig_url = str(persisted.get("fizgig_url") or "")
         tunnel_active = fizgig_ready
         drive_mounted = bool(persisted.get("drive_mounted"))
+        drive_auth_waiting = False
 
     if probe:
         if server_dict.get("status") == "online" and probe.get("online"):
@@ -426,6 +488,7 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         "fizgigUrl": fizgig_url,
         "tunnelActive": bool(tunnel_active),
         "driveMounted": bool(drive_mounted),
+        "driveAuthWaiting": bool(drive_auth_waiting),
         "driveCacheDir": str(cfg["drive_cache_dir"]),
     }
     return server_dict
@@ -451,8 +514,22 @@ def _ensure_watcher(server_id: str, rt: colab_runtime.ColabRuntime) -> None:
                     fizgig_url = str(st.get("fizgig_url") or "")
                     fizgig_ready = bool(st.get("fizgig_ready"))
                     drive_mounted = bool(st.get("drive_mounted"))
-                    logs_len = len(st.get("logs") or [])
-                    sig = (phase, detail, error, device, session_url, fizgig_url, fizgig_ready, logs_len)
+                    drive_auth_waiting = bool(st.get("drive_auth_waiting"))
+                    st_logs = st.get("logs") or []
+                    logs_len = len(st_logs)
+                    last_log = str(st_logs[-1]) if st_logs else ""
+                    sig = (
+                        phase,
+                        detail,
+                        error,
+                        device,
+                        session_url,
+                        fizgig_url,
+                        fizgig_ready,
+                        drive_auth_waiting,
+                        logs_len,
+                        last_log,
+                    )
                     next_status = _phase_to_server_status(phase)
 
                     srv_name = server_id
@@ -491,6 +568,33 @@ def _ensure_watcher(server_id: str, rt: colab_runtime.ColabRuntime) -> None:
                                 srv_name = serialized["name"]
                         if serialized is not None:
                             event_bus.publish("server.updated", {"server": serialized})
+                        # Mirror status to linked standalone Fizgig servers
+                        linked_fz_rows = find_linked_fizgig_servers(server_id)
+                        if linked_fz_rows:
+                            mirror_updates: list[dict[str, Any]] = []
+                            with get_conn() as conn:
+                                for fz in linked_fz_rows:
+                                    fz_id = str(fz["id"])
+                                    fz_target_url = (
+                                        fizgig_url
+                                        if (next_status == "online" and fizgig_ready and fizgig_url.startswith(("http://", "https://")))
+                                        else ""
+                                    )
+                                    if fz_target_url:
+                                        conn.execute(
+                                            "UPDATE servers SET status = ?, url = ? WHERE id = ?",
+                                            (next_status, fz_target_url, fz_id),
+                                        )
+                                    else:
+                                        conn.execute(
+                                            "UPDATE servers SET status = ?, latency_ms = NULL WHERE id = ?",
+                                            (next_status, fz_id),
+                                        )
+                                    fupd = conn.execute("SELECT * FROM servers WHERE id = ?", (fz_id,)).fetchone()
+                                    if fupd:
+                                        mirror_updates.append(attach_linked_colab_runtime(serialize_server(fupd)))
+                            for mitem in mirror_updates:
+                                event_bus.publish("server.updated", {"server": mitem})
 
                     if phase not in colab_runtime.ACTIVE_PHASES:
                         if phase == "ready":
@@ -704,6 +808,20 @@ def stop_colab(server_id: str) -> dict[str, Any]:
     return serialized
 
 
+def confirm_drive_auth(server_id: str) -> dict[str, Any]:
+    """Continue a waiting interactive `colab drivemount` after browser consent."""
+    srv = _load_colab_server(server_id)
+    rt = get_runtime(server_id)
+    ok = rt.confirm_drive_auth()
+    serialized = attach_colab_runtime(serialize_server(srv))
+    event_bus.publish("server.updated", {"server": serialized})
+    if ok:
+        event_bus.publish("toast", {"message": "已确认 Google Drive 授权，继续挂载…"})
+    else:
+        event_bus.publish("toast", {"message": "当前没有等待中的 Google Drive 授权提示"})
+    return serialized
+
+
 def remove_runtime(server_id: str) -> None:
     key = (_data_key(), server_id)
     with _LOCK:
@@ -714,18 +832,68 @@ def remove_runtime(server_id: str) -> None:
         rt.stop_monitor()
 
 
+def attach_linked_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
+    """Attach linked Colab runtime status to a Colab-backed standalone Fizgig server."""
+    if not isinstance(server_dict, dict) or server_dict.get("kind") != "fizgig":
+        return server_dict
+    cf = _parse_fizgig_colab_section(server_dict)
+    if not cf:
+        return server_dict
+    colab_id = str(cf.get("colab_server_id") or "").strip()
+    if not colab_id:
+        return server_dict
+    try:
+        colab_row = _load_colab_server(colab_id)
+    except KeyError:
+        return {
+            **server_dict,
+            "runtime": {
+                "configured": False,
+                "configError": f"绑定的 Colab 实例不存在（{colab_id}）",
+                "phase": "unconfigured",
+                "detail": "请重新选择绑定的 Google Colab 实例",
+                "error": "",
+                "device": "",
+                "deviceMatches": True,
+                "logs": [],
+                "colabServerId": colab_id,
+                "colabServerName": "",
+                "fizgigEnabled": True,
+                "fizgigReady": False,
+            },
+        }
+    colab_with_rt = attach_colab_runtime(serialize_server(colab_row))
+    rt = dict(colab_with_rt.get("runtime") or {})
+    rt["colabServerId"] = colab_id
+    rt["colabServerName"] = str(colab_row.get("name") or "")
+    rt["fizgigEnabled"] = True
+    return {**server_dict, "runtime": rt}
+
+
 def find_colab_server_for_training(server_id: str | None) -> dict[str, Any] | None:
-    """Return a Fizgig-enabled Colab server matching ``server_id``."""
+    """Return the linked Colab server for either a Colab-backed Fizgig server or legacy Colab server."""
     sid = str(server_id or "").strip()
     if not sid:
         return None
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (sid,)).fetchone()
-    if not row or str(row["kind"] or "") != "colab":
+    if not row:
         return None
     item = dict(row)
-    cfg = resolve_colab_config(item)
-    return item if cfg.get("fizgig_enabled") else None
+    kind = str(item.get("kind") or "")
+    if kind == "fizgig":
+        cf = _parse_fizgig_colab_section(item)
+        colab_id = str((cf or {}).get("colab_server_id") or "").strip()
+        if not colab_id:
+            return None
+        try:
+            return _load_colab_server(colab_id)
+        except KeyError:
+            return None
+    if kind == "colab":
+        cfg = resolve_colab_config(item)
+        return item if cfg.get("fizgig_enabled") else None
+    return None
 
 
 def sync_hf_token_to_colab(server_id: str, token: str) -> dict[str, Any]:

@@ -1,5 +1,6 @@
 .venv/
 node_modules/
+dist/
 artifacts/
 models/*.gguf
 # a symlink to a shared weights folder (models outlive the checkout)

@@ -1,0 +1,2105 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_AGENT_CONFIG,
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_PROMPT_SETTINGS,
+  INITIAL_AGENT_SESSIONS,
+  INITIAL_SERVERS,
+} from '../data/initialData';
+import { apiClient, subscribeWorkspaceEvents } from '../services/apiClient';
+import {
+  getDatasetTypeMeta,
+  type ActiveRoute,
+  type AdvancedFilters,
+  type AgentConfig,
+  type AgentMessage,
+  type AgentSession,
+  type AppSettings,
+  type CaptionMode,
+  type CollectionItem,
+  type CropBox,
+  type DatasetScheme,
+  type DatasetType,
+  type EditorSubMode,
+  type FilterTab,
+  type I2IPairRef,
+  type ImportExecutePayload,
+  type MediaAsset,
+  type PairingPairItem,
+  type PairingSide,
+  type PromptSettings,
+  type RemoteTrainingHistoryRun,
+  type RemoteTrainingRun,
+  type ResolvedI2IPair,
+  type ServerInstance,
+  type ServerKind,
+  type SidebarNavItemId,
+  type TrainingEnqueueInput,
+  type TrainingJob,
+  type UpscaleJobState,
+} from '../types/flow';
+
+const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
+
+function normalizeSidebarOrder(raw?: SidebarNavItemId[]): SidebarNavItemId[] {
+  const valid: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
+  const order: SidebarNavItemId[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (valid.includes(item) && !order.includes(item)) order.push(item);
+    }
+  }
+  for (const item of DEFAULT_SIDEBAR_ORDER) {
+    if (!order.includes(item)) {
+      if (item === 'pairing' && order.includes('library')) {
+        order.splice(order.indexOf('library') + 1, 0, item);
+      } else {
+        order.push(item);
+      }
+    }
+  }
+  return order;
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  undo?: () => void;
+}
+
+const DEFAULT_FILTERS: AdvancedFilters = {
+  types: [],
+  orientations: [],
+  origins: [],
+  durations: [],
+  resolutions: [],
+  forgeStates: [],
+  sortBy: 'newest',
+};
+
+function syncAssetsWithUpscaleJob(
+  prev: MediaAsset[],
+  job: UpscaleJobState | null
+): MediaAsset[] {
+  const isActive = Boolean(job && (job.status === 'running' || job.status === 'canceling'));
+  if (!isActive || !job) {
+    let changed = false;
+    const cleared = prev.map((a) => {
+      if (!a.upscaling && !a.upscaleStage) return a;
+      changed = true;
+      return { ...a, upscaling: false, upscaleStage: undefined };
+    });
+    return changed ? cleared : prev;
+  }
+  const pendingSet = new Set(job.pendingIds || []);
+  let changed = false;
+  const next = prev.map((a) => {
+    if (a.id === job.currentAssetId) {
+      if (
+        a.upscaling &&
+        a.upscaleProgress === job.currentPercent &&
+        a.upscaleStage === job.currentStage
+      ) {
+        return a;
+      }
+      changed = true;
+      return {
+        ...a,
+        upscaling: true,
+        upscaleProgress: job.currentPercent,
+        upscaleStage: job.currentStage,
+      };
+    }
+    if (pendingSet.has(a.id)) {
+      if (a.upscaling && a.upscaleProgress === 0 && a.upscaleStage === '排队中…') {
+        return a;
+      }
+      changed = true;
+      return {
+        ...a,
+        upscaling: true,
+        upscaleProgress: 0,
+        upscaleStage: '排队中…',
+      };
+    }
+    if (a.upscaling || a.upscaleStage) {
+      changed = true;
+      return { ...a, upscaling: false, upscaleStage: undefined };
+    }
+    return a;
+  });
+  return changed ? next : prev;
+}
+
+function upsertById<T extends { id: string }>(list: T[], item: T, prepend = false): T[] {
+  const exists = list.some((x) => x.id === item.id);
+  if (exists) return list.map((x) => (x.id === item.id ? item : x));
+  return prepend ? [item, ...list] : [...list, item];
+}
+
+export function useFlowStore() {
+  const [projectTitle, setProjectTitleState] = useState('Latent Forge 工作区');
+  const [projectCoverId, setProjectCoverIdState] = useState<string | null>(null);
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [collections, setCollections] = useState<CollectionItem[]>([]);
+  const [i2iPairs, setI2IPairs] = useState<I2IPairRef[]>([]);
+  const [appSettings, setAppSettingsState] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [promptSettings, setPromptSettingsState] = useState<PromptSettings>(DEFAULT_PROMPT_SETTINGS);
+  const [agentConfig, setAgentConfigState] = useState<AgentConfig>(DEFAULT_AGENT_CONFIG);
+  const [servers, setServers] = useState<ServerInstance[]>(INITIAL_SERVERS);
+  const [trainingJobs, setTrainingJobs] = useState<TrainingJob[]>([]);
+  const [remoteActiveRuns, setRemoteActiveRuns] = useState<RemoteTrainingRun[]>([]);
+  const [remoteHistoryRuns, setRemoteHistoryRuns] = useState<RemoteTrainingHistoryRun[]>([]);
+  const [remoteTrainingLoading, setRemoteTrainingLoading] = useState(false);
+  const lastRemoteFetchAtRef = useRef(0);
+  const remoteFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const [upscaleJob, setUpscaleJob] = useState<UpscaleJobState | null>(null);
+  const upscaleActiveRef = useRef(false);
+  const [agentSessions, setAgentSessions] = useState<AgentSession[]>(INITIAL_AGENT_SESSIONS);
+  const [activeAgentSessionId, setActiveAgentSessionId] = useState<string>(
+    INITIAL_AGENT_SESSIONS[0]?.id || 'ses-default-1'
+  );
+
+  // Navigation & UI state
+  const [route, setRoute] = useState<ActiveRoute>('library');
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [activePairingCollectionId, setActivePairingCollectionId] = useState<string | null>(null);
+  const [pairingRefreshTick, setPairingRefreshTick] = useState(0);
+  const [editingAssetId, setEditingAssetId] = useState<string | null>(null);
+  const [editorSubMode, setEditorSubMode] = useState<EditorSubMode>('view');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraryTreeExpanded, setLibraryTreeExpanded] = useState(true);
+  const [libraryTreeHeight, setLibraryTreeHeight] = useState(250);
+  const [sidebarOrder, setSidebarOrderState] = useState<SidebarNavItemId[]>(DEFAULT_SIDEBAR_ORDER);
+
+  // Filters & search
+  const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [advancedFilters, setAdvancedFilters] = useState<AdvancedFilters>(DEFAULT_FILTERS);
+
+  // Selection & Prompt state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [promptText, setPromptText] = useState('');
+  const [promptAttachments, setPromptAttachments] = useState<string[]>([]);
+  const [startFrameId, setStartFrameId] = useState<string | null>(null);
+  const [endFrameId, setEndFrameId] = useState<string | null>(null);
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const hydratedRef = useRef(false);
+
+  const showToast = useCallback((message: string, undo?: () => void) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { id, message, undo }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const applySnapshot = useCallback((snap: Awaited<ReturnType<typeof apiClient.getWorkspace>>) => {
+    setProjectTitleState(snap.projectTitle || 'Latent Forge 工作区');
+    setProjectCoverIdState(snap.projectCoverId ?? null);
+    setSidebarOrderState(normalizeSidebarOrder(snap.sidebarOrder));
+    setAppSettingsState({ ...DEFAULT_APP_SETTINGS, ...snap.appSettings });
+    setPromptSettingsState({ ...DEFAULT_PROMPT_SETTINGS, ...snap.promptSettings });
+    setAgentConfigState({ ...DEFAULT_AGENT_CONFIG, ...snap.agentConfig });
+    setAssets(syncAssetsWithUpscaleJob(snap.assets || [], snap.upscaleJob ?? null));
+    setCollections(snap.collections || []);
+    setI2IPairs(snap.i2iPairs || []);
+    setServers(snap.servers || []);
+    setTrainingJobs(snap.trainingJobs || []);
+    upscaleActiveRef.current = Boolean(
+      snap.upscaleJob && (snap.upscaleJob.status === 'running' || snap.upscaleJob.status === 'canceling')
+    );
+    setUpscaleJob(snap.upscaleJob ?? null);
+    if (snap.agentSessions && snap.agentSessions.length > 0) {
+      setAgentSessions(snap.agentSessions);
+      setActiveAgentSessionId((curr) =>
+        snap.agentSessions.some((s) => s.id === curr) ? curr : snap.agentSessions[0].id
+      );
+    }
+  }, []);
+
+  const refreshRemoteTrainingRuns = useCallback(
+    async (includeHistory = true, silent = false, force = false, manual = false) => {
+      if (
+        !force &&
+        silent &&
+        lastRemoteFetchAtRef.current > 0 &&
+        Date.now() - lastRemoteFetchAtRef.current < 5000
+      ) {
+        return;
+      }
+      if (remoteFetchInFlightRef.current && !force) {
+        return remoteFetchInFlightRef.current;
+      }
+      const task = (async () => {
+        if (!silent) setRemoteTrainingLoading(true);
+        try {
+          const snap = await apiClient.getRemoteTrainingRuns(includeHistory, manual);
+          setRemoteActiveRuns(snap.activeRuns || []);
+          if (includeHistory) {
+            setRemoteHistoryRuns(snap.historyRuns || []);
+          }
+          lastRemoteFetchAtRef.current = Date.now();
+        } catch (err) {
+          if (!silent) {
+            showToast(`同步远端训练失败：${err instanceof Error ? err.message : String(err)}`);
+          }
+        } finally {
+          if (!silent) setRemoteTrainingLoading(false);
+          remoteFetchInFlightRef.current = null;
+        }
+      })();
+      remoteFetchInFlightRef.current = task;
+      return task;
+    },
+    [showToast]
+  );
+
+  const hasActiveLocalTrainingRef = useRef(false);
+  useEffect(() => {
+    hasActiveLocalTrainingRef.current = trainingJobs.some(
+      (j) =>
+        j.phase === 'modal_starting' ||
+        j.phase === 'uploading' ||
+        j.phase === 'testing' ||
+        j.phase === 'training'
+    );
+  }, [trainingJobs]);
+
+  // Hydrate from FastAPI + subscribe to SSE
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .getWorkspace()
+      .then((snap) => {
+        if (!active) return;
+        hydratedRef.current = true;
+        applySnapshot(snap);
+        const hasActiveJob = (snap.trainingJobs || []).some(
+          (j) =>
+            j.phase === 'modal_starting' ||
+            j.phase === 'uploading' ||
+            j.phase === 'testing' ||
+            j.phase === 'training'
+        );
+        if (hasActiveJob) {
+          void refreshRemoteTrainingRuns(true, true, true, false);
+        }
+      })
+      .catch((err) => {
+        showToast(`无法连接后端服务：${err instanceof Error ? err.message : String(err)}`);
+      });
+
+    const unsubscribe = subscribeWorkspaceEvents(
+      (ev) => {
+        if (!active) return;
+        const p = ev.payload;
+        if (ev.type === 'asset.created' && p.asset) {
+          setAssets((prev) => upsertById(prev, p.asset as MediaAsset, true));
+        } else if (ev.type === 'asset.updated' && p.asset) {
+          setAssets((prev) => upsertById(prev, p.asset as MediaAsset));
+          setPairingRefreshTick((t) => t + 1);
+        } else if (ev.type === 'collection.updated' && p.collection) {
+          setCollections((prev) => upsertById(prev, p.collection as CollectionItem, true));
+        } else if (ev.type === 'pairing.updated') {
+          if (typeof p.collectionId === 'string' && Array.isArray(p.pairs)) {
+            const cid = p.collectionId;
+            const nextRows = p.pairs as I2IPairRef[];
+            setI2IPairs((prev) => [
+              ...prev.filter((r) => r.collectionId !== cid),
+              ...nextRows,
+            ]);
+          }
+          setPairingRefreshTick((t) => t + 1);
+        } else if (ev.type === 'server.updated' && p.server) {
+          setServers((prev) => upsertById(prev, p.server as ServerInstance));
+        } else if (ev.type === 'training.updated' && p.job) {
+          setTrainingJobs((prev) => upsertById(prev, p.job as TrainingJob, true));
+        } else if (ev.type === 'training.deleted' && typeof p.id === 'string') {
+          setTrainingJobs((prev) => prev.filter((j) => j.id !== p.id));
+        } else if (ev.type === 'upscale.progress' && p.job) {
+          const job = p.job as UpscaleJobState;
+          upscaleActiveRef.current = job.status === 'running' || job.status === 'canceling';
+          setUpscaleJob(job);
+          setAssets((prev) => syncAssetsWithUpscaleJob(prev, job));
+        } else if (ev.type === 'toast' && typeof p.message === 'string') {
+          showToast(p.message);
+        }
+      },
+      () => {
+        if (!active) return;
+        if (hasActiveLocalTrainingRef.current) {
+          void refreshRemoteTrainingRuns(false, true, true, false);
+        }
+        if (!upscaleActiveRef.current) return;
+        apiClient
+          .getUpscaleJob()
+          .then((res) => {
+            if (!active) return;
+            const nextJob = res.job ?? null;
+            upscaleActiveRef.current = Boolean(
+              nextJob && (nextJob.status === 'running' || nextJob.status === 'canceling')
+            );
+            setUpscaleJob(nextJob);
+            setAssets((prev) => syncAssetsWithUpscaleJob(prev, nextJob));
+          })
+          .catch(() => {});
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [applySnapshot, refreshRemoteTrainingRuns, showToast]);
+
+  useEffect(() => {
+    upscaleActiveRef.current = Boolean(
+      upscaleJob && (upscaleJob.status === 'running' || upscaleJob.status === 'canceling')
+    );
+  }, [upscaleJob]);
+
+  // Persistent workspace preference setters
+  const setProjectTitle = useCallback((val: string) => {
+    const trimmed = val.trim() || 'Latent Forge 工作区';
+    setProjectTitleState(trimmed);
+    apiClient.patchWorkspacePrefs({ projectTitle: trimmed }).catch(() => {});
+  }, []);
+
+  const setProjectCoverId = useCallback((val: string | null) => {
+    setProjectCoverIdState(val);
+    apiClient.patchWorkspacePrefs({ projectCoverId: val }).catch(() => {});
+  }, []);
+
+  const setSidebarOrder = useCallback(
+    (next: SidebarNavItemId[] | ((prev: SidebarNavItemId[]) => SidebarNavItemId[])) => {
+      setSidebarOrderState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        apiClient.patchWorkspacePrefs({ sidebarOrder: resolved }).catch(() => {});
+        return resolved;
+      });
+    },
+    []
+  );
+
+  const setAppSettings = useCallback((next: AppSettings | ((prev: AppSettings) => AppSettings)) => {
+    setAppSettingsState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      apiClient.patchWorkspacePrefs({ appSettings: resolved }).catch(() => {});
+      return resolved;
+    });
+  }, []);
+
+  const setPromptSettings = useCallback(
+    (next: PromptSettings | ((prev: PromptSettings) => PromptSettings)) => {
+      setPromptSettingsState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        apiClient.patchWorkspacePrefs({ promptSettings: resolved }).catch(() => {});
+        return resolved;
+      });
+    },
+    []
+  );
+
+  const setAgentConfig = useCallback((next: AgentConfig | ((prev: AgentConfig) => AgentConfig)) => {
+    setAgentConfigState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      apiClient.patchWorkspacePrefs({ agentConfig: resolved }).catch(() => {});
+      return resolved;
+    });
+  }, []);
+
+  const syncSelectionAndAttachments = useCallback(
+    (nextSelectedIds: string[]) => {
+      setSelectedIds(nextSelectedIds);
+      const imageIds = nextSelectedIds.filter((id) => {
+        const asset = assets.find((a) => a.id === id && !a.trashed);
+        return asset && asset.kind === 'image';
+      });
+      setPromptAttachments(imageIds);
+    },
+    [assets]
+  );
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds([]);
+    setPromptAttachments([]);
+  }, []);
+
+  const getDescendantCollectionIds = useCallback(
+    (rootId: string): string[] => {
+      const result: string[] = [rootId];
+      const queue = [rootId];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        for (const col of collections) {
+          if (!col.trashed && col.parentId === curr) {
+            result.push(col.id);
+            queue.push(col.id);
+          }
+        }
+      }
+      return result;
+    },
+    [collections]
+  );
+
+  const syncCollectionI2IPairs = useCallback(
+    (collectionId: string, pairs: PairingPairItem[]) => {
+      const nextRows: I2IPairRef[] = pairs.map((p) => ({
+        id: p.id,
+        collectionId,
+        pairNumber: p.pairNumber,
+        pairIndex: p.pairIndex,
+        startAssetId: p.startAsset.id,
+        endAssetId: p.endAsset.id,
+        instruction: p.instruction || '',
+        createdAt: p.createdAt,
+      }));
+      setI2IPairs((prev) => [
+        ...prev.filter((r) => r.collectionId !== collectionId),
+        ...nextRows,
+      ]);
+    },
+    []
+  );
+
+  const getResolvedCollectionPairs = useCallback(
+    (collectionId: string): ResolvedI2IPair[] => {
+      const byId = new Map<string, MediaAsset>();
+      for (const a of assets) {
+        if (!a.trashed && a.kind === 'image') byId.set(a.id, a);
+      }
+      const out: ResolvedI2IPair[] = [];
+      for (const ref of i2iPairs) {
+        if (ref.collectionId !== collectionId) continue;
+        const startAsset = byId.get(ref.startAssetId);
+        const endAsset = byId.get(ref.endAssetId);
+        if (!startAsset || !endAsset) continue;
+        out.push({
+          id: ref.id,
+          pairNumber: ref.pairNumber,
+          pairIndex: ref.pairIndex,
+          startAsset,
+          endAsset,
+          instruction: ref.instruction || '',
+        });
+      }
+      out.sort((a, b) => a.pairIndex - b.pairIndex);
+      return out;
+    },
+    [assets, i2iPairs]
+  );
+
+  const getCollectionAssetCount = useCallback(
+    (collectionId: string): number => {
+      const col = collections.find((c) => c.id === collectionId);
+      if (col?.datasetType === 'i2i') {
+        const pairCount = getResolvedCollectionPairs(collectionId).length;
+        if (pairCount > 0) return pairCount;
+      }
+      const ids = new Set(getDescendantCollectionIds(collectionId));
+      return assets.filter((a) => !a.trashed && a.collectionId && ids.has(a.collectionId)).length;
+    },
+    [assets, collections, getDescendantCollectionIds, getResolvedCollectionPairs]
+  );
+
+  const getCollectionCoverUrl = useCallback(
+    (collectionId: string): string | undefined => {
+      const col = collections.find((c) => c.id === collectionId);
+      if (col?.datasetType === 'i2i') {
+        const pairs = getResolvedCollectionPairs(collectionId);
+        if (pairs.length > 0) {
+          return pairs[0].endAsset.thumbnailUrl || pairs[0].startAsset.thumbnailUrl;
+        }
+      }
+      const ids = new Set(getDescendantCollectionIds(collectionId));
+      const found = assets.find((a) => !a.trashed && a.collectionId && ids.has(a.collectionId));
+      return found?.thumbnailUrl;
+    },
+    [assets, collections, getDescendantCollectionIds, getResolvedCollectionPairs]
+  );
+
+  const openCollection = useCallback(
+    (collectionId: string) => {
+      setActiveCollectionId(collectionId);
+      setRoute('collection');
+      clearSelection();
+    },
+    [clearSelection]
+  );
+
+  const openLibraryRoot = useCallback(() => {
+    setActiveCollectionId(null);
+    setRoute('library');
+    clearSelection();
+  }, [clearSelection]);
+
+  const navigateBack = useCallback(() => {
+    if (route === 'edit') {
+      setEditingAssetId(null);
+      setEditorSubMode('view');
+      setRoute(activeCollectionId ? 'collection' : 'library');
+      return;
+    }
+    if (route === 'collection' && activeCollectionId) {
+      const current = collections.find((c) => c.id === activeCollectionId);
+      if (current?.parentId) {
+        setActiveCollectionId(current.parentId);
+      } else {
+        setActiveCollectionId(null);
+        setRoute('library');
+      }
+      clearSelection();
+      return;
+    }
+    setRoute('library');
+    setActiveCollectionId(null);
+  }, [route, activeCollectionId, collections, clearSelection]);
+
+  const openAssetEditor = useCallback((assetId: string, mode: EditorSubMode = 'view') => {
+    setEditingAssetId(assetId);
+    setEditorSubMode(mode);
+    setRoute('edit');
+  }, []);
+
+  // Mutations backed by FastAPI
+  const toggleFavoriteAsset = useCallback(
+    (assetId: string) => {
+      const cur = assets.find((a) => a.id === assetId);
+      if (!cur) return;
+      const nextFav = !cur.favorite;
+      setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, favorite: nextFav } : a)));
+      apiClient
+        .patchAsset(assetId, { favorite: nextFav })
+        .then((upd) => {
+          setAssets((prev) => upsertById(prev, upd));
+          showToast(nextFav ? `已收藏“${upd.title}”` : `已取消收藏“${upd.title}”`);
+        })
+        .catch((err) => showToast(`更新收藏失败：${err.message}`));
+    },
+    [assets, showToast]
+  );
+
+  const toggleFavoriteCollection = useCallback(
+    (collectionId: string) => {
+      const cur = collections.find((c) => c.id === collectionId);
+      if (!cur) return;
+      const nextFav = !cur.favorite;
+      setCollections((prev) =>
+        prev.map((c) => (c.id === collectionId ? { ...c, favorite: nextFav } : c))
+      );
+      apiClient
+        .patchCollection(collectionId, { favorite: nextFav })
+        .then((upd) => {
+          setCollections((prev) => upsertById(prev, upd));
+          showToast(nextFav ? `已收藏集合“${upd.name}”` : `已取消收藏集合“${upd.name}”`);
+        })
+        .catch((err) => showToast(`更新集合收藏失败：${err.message}`));
+    },
+    [collections, showToast]
+  );
+
+  const renameAsset = useCallback(
+    (assetId: string, newTitle: string) => {
+      const trimmed = newTitle.trim();
+      if (!trimmed) return;
+      setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, title: trimmed } : a)));
+      apiClient
+        .patchAsset(assetId, { title: trimmed })
+        .then((upd) => {
+          setAssets((prev) => upsertById(prev, upd));
+          showToast(`已重命名为“${upd.title}”`);
+        })
+        .catch((err) => showToast(`重命名失败：${err.message}`));
+    },
+    [showToast]
+  );
+
+  const renameCollection = useCallback(
+    (collectionId: string, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      setCollections((prev) => prev.map((c) => (c.id === collectionId ? { ...c, name: trimmed } : c)));
+      apiClient
+        .patchCollection(collectionId, { name: trimmed })
+        .then((upd) => {
+          setCollections((prev) => upsertById(prev, upd));
+          showToast(`集合已重命名为“${upd.name}”`);
+        })
+        .catch((err) => showToast(`重命名集合失败：${err.message}`));
+    },
+    [showToast]
+  );
+
+  const duplicateAssets = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      try {
+        const copies = await Promise.all(ids.map((id) => apiClient.duplicateAsset(id)));
+        setAssets((prev) => {
+          let next = prev;
+          copies.forEach((c) => {
+            next = upsertById(next, c, true);
+          });
+          return next;
+        });
+        showToast(copies.length === 1 ? `已复制“${copies[0].title}”` : `已复制 ${copies.length} 项内容`);
+      } catch (err) {
+        showToast(`复制失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const duplicateAsset = useCallback(
+    (assetId: string) => {
+      duplicateAssets([assetId]);
+    },
+    [duplicateAssets]
+  );
+
+  const moveAssetsToCollection = useCallback(
+    (assetIds: string[], targetCollectionId: string | null) => {
+      if (assetIds.length === 0) return;
+      const prevMap = new Map<string, string | null>();
+      assets.forEach((a) => {
+        if (assetIds.includes(a.id)) prevMap.set(a.id, a.collectionId);
+      });
+      apiClient
+        .moveAssets(assetIds, targetCollectionId)
+        .then(({ assets: updated }) => {
+          setAssets((prev) => {
+            let next = prev;
+            updated.forEach((u) => {
+              next = upsertById(next, u);
+            });
+            return next;
+          });
+          const targetName =
+            targetCollectionId === null
+              ? '根目录库'
+              : collections.find((c) => c.id === targetCollectionId)?.name || '集合';
+          showToast(`已将 ${assetIds.length} 项移动到“${targetName}”`, () => {
+            prevMap.forEach((colId, aid) => {
+              apiClient.moveAssets([aid], colId).catch(() => {});
+            });
+          });
+        })
+        .catch((err) => showToast(`移动失败：${err.message}`));
+    },
+    [assets, collections, showToast]
+  );
+
+  const moveCollectionsToParent = useCallback(
+    async (collectionIds: string[], targetParentId: string | null) => {
+      if (collectionIds.length === 0) return;
+      const prevMap = new Map<string, string | null>();
+      const validIds: string[] = [];
+      for (const colId of collectionIds) {
+        const col = collections.find((c) => c.id === colId && !c.trashed);
+        if (!col) continue;
+        if (colId === targetParentId) continue;
+        if (targetParentId !== null) {
+          const descendants = getDescendantCollectionIds(colId);
+          if (descendants.includes(targetParentId)) continue;
+        }
+        if (col.parentId === targetParentId) continue;
+        prevMap.set(colId, col.parentId);
+        validIds.push(colId);
+      }
+      if (validIds.length === 0) return;
+      try {
+        const updated = await Promise.all(
+          validIds.map((id) => apiClient.patchCollection(id, { parentId: targetParentId }))
+        );
+        setCollections((prev) => {
+          let next = prev;
+          updated.forEach((u) => {
+            next = upsertById(next, u);
+          });
+          return next;
+        });
+        clearSelection();
+        const targetName =
+          targetParentId === null
+            ? '根目录库'
+            : collections.find((c) => c.id === targetParentId)?.name || '集合';
+        showToast(`已将 ${updated.length} 个集合移动到“${targetName}”`, () => {
+          prevMap.forEach((oldParentId, cid) => {
+            apiClient.patchCollection(cid, { parentId: oldParentId }).catch(() => {});
+          });
+        });
+      } catch (err) {
+        showToast(`移动集合失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [clearSelection, collections, getDescendantCollectionIds, showToast]
+  );
+
+  const copyAssetsToCollection = useCallback(
+    async (assetIds: string[], targetCollectionId: string | null) => {
+      if (assetIds.length === 0) return;
+      try {
+        const { assets: created, skipped } = await apiClient.copyAssets(
+          assetIds,
+          targetCollectionId
+        );
+        if (created.length > 0) {
+          setAssets((prev) => {
+            let next = prev;
+            created.forEach((u) => {
+              next = upsertById(next, u, true);
+            });
+            return next;
+          });
+        }
+        const targetName =
+          targetCollectionId === null
+            ? '根目录库'
+            : collections.find((c) => c.id === targetCollectionId)?.name || '集合';
+        if (created.length === 0 && skipped > 0) {
+          showToast(`目标“${targetName}”已包含全部 ${skipped} 张相同图像`);
+        } else if (skipped > 0) {
+          showToast(
+            `已复制 ${created.length} 项到“${targetName}”（跳过 ${skipped} 项重复）`
+          );
+        } else {
+          showToast(`已复制 ${created.length} 项到“${targetName}”`);
+        }
+      } catch (err) {
+        showToast(`复制失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [collections, showToast]
+  );
+
+  const transferCollectionAssets = useCallback(
+    async (
+      sourceCollectionId: string,
+      targetCollectionId: string | null,
+      mode: 'copy' | 'move'
+    ) => {
+      const srcName =
+        collections.find((c) => c.id === sourceCollectionId)?.name || '源集合';
+      const targetName =
+        targetCollectionId === null
+          ? '根目录库'
+          : collections.find((c) => c.id === targetCollectionId)?.name || '目标集合';
+      const prevMap = new Map<string, string | null>();
+      if (mode === 'move') {
+        const srcIds = new Set(getDescendantCollectionIds(sourceCollectionId));
+        assets.forEach((a) => {
+          if (!a.trashed && a.collectionId && srcIds.has(a.collectionId)) {
+            prevMap.set(a.id, a.collectionId);
+          }
+        });
+      }
+      try {
+        const res = await apiClient.transferCollectionAssets(sourceCollectionId, {
+          targetCollectionId,
+          mode,
+          includeSubcollections: true,
+        });
+        if (res.assets.length > 0) {
+          setAssets((prev) => {
+            let next = prev;
+            res.assets.forEach((u) => {
+              next = upsertById(next, u, mode === 'copy');
+            });
+            return next;
+          });
+        }
+        if (mode === 'move') {
+          if (res.assets.length === 0) {
+            showToast(`“${srcName}”暂无可移动的图像`);
+          } else {
+            showToast(`已将“${srcName}”的 ${res.assets.length} 项移动到“${targetName}”`, () => {
+              prevMap.forEach((colId, aid) => {
+                apiClient.moveAssets([aid], colId).catch(() => {});
+              });
+            });
+          }
+        } else if (res.assets.length === 0 && res.skipped > 0) {
+          showToast(`“${targetName}”已包含“${srcName}”的全部 ${res.skipped} 项图像`);
+        } else if (res.assets.length === 0) {
+          showToast(`“${srcName}”暂无可复制的图像`);
+        } else if (res.skipped > 0) {
+          showToast(
+            `已将“${srcName}”的 ${res.assets.length} 项复制到“${targetName}”（跳过 ${res.skipped} 项重复）`
+          );
+        } else {
+          showToast(`已将“${srcName}”的 ${res.assets.length} 项复制到“${targetName}”`);
+        }
+      } catch (err) {
+        showToast(`操作失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [assets, collections, getDescendantCollectionIds, showToast]
+  );
+
+  const trashAssets = useCallback(
+    (assetIds: string[]) => {
+      if (assetIds.length === 0) return;
+      apiClient
+        .trashAssets(assetIds)
+        .then(({ assets: updated }) => {
+          setAssets((prev) => {
+            let next = prev;
+            updated.forEach((u) => {
+              next = upsertById(next, u);
+            });
+            return next;
+          });
+          setSelectedIds((prev) => prev.filter((id) => !assetIds.includes(id)));
+          setPromptAttachments((prev) => prev.filter((id) => !assetIds.includes(id)));
+          if (editingAssetId && assetIds.includes(editingAssetId)) {
+            setEditingAssetId(null);
+            setRoute('library');
+          }
+          showToast(`已将 ${assetIds.length} 项移至回收站`, () => {
+            apiClient
+              .restoreAssets(assetIds)
+              .then(({ assets: restored }) =>
+                setAssets((prev) => {
+                  let next = prev;
+                  restored.forEach((u) => {
+                    next = upsertById(next, u);
+                  });
+                  return next;
+                })
+              )
+              .catch(() => {});
+          });
+        })
+        .catch((err) => showToast(`移至回收站失败：${err.message}`));
+    },
+    [editingAssetId, showToast]
+  );
+
+  const trashCollection = useCallback(
+    (collectionId: string) => {
+      apiClient
+        .deleteCollection(collectionId)
+        .then(({ trashedIds, trashedAssetIds = [], trashedAt }) => {
+          const trashedSet = new Set(trashedIds);
+          const trashedAssetSet = new Set(trashedAssetIds);
+          setCollections((prev) =>
+            prev.map((c) => (trashedSet.has(c.id) ? { ...c, trashed: true } : c))
+          );
+          if (trashedAssetSet.size > 0) {
+            const nowMs = trashedAt ?? Date.now();
+            setAssets((prev) =>
+              prev.map((a) =>
+                trashedAssetSet.has(a.id) ? { ...a, trashed: true, trashedAt: nowMs } : a
+              )
+            );
+          }
+          if (activeCollectionId && trashedSet.has(activeCollectionId)) {
+            setActiveCollectionId(null);
+            setRoute('library');
+          }
+          showToast(
+            trashedAssetIds.length > 0
+              ? `已将集合及 ${trashedAssetIds.length} 项内容移入回收站`
+              : '已将集合移入回收站'
+          );
+        })
+        .catch((err) => showToast(`删除集合失败：${err.message}`));
+    },
+    [activeCollectionId, showToast]
+  );
+
+  const restoreCollection = useCallback(
+    (collectionId: string) => {
+      apiClient
+        .restoreCollection(collectionId)
+        .then(({ restoredCollectionIds, restoredAssetIds }) => {
+          const colSet = new Set(restoredCollectionIds);
+          const assetSet = new Set(restoredAssetIds);
+          setCollections((prev) =>
+            prev.map((c) => (colSet.has(c.id) ? { ...c, trashed: false } : c))
+          );
+          if (assetSet.size > 0) {
+            setAssets((prev) =>
+              prev.map((a) =>
+                assetSet.has(a.id) ? { ...a, trashed: false, trashedAt: undefined } : a
+              )
+            );
+          }
+          showToast(
+            restoredAssetIds.length > 0
+              ? `已恢复集合及 ${restoredAssetIds.length} 项内容`
+              : '已恢复集合'
+          );
+        })
+        .catch((err) => showToast(`恢复集合失败：${err.message}`));
+    },
+    [showToast]
+  );
+
+  const restoreAssets = useCallback(
+    (assetIds: string[]) => {
+      apiClient
+        .restoreAssets(assetIds)
+        .then(({ assets: restored, restoredCollectionIds = [] }) => {
+          setAssets((prev) => {
+            let next = prev;
+            restored.forEach((u) => {
+              next = upsertById(next, u);
+            });
+            return next;
+          });
+          if (restoredCollectionIds.length > 0) {
+            const colSet = new Set(restoredCollectionIds);
+            setCollections((prev) =>
+              prev.map((c) => (colSet.has(c.id) ? { ...c, trashed: false } : c))
+            );
+          }
+          showToast(`已恢复 ${assetIds.length} 项内容`);
+        })
+        .catch((err) => showToast(`恢复失败：${err.message}`));
+    },
+    [showToast]
+  );
+
+  const restoreAllTrash = useCallback(() => {
+    apiClient
+      .restoreAllTrash()
+      .then(({ assets: all, collections: allCols }) => {
+        setAssets(all);
+        if (allCols) {
+          setCollections(allCols);
+        } else {
+          setCollections((prev) => prev.map((c) => ({ ...c, trashed: false })));
+        }
+        showToast('已恢复回收站中的所有内容');
+      })
+      .catch((err) => showToast(`恢复失败：${err.message}`));
+  }, [showToast]);
+
+  const emptyTrash = useCallback(() => {
+    apiClient
+      .emptyTrash()
+      .then(({ deletedIds, deletedCollectionIds = [] }) => {
+        const delSet = new Set(deletedIds);
+        const delColSet = new Set(deletedCollectionIds);
+        setAssets((prev) => prev.filter((a) => !delSet.has(a.id)));
+        if (delColSet.size > 0) {
+          setCollections((prev) => prev.filter((c) => !delColSet.has(c.id)));
+        }
+        showToast('已清空回收站');
+      })
+      .catch((err) => showToast(`清空失败：${err.message}`));
+  }, [showToast]);
+
+  const createCollection = useCallback(
+    async (
+      name = '未命名的集合',
+      parentId: string | null = activeCollectionId,
+      datasetType: DatasetType = 'normal'
+    ) => {
+      try {
+        const created = await apiClient.createCollection(name, parentId, datasetType);
+        setCollections((prev) => upsertById(prev, created, true));
+        const meta = getDatasetTypeMeta(datasetType);
+        showToast(
+          datasetType === 'normal'
+            ? `已创建集合“${created.name}”`
+            : `已创建 ${meta.label}“${created.name}”`
+        );
+        return created;
+      } catch (err) {
+        showToast(`创建集合失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [activeCollectionId, showToast]
+  );
+
+  const openPairing = useCallback(
+    (collectionId?: string | null) => {
+      const i2iCols = collections.filter((c) => !c.trashed && c.datasetType === 'i2i');
+      let targetId: string | null = null;
+      if (collectionId && collections.some((c) => !c.trashed && c.id === collectionId)) {
+        targetId = collectionId;
+      } else if (
+        activePairingCollectionId &&
+        i2iCols.some((c) => c.id === activePairingCollectionId)
+      ) {
+        targetId = activePairingCollectionId;
+      } else if (i2iCols.length > 0) {
+        targetId = i2iCols[0].id;
+      }
+      if (targetId) setActivePairingCollectionId(targetId);
+      setRoute('pairing');
+    },
+    [collections, activePairingCollectionId]
+  );
+
+  const createPairingProject = useCallback(
+    async (name = '新建 I2I 配对') => {
+      const created = await createCollection(name, null, 'i2i');
+      if (created) {
+        setActivePairingCollectionId(created.id);
+        setRoute('pairing');
+      }
+      return created;
+    },
+    [createCollection]
+  );
+
+  const resolveOrCreatePairingTarget = useCallback(
+    async (excludeCollectionId?: string, suggestedName?: string): Promise<CollectionItem | null> => {
+      const activeTarget = collections.find(
+        (c) =>
+          !c.trashed &&
+          c.datasetType === 'i2i' &&
+          c.id === activePairingCollectionId &&
+          c.id !== excludeCollectionId
+      );
+      if (activeTarget) return activeTarget;
+      const firstOther = collections.find(
+        (c) => !c.trashed && c.datasetType === 'i2i' && c.id !== excludeCollectionId
+      );
+      if (firstOther) return firstOther;
+      return createCollection(suggestedName || '新建 I2I 配对', null, 'i2i');
+    },
+    [collections, activePairingCollectionId, createCollection]
+  );
+
+  const sendCollectionToPairing = useCallback(
+    async (sourceCollectionId: string, side: PairingSide) => {
+      const srcCol = collections.find((c) => c.id === sourceCollectionId && !c.trashed);
+      if (!srcCol) return;
+      try {
+        const target = await resolveOrCreatePairingTarget(
+          sourceCollectionId,
+          `${srcCol.name}_i2i`
+        );
+        if (!target) return;
+        const st = await apiClient.addPairingPoolFromCollection(
+          target.id,
+          side,
+          sourceCollectionId
+        );
+        setActivePairingCollectionId(target.id);
+        setRoute('pairing');
+        setPairingRefreshTick((t) => t + 1);
+        const poolSummary =
+          side === 'start'
+            ? `当前可配 ${st.counts.startUnpaired} 张`
+            : `当前可复用 ${st.counts.endAvailable} 张（已用 ${st.counts.endUsed} 张）`;
+        showToast(
+          `已将“${srcCol.name}”装入“${target.name}”的 ${
+            side === 'start' ? 'Start 原图池' : 'End 目标池'
+          }（${poolSummary}）`
+        );
+      } catch (err) {
+        showToast(`装入配对池失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [collections, resolveOrCreatePairingTarget, showToast]
+  );
+
+  const sendAssetsToPairing = useCallback(
+    async (assetIds: string[], side: PairingSide) => {
+      const imgIds = assetIds.filter((id) =>
+        assets.some((a) => a.id === id && !a.trashed && a.kind === 'image')
+      );
+      if (imgIds.length === 0) {
+        showToast('请选择至少一张图片发送到图像配对');
+        return;
+      }
+      try {
+        const target = await resolveOrCreatePairingTarget();
+        if (!target) return;
+        await apiClient.addPairingPoolAssets(target.id, side, imgIds);
+        setActivePairingCollectionId(target.id);
+        setRoute('pairing');
+        setPairingRefreshTick((t) => t + 1);
+        showToast(
+          `已发送 ${imgIds.length} 张图片到“${target.name}”的 ${side === 'start' ? 'Start 原图池' : 'End 目标池'}`
+        );
+      } catch (err) {
+        showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [assets, resolveOrCreatePairingTarget, showToast]
+  );
+
+  const appendUploadedAssets = useCallback((uploaded: MediaAsset[]) => {
+    if (!uploaded.length) return;
+    setAssets((prev) => {
+      let next = prev;
+      uploaded.forEach((u) => {
+        next = upsertById(next, u, true);
+      });
+      return next;
+    });
+  }, []);
+
+  const createCollectionFromSelection = useCallback(
+    async (ids: string[], name = '未命名的集合') => {
+      if (ids.length === 0) return null;
+      try {
+        const { collection, assets: moved } = await apiClient.createCollectionFromSelection(
+          ids,
+          name,
+          activeCollectionId
+        );
+        setCollections((prev) => upsertById(prev, collection, true));
+        setAssets((prev) => {
+          let next = prev;
+          moved.forEach((m) => {
+            next = upsertById(next, m);
+          });
+          return next;
+        });
+        clearSelection();
+        showToast(`已用 ${ids.length} 项内容创建集合“${collection.name}”`);
+        return collection;
+      } catch (err) {
+        showToast(`创建集合失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [activeCollectionId, clearSelection, showToast]
+  );
+
+  const toggleCollectionExpanded = useCallback((collectionId: string) => {
+    setCollections((prev) => {
+      const target = prev.find((c) => c.id === collectionId);
+      if (!target) return prev;
+      const nextExpanded = !target.expanded;
+      apiClient.patchCollection(collectionId, { expanded: nextExpanded }).catch(() => {});
+      return prev.map((c) => (c.id === collectionId ? { ...c, expanded: nextExpanded } : c));
+    });
+  }, []);
+
+  const addUploadedFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const targetCol = route === 'collection' ? activeCollectionId : null;
+      try {
+        const { assets: uploaded } = await apiClient.uploadAssets(files, targetCol);
+        setAssets((prev) => {
+          let next = prev;
+          uploaded.forEach((u) => {
+            next = upsertById(next, u, true);
+          });
+          return next;
+        });
+      } catch (err) {
+        showToast(`上传失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [route, activeCollectionId, showToast]
+  );
+
+  const submitPrompt = useCallback(
+    async (overrideText?: string, overrideMode?: 'image' | 'video') => {
+      const text = (overrideText ?? promptText).trim();
+      if (!text && promptAttachments.length === 0 && !startFrameId) {
+        showToast('请输入提示词或添加参考素材');
+        return;
+      }
+      const mode = overrideMode ?? promptSettings.mode;
+      const modelName =
+        mode === 'image'
+          ? promptSettings.imageModel === 'flux-dev'
+            ? 'Flux.1 Dev'
+            : 'SDXL 1.0'
+          : 'Wan 2.1';
+
+      if (appSettings.clearPromptOnSubmit) {
+        setPromptText('');
+      }
+      if (route !== 'library' && route !== 'collection') {
+        setRoute(activeCollectionId ? 'collection' : 'library');
+      }
+
+      try {
+        const { assets: created } = await apiClient.generateAssets({
+          prompt: text || '基于参考素材生成',
+          mode,
+          aspectRatio: promptSettings.aspectRatio,
+          model: modelName,
+          resolution:
+            mode === 'image' ? promptSettings.imageResolution : promptSettings.videoResolution,
+          thinkingLevel: promptSettings.thinkingLevel,
+          count: promptSettings.count,
+          collectionId: route === 'collection' ? activeCollectionId : null,
+          ingredientIds: [...promptAttachments],
+        });
+        setAssets((prev) => {
+          let next = prev;
+          created.forEach((c) => {
+            next = upsertById(next, c, true);
+          });
+          return next;
+        });
+      } catch (err) {
+        showToast(`生成失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [
+      promptText,
+      promptAttachments,
+      startFrameId,
+      promptSettings,
+      appSettings.clearPromptOnSubmit,
+      route,
+      activeCollectionId,
+      showToast,
+    ]
+  );
+
+  const reusePromptFromAsset = useCallback(
+    (asset: MediaAsset) => {
+      if (asset.prompt) setPromptText(asset.prompt);
+      if (asset.ingredientIds && asset.ingredientIds.length > 0) {
+        setPromptAttachments(asset.ingredientIds);
+      }
+      setPromptSettings((p) => ({
+        ...p,
+        mode: asset.kind === 'video' ? 'video' : 'image',
+      }));
+      showToast('已将提示词和素材填入底部创作栏');
+    },
+    [setPromptSettings, showToast]
+  );
+
+  const addAssetToPrompt = useCallback(
+    (assetIds: string[]) => {
+      setPromptAttachments((prev) => Array.from(new Set([...prev, ...assetIds])));
+      showToast(`已将 ${assetIds.length} 个素材添加到提示词`);
+    },
+    [showToast]
+  );
+
+  // ---- Dataset Config & Export ----
+  const updateCollectionDatasetConfig = useCallback(
+    (
+      collectionId: string,
+      patch: {
+        name?: string;
+        datasetType?: DatasetType;
+        triggerWord?: string;
+        scheme?: DatasetScheme;
+        captionMode?: CaptionMode;
+      }
+    ) => {
+      apiClient
+        .patchCollection(collectionId, patch)
+        .then((upd) => {
+          setCollections((prev) => upsertById(prev, upd));
+          showToast('已更新数据集配置');
+        })
+        .catch((err) => showToast(`保存数据集配置失败：${err.message}`));
+    },
+    [showToast]
+  );
+
+  const exportCollectionDataset = useCallback(
+    async (collectionId: string, prependTrigger = true) => {
+      try {
+        const res = await apiClient.exportCollectionZip(collectionId, prependTrigger);
+        const link = document.createElement('a');
+        link.href = res.downloadUrl;
+        link.download = res.filename;
+        link.click();
+        showToast(`已导出 ${res.filename}（${res.itemCount} 对图文 + manifest）`);
+      } catch (err) {
+        showToast(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  // ---- Upscale & Caption ----
+  const upscaleAssets = useCallback(
+    async (assetIds: string[], scale: '2x' | '4x' = '2x') => {
+      const targets = assetIds.filter((id) =>
+        assets.some((a) => a.id === id && !a.trashed && a.kind === 'image')
+      );
+      if (targets.length === 0) {
+        showToast('请选择至少一张图片进行放大');
+        return;
+      }
+      try {
+        const job = await apiClient.startUpscaleJob(targets, scale);
+        setUpscaleJob(job);
+        setAssets((prev) => syncAssetsWithUpscaleJob(prev, job));
+        showToast(
+          targets.length > 1
+            ? `已提交 ${targets.length} 张图片至 SeedVR2 放大队列`
+            : '已提交至 SeedVR2 放大队列'
+        );
+      } catch (err) {
+        showToast(`放大启动失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [assets, showToast]
+  );
+
+  const cancelUpscaleJob = useCallback(async () => {
+    try {
+      const res = await apiClient.cancelUpscaleJob();
+      setUpscaleJob(res.job);
+      setAssets((prev) => syncAssetsWithUpscaleJob(prev, res.job));
+    } catch (err) {
+      showToast(`停止放大失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [showToast]);
+
+  const dismissUpscaleJob = useCallback(() => {
+    setUpscaleJob(null);
+  }, []);
+
+  const captionAssets = useCallback(
+    async (assetIds: string[], modelName?: string, mode: CaptionMode = 'long') => {
+      const targets = assetIds.filter((id) =>
+        assets.some((a) => a.id === id && !a.trashed && a.kind === 'image')
+      );
+      if (targets.length === 0) {
+        showToast('请选择至少一张图片执行打标');
+        return;
+      }
+      setAssets((prev) =>
+        prev.map((a) => (targets.includes(a.id) ? { ...a, captionStatus: 'running' } : a))
+      );
+      try {
+        const res = await apiClient.captionAssets(targets, modelName, mode);
+        if (res.offline) {
+          setAssets((prev) =>
+            prev.map((a) =>
+              targets.includes(a.id)
+                ? { ...a, captionStatus: a.caption ? 'done' : 'none' }
+                : a
+            )
+          );
+        } else {
+          setAssets((prev) => {
+            let next = prev;
+            res.updated.forEach((u) => {
+              next = upsertById(next, u);
+            });
+            return next;
+          });
+        }
+      } catch (err) {
+        setAssets((prev) =>
+          prev.map((a) =>
+            targets.includes(a.id) ? { ...a, captionStatus: a.caption ? 'done' : 'none' } : a
+          )
+        );
+        showToast(`打标失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [assets, showToast]
+  );
+
+  const updateAssetCaption = useCallback(
+    async (assetId: string, caption: string) => {
+      try {
+        const upd = await apiClient.patchAsset(assetId, { caption });
+        setAssets((prev) => upsertById(prev, upd));
+        showToast('已保存打标描述');
+      } catch (err) {
+        showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  // ---- Real Pillow Cropping ----
+  const applyAssetCrop = useCallback(
+    async (assetId: string, box: CropBox) => {
+      try {
+        const upd = await apiClient.cropAsset(assetId, box);
+        setAssets((prev) => upsertById(prev, upd));
+        setPairingRefreshTick((t) => t + 1);
+        showToast(`已裁切“${upd.title}” (${upd.dimensions || ''})`);
+      } catch (err) {
+        showToast(`裁切失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const skipAssetCrop = useCallback(
+    async (assetId: string) => {
+      try {
+        const upd = await apiClient.skipCropAsset(assetId);
+        setAssets((prev) => upsertById(prev, upd));
+        showToast('已标记为跳过裁切（保留原比例）');
+      } catch (err) {
+        showToast(`操作失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const restoreAssetCrop = useCallback(
+    async (assetId: string) => {
+      try {
+        const upd = await apiClient.restoreCropAsset(assetId);
+        setAssets((prev) => upsertById(prev, upd));
+        setPairingRefreshTick((t) => t + 1);
+        showToast('已还原未裁切原图');
+      } catch (err) {
+        showToast(`还原失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const autoCropAssets = useCallback(
+    async (assetIds: string[]) => {
+      const targets = assetIds.filter((id) =>
+        assets.some((a) => a.id === id && !a.trashed && a.kind === 'image')
+      );
+      if (targets.length === 0) {
+        showToast('请选择至少一张图片进行自动裁切');
+        return;
+      }
+      try {
+        const res = await apiClient.autoCropAssets(targets);
+        setAssets((prev) => {
+          let next = prev;
+          res.updated.forEach((u) => {
+            next = upsertById(next, u);
+          });
+          return next;
+        });
+        setPairingRefreshTick((t) => t + 1);
+      } catch (err) {
+        showToast(`自动裁切失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [assets, showToast]
+  );
+
+  // ---- Server Status & Control ----
+  const testServerInstance = useCallback(
+    async (id: string) => {
+      try {
+        const upd = await apiClient.testServer(id);
+        setServers((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`检测失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const toggleServerPower = useCallback(
+    async (id: string) => {
+      try {
+        const upd = await apiClient.toggleServerPower(id);
+        setServers((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`切换失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const selectServerInstance = useCallback(
+    async (id: string) => {
+      try {
+        const list = await apiClient.selectServer(id);
+        setServers(list);
+      } catch (err) {
+        showToast(`切换默认节点失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const addServerInstance = useCallback(
+    async (input: {
+      kind: ServerKind;
+      name: string;
+      url: string;
+      gpu?: string;
+      modelName?: string;
+      autoStopIdle?: boolean;
+      token?: string;
+      password?: string;
+      activate?: boolean;
+      config?: Record<string, unknown>;
+    }): Promise<ServerInstance | null> => {
+      try {
+        const created = await apiClient.addServer(input);
+        setServers((prev) => {
+          const next = prev.map((s) =>
+            created.active && s.kind === input.kind && s.id !== created.id
+              ? { ...s, active: false }
+              : s
+          );
+          return upsertById(next, created);
+        });
+        showToast(`已添加节点“${created.name}”`);
+        return created;
+      } catch (err) {
+        showToast(`添加节点失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const updateServerInstance = useCallback(
+    async (
+      id: string,
+      patch: Partial<ServerInstance> & {
+        token?: string;
+        clearToken?: boolean;
+        password?: string;
+        clearPassword?: boolean;
+        config?: Record<string, unknown>;
+      }
+    ) => {
+      try {
+        const upd = await apiClient.updateServer(id, patch);
+        setServers((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`更新节点失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteServerInstance = useCallback(
+    async (id: string) => {
+      try {
+        const list = await apiClient.deleteServer(id);
+        setServers(list);
+      } catch (err) {
+        showToast(`删除节点失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  // ---- Training Queue ----
+  const enqueueTrainingJob = useCallback(
+    async (input: TrainingEnqueueInput) => {
+      try {
+        const job = await apiClient.enqueueTrainingJob(input);
+        setTrainingJobs((prev) => upsertById(prev, job, true));
+        return job;
+      } catch (err) {
+        showToast(`推送训练失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const approveTrainingTest = useCallback(
+    async (jobId: string) => {
+      try {
+        const upd = await apiClient.approveTrainingTest(jobId);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`确认失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const continueTrainingJob = useCallback(
+    async (jobId: string, extraEpochs = 10, serverId?: string) => {
+      try {
+        const upd = await apiClient.continueTrainingJob(jobId, extraEpochs, serverId);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`续训失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const stopTrainingJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const upd = await apiClient.stopTrainingJob(jobId);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`停止失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const retryTrainingJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const upd = await apiClient.retryTrainingJob(jobId);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`重试失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteTrainingJob = useCallback(
+    async (jobId: string) => {
+      try {
+        await apiClient.deleteTrainingJob(jobId);
+        setTrainingJobs((prev) => prev.filter((j) => j.id !== jobId));
+      } catch (err) {
+        showToast(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const stopRemoteTrainingRun = useCallback(
+    async (serverId: string) => {
+      try {
+        await apiClient.stopRemoteTrainingRun(serverId);
+        setRemoteActiveRuns((prev) => prev.filter((r) => r.serverId !== serverId));
+        void refreshRemoteTrainingRuns(true, true, true, true);
+      } catch (err) {
+        showToast(`停止远端训练失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [refreshRemoteTrainingRuns, showToast]
+  );
+
+  const deleteRemoteTrainingRun = useCallback(
+    async (serverId: string, runId: string) => {
+      try {
+        await apiClient.deleteRemoteTrainingRun(serverId, runId);
+        setRemoteHistoryRuns((prev) =>
+          prev.filter((item) => !(item.serverId === serverId && item.id === runId))
+        );
+        void refreshRemoteTrainingRuns(true, true, true, true);
+      } catch (err) {
+        showToast(`删除远端记录失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [refreshRemoteTrainingRuns, showToast]
+  );
+
+  const uploadTrainingJobToHf = useCallback(
+    async (
+      jobId: string,
+      executor: 'auto' | 'modal-cpu' | 'fizgig-host' = 'auto',
+      targetLora?: string
+    ) => {
+      try {
+        const upd = await apiClient.uploadTrainingJobToHf(jobId, executor, targetLora);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`触发 HF 上传失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const visibleRemoteTrainingRuns = useMemo(
+    () =>
+      remoteActiveRuns.filter(
+        (r) =>
+          !(
+            r.matchedJobId &&
+            trainingJobs.some(
+              (j) =>
+                j.id === r.matchedJobId &&
+                (j.phase === 'uploading' || j.phase === 'testing' || j.phase === 'training')
+            )
+          )
+      ),
+    [remoteActiveRuns, trainingJobs]
+  );
+
+  // ---- Global Pi Agent ----
+  const createAgentSession = useCallback(
+    async (model = 'Gemini 2.5 Pro') => {
+      try {
+        const ses = await apiClient.createAgentSession(model);
+        setAgentSessions((prev) => [ses, ...prev]);
+        setActiveAgentSessionId(ses.id);
+        return ses;
+      } catch (err) {
+        showToast(`新建会话失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const appendAgentMessage = useCallback((sessionId: string, msg: AgentMessage) => {
+    setAgentSessions((prev) =>
+      prev.map((s) =>
+        s.id === sessionId
+          ? {
+              ...s,
+              updatedAt: Date.now(),
+              messages: [...s.messages, msg],
+            }
+          : s
+      )
+    );
+  }, []);
+
+  const updateAgentMessage = useCallback(
+    (sessionId: string, messageId: string, patch: Partial<AgentMessage>) => {
+      setAgentSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                messages: s.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
+              }
+            : s
+        )
+      );
+    },
+    []
+  );
+
+  const updateAgentSessionModel = useCallback(
+    async (sessionId: string, model: string) => {
+      setAgentSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, model } : s)));
+      try {
+        const upd = await apiClient.patchAgentSession(sessionId, { model });
+        setAgentSessions((prev) => upsertById(prev, upd));
+      } catch {
+        // ignore transient error
+      }
+    },
+    []
+  );
+
+  const sendAgentMessage = useCallback(
+    async (sessionId: string, text: string) => {
+      const targetCol = route === 'collection' ? activeCollectionId : null;
+      const res = await apiClient.sendAgentMessage(sessionId, text, selectedIds, targetCol);
+      setAgentSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                updatedAt: res.agentMessage.createdAt,
+                title: s.messages.length <= 1 ? text.slice(0, 24) : s.title,
+                messages: [...s.messages, res.userMessage, res.agentMessage],
+              }
+            : s
+        )
+      );
+      return res;
+    },
+    [route, activeCollectionId, selectedIds]
+  );
+
+  const resetDemo = useCallback(async () => {
+    try {
+      const snap = await apiClient.resetWorkspace();
+      applySnapshot(snap);
+      setActiveCollectionId(null);
+      setRoute('library');
+      setPromptText('');
+      clearSelection();
+    } catch (err) {
+      showToast(`重置失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [applySnapshot, clearSelection, showToast]);
+
+  const executeImport = useCallback(
+    async (payload: ImportExecutePayload) => {
+      const res = await apiClient.executeImport(payload);
+      applySnapshot(res.workspace);
+      if (res.collectionsCreated > 0 || res.assetsImported > 0) {
+        setActiveCollectionId(null);
+        setRoute('library');
+      }
+      return res;
+    },
+    [applySnapshot]
+  );
+
+  // Visible filtered assets & collections for current view
+  const visibleCollections = useMemo(() => {
+    if (route === 'trash') return [];
+    const targetParent = route === 'collection' ? activeCollectionId : null;
+    return collections.filter((c) => {
+      if (c.trashed) return false;
+      if (c.parentId !== targetParent) return false;
+      if (filterTab === 'image' || filterTab === 'uploaded') {
+        return false;
+      }
+      if (advancedFilters.types.length > 0 && !advancedFilters.types.includes('collection')) {
+        return false;
+      }
+      if (advancedFilters.origins.includes('favorite') && !c.favorite) return false;
+      if (searchQuery.trim() && !c.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) {
+        return false;
+      }
+      return true;
+    });
+  }, [route, activeCollectionId, collections, filterTab, advancedFilters, searchQuery]);
+
+  const visibleAssets = useMemo(() => {
+    const targetCol = route === 'collection' ? activeCollectionId : null;
+    const filtered = assets.filter((a) => {
+      if (route === 'trash') return a.trashed;
+      if (a.trashed) return false;
+      if (a.collectionId !== targetCol) return false;
+
+      if (filterTab === 'image' && a.kind !== 'image') return false;
+      if (filterTab === 'uploaded' && a.origin !== 'uploaded') return false;
+
+      if (advancedFilters.types.length > 0) {
+        const matchType =
+          (a.kind === 'image' && advancedFilters.types.includes('image')) ||
+          (a.kind === 'video' && advancedFilters.types.includes('video'));
+        if (!matchType) return false;
+      }
+      if (advancedFilters.orientations.length > 0) {
+        const isLandscape = a.numericRatio > 1.05;
+        const isPortrait = a.numericRatio < 0.95;
+        const matchOrient =
+          (isLandscape && advancedFilters.orientations.includes('landscape')) ||
+          (isPortrait && advancedFilters.orientations.includes('portrait')) ||
+          (!isLandscape && !isPortrait && advancedFilters.orientations.includes('free'));
+        if (!matchOrient) return false;
+      }
+      if (advancedFilters.origins.length > 0) {
+        const matchOrigin =
+          (a.origin === 'generated' && advancedFilters.origins.includes('generated')) ||
+          (a.origin === 'uploaded' && advancedFilters.origins.includes('uploaded')) ||
+          (a.favorite && advancedFilters.origins.includes('favorite'));
+        if (!matchOrigin) return false;
+      }
+      if (advancedFilters.resolutions.length > 0) {
+        if (
+          !a.resolution ||
+          !advancedFilters.resolutions.includes(a.resolution as '720p' | '360p' | '2K' | '1K')
+        ) {
+          return false;
+        }
+      }
+      if (advancedFilters.forgeStates && advancedFilters.forgeStates.length > 0) {
+        const matchesForge = advancedFilters.forgeStates.some((st) => {
+          if (st === 'upscaled') return !!a.upscaled;
+          if (st === 'cropped') return !!a.cropBox;
+          if (st === 'captioned') return a.captionStatus === 'done';
+          if (st === 'uncaptioned') return a.captionStatus !== 'done';
+          return false;
+        });
+        if (!matchesForge) return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const hay = `${a.title} ${a.prompt || ''} ${a.caption || ''} ${a.model || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...filtered];
+    if (advancedFilters.sortBy === 'newest') sorted.sort((a, b) => b.createdAt - a.createdAt);
+    else if (advancedFilters.sortBy === 'oldest') sorted.sort((a, b) => a.createdAt - b.createdAt);
+    else if (advancedFilters.sortBy === 'title-asc')
+      sorted.sort((a, b) => a.title.localeCompare(b.title));
+    else if (advancedFilters.sortBy === 'title-desc')
+      sorted.sort((a, b) => b.title.localeCompare(a.title));
+    return sorted;
+  }, [assets, route, activeCollectionId, filterTab, advancedFilters, searchQuery]);
+
+  const allActiveAssets = useMemo(() => assets.filter((a) => !a.trashed), [assets]);
+  const trashedAssets = useMemo(() => assets.filter((a) => a.trashed), [assets]);
+  const trashedCollections = useMemo(() => collections.filter((c) => c.trashed), [collections]);
+
+  const activeCollectionPairs = useMemo(() => {
+    if (route !== 'collection' || !activeCollectionId) return [];
+    const col = collections.find((c) => c.id === activeCollectionId);
+    if (col?.datasetType !== 'i2i') return [];
+    const resolved = getResolvedCollectionPairs(activeCollectionId);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return resolved;
+    return resolved.filter((p) => {
+      const hay = `${p.pairNumber} ${p.instruction} ${p.startAsset.title} ${p.endAsset.title}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [route, activeCollectionId, collections, getResolvedCollectionPairs, searchQuery]);
+
+  const resolvedTrainingJobs = useMemo(() => {
+    if (trainingJobs.length === 0 || collections.length === 0) return trainingJobs;
+    const nameById = new Map(collections.map((c) => [c.id, c.name]));
+    return trainingJobs.map((job) => {
+      const liveDsName = job.datasetId ? nameById.get(job.datasetId) : undefined;
+      const cfg = job.sampleConfig;
+      const valId = cfg?.valCollectionId || cfg?.refCollectionId || '';
+      const liveValName = valId ? nameById.get(valId) : undefined;
+      const dsChanged = Boolean(liveDsName && liveDsName !== job.datasetName);
+      const valChanged = Boolean(liveValName && cfg && liveValName !== cfg.valCollectionName);
+      if (!dsChanged && !valChanged) return job;
+      return {
+        ...job,
+        datasetName: liveDsName || job.datasetName,
+        sampleConfig:
+          valChanged && cfg
+            ? { ...cfg, valCollectionName: liveValName }
+            : cfg,
+      };
+    });
+  }, [trainingJobs, collections]);
+
+  return {
+    projectTitle,
+    setProjectTitle,
+    projectCoverId,
+    setProjectCoverId,
+    assets,
+    setAssets,
+    allActiveAssets,
+    trashedAssets,
+    trashedCollections,
+    collections,
+    i2iPairs,
+    activeCollectionPairs,
+    getResolvedCollectionPairs,
+    syncCollectionI2IPairs,
+    appSettings,
+    setAppSettings,
+    promptSettings,
+    setPromptSettings,
+    agentConfig,
+    setAgentConfig,
+    route,
+    setRoute,
+    activeCollectionId,
+    activePairingCollectionId,
+    setActivePairingCollectionId,
+    pairingRefreshTick,
+    openCollection,
+    openLibraryRoot,
+    openPairing,
+    navigateBack,
+    editingAssetId,
+    editorSubMode,
+    setEditorSubMode,
+    openAssetEditor,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    libraryTreeExpanded,
+    setLibraryTreeExpanded,
+    libraryTreeHeight,
+    setLibraryTreeHeight,
+    sidebarOrder,
+    setSidebarOrder,
+    filterTab,
+    setFilterTab,
+    searchOpen,
+    setSearchOpen,
+    searchQuery,
+    setSearchQuery,
+    advancedFilters,
+    setAdvancedFilters,
+    selectedIds,
+    syncSelectionAndAttachments,
+    clearSelection,
+    promptText,
+    setPromptText,
+    promptAttachments,
+    setPromptAttachments,
+    startFrameId,
+    setStartFrameId,
+    endFrameId,
+    setEndFrameId,
+    toasts,
+    showToast,
+    dismissToast,
+    getDescendantCollectionIds,
+    getCollectionAssetCount,
+    getCollectionCoverUrl,
+    toggleFavoriteAsset,
+    toggleFavoriteCollection,
+    renameAsset,
+    renameCollection,
+    duplicateAsset,
+    duplicateAssets,
+    moveAssetsToCollection,
+    moveCollectionsToParent,
+    copyAssetsToCollection,
+    transferCollectionAssets,
+    trashAssets,
+    trashCollection,
+    restoreCollection,
+    restoreAssets,
+    restoreAllTrash,
+    emptyTrash,
+    createCollection,
+    createPairingProject,
+    sendCollectionToPairing,
+    sendAssetsToPairing,
+    appendUploadedAssets,
+    createCollectionFromSelection,
+    toggleCollectionExpanded,
+    addUploadedFiles,
+    submitPrompt,
+    reusePromptFromAsset,
+    addAssetToPrompt,
+    updateCollectionDatasetConfig,
+    exportCollectionDataset,
+    upscaleAssets,
+    upscaleJob,
+    cancelUpscaleJob,
+    dismissUpscaleJob,
+    captionAssets,
+    updateAssetCaption,
+    applyAssetCrop,
+    skipAssetCrop,
+    restoreAssetCrop,
+    autoCropAssets,
+    servers,
+    testServerInstance,
+    toggleServerPower,
+    selectServerInstance,
+    addServerInstance,
+    updateServerInstance,
+    deleteServerInstance,
+    trainingJobs: resolvedTrainingJobs,
+    remoteActiveRuns,
+    visibleRemoteTrainingRuns,
+    remoteHistoryRuns,
+    remoteTrainingLoading,
+    refreshRemoteTrainingRuns,
+    stopRemoteTrainingRun,
+    deleteRemoteTrainingRun,
+    uploadTrainingJobToHf,
+    enqueueTrainingJob,
+    approveTrainingTest,
+    continueTrainingJob,
+    stopTrainingJob,
+    retryTrainingJob,
+    deleteTrainingJob,
+    agentSessions,
+    activeAgentSessionId,
+    setActiveAgentSessionId,
+    createAgentSession,
+    appendAgentMessage,
+    updateAgentMessage,
+    updateAgentSessionModel,
+    sendAgentMessage,
+    executeImport,
+    resetDemo,
+    visibleCollections,
+    visibleAssets,
+  };
+}

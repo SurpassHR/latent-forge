@@ -1,0 +1,577 @@
+import React, { useRef, useState } from 'react';
+import { MaterialIcon } from './MaterialIcon';
+import {
+  getDatasetTypeMeta,
+  type ActiveRoute,
+  type CollectionItem,
+  type ServerInstance,
+  type SidebarNavItemId,
+} from '../types/flow';
+
+interface LeftSidebarProps {
+  route: ActiveRoute;
+  activeCollectionId: string | null;
+  collections: CollectionItem[];
+  collapsed: boolean;
+  libraryTreeExpanded: boolean;
+  libraryTreeHeight: number;
+  trashCount: number;
+  i2iProjectCount: number;
+  activeTrainingCount: number;
+  servers: ServerInstance[];
+  sidebarOrder: SidebarNavItemId[];
+  draggingActive: boolean;
+  dropTargetCollectionId: string | null;
+  onToggleCollapse: () => void;
+  onToggleLibraryTree: () => void;
+  onResizeLibraryTree: (h: number) => void;
+  onOpenLibraryRoot: () => void;
+  onOpenCollection: (id: string) => void;
+  onToggleCollectionExpanded: (id: string) => void;
+  onCreateCollection: (parentId?: string | null) => void;
+  onOpenPairing: () => void;
+  onOpenTraining: () => void;
+  onOpenServers: () => void;
+  onReorderSidebar: (nextOrder: SidebarNavItemId[]) => void;
+  onOpenTrash: () => void;
+  onCollectionContextMenu: (e: React.MouseEvent, colId: string) => void;
+  getCollectionCoverUrl: (id: string) => string | undefined;
+}
+
+export const LeftSidebar: React.FC<LeftSidebarProps> = ({
+  route,
+  activeCollectionId,
+  collections,
+  collapsed,
+  libraryTreeExpanded,
+  libraryTreeHeight,
+  trashCount,
+  i2iProjectCount,
+  activeTrainingCount,
+  servers,
+  sidebarOrder,
+  draggingActive,
+  dropTargetCollectionId,
+  onToggleCollapse,
+  onToggleLibraryTree,
+  onResizeLibraryTree,
+  onOpenLibraryRoot,
+  onOpenCollection,
+  onToggleCollectionExpanded,
+  onCreateCollection,
+  onOpenPairing,
+  onOpenTraining,
+  onOpenServers,
+  onReorderSidebar,
+  onOpenTrash,
+  onCollectionContextMenu,
+  getCollectionCoverUrl,
+}) => {
+  const asideRef = useRef<HTMLElement>(null);
+  const resizeStartRef = useRef<{ y: number; h: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [dragNavId, setDragNavId] = useState<SidebarNavItemId | null>(null);
+  const [dropHint, setDropHint] = useState<{
+    targetId: SidebarNavItemId;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  const rootCollections = collections.filter((c) => !c.trashed && c.parentId === null);
+  const onlineServers = servers.filter((s) => s.status === 'online').length;
+  const anyServerStarting = servers.some((s) => s.status === 'starting' || s.status === 'stopping');
+  const serverStatusTone = anyServerStarting ? 'starting' : onlineServers > 0 ? 'online' : 'offline';
+
+  const handleResizePointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    resizeStartRef.current = { y: e.clientY, h: libraryTreeHeight };
+    const onMove = (ev: PointerEvent) => {
+      if (!resizeStartRef.current) return;
+      const next = Math.max(90, Math.min(460, resizeStartRef.current.h + (ev.clientY - resizeStartRef.current.y)));
+      onResizeLibraryTree(next);
+    };
+    const onUp = () => {
+      resizeStartRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleNavPointerDown = (id: SidebarNavItemId, e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, .library-resize-handle, .collection-tree-scroll')) return;
+
+    const startY = e.clientY;
+    let started = false;
+    let latestDropHint: { targetId: SidebarNavItemId; position: 'before' | 'after' } | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!started && Math.abs(ev.clientY - startY) <= 5) return;
+      if (!started) {
+        started = true;
+        suppressClickRef.current = true;
+        setDragNavId(id);
+      }
+      const blocks = Array.from(
+        asideRef.current?.querySelectorAll<HTMLElement>('[data-sidebar-item-id]') || []
+      );
+      if (blocks.length === 0) return;
+
+      let chosen: { targetId: SidebarNavItemId; position: 'before' | 'after' } | null = null;
+      let bestDist = Infinity;
+      for (const el of blocks) {
+        const targetId = el.dataset.sidebarItemId as SidebarNavItemId;
+        const rect = el.getBoundingClientRect();
+        if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+          chosen = {
+            targetId,
+            position: ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after',
+          };
+          break;
+        }
+        const center = rect.top + rect.height / 2;
+        const dist = Math.abs(ev.clientY - center);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = { targetId, position: ev.clientY < center ? 'before' : 'after' };
+        }
+      }
+      latestDropHint = chosen;
+      setDropHint(chosen);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setDragNavId(null);
+      setDropHint(null);
+      if (started) {
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+        if (latestDropHint && latestDropHint.targetId !== id) {
+          const filtered = sidebarOrder.filter((item) => item !== id);
+          const targetIdx = filtered.indexOf(latestDropHint.targetId);
+          if (targetIdx !== -1) {
+            const insertIdx = latestDropHint.position === 'before' ? targetIdx : targetIdx + 1;
+            const nextOrder = [...filtered];
+            nextOrder.splice(insertIdx, 0, id);
+            if (nextOrder.some((item, idx) => item !== sidebarOrder[idx])) {
+              onReorderSidebar(nextOrder);
+            }
+          }
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const renderSortableBlock = (itemId: SidebarNavItemId) => {
+    const isDragging = dragNavId === itemId;
+    const isDropBefore =
+      dropHint?.targetId === itemId && dropHint.position === 'before' && dragNavId !== itemId;
+    const isDropAfter =
+      dropHint?.targetId === itemId && dropHint.position === 'after' && dragNavId !== itemId;
+    const wrapperClass = [
+      'sidebar-sortable-item',
+      isDragging ? 'dragging' : '',
+      isDropBefore ? 'drop-before' : '',
+      isDropAfter ? 'drop-after' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    if (itemId === 'library') {
+      return (
+        <div
+          key={itemId}
+          data-sidebar-item-id={itemId}
+          className={wrapperClass}
+          onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+        >
+          {/* 库 Pill */}
+          <div
+            role="button"
+            tabIndex={0}
+            data-drop-collection-id="__root__"
+            className={`nav-pill-row ${route === 'library' || route === 'collection' ? 'active' : ''} ${
+              dropTargetCollectionId === '__root__' ? 'drop-target-active' : ''
+            }`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenLibraryRoot();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenLibraryRoot()}
+            title={collapsed ? '库' : '拖拽可调整顺序'}
+          >
+            <MaterialIcon name="folder" size={20} filled={route === 'library'} />
+            {!collapsed && (
+              <>
+                <span className="nav-label">库</span>
+                <div className="nav-row-actions" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    title="创建集合"
+                    aria-label="创建集合"
+                    onClick={() => onCreateCollection(null)}
+                  >
+                    <MaterialIcon name="add" size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    title={libraryTreeExpanded ? '收起库列表' : '展开库列表'}
+                    aria-label="展开/收起库列表"
+                    onClick={onToggleLibraryTree}
+                  >
+                    <MaterialIcon
+                      name={libraryTreeExpanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down'}
+                      size={18}
+                    />
+                  </button>
+                </div>
+                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+              </>
+            )}
+          </div>
+
+          {/* Collection Tree */}
+          {!collapsed && libraryTreeExpanded && (
+            <div
+              className="collection-tree-scroll"
+              role="list"
+              aria-label="集合"
+              style={{ maxHeight: `${libraryTreeHeight}px` }}
+            >
+              {rootCollections.map((col) => {
+                const children = collections.filter((c) => !c.trashed && c.parentId === col.id);
+                const cover = getCollectionCoverUrl(col.id);
+                const isActive = route === 'collection' && activeCollectionId === col.id;
+                const isDrop = dropTargetCollectionId === col.id;
+                return (
+                  <div key={col.id} role="listitem">
+                    <div
+                      data-drop-collection-id={col.id}
+                      className={`nested-list-row ${isActive ? 'active' : ''} ${
+                        isDrop ? 'drop-target-active' : ''
+                      }`}
+                      onClick={() => onOpenCollection(col.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onCollectionContextMenu(e, col.id);
+                      }}
+                    >
+                      {cover ? (
+                        <img className="nested-thumb" src={cover} alt="" />
+                      ) : (
+                        <div
+                          className="nested-thumb"
+                          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                        >
+                          <MaterialIcon name="folder" size={14} />
+                        </div>
+                      )}
+                      <span
+                        className="nested-title"
+                        title={
+                          col.triggerWord ? `${col.name} · 触发词: ${col.triggerWord}` : col.name
+                        }
+                      >
+                        {col.name}
+                      </span>
+                      <span
+                        className={`sidebar-dataset-badge type-${col.datasetType || 't2i'}`}
+                        title={getDatasetTypeMeta(col.datasetType).label}
+                      >
+                        {getDatasetTypeMeta(col.datasetType).shortLabel}
+                      </span>
+                      {col.triggerWord && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 5px',
+                            borderRadius: 6,
+                            background: 'rgba(168,199,250,0.14)',
+                            color: '#a8c7fa',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {col.triggerWord}
+                        </span>
+                      )}
+                      {children.length > 0 && (
+                        <button
+                          type="button"
+                          className="mini-icon-btn"
+                          aria-label={col.expanded ? `收起“${col.name}”` : `展开“${col.name}”`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleCollectionExpanded(col.id);
+                          }}
+                        >
+                          <MaterialIcon
+                            name={col.expanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down'}
+                            size={16}
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {col.expanded &&
+                      children.map((child) => {
+                        const childCover = getCollectionCoverUrl(child.id);
+                        const childActive = route === 'collection' && activeCollectionId === child.id;
+                        const childDrop = dropTargetCollectionId === child.id;
+                        return (
+                          <div
+                            key={child.id}
+                            data-drop-collection-id={child.id}
+                            className={`nested-list-row child ${childActive ? 'active' : ''} ${
+                              childDrop ? 'drop-target-active' : ''
+                            }`}
+                            onClick={() => onOpenCollection(child.id)}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onCollectionContextMenu(e, child.id);
+                            }}
+                          >
+                            {childCover ? (
+                              <img className="nested-thumb" src={childCover} alt="" />
+                            ) : (
+                              <div
+                                className="nested-thumb"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                              >
+                                <MaterialIcon name="folder" size={14} />
+                              </div>
+                            )}
+                            <span className="nested-title" title={child.name}>
+                              {child.name}
+                            </span>
+                            <span
+                              className={`sidebar-dataset-badge type-${child.datasetType || 't2i'}`}
+                              title={getDatasetTypeMeta(child.datasetType).label}
+                            >
+                              {getDatasetTypeMeta(child.datasetType).shortLabel}
+                            </span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Draggable Resize Separator */}
+          {!collapsed && (
+            <div
+              className="library-resize-handle"
+              role="separator"
+              aria-label="调整媒体库大小"
+              onPointerDown={handleResizePointerDown}
+            >
+              <div className="library-resize-line" />
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (itemId === 'pairing') {
+      return (
+        <div
+          key={itemId}
+          data-sidebar-item-id={itemId}
+          className={wrapperClass}
+          onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            className={`nav-pill-row ${route === 'pairing' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenPairing();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenPairing()}
+            title={collapsed ? '图像配对' : '拖拽可调整顺序'}
+          >
+            <MaterialIcon name="compare" size={20} filled={route === 'pairing'} />
+            {!collapsed && (
+              <>
+                <span className="nav-label">图像配对</span>
+                {i2iProjectCount > 0 && (
+                  <span
+                    style={{
+                      marginLeft: 'auto',
+                      fontSize: 11,
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(168, 199, 250, 0.18)',
+                      color: '#a8c7fa',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {i2iProjectCount}
+                  </span>
+                )}
+                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (itemId === 'training') {
+      return (
+        <div
+          key={itemId}
+          data-sidebar-item-id={itemId}
+          className={wrapperClass}
+          onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            className={`nav-pill-row ${route === 'training' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenTraining();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenTraining()}
+            title={collapsed ? '训练队列' : '拖拽可调整顺序'}
+          >
+            <MaterialIcon name="model_training" size={20} filled={route === 'training'} />
+            {!collapsed && (
+              <>
+                <span className="nav-label">训练队列</span>
+                {activeTrainingCount > 0 && (
+                  <span
+                    style={{
+                      marginLeft: 'auto',
+                      fontSize: 11,
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(52, 211, 153, 0.2)',
+                      color: '#34d399',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {activeTrainingCount}
+                  </span>
+                )}
+                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={itemId}
+        data-sidebar-item-id={itemId}
+        className={wrapperClass}
+        onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          className={`nav-pill-row ${route === 'servers' ? 'active' : ''}`}
+          onClick={() => {
+            if (suppressClickRef.current) return;
+            onOpenServers();
+          }}
+          onKeyDown={(e) => e.key === 'Enter' && onOpenServers()}
+          title={collapsed ? `服务在线 ${onlineServers}/${servers.length}` : '拖拽可调整顺序'}
+          aria-label="服务状态页面"
+        >
+          <span className="nav-icon-wrap">
+            <MaterialIcon name="dns" size={20} filled={route === 'servers'} />
+            {collapsed && <span className={`nav-collapsed-dot status-dot ${serverStatusTone}`} />}
+          </span>
+          {!collapsed && (
+            <>
+              <span className="nav-label">服务在线</span>
+              <span className={`nav-status-badge ${serverStatusTone}`}>
+                <span className={`status-dot ${serverStatusTone}`} />
+                {onlineServers}/{servers.length}
+              </span>
+              <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <aside
+      ref={asideRef}
+      className={`project-sidenav ${collapsed ? 'collapsed' : ''} ${draggingActive ? 'dragging-mode' : ''}`}
+      aria-label="项目导航"
+    >
+      {sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
+
+      <div className="sidenav-spacer" />
+
+      {/* 回收站 */}
+      <div
+        role="button"
+        tabIndex={0}
+        className={`nav-pill-row ${route === 'trash' ? 'active' : ''}`}
+        onClick={onOpenTrash}
+        onKeyDown={(e) => e.key === 'Enter' && onOpenTrash()}
+        title={collapsed ? '回收站' : undefined}
+      >
+        <MaterialIcon name="delete" size={20} filled={route === 'trash'} />
+        {!collapsed && (
+          <>
+            <span>回收站</span>
+            {trashCount > 0 && (
+              <span
+                style={{
+                  marginLeft: 'auto',
+                  fontSize: 11,
+                  padding: '1px 7px',
+                  borderRadius: 999,
+                  background: 'rgba(255,255,255,0.12)',
+                  color: 'rgba(255,255,255,0.85)',
+                }}
+              >
+                {trashCount}
+              </span>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* 收起 */}
+      <div
+        role="button"
+        tabIndex={0}
+        className="nav-pill-row"
+        onClick={onToggleCollapse}
+        onKeyDown={(e) => e.key === 'Enter' && onToggleCollapse()}
+        title={collapsed ? '展开侧边栏' : '收起'}
+      >
+        <MaterialIcon name={collapsed ? 'left_panel_open' : 'left_panel_close'} size={20} />
+        {!collapsed && <span>收起</span>}
+      </div>
+    </aside>
+  );
+};

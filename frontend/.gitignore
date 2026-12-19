@@ -1,5 +1,13 @@
+# Dependencies
 node_modules/
+
+# Build output
 dist/
-test-results/
-playwright-report/
-.vite/
+dist-ssr/
+*.tsbuildinfo
+
+# Local & Editor
+*.local
+.DS_Store
+.vscode/*
+!.vscode/extensions.json

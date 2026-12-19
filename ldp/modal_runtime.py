@@ -117,13 +117,13 @@ def _coerce_instance(raw: dict[str, Any]) -> dict[str, Any]:
         "auto_gpu": _as_bool(raw.get("auto_gpu"), True),
         "min_containers": _as_int(raw.get("min_containers"), 1, minimum=0, maximum=1),
         "scaledown_seconds": _as_int(
-            raw.get("scaledown_seconds"), 3600, minimum=60, maximum=3600
+            raw.get("scaledown_seconds"), 300, minimum=60, maximum=3600
         ),
         "prefetch_models": _as_bool(raw.get("prefetch_models"), False),
         "auto_proxy_token": _as_bool(raw.get("auto_proxy_token"), True),
         "auto_stop": _as_bool(raw.get("auto_stop"), True),
         "stop_grace_seconds": _as_int(
-            raw.get("stop_grace_seconds"), 90, minimum=0, maximum=3600
+            raw.get("stop_grace_seconds"), 0, minimum=0, maximum=3600
         ),
         "startup_timeout_seconds": _as_int(
             raw.get("startup_timeout_seconds"), 1200, minimum=60, maximum=7200
@@ -333,7 +333,7 @@ def build_deploy_env(config: dict[str, Any]) -> dict[str, str]:
         ),
         "MODAL_GPU": str(config.get("gpu") or "L4"),
         "FIZGIG_MIN_CONTAINERS": str(int(config.get("min_containers", 1))),
-        "FIZGIG_SCALEDOWN_SECONDS": str(int(config.get("scaledown_seconds", 3600))),
+        "FIZGIG_SCALEDOWN_SECONDS": str(int(config.get("scaledown_seconds", 300))),
         "FIZGIG_PREFETCH_MODELS": "1" if config.get("prefetch_models") else "0",
     })
     return env
@@ -435,6 +435,191 @@ def _app_web_url(config: dict[str, Any]) -> str:
     app_name = str(config.get("app_name") or "").replace("-", "")
     preferred = [url for url in found if app_name and app_name in url.replace("-", "")]
     return (preferred or found or [""])[0]
+
+
+def _norm_json_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize dict keys from Modal CLI JSON (handles snake_case and Title Case)."""
+    return {re.sub(r"[^a-z0-9]+", "", str(k).lower()): v for k, v in row.items()}
+
+
+def _parse_int_field(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    text = str(value).strip()
+    if not text:
+        return default
+    match = re.search(r"\d+", text)
+    return int(match.group(0)) if match else default
+
+
+def inspect_app_activity(config: dict[str, Any], *, timeout: float = 20.0) -> dict[str, Any]:
+    """Query Modal control plane for active containers without waking *.modal.run.
+
+    Uses ``modal app list --json`` and ``modal container list --json`` (read-only
+    control-plane RPCs that never trigger cold starts or GPU billing).  Fails
+    closed (``has_active_containers=False``) when the CLI is missing or errors.
+    """
+    app_name = str(config.get("app_name") or "modal-fizgig").strip() or "modal-fizgig"
+    raw_project = str(config.get("project_dir") or "").strip()
+    cli = str(config.get("cli_resolved") or "").strip()
+    if not cli:
+        resolved = _resolve_cli(config, Path(raw_project).expanduser() if raw_project else Path(""))
+        cli = str(resolved) if resolved else ""
+
+    if not cli:
+        return {
+            "checked": False,
+            "cli_found": False,
+            "app_name": app_name,
+            "app_id": "",
+            "app_state": "",
+            "tasks": 0,
+            "active_containers": 0,
+            "has_active_containers": False,
+            "error": "未找到可执行的 Modal CLI",
+            "detail": "未找到可执行的 Modal CLI，已跳过 HTTP 探测以避免唤醒 GPU",
+        }
+
+    cwd = Path(raw_project).expanduser() if raw_project and Path(raw_project).expanduser().is_dir() else None
+    env = _modal_env()
+
+    try:
+        app_proc = subprocess.run(
+            [cli, "app", "list", "--json", *_flag_args(config)],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        err = _clean_line(str(exc))
+        return {
+            "checked": False,
+            "cli_found": True,
+            "app_name": app_name,
+            "app_id": "",
+            "app_state": "",
+            "tasks": 0,
+            "active_containers": 0,
+            "has_active_containers": False,
+            "error": err,
+            "detail": f"Modal 控制面查询失败（{err}），已跳过 HTTP 探测以避免唤醒 GPU",
+        }
+
+    if app_proc.returncode != 0:
+        err = _clean_line((app_proc.stderr or app_proc.stdout or "").strip())[-300:] or f"exit {app_proc.returncode}"
+        return {
+            "checked": False,
+            "cli_found": True,
+            "app_name": app_name,
+            "app_id": "",
+            "app_state": "",
+            "tasks": 0,
+            "active_containers": 0,
+            "has_active_containers": False,
+            "error": err,
+            "detail": f"Modal 控制面查询失败（{err}），已跳过 HTTP 探测以避免唤醒 GPU",
+        }
+
+    try:
+        apps_raw = json.loads(app_proc.stdout or "[]")
+    except ValueError as exc:
+        err = _clean_line(str(exc))
+        return {
+            "checked": False,
+            "cli_found": True,
+            "app_name": app_name,
+            "app_id": "",
+            "app_state": "",
+            "tasks": 0,
+            "active_containers": 0,
+            "has_active_containers": False,
+            "error": f"app list JSON 解析失败: {err}",
+            "detail": "Modal 控制面返回格式不可解析，已跳过 HTTP 探测以避免唤醒 GPU",
+        }
+
+    app_name_norm = re.sub(r"[^a-z0-9]+", "", app_name.lower())
+    matched_apps: list[dict[str, Any]] = []
+    for item in apps_raw if isinstance(apps_raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        norm = _norm_json_row(item)
+        desc = str(norm.get("description") or norm.get("name") or norm.get("appname") or "").strip()
+        desc_norm = re.sub(r"[^a-z0-9]+", "", desc.lower())
+        if desc and desc_norm == app_name_norm:
+            matched_apps.append(norm)
+
+    def _app_rank(row: dict[str, Any]) -> tuple[int, int, str]:
+        state = str(row.get("state") or "").strip().lower()
+        tasks_val = _parse_int_field(row.get("tasks"), 0)
+        state_score = 2 if state in {"deployed", "ephemeral", "running"} else (1 if state and state != "stopped" else 0)
+        return (1 if tasks_val > 0 else 0, state_score, str(row.get("createdat") or ""))
+
+    app_id = ""
+    app_state = "not_found"
+    tasks = 0
+    if matched_apps:
+        best = max(matched_apps, key=_app_rank)
+        app_id = str(best.get("appid") or best.get("id") or "").strip()
+        app_state = str(best.get("state") or "").strip().lower() or "unknown"
+        tasks = _parse_int_field(best.get("tasks"), 0)
+
+    # Best-effort container listing (also strictly control-plane, never wakes containers)
+    active_containers = 0
+    try:
+        cnt_proc = subprocess.run(
+            [cli, "container", "list", "--json", *_flag_args(config)],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if cnt_proc.returncode == 0:
+            cnt_raw = json.loads(cnt_proc.stdout or "[]")
+            for item in cnt_raw if isinstance(cnt_raw, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                norm = _norm_json_row(item)
+                c_app_id = str(norm.get("appid") or "").strip()
+                c_app_name = str(
+                    norm.get("appname") or norm.get("description") or norm.get("app") or ""
+                ).strip()
+                c_app_norm = re.sub(r"[^a-z0-9]+", "", c_app_name.lower())
+                c_state = str(norm.get("state") or norm.get("status") or "").strip().lower()
+                if c_state in {"stopped", "terminated", "failed", "exited", "dead"}:
+                    continue
+                if (app_id and c_app_id == app_id) or (c_app_norm and c_app_norm == app_name_norm):
+                    active_containers += 1
+    except (OSError, subprocess.SubprocessError, ValueError):
+        active_containers = 0
+
+    has_active = (tasks > 0) or (active_containers > 0)
+    effective_count = max(tasks, active_containers)
+    if has_active:
+        detail = f"Modal 控制面检测到 {effective_count} 个活跃容器（状态：{app_state or 'running'}）"
+    elif app_state in {"deployed", "ephemeral"}:
+        detail = "Modal App 已部署，当前 0 个活跃容器（休眠待机、未计费）；已跳过 HTTP 探测以免唤醒 GPU"
+    else:
+        detail = "Modal App 当前未运行（0 个活跃容器）；已跳过 HTTP 探测"
+
+    return {
+        "checked": True,
+        "cli_found": True,
+        "app_name": app_name,
+        "app_id": app_id,
+        "app_state": app_state,
+        "tasks": tasks,
+        "active_containers": active_containers,
+        "has_active_containers": has_active,
+        "error": "",
+        "detail": detail,
+    }
 
 
 def _token_from_output(output: str) -> str:
@@ -986,7 +1171,7 @@ class ModalRuntime:
         except Exception:
             return
         with self._lock:
-            if self._phase != "ready" or not self._owned:
+            if self._phase != "ready":
                 return
             config = self._config()
             pending = any(job.get("status") in {

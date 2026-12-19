@@ -1,0 +1,1493 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CollectionTransferModal, RenameModal } from './components/ActionModals';
+import { AgentSidebar } from './components/AgentSidebar';
+import { AssetEditor } from './components/AssetEditor';
+import { CaptionModal } from './components/CaptionModal';
+import { ContextMenu } from './components/ContextMenu';
+import { CropModal } from './components/CropModal';
+import {
+  DatasetConfigModal,
+  PushTrainModal,
+} from './components/ForgeModals';
+import { HeaderBar } from './components/HeaderBar';
+import { ImportView } from './components/ImportView';
+import { LeftSidebar } from './components/LeftSidebar';
+import { MaterialIcon } from './components/MaterialIcon';
+import { PairCompareModal } from './components/PairCompareModal';
+import { PairingView } from './components/PairingView';
+import { PromptComposer } from './components/PromptComposer';
+import { ServersView } from './components/ServersView';
+import { TrashView } from './components/ToolsAndTrashViews';
+import { TrainingQueueView } from './components/TrainingQueueView';
+import { WorkspaceCanvas } from './components/WorkspaceCanvas';
+import { useFlowStore } from './hooks/useFlowStore';
+import { apiClient } from './services/apiClient';
+import { getDatasetTypeMeta, type CollectionItem, type ContextMenuState, type DragState, type MediaAsset } from './types/flow';
+
+const MIME_EXT_MAP: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+  'image/avif': 'avif',
+  'image/png': 'png',
+};
+
+function formatPasteStamp(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(
+    d.getMinutes()
+  )}${pad(d.getSeconds())}`;
+}
+
+function extensionForMime(mime: string): string {
+  return MIME_EXT_MAP[(mime || '').toLowerCase()] || 'png';
+}
+
+function normalizePastedImageFile(file: File, index: number, stamp: string): File {
+  const rawName = (file.name || '').trim();
+  const isGeneric = !rawName || /^image(\.[a-z0-9]+)?$/i.test(rawName);
+  if (!isGeneric) return file;
+  const ext = extensionForMime(file.type);
+  const suffix = index > 0 ? `_${index + 1}` : '';
+  return new File([file], `paste_${stamp}${suffix}.${ext}`, {
+    type: file.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+    lastModified: Date.now(),
+  });
+}
+
+function extractClipboardImageFiles(dt: DataTransfer | null): File[] {
+  if (!dt) return [];
+  const raw: File[] = [];
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) raw.push(f);
+      }
+    }
+  }
+  if (raw.length === 0 && dt.files && dt.files.length > 0) {
+    for (const f of Array.from(dt.files)) {
+      if (f.type.startsWith('image/')) raw.push(f);
+    }
+  }
+  const stamp = formatPasteStamp();
+  return raw.map((f, idx) => normalizePastedImageFile(f, idx, stamp));
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+export function App() {
+  const store = useFlowStore();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [contextMenu, setContextMenu] = useState<ContextMenuState>({
+    open: false,
+    x: 0,
+    y: 0,
+    targetType: 'canvas',
+  });
+
+  const [dragState, setDragState] = useState<DragState>({
+    active: false,
+    assetIds: [],
+    startX: 0,
+    startY: 0,
+    currentX: 0,
+    currentY: 0,
+    dropTargetType: null,
+    dropTargetId: null,
+  });
+
+  const [renameTarget, setRenameTarget] = useState<
+    | null
+    | { kind: 'asset'; id: string; value: string }
+    | { kind: 'collection'; id: string; value: string }
+  >(null);
+  const [pendingCreateCollection, setPendingCreateCollection] = useState<
+    | null
+    | { kind: 'empty'; parentId: string | null }
+    | { kind: 'fromSelection'; assetIds: string[] }
+    | { kind: 'pairing' }
+  >(null);
+  const [transferModal, setTransferModal] = useState<
+    | null
+    | { kind: 'assets'; assetIds: string[] }
+    | { kind: 'collection-push'; collection: CollectionItem }
+    | { kind: 'collection-pull'; collection: CollectionItem }
+  >(null);
+  const [datasetConfigColId, setDatasetConfigColId] = useState<string | null>(null);
+  const [pushTrainTarget, setPushTrainTarget] = useState<{
+    colId: string;
+    locked: boolean;
+  } | null>(null);
+  const [cropModalAssetId, setCropModalAssetId] = useState<string | null>(null);
+  const [captionModalAssetId, setCaptionModalAssetId] = useState<string | null>(null);
+  const [comparingPair, setComparingPair] = useState<{
+    collectionId: string;
+    pairId: string;
+  } | null>(null);
+  const [comparingBusy, setComparingBusy] = useState(false);
+
+  const hasOpenModal = Boolean(
+    renameTarget ||
+      pendingCreateCollection ||
+      transferModal ||
+      datasetConfigColId ||
+      pushTrainTarget ||
+      cropModalAssetId ||
+      captionModalAssetId ||
+      comparingPair
+  );
+  const canPasteToWorkspace =
+    !hasOpenModal && (store.route === 'library' || store.route === 'collection');
+
+  // Keyboard shortcuts (Escape, Cmd/Ctrl+A, Backspace/Delete, macOS Ctrl+V image paste fallback)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      const isEditingText = isEditableElement(e.target) || isEditableElement(document.activeElement);
+
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        if (contextMenu.open) {
+          e.preventDefault();
+          setContextMenu((prev) => ({ ...prev, open: false }));
+          return;
+        }
+        if (renameTarget) {
+          e.preventDefault();
+          setRenameTarget(null);
+          return;
+        }
+        if (pendingCreateCollection) {
+          e.preventDefault();
+          setPendingCreateCollection(null);
+          return;
+        }
+        if (comparingPair) {
+          e.preventDefault();
+          setComparingPair(null);
+          return;
+        }
+        if (captionModalAssetId) {
+          e.preventDefault();
+          setCaptionModalAssetId(null);
+          return;
+        }
+        if (cropModalAssetId) {
+          e.preventDefault();
+          setCropModalAssetId(null);
+          return;
+        }
+        if (transferModal) {
+          e.preventDefault();
+          setTransferModal(null);
+          return;
+        }
+        if (pushTrainTarget) {
+          e.preventDefault();
+          setPushTrainTarget(null);
+          return;
+        }
+        if (datasetConfigColId) {
+          e.preventDefault();
+          setDatasetConfigColId(null);
+          return;
+        }
+        if (isEditingText) {
+          e.preventDefault();
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          return;
+        }
+        if (store.searchOpen) {
+          e.preventDefault();
+          store.setSearchQuery('');
+          store.setSearchOpen(false);
+          return;
+        }
+        if (store.route === 'edit') {
+          e.preventDefault();
+          store.navigateBack();
+          return;
+        }
+        if (
+          (store.route === 'library' || store.route === 'collection') &&
+          (store.selectedIds.length > 0 || store.promptAttachments.length > 0)
+        ) {
+          e.preventDefault();
+          store.clearSelection();
+          return;
+        }
+        if (store.route !== 'library') {
+          e.preventDefault();
+          store.navigateBack();
+        }
+        return;
+      }
+
+      if (isEditingText) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        if (store.route === 'library' || store.route === 'collection') {
+          e.preventDefault();
+          const allSelectable = Array.from(
+            new Set([
+              ...store.activeCollectionPairs.flatMap((p) => [p.startAsset.id, p.endAsset.id]),
+              ...store.visibleAssets.map((a) => a.id),
+            ])
+          );
+          store.syncSelectionAndAttachments(allSelectable);
+        }
+      } else if (
+        canPasteToWorkspace &&
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'v' &&
+        /mac/i.test(navigator.platform || navigator.userAgent) &&
+        typeof navigator.clipboard?.read === 'function'
+      ) {
+        e.preventDefault();
+        navigator.clipboard
+          .read()
+          .then(async (items) => {
+            const stamp = formatPasteStamp();
+            const files: File[] = [];
+            for (const item of items) {
+              const imgMime = item.types.find((t) => t.startsWith('image/'));
+              if (!imgMime) continue;
+              const blob = await item.getType(imgMime);
+              const ext = extensionForMime(imgMime);
+              const rawFile = new File([blob], `image.${ext}`, { type: imgMime });
+              files.push(normalizePastedImageFile(rawFile, files.length, stamp));
+            }
+            if (files.length > 0) {
+              await store.addUploadedFiles(files);
+            }
+          })
+          .catch((err) => {
+            if (err?.name === 'NotAllowedError') {
+              store.showToast('未授予剪贴板读取权限，macOS 请尝试 Cmd+V 粘贴');
+            }
+          });
+      } else if (
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        store.selectedIds.length > 0 &&
+        (store.route === 'library' || store.route === 'collection')
+      ) {
+        e.preventDefault();
+        store.trashAssets(store.selectedIds);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    canPasteToWorkspace,
+    captionModalAssetId,
+    comparingPair,
+    contextMenu.open,
+    cropModalAssetId,
+    datasetConfigColId,
+    pendingCreateCollection,
+    pushTrainTarget,
+    renameTarget,
+    store,
+    transferModal,
+  ]);
+
+  // Global clipboard paste listener (Ctrl+V on Win/Linux, Cmd+V on macOS)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (!canPasteToWorkspace) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+      const images = extractClipboardImageFiles(e.clipboardData);
+      if (images.length === 0) return;
+      e.preventDefault();
+      void store.addUploadedFiles(images);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [canPasteToWorkspace, store]);
+
+  // Global Pointer Drag-and-Drop tracking
+  const handleStartDrag = useCallback(
+    (assetIds: string[], startX: number, startY: number) => {
+      if (!store.libraryTreeExpanded) {
+        store.setLibraryTreeExpanded(true);
+      }
+      setDragState({
+        active: true,
+        assetIds,
+        startX,
+        startY,
+        currentX: startX,
+        currentY: startY,
+        dropTargetType: null,
+        dropTargetId: null,
+        copyMode: false,
+      });
+
+      const detectTarget = (x: number, y: number) => {
+        const els = document.elementsFromPoint(x, y);
+        for (const el of els) {
+          const colEl = (el as HTMLElement).closest?.('[data-drop-collection-id]') as HTMLElement | null;
+          if (colEl?.dataset.dropCollectionId && !assetIds.includes(colEl.dataset.dropCollectionId)) {
+            return { type: 'collection' as const, id: colEl.dataset.dropCollectionId };
+          }
+          const promptEl = (el as HTMLElement).closest?.('[data-drop-prompt="true"]');
+          if (promptEl) {
+            return { type: 'prompt' as const, id: 'prompt' };
+          }
+        }
+        return { type: null, id: null };
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        const hit = detectTarget(ev.clientX, ev.clientY);
+        setDragState((prev) => ({
+          ...prev,
+          currentX: ev.clientX,
+          currentY: ev.clientY,
+          dropTargetType: hit.type,
+          dropTargetId: hit.id,
+          copyMode: ev.altKey,
+        }));
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        const hit = detectTarget(ev.clientX, ev.clientY);
+        const colIdSet = new Set(store.collections.map((c) => c.id));
+        const dragCollectionIds = assetIds.filter((id) => colIdSet.has(id));
+        const dragAssetIds = assetIds.filter((id) => !colIdSet.has(id));
+        if (hit.type === 'collection' && hit.id) {
+          const targetId = hit.id === '__root__' ? null : hit.id;
+          if (dragAssetIds.length > 0) {
+            if (ev.altKey) {
+              store.copyAssetsToCollection(dragAssetIds, targetId);
+            } else {
+              store.moveAssetsToCollection(dragAssetIds, targetId);
+            }
+          }
+          if (dragCollectionIds.length > 0) {
+            store.moveCollectionsToParent(dragCollectionIds, targetId);
+          }
+        } else if (hit.type === 'prompt' && dragAssetIds.length > 0) {
+          store.addAssetToPrompt(dragAssetIds);
+        }
+        setDragState({
+          active: false,
+          assetIds: [],
+          startX: 0,
+          startY: 0,
+          currentX: 0,
+          currentY: 0,
+          dropTargetType: null,
+          dropTargetId: null,
+          copyMode: false,
+        });
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [store]
+  );
+
+  const downloadAssetMock = (asset: MediaAsset, format = 'PNG (原始)') => {
+    const link = document.createElement('a');
+    link.href = asset.thumbnailUrl.startsWith('/media/') ? `/media/${asset.id}` : asset.thumbnailUrl;
+    const ext = format.toLowerCase().includes('jpg') ? 'jpg' : 'png';
+    link.download = `${asset.title.replace(/[^\w.-]+/g, '_')}.${ext}`;
+    link.click();
+    store.showToast(`开始下载“${asset.title}” (${format})`);
+  };
+
+  const activeCollection = store.collections.find((c) => c.id === store.activeCollectionId) || null;
+  const headerTitle =
+    store.route === 'collection' && activeCollection ? activeCollection.name : store.projectTitle;
+
+  const handleHeaderTitleChange = (val: string) => {
+    if (store.route === 'collection' && activeCollection) {
+      store.renameCollection(activeCollection.id, val);
+    } else {
+      store.setProjectTitle(val);
+    }
+  };
+
+  const attachmentAssets = store.promptAttachments
+    .map((id) => store.allActiveAssets.find((a) => a.id === id))
+    .filter(Boolean) as MediaAsset[];
+
+  const startFrameAsset =
+    store.allActiveAssets.find((a) => a.id === store.startFrameId) || null;
+  const endFrameAsset =
+    store.allActiveAssets.find((a) => a.id === store.endFrameId) || null;
+
+  const editingAsset =
+    store.route === 'edit' && store.editingAssetId
+      ? store.allActiveAssets.find((a) => a.id === store.editingAssetId) || null
+      : null;
+
+  const cropModalAsset = cropModalAssetId
+    ? store.allActiveAssets.find((a) => a.id === cropModalAssetId) || null
+    : null;
+
+  const captionModalAsset = captionModalAssetId
+    ? store.allActiveAssets.find((a) => a.id === captionModalAssetId) || null
+    : null;
+
+  const captionCollection = captionModalAsset?.collectionId
+    ? store.collections.find((c) => c.id === captionModalAsset.collectionId) || null
+    : activeCollection;
+
+  const cropSiblingAssets = (
+    store.visibleAssets.length > 0 ? store.visibleAssets : store.allActiveAssets
+  ).filter((a) => !a.trashed && a.kind === 'image');
+
+  const menuAsset =
+    contextMenu.targetType === 'asset' && contextMenu.targetId
+      ? store.allActiveAssets.find((a) => a.id === contextMenu.targetId)
+      : undefined;
+
+  const menuCollection =
+    (contextMenu.targetType === 'collection' || contextMenu.targetType === 'sidebar-collection') &&
+    contextMenu.targetId
+      ? store.collections.find((c) => c.id === contextMenu.targetId)
+      : undefined;
+
+  const dragPreviewAssets = dragState.assetIds
+    .map((id) => store.allActiveAssets.find((a) => a.id === id))
+    .filter(Boolean) as MediaAsset[];
+  const dragPreviewCollections = dragState.assetIds
+    .map((id) => store.collections.find((c) => !c.trashed && c.id === id))
+    .filter(Boolean) as CollectionItem[];
+
+  return (
+    <div
+      className="flow-shell"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (e.defaultPrevented || store.route === 'pairing') return;
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          store.addUploadedFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {/* Hidden File Upload Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            store.addUploadedFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Top Header */}
+      <HeaderBar
+        route={store.route}
+        title={headerTitle}
+        isCollectionView={store.route === 'collection'}
+        filterTab={store.filterTab}
+        searchOpen={store.searchOpen}
+        searchQuery={store.searchQuery}
+        advancedFilters={store.advancedFilters}
+        resultCount={store.visibleAssets.length + store.visibleCollections.length}
+        appSettings={store.appSettings}
+        onBackOrHome={store.navigateBack}
+        onTitleChange={handleHeaderTitleChange}
+        onFilterTabChange={(tab) => {
+          store.setFilterTab(tab);
+          if (
+            store.route === 'trash' ||
+            store.route === 'pairing' ||
+            store.route === 'training' ||
+            store.route === 'servers' ||
+            store.route === 'import'
+          ) {
+            store.setRoute('library');
+          }
+        }}
+        onSearchToggle={store.setSearchOpen}
+        onSearchQueryChange={store.setSearchQuery}
+        onAdvancedFiltersChange={store.setAdvancedFilters}
+        onAppSettingsChange={store.setAppSettings}
+        onOpenTrash={() => store.setRoute('trash')}
+        onOpenServers={() => store.setRoute('servers')}
+        onOpenImport={() => store.setRoute('import')}
+        onTriggerUpload={() => fileInputRef.current?.click()}
+        onCreateCollection={() =>
+          setPendingCreateCollection({
+            kind: 'empty',
+            parentId: store.route === 'collection' ? store.activeCollectionId : null,
+          })
+        }
+        onCreatePairingProject={() => {
+          setPendingCreateCollection({ kind: 'pairing' });
+        }}
+        onToast={store.showToast}
+        onResetDemo={store.resetDemo}
+      />
+
+      {/* Main Split Workspace */}
+      <div className="flow-body">
+        <LeftSidebar
+          route={store.route}
+          activeCollectionId={store.activeCollectionId}
+          collections={store.collections}
+          collapsed={store.sidebarCollapsed}
+          libraryTreeExpanded={store.libraryTreeExpanded}
+          libraryTreeHeight={store.libraryTreeHeight}
+          trashCount={store.trashedAssets.length}
+          i2iProjectCount={
+            store.collections.filter((c) => !c.trashed && c.datasetType === 'i2i').length
+          }
+          activeTrainingCount={
+            store.trainingJobs.filter(
+              (j) => j.phase !== 'completed' && j.phase !== 'stopped'
+            ).length + store.visibleRemoteTrainingRuns.length
+          }
+          servers={store.servers}
+          sidebarOrder={store.sidebarOrder}
+          draggingActive={dragState.active}
+          dropTargetCollectionId={
+            dragState.active && dragState.dropTargetType === 'collection'
+              ? dragState.dropTargetId
+              : null
+          }
+          onToggleCollapse={() => store.setSidebarCollapsed((v) => !v)}
+          onToggleLibraryTree={() => store.setLibraryTreeExpanded((v) => !v)}
+          onResizeLibraryTree={store.setLibraryTreeHeight}
+          onOpenLibraryRoot={store.openLibraryRoot}
+          onOpenCollection={store.openCollection}
+          onToggleCollectionExpanded={store.toggleCollectionExpanded}
+          onCreateCollection={(pid) =>
+            setPendingCreateCollection({ kind: 'empty', parentId: pid ?? null })
+          }
+          onOpenPairing={() => store.openPairing()}
+          onOpenTraining={() => store.setRoute('training')}
+          onOpenServers={() => store.setRoute('servers')}
+          onReorderSidebar={store.setSidebarOrder}
+          onOpenTrash={() => store.setRoute('trash')}
+          onCollectionContextMenu={(e, colId) =>
+            setContextMenu({
+              open: true,
+              x: e.clientX,
+              y: e.clientY,
+              targetType: 'sidebar-collection',
+              targetId: colId,
+            })
+          }
+          getCollectionCoverUrl={store.getCollectionCoverUrl}
+        />
+
+        <main className="workspace-main">
+          {store.route === 'pairing' ? (
+            <PairingView
+              collections={store.collections}
+              activeCollectionId={store.activePairingCollectionId}
+              refreshTick={store.pairingRefreshTick}
+              onSelectCollection={(id) => store.setActivePairingCollectionId(id)}
+              onCreateProject={() => {
+                setPendingCreateCollection({ kind: 'pairing' });
+                return Promise.resolve(null);
+              }}
+              onOpenDatasetConfig={(col) => setDatasetConfigColId(col.id)}
+              onExportDatasetZip={(col) => store.exportCollectionDataset(col.id, true)}
+              onOpenPushTrain={(col) => setPushTrainTarget({ colId: col.id, locked: true })}
+              onOpenCropModal={(id) => setCropModalAssetId(id)}
+              onAssetsUploaded={store.appendUploadedAssets}
+              onPairsSynced={store.syncCollectionI2IPairs}
+              onToast={store.showToast}
+            />
+          ) : store.route === 'training' ? (
+            <TrainingQueueView
+              jobs={store.trainingJobs}
+              servers={store.servers}
+              remoteActiveRuns={store.visibleRemoteTrainingRuns}
+              remoteHistoryRuns={store.remoteHistoryRuns}
+              remoteLoading={store.remoteTrainingLoading}
+              onRefreshRemoteRuns={store.refreshRemoteTrainingRuns}
+              onStopRemoteRun={store.stopRemoteTrainingRun}
+              onDeleteRemoteRun={store.deleteRemoteTrainingRun}
+              onUploadToHf={store.uploadTrainingJobToHf}
+              onApproveTest={store.approveTrainingTest}
+              onContinue={store.continueTrainingJob}
+              onStop={store.stopTrainingJob}
+              onRetry={store.retryTrainingJob}
+              onDelete={store.deleteTrainingJob}
+              onOpenPushNew={() => {
+                const isTrainCol = (c: CollectionItem) =>
+                  !c.trashed && getDatasetTypeMeta(c.datasetType).isTrainable;
+                const defaultCol =
+                  store.collections.find((c) => isTrainCol(c) && c.id === store.activeCollectionId) ||
+                  store.collections.find((c) => isTrainCol(c) && c.datasetType === 'i2i') ||
+                  store.collections.find((c) => isTrainCol(c) && c.parentId === null) ||
+                  store.collections.find((c) => isTrainCol(c));
+                if (defaultCol) {
+                  setPushTrainTarget({ colId: defaultCol.id, locked: false });
+                } else {
+                  store.showToast('请先在素材库创建一个训练集集合，再推送训练');
+                }
+              }}
+              onOpenServers={() => store.setRoute('servers')}
+              onToast={store.showToast}
+            />
+          ) : store.route === 'servers' ? (
+            <ServersView
+              servers={store.servers}
+              onTest={store.testServerInstance}
+              onTogglePower={store.toggleServerPower}
+              onSelect={store.selectServerInstance}
+              onUpdate={store.updateServerInstance}
+              onAdd={store.addServerInstance}
+              onDelete={store.deleteServerInstance}
+            />
+          ) : store.route === 'import' ? (
+            <ImportView
+              onExecuteImport={store.executeImport}
+              onToast={store.showToast}
+            />
+          ) : store.route === 'trash' ? (
+            <TrashView
+              trashedAssets={store.trashedAssets}
+              trashedCollections={store.trashedCollections}
+              onRestoreAll={store.restoreAllTrash}
+              onEmptyTrash={store.emptyTrash}
+              onRestoreOne={(id) => store.restoreAssets([id])}
+              onRestoreCollection={store.restoreCollection}
+            />
+          ) : (
+            <>
+              <WorkspaceCanvas
+                route={store.route === 'collection' ? 'collection' : 'library'}
+                filterTab={store.filterTab}
+                assets={store.visibleAssets}
+                allActiveAssets={store.allActiveAssets}
+                collections={store.visibleCollections}
+                appSettings={store.appSettings}
+                selectedIds={store.selectedIds}
+                dragState={dragState}
+                onSelectIds={store.syncSelectionAndAttachments}
+                onStartDrag={handleStartDrag}
+                onOpenAsset={(id, mode) => {
+                  if (mode === 'crop') {
+                    setCropModalAssetId(id);
+                  } else {
+                    store.openAssetEditor(id, mode || 'view');
+                  }
+                }}
+                onOpenCollection={store.openCollection}
+                onToggleFavoriteAsset={store.toggleFavoriteAsset}
+                onToggleFavoriteCollection={store.toggleFavoriteCollection}
+                onReusePrompt={store.reusePromptFromAsset}
+                onAddToPrompt={store.addAssetToPrompt}
+                onDownloadAsset={(a) => downloadAssetMock(a)}
+                onDownloadCollection={(c) => store.showToast(`已打包下载集合“${c.name}”`)}
+                onTrashAssets={store.trashAssets}
+                onUpscaleAssets={(ids) => store.upscaleAssets(ids)}
+                onCaptionAssets={(ids) => store.captionAssets(ids)}
+                onOpenCaptionModal={(id) => setCaptionModalAssetId(id)}
+                onAssetContextMenu={(e, id) => {
+                  const activeSel = store.selectedIds.includes(id) ? store.selectedIds : [id];
+                  setContextMenu({
+                    open: true,
+                    x: e.clientX,
+                    y: e.clientY,
+                    targetType: activeSel.length >= 2 ? 'multi' : 'asset',
+                    targetId: id,
+                  });
+                }}
+                onPairContextMenu={(e, pair) => {
+                  const pairIds = [pair.startAsset.id, pair.endAsset.id];
+                  const hasOverlap = pairIds.some((pid) => store.selectedIds.includes(pid));
+                  const activeSel = hasOverlap ? store.selectedIds : pairIds;
+                  setContextMenu({
+                    open: true,
+                    x: e.clientX,
+                    y: e.clientY,
+                    targetType: activeSel.length >= 2 ? 'multi' : 'asset',
+                    targetId: pair.startAsset.id,
+                  });
+                }}
+                onCollectionContextMenu={(e, id) => {
+                  const activeSel = store.selectedIds.includes(id) ? store.selectedIds : [id];
+                  setContextMenu({
+                    open: true,
+                    x: e.clientX,
+                    y: e.clientY,
+                    targetType: activeSel.length >= 2 ? 'multi' : 'collection',
+                    targetId: id,
+                  });
+                }}
+                onCanvasContextMenu={(e) =>
+                  setContextMenu({
+                    open: true,
+                    x: e.clientX,
+                    y: e.clientY,
+                    targetType: 'canvas',
+                  })
+                }
+                onOpenImport={() => store.setRoute('import')}
+                activeCollection={activeCollection}
+                i2iPairs={store.activeCollectionPairs}
+                onOpenPairing={(colId) => store.openPairing(colId)}
+                onOpenDatasetConfig={(col) => setDatasetConfigColId(col.id)}
+                onOpenPushTrain={(col) => setPushTrainTarget({ colId: col.id, locked: true })}
+                onOpenPairCompare={(pair) => {
+                  if (activeCollection) {
+                    setComparingPair({ collectionId: activeCollection.id, pairId: pair.id });
+                  }
+                }}
+                onOpenTransferCollection={(col) =>
+                  setTransferModal({ kind: 'collection-push', collection: col })
+                }
+                onOpenPullFromCollection={(col) =>
+                  setTransferModal({ kind: 'collection-pull', collection: col })
+                }
+                onUpdateAssetCaption={store.updateAssetCaption}
+                getCollectionAssetCount={store.getCollectionAssetCount}
+                getCollectionCoverUrl={store.getCollectionCoverUrl}
+              />
+
+              {(() => {
+                const selectedAssetIds = store.selectedIds.filter((id) =>
+                  store.allActiveAssets.some((a) => a.id === id)
+                );
+                if (selectedAssetIds.length === 0) return null;
+                return (
+                  <div
+                    className="selection-action-bar"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <span className="selection-action-count">
+                      已选 {selectedAssetIds.length} 项素材
+                    </span>
+                    <div className="selection-action-btns">
+                      <button
+                        type="button"
+                        className="pairing-btn"
+                        onClick={() =>
+                          setTransferModal({ kind: 'assets', assetIds: selectedAssetIds })
+                        }
+                      >
+                        <MaterialIcon
+                          name="drive_file_move"
+                          size={15}
+                          style={{ color: '#a8c7fa' }}
+                        />
+                        <span>加入 / 移动到集合…</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pairing-btn"
+                        onClick={() =>
+                          setPendingCreateCollection({
+                            kind: 'fromSelection',
+                            assetIds: [...store.selectedIds],
+                          })
+                        }
+                      >
+                        <MaterialIcon name="create_new_folder" size={15} />
+                        <span>新建集合</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pairing-btn"
+                        onClick={store.clearSelection}
+                      >
+                        <MaterialIcon name="deselect" size={15} />
+                        <span>取消选择</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <PromptComposer
+                promptText={store.promptText}
+                onPromptTextChange={store.setPromptText}
+                attachments={attachmentAssets}
+                allAssets={store.allActiveAssets}
+                startFrame={startFrameAsset}
+                endFrame={endFrameAsset}
+                onSetStartFrame={store.setStartFrameId}
+                onSetEndFrame={store.setEndFrameId}
+                onRemoveAttachment={(id) => {
+                  store.setPromptAttachments((prev) => prev.filter((x) => x !== id));
+                  if (store.selectedIds.includes(id)) {
+                    store.syncSelectionAndAttachments(store.selectedIds.filter((x) => x !== id));
+                  }
+                }}
+                onClearAllAttachments={store.clearSelection}
+                onAddAttachments={store.addAssetToPrompt}
+                promptSettings={store.promptSettings}
+                onPromptSettingsChange={store.setPromptSettings}
+                agentConfig={store.agentConfig}
+                onAgentConfigChange={store.setAgentConfig}
+                isDragOverPrompt={dragState.active && dragState.dropTargetType === 'prompt'}
+                dragCount={dragState.assetIds.length}
+                onSubmit={() => {
+                  const text = store.promptText.trim();
+                  if (store.agentConfig.enabled && text) {
+                    store.setAgentConfig((prev) => ({ ...prev, sidebarOpen: true }));
+                    store.sendAgentMessage(store.activeAgentSessionId, text).catch(() => {});
+                    store.setPromptText('');
+                    return;
+                  }
+                  store.submitPrompt();
+                }}
+                onTriggerUpload={() => fileInputRef.current?.click()}
+              />
+            </>
+          )}
+        </main>
+
+        {/* Right Docked Agent Sidebar */}
+        {store.route !== 'trash' && (
+          <AgentSidebar
+            config={store.agentConfig}
+            sessions={store.agentSessions}
+            activeSessionId={store.activeAgentSessionId}
+            selectedIds={store.selectedIds}
+            allAssets={store.allActiveAssets}
+            servers={store.servers}
+            trainingJobs={store.trainingJobs}
+            onChange={store.setAgentConfig}
+            onSelectSession={store.setActiveAgentSessionId}
+            onCreateSession={() => store.createAgentSession()}
+            onUpdateModel={store.updateAgentSessionModel}
+            onAppendMessage={store.appendAgentMessage}
+            onUpdateMessage={store.updateAgentMessage}
+            onSendMessage={store.sendAgentMessage}
+            onRunAgentPrompt={(goal) =>
+              store.submitPrompt(goal, store.agentConfig.defaultMode)
+            }
+            onAgentUpscale={(ids) => {
+              store.upscaleAssets(ids);
+              return ids.length;
+            }}
+            onAgentCaption={(ids) => {
+              store.captionAssets(ids);
+              return ids.length;
+            }}
+            onAgentToggleModal={() => {
+              const modalSrv = store.servers.find((s) => s.kind === 'modal');
+              if (!modalSrv) return '未找到 Modal 实例';
+              store.toggleServerPower(modalSrv.id);
+              return modalSrv.status === 'offline'
+                ? `正在唤醒 ${modalSrv.name} (${modalSrv.gpu || 'L40S'})`
+                : `正在停止并释放 ${modalSrv.name}`;
+            }}
+            onAgentOpenPushTrain={() => {
+              const targetCol =
+                store.collections.find((c) => !c.trashed && c.id === store.activeCollectionId) ||
+                store.collections.find((c) => !c.trashed && c.parentId === null);
+              if (targetCol) setPushTrainTarget({ colId: targetCol.id, locked: true });
+            }}
+          />
+        )}
+      </div>
+
+      {/* Fullscreen Asset Editor Overlay (/edit/<id>) */}
+      {editingAsset && (
+        <AssetEditor
+          asset={editingAsset}
+          allAssets={store.allActiveAssets}
+          subMode={store.editorSubMode}
+          onSubModeChange={store.setEditorSubMode}
+          onSelectAsset={(id) => store.openAssetEditor(id, 'view')}
+          onBack={store.navigateBack}
+          onRename={store.renameAsset}
+          onToggleFavorite={store.toggleFavoriteAsset}
+          onDownload={(a) => downloadAssetMock(a)}
+          onTrash={(id) => store.trashAssets([id])}
+          onReusePrompt={store.reusePromptFromAsset}
+          onRunEdit={(prompt) => store.submitPrompt(prompt, 'image')}
+          onUpscaleAsset={(id) => store.upscaleAssets([id])}
+          onApplyCrop={store.applyAssetCrop}
+          onRestoreCrop={store.restoreAssetCrop}
+          onOpenCropModal={(id) => setCropModalAssetId(id)}
+          onOpenCaptionModal={(id) => setCaptionModalAssetId(id)}
+        />
+      )}
+
+      {/* Drag Preview Ghost + "添加到集合" Pill */}
+      {dragState.active && (dragPreviewAssets.length > 0 || dragPreviewCollections.length > 0) && (
+        <div
+          className="drag-preview"
+          style={{ left: `${dragState.currentX}px`, top: `${dragState.currentY}px` }}
+        >
+          <div className="drag-preview-stack">
+            {dragPreviewAssets.slice(0, 2).map((item, idx) => (
+              <img
+                key={item.id}
+                src={item.thumbnailUrl}
+                alt=""
+                className="drag-preview-img"
+                style={{
+                  transform: idx === 1 ? 'rotate(6deg) translate(6px, 4px)' : 'rotate(-3deg)',
+                }}
+              />
+            ))}
+            {dragPreviewAssets.length < 2 &&
+              dragPreviewCollections.slice(0, 2 - dragPreviewAssets.length).map((col, idx) => {
+                const cover = store.getCollectionCoverUrl(col.id);
+                const stackIdx = dragPreviewAssets.length + idx;
+                const transform =
+                  stackIdx === 1 ? 'rotate(6deg) translate(6px, 4px)' : 'rotate(-3deg)';
+                return cover ? (
+                  <img
+                    key={col.id}
+                    src={cover}
+                    alt=""
+                    className="drag-preview-img"
+                    style={{ transform }}
+                  />
+                ) : (
+                  <div
+                    key={col.id}
+                    className="drag-preview-img"
+                    style={{
+                      transform,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: '#202124',
+                      color: 'rgba(255,255,255,0.65)',
+                    }}
+                  >
+                    <MaterialIcon name="folder" size={22} />
+                  </div>
+                );
+              })}
+            {dragState.assetIds.length > 1 && (
+              <span className="drag-preview-count">{dragState.assetIds.length}</span>
+            )}
+          </div>
+          {dragState.dropTargetType === 'collection' && (
+            <div className="drop-action-label">
+              {dragState.dropTargetId === '__root__'
+                ? dragPreviewAssets.length > 0 && dragState.copyMode
+                  ? '复制到库根目录'
+                  : '移回库根目录'
+                : dragPreviewAssets.length > 0 && dragState.copyMode
+                  ? '复制到集合'
+                  : dragPreviewAssets.length > 0
+                    ? '移动到集合（按住 Option/Alt 复制）'
+                    : '移动到集合'}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Right-Click Context Menu */}
+      <ContextMenu
+        menu={contextMenu}
+        asset={menuAsset}
+        collection={menuCollection}
+        selectedCount={store.selectedIds.length}
+        pairUpscaleTargets={(() => {
+          if (
+            store.route !== 'collection' ||
+            store.activeCollectionPairs.length === 0 ||
+            store.selectedIds.length <= 1
+          ) {
+            return null;
+          }
+          const selSet = new Set(store.selectedIds);
+          const touched = store.activeCollectionPairs.filter(
+            (p) => selSet.has(p.startAsset.id) || selSet.has(p.endAsset.id)
+          );
+          if (touched.length === 0) return null;
+          const startIds = Array.from(new Set(touched.map((p) => p.startAsset.id)));
+          const endIds = Array.from(new Set(touched.map((p) => p.endAsset.id)));
+          const bothIds = Array.from(new Set([...startIds, ...endIds]));
+          return { startIds, endIds, bothIds };
+        })()}
+        onClose={() => setContextMenu((prev) => ({ ...prev, open: false }))}
+        onFavoriteAsset={store.toggleFavoriteAsset}
+        onFavoriteCollection={store.toggleFavoriteCollection}
+        onReusePrompt={store.reusePromptFromAsset}
+        onUpscaleAssets={(ids) => {
+          const batch = ids.length > 0 ? ids : store.selectedIds;
+          store.upscaleAssets(batch);
+        }}
+        onCaptionAssets={(ids) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          store.captionAssets(batch);
+        }}
+        onOpenCaptionAsset={(id) => setCaptionModalAssetId(id)}
+        onCropAsset={(id) => setCropModalAssetId(id)}
+        onAutoCropAssets={(ids) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          store.autoCropAssets(batch);
+        }}
+        onRestoreCropAsset={store.restoreAssetCrop}
+        onAddToPrompt={(ids) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          store.addAssetToPrompt(batch);
+        }}
+        onDownloadAsset={downloadAssetMock}
+        onDownloadCollection={(col) => store.showToast(`已打包下载集合“${col.name}”`)}
+        onOpenDatasetConfig={(col) => setDatasetConfigColId(col.id)}
+        onOpenPushTrain={(col) => setPushTrainTarget({ colId: col.id, locked: true })}
+        onExportDatasetZip={(col) => store.exportCollectionDataset(col.id, true)}
+        onOpenTransferAssets={(ids) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          const assetBatch = batch.filter((id) =>
+            store.allActiveAssets.some((a) => a.id === id)
+          );
+          if (assetBatch.length > 0) {
+            setTransferModal({ kind: 'assets', assetIds: assetBatch });
+          }
+        }}
+        onOpenTransferCollection={(col) =>
+          setTransferModal({ kind: 'collection-push', collection: col })
+        }
+        onOpenPairing={(colId) => store.openPairing(colId)}
+        onSendCollectionToPairing={(colId, side) => store.sendCollectionToPairing(colId, side)}
+        onSendAssetsToPairing={(ids, side) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          store.sendAssetsToPairing(batch, side);
+        }}
+        onDuplicateAsset={store.duplicateAsset}
+        onRenameAsset={(a) => setRenameTarget({ kind: 'asset', id: a.id, value: a.title })}
+        onRenameCollection={(c: CollectionItem) =>
+          setRenameTarget({ kind: 'collection', id: c.id, value: c.name })
+        }
+        onTrashAssets={(ids) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          const assetBatch = batch.filter((id) => store.allActiveAssets.some((a) => a.id === id));
+          const colBatch = batch.filter((id) => store.collections.some((c) => c.id === id));
+          if (assetBatch.length > 0) store.trashAssets(assetBatch);
+          colBatch.forEach((cid) => store.trashCollection(cid));
+        }}
+        onTrashCollection={store.trashCollection}
+        onCreateCollection={() =>
+          setPendingCreateCollection({
+            kind: 'empty',
+            parentId: store.route === 'collection' ? store.activeCollectionId : null,
+          })
+        }
+        onTriggerUpload={() => fileInputRef.current?.click()}
+        onCreateCollectionFromSelection={() => {
+          setPendingCreateCollection({
+            kind: 'fromSelection',
+            assetIds: [...store.selectedIds],
+          });
+        }}
+        onBatchDownloadSelection={() => {
+          const count = store.selectedIds.length;
+          store.showToast(`已打包下载所选 ${count} 项内容`);
+        }}
+        onBatchDuplicateSelection={() => {
+          store.duplicateAssets(store.selectedIds);
+        }}
+        onClearSelection={store.clearSelection}
+      />
+
+      {/* Popup Image Crop Modal */}
+      <CropModal
+        asset={cropModalAsset}
+        siblingAssets={cropSiblingAssets}
+        onClose={() => setCropModalAssetId(null)}
+        onSelectAsset={(id) => setCropModalAssetId(id)}
+        onApplyCrop={store.applyAssetCrop}
+        onAutoCrop={async (id) => {
+          await store.autoCropAssets([id]);
+        }}
+        onRestoreCrop={store.restoreAssetCrop}
+      />
+
+      {/* Popup Image Caption Modal */}
+      <CaptionModal
+        asset={captionModalAsset}
+        siblingAssets={cropSiblingAssets}
+        triggerWord={captionCollection?.triggerWord || ''}
+        defaultMode={captionCollection?.captionMode || 'long'}
+        onClose={() => setCaptionModalAssetId(null)}
+        onSelectAsset={(id) => setCaptionModalAssetId(id)}
+        onSaveCaption={store.updateAssetCaption}
+        onGenerateCaption={async (id, modelName, mode) => {
+          await store.captionAssets([id], modelName, mode);
+        }}
+      />
+
+      {/* Modals */}
+      <CollectionTransferModal
+        open={!!transferModal}
+        direction={transferModal?.kind === 'collection-pull' ? 'pull' : 'push'}
+        title={
+          transferModal?.kind === 'assets'
+            ? `将所选 ${transferModal.assetIds.length} 项加入集合`
+            : transferModal?.kind === 'collection-push'
+              ? `将“${transferModal.collection.name}”的图像加入其他集合`
+              : transferModal?.kind === 'collection-pull'
+                ? `从其他集合导入图像到“${transferModal.collection.name}”`
+                : ''
+        }
+        subtitle={
+          transferModal?.kind === 'collection-pull'
+            ? '默认采用复制导入（自动跳过 SHA-256 相同的重复图像），不会破坏源集合'
+            : '默认采用复制加入（自动跳过目标内已有的相同图像），也可切换为移动'
+        }
+        collections={store.collections}
+        excludeCollectionId={
+          transferModal?.kind === 'collection-push' || transferModal?.kind === 'collection-pull'
+            ? transferModal.collection.id
+            : null
+        }
+        allowRootLibrary={transferModal?.kind !== 'collection-pull'}
+        defaultMode="copy"
+        getCollectionAssetCount={store.getCollectionAssetCount}
+        getCollectionCoverUrl={store.getCollectionCoverUrl}
+        onClose={() => setTransferModal(null)}
+        onConfirm={async (chosenColId, mode) => {
+          if (!transferModal) return;
+          if (transferModal.kind === 'assets') {
+            if (mode === 'copy') {
+              await store.copyAssetsToCollection(transferModal.assetIds, chosenColId);
+            } else {
+              store.moveAssetsToCollection(transferModal.assetIds, chosenColId);
+            }
+            store.clearSelection();
+          } else if (transferModal.kind === 'collection-push') {
+            await store.transferCollectionAssets(
+              transferModal.collection.id,
+              chosenColId,
+              mode
+            );
+          } else if (transferModal.kind === 'collection-pull' && chosenColId) {
+            await store.transferCollectionAssets(
+              chosenColId,
+              transferModal.collection.id,
+              mode
+            );
+          }
+        }}
+        onCreateAndConfirm={
+          transferModal?.kind === 'collection-pull'
+            ? undefined
+            : async (newName, mode) => {
+                if (!transferModal) return;
+                const created = await store.createCollection(newName, null);
+                if (!created) return;
+                if (transferModal.kind === 'assets') {
+                  if (mode === 'copy') {
+                    await store.copyAssetsToCollection(transferModal.assetIds, created.id);
+                  } else {
+                    store.moveAssetsToCollection(transferModal.assetIds, created.id);
+                  }
+                  store.clearSelection();
+                } else if (transferModal.kind === 'collection-push') {
+                  await store.transferCollectionAssets(
+                    transferModal.collection.id,
+                    created.id,
+                    mode
+                  );
+                }
+              }
+        }
+      />
+
+      <RenameModal
+        open={!!renameTarget}
+        label={renameTarget?.kind === 'collection' ? '重命名集合' : '重命名媒体'}
+        initialValue={renameTarget?.value || ''}
+        onClose={() => setRenameTarget(null)}
+        onConfirm={(val) => {
+          if (!renameTarget) return;
+          if (renameTarget.kind === 'asset') store.renameAsset(renameTarget.id, val);
+          else store.renameCollection(renameTarget.id, val);
+        }}
+      />
+
+      <RenameModal
+        open={!!pendingCreateCollection}
+        label={
+          pendingCreateCollection?.kind === 'pairing'
+            ? '新建 I2I 配对数据集'
+            : pendingCreateCollection?.kind === 'fromSelection'
+              ? `用所选 ${pendingCreateCollection.assetIds.length} 项新建集合`
+              : pendingCreateCollection?.parentId
+                ? '新建子集合'
+                : '新建集合'
+        }
+        initialValue={
+          pendingCreateCollection?.kind === 'pairing' ? '新建 I2I 配对' : '未命名的集合'
+        }
+        placeholder="输入集合名称"
+        confirmLabel="创建"
+        onClose={() => setPendingCreateCollection(null)}
+        onConfirm={(val) => {
+          if (!pendingCreateCollection) return;
+          if (pendingCreateCollection.kind === 'empty') {
+            void store.createCollection(val, pendingCreateCollection.parentId);
+          } else if (pendingCreateCollection.kind === 'fromSelection') {
+            void store.createCollectionFromSelection(pendingCreateCollection.assetIds, val);
+          } else {
+            void store.createPairingProject(val);
+          }
+        }}
+      />
+
+      {(() => {
+        const cfgCol = store.collections.find((c) => c.id === datasetConfigColId) || null;
+        const cfgIds = new Set(cfgCol ? store.getDescendantCollectionIds(cfgCol.id) : []);
+        const cfgDirectAssets = store.allActiveAssets.filter(
+          (a) => a.collectionId && cfgIds.has(a.collectionId)
+        );
+        const cfgPairs =
+          cfgCol?.datasetType === 'i2i' ? store.getResolvedCollectionPairs(cfgCol.id) : [];
+        const itemCount = cfgPairs.length > 0 ? cfgPairs.length : cfgDirectAssets.length;
+        const upscaledCount =
+          cfgPairs.length > 0
+            ? cfgPairs.filter((p) => p.endAsset.upscaled).length
+            : cfgDirectAssets.filter((a) => a.upscaled).length;
+        const captionedCount =
+          cfgPairs.length > 0
+            ? cfgPairs.filter(
+                (p) => Boolean(p.instruction.trim()) || p.endAsset.captionStatus === 'done'
+              ).length
+            : cfgDirectAssets.filter((a) => a.captionStatus === 'done').length;
+        return (
+          <DatasetConfigModal
+            open={!!datasetConfigColId}
+            collection={cfgCol}
+            itemCount={itemCount}
+            upscaledCount={upscaledCount}
+            captionedCount={captionedCount}
+            onClose={() => setDatasetConfigColId(null)}
+            onSave={store.updateCollectionDatasetConfig}
+            onExportZip={store.exportCollectionDataset}
+            onOpenPairing={(colId) => store.openPairing(colId)}
+            onOpenPushTrain={(col) => {
+              setDatasetConfigColId(null);
+              setPushTrainTarget({ colId: col.id, locked: true });
+            }}
+          />
+        );
+      })()}
+
+      {(() => {
+        const pushCol = pushTrainTarget
+          ? store.collections.find((c) => c.id === pushTrainTarget.colId) || null
+          : null;
+        return (
+          <PushTrainModal
+            open={!!pushTrainTarget}
+            collection={pushCol}
+            lockDataset={Boolean(pushTrainTarget?.locked)}
+            collections={store.collections}
+            allActiveAssets={store.allActiveAssets}
+            getDescendantCollectionIds={store.getDescendantCollectionIds}
+            getResolvedCollectionPairs={store.getResolvedCollectionPairs}
+            servers={store.servers}
+            onOpenCollection={(colId) => {
+              setPushTrainTarget(null);
+              store.openCollection(colId);
+            }}
+            onCreateValidationCollection={async (name, datasetType) => {
+              const created = await store.createCollection(name, null, datasetType);
+              if (created) {
+                setPushTrainTarget(null);
+                store.openCollection(created.id);
+              }
+              return created;
+            }}
+            onClose={() => setPushTrainTarget(null)}
+            onSubmit={(input) => {
+              store.enqueueTrainingJob(input);
+              store.setRoute('training');
+            }}
+          />
+        );
+      })()}
+
+      {(() => {
+        if (!comparingPair) return null;
+        const pair = store
+          .getResolvedCollectionPairs(comparingPair.collectionId)
+          .find((item) => item.id === comparingPair.pairId);
+        if (!pair) return null;
+        return (
+          <PairCompareModal
+            pairNumber={pair.pairNumber}
+            startAsset={pair.startAsset}
+            endAsset={pair.endAsset}
+            instruction={pair.instruction}
+            busy={comparingBusy}
+            onClose={() => setComparingPair(null)}
+            onSave={async (nextInst) => {
+              setComparingBusy(true);
+              try {
+                const res = await apiClient.updatePairingPair(
+                  comparingPair.collectionId,
+                  pair.id,
+                  nextInst
+                );
+                store.syncCollectionI2IPairs(comparingPair.collectionId, res.pairs);
+                store.showToast('已保存编辑指令');
+              } catch (err) {
+                store.showToast(`保存指令失败：${err instanceof Error ? err.message : String(err)}`);
+              } finally {
+                setComparingBusy(false);
+              }
+            }}
+            onUnpair={async () => {
+              setComparingBusy(true);
+              try {
+                const res = await apiClient.deletePairingPair(comparingPair.collectionId, pair.id);
+                store.syncCollectionI2IPairs(comparingPair.collectionId, res.pairs);
+                setComparingPair(null);
+                store.showToast('已拆开该配对');
+              } catch (err) {
+                store.showToast(`拆开配对失败：${err instanceof Error ? err.message : String(err)}`);
+              } finally {
+                setComparingBusy(false);
+              }
+            }}
+          />
+        );
+      })()}
+
+      {/* Floating Batch Upscale Progress Pill (zero layout shift) */}
+      {store.upscaleJob && (() => {
+        const job = store.upscaleJob;
+        const isActive = job.status === 'running' || job.status === 'canceling';
+        const isPartial =
+          job.status === 'partial' || (!isActive && job.failed > 0 && job.completed > 0);
+        const isFailed = job.status === 'failed';
+        const doneTotal = job.completed + job.failed;
+        const overallPct =
+          job.total > 0
+            ? isActive
+              ? Math.min(
+                  100,
+                  Math.round(
+                    ((doneTotal + (job.currentAssetId ? job.currentPercent / 100 : 0)) /
+                      job.total) *
+                      100
+                  )
+                )
+              : Math.min(100, Math.round((job.completed / job.total) * 100))
+            : 0;
+        const pillClass = `upscale-progress-pill${
+          isPartial ? ' partial' : isFailed ? ' failed' : ''
+        }`;
+        const iconName = isActive
+          ? 'progress_activity'
+          : isFailed
+            ? 'error_outline'
+            : isPartial
+              ? 'warning_amber'
+              : 'check_circle';
+        const iconColor = isFailed ? '#f87171' : isPartial ? '#fdd663' : '#34d399';
+        const titleText = isActive
+          ? `SeedVR2 放大中 ${doneTotal}/${job.total}`
+          : job.status === 'canceled'
+            ? `已停止放大 (${job.completed}/${job.total})`
+            : isFailed
+              ? `放大失败 (${job.failed}/${job.total})`
+              : isPartial
+                ? `部分失败 · 成功 ${job.completed}/${job.total}（失败 ${job.failed}）`
+                : `放大完成 (${job.completed}/${job.total})`;
+        return (
+          <div className={pillClass} role="status" aria-live="polite">
+            <div className="upscale-progress-head">
+              <div className="upscale-progress-title">
+                <MaterialIcon
+                  name={iconName}
+                  size={16}
+                  className={isActive ? 'spin' : undefined}
+                  style={{ color: iconColor }}
+                />
+                <span>{titleText}</span>
+              </div>
+              {isActive ? (
+                <button
+                  type="button"
+                  className="upscale-progress-action danger"
+                  disabled={job.status === 'canceling'}
+                  onClick={() => store.cancelUpscaleJob()}
+                >
+                  {job.status === 'canceling' ? '停止中…' : '停止'}
+                </button>
+              ) : (
+                <div className="upscale-progress-actions">
+                  {job.failedIds && job.failedIds.length > 0 && (
+                    <button
+                      type="button"
+                      className="upscale-progress-action warn"
+                      onClick={() => store.upscaleAssets(job.failedIds, job.scale)}
+                    >
+                      重试失败 ({job.failedIds.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="upscale-progress-action"
+                    onClick={store.dismissUpscaleJob}
+                  >
+                    关闭
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="upscale-progress-sub" title={job.error || job.currentStage}>
+              {isActive && job.currentAssetTitle
+                ? `${job.currentAssetTitle} · ${job.currentStage} (${job.currentPercent}%)`
+                : job.currentStage || job.error}
+            </div>
+            <div className="upscale-progress-track">
+              <div className="upscale-progress-fill" style={{ width: `${overallPct}%` }} />
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Toast Stack */}
+      <div className="flow-toast-stack" aria-live="polite">
+        {store.toasts.map((t) => (
+          <div key={t.id} className="flow-toast">
+            <span>{t.message}</span>
+            {t.undo && (
+              <button
+                type="button"
+                style={{ color: '#a8c7fa', fontWeight: 600 }}
+                onClick={() => {
+                  t.undo?.();
+                  store.dismissToast(t.id);
+                }}
+              >
+                撤销
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default App;

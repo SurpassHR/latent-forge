@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -24,13 +25,16 @@ from pathlib import Path
 from .fizgig import FizgigClient, FizgigError
 
 CONFIG_NAME = "hf_backup.json"
+TOKEN_FILE_NAME = "hf_token"
+_VERSION_SUFFIX_RE = re.compile(r"^(?P<base>.+?)[_-](?P<ver>v\d+)$", re.IGNORECASE)
 DEFAULTS = {
     "enabled": False,
     "repo": "",
-    "path": "{dataset}/{lora}",
+    "path": "{version}",
     "private": True,
     "ssh_host": "",
-    "include": {"loras": True, "samples": True, "states": False},
+    "modal_secret_name": "",
+    "include": {"loras": True, "samples": True, "states": False, "dataset": True},
     "delete_after_upload": False,
 }
 
@@ -58,7 +62,67 @@ def save(data_dir: Path, patch: dict) -> dict:
     return cfg
 
 
-def token() -> str:
+def _read_studio_token(data_dir: Path | None) -> str:
+    if data_dir is None:
+        return ""
+    path = Path(data_dir) / TOKEN_FILE_NAME
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def save_token(data_dir: Path, raw_token: str) -> None:
+    """Persist a write-only HF token inside data_dir with 0600 permissions."""
+    cleaned = str(raw_token or "").strip()
+    path = Path(data_dir) / TOKEN_FILE_NAME
+    if not cleaned:
+        clear_token(data_dir)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{TOKEN_FILE_NAME}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(cleaned)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def clear_token(data_dir: Path) -> None:
+    path = Path(data_dir) / TOKEN_FILE_NAME
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def token_source(data_dir: Path | None = None) -> str:
+    if _read_studio_token(data_dir):
+        return "studio"
+    for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return "env"
+    path = Path.home() / ".huggingface" / "token"
+    try:
+        if path.read_text(encoding="utf-8").strip():
+            return "local"
+    except OSError:
+        pass
+    return ""
+
+
+def token(data_dir: Path | None = None) -> str:
+    studio_tok = _read_studio_token(data_dir)
+    if studio_tok:
+        return studio_tok
     for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
         value = os.environ.get(key)
         if value and value.strip():
@@ -163,18 +227,41 @@ def _download(client: FizgigClient, item: dict, target: Path) -> int:
     return written
 
 
-def repo_and_prefix(cfg: dict, *, dataset: str = "", lora: str = "",
-                    target: str = "") -> tuple[str, str]:
-    """Where this run lands: one repo per LoRA ({target}), one folder per run.
+def split_target_and_version(lora: str, target: str = "") -> tuple[str, str]:
+    """Split a run name like rmstyle_v1 into (target='rmstyle', version='v1')."""
+    clean_lora = str(lora or "").strip()
+    clean_target = str(target or "").strip()
+    if clean_target:
+        if not clean_lora or clean_lora.lower() == clean_target.lower():
+            return clean_target, "v1"
+        for sep in ("_", "-"):
+            prefix = f"{clean_target}{sep}"
+            if clean_lora.lower().startswith(prefix.lower()) and len(clean_lora) > len(prefix):
+                return clean_target, clean_lora[len(prefix):]
+        m = _VERSION_SUFFIX_RE.match(clean_lora)
+        if m:
+            return clean_target, m.group("ver").lower()
+        return clean_target, clean_lora
+    m = _VERSION_SUFFIX_RE.match(clean_lora)
+    if m:
+        return m.group("base"), m.group("ver").lower()
+    return clean_lora or "lora", "v1"
 
-    {target} is the LoRA the run belongs to (example_subject_v2), {lora} is the
-    run's own name (example_subject_v2_7). Keeping {lora} in the *repo* template -
-    the old default - made every run its own repository.
-    """
-    target = str(target or lora).strip()
-    fields = {"dataset": dataset or "datasets", "lora": lora, "target": target}
+
+def repo_and_prefix(cfg: dict, *, dataset: str = "", lora: str = "",
+                    target: str = "", version: str = "") -> tuple[str, str]:
+    """Where this run lands: one repo per LoRA ({target}), one folder per version ({version})."""
+    auto_target, auto_version = split_target_and_version(lora, target)
+    final_target = str(target or auto_target or lora).strip()
+    final_version = str(version or auto_version or "v1").strip()
+    fields = {
+        "dataset": dataset or "datasets",
+        "lora": lora,
+        "target": final_target,
+        "version": final_version,
+    }
     repo = str(cfg["repo"]).format(**fields).strip()
-    prefix = str(cfg.get("path") or "{dataset}/{lora}").format(**fields).strip("/")
+    prefix = str(cfg.get("path") or "{version}").format(**fields).strip("/")
     return repo, prefix
 
 

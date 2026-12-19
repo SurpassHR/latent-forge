@@ -17,12 +17,15 @@ import sys
 import threading
 import time
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import requests
+import uvicorn
 from PIL import Image
 
+from backend.db import init_db
+from backend.main import app
 from ldp.studio import StudioClient, StudioError
 from ldp.workspace import overview, overview_all, safe_name
 from tests.test_filters import make_png
@@ -191,79 +194,59 @@ def error_text(msg: dict) -> str:
     return " ".join(block.get("text", "") for block in result.get("content", []))
 
 
-class StubStudio:
-    """A stand-in for the studio API: records every call, answers canned JSON."""
+class LiveStudio:
+    """Real dev FastAPI backend running over loopback HTTP in tmp_path."""
 
-    def __init__(self):
-        self.calls: list[dict] = []
-        self.override = None  # set to (method, path, body) -> (json, status)
-        stub = self
+    def __init__(self, tmp_path: Path):
+        self.workspace_dir = tmp_path / "workspace"
+        self.raw_data_dir = tmp_path / "data"
+        self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.raw_data_dir.mkdir(parents=True, exist_ok=True)
+        self._prev_workspace = os.environ.get("LATENT_FORGE_DATA_DIR")
+        self._prev_import = os.environ.get("LATENT_FORGE_IMPORT_SOURCE_DIR")
+        os.environ["LATENT_FORGE_DATA_DIR"] = str(self.workspace_dir)
+        os.environ["LATENT_FORGE_IMPORT_SOURCE_DIR"] = str(self.raw_data_dir)
+        init_db()
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # keep pytest output clean
-                pass
-
-            def _handle(self):
-                length = int(self.headers.get("Content-Length") or 0)
-                body = None
-                if length:
-                    body = json.loads(self.rfile.read(length))
-                stub.calls.append({"method": self.command, "path": self.path, "body": body})
-                answer = stub.override or stub.response
-                data = answer(self.command, self.path, body)
-                status = 200
-                if isinstance(data, tuple):
-                    data, status = data
-                raw = json.dumps(data, ensure_ascii=False).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            do_GET = _handle
-            do_POST = _handle
-            do_DELETE = _handle
-            do_PATCH = _handle
-
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        port = free_port()
+        self.url = f"http://127.0.0.1:{port}"
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+        self.server = uvicorn.Server(config)
+        self.server.install_signal_handlers = lambda: None
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
 
-    def response(self, method: str, path: str, body):
-        if path.startswith("/api/version"):
-            return {"version": "9.9.9"}
-        if path.startswith("/api/server"):
-            return {"caption": "ready"}
-        if path == "/api/workflows" and method == "GET":
-            return []
-        if path == "/api/jobs" and method == "POST":
-            return {"job_id": "job123"}
-        if path.startswith("/api/jobs"):
-            return {"id": "job123", "status": "review", "stage": "review",
-                    "progress": 0.3, "events": [], "next": 0}
-        if "/stages/" in path:
-            return {"ok": True, "stage": path.rsplit("/", 1)[-1], "job_id": "job9"}
-        if path.startswith("/api/datasets"):
-            return {"name": "demo", "images": 3, "items": []}
-        return {"ok": True}
-
-    def paths(self) -> list[str]:
-        return [c["path"] for c in self.calls]
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            try:
+                resp = requests.get(f"{self.url}/api/health", timeout=0.5)
+                if resp.status_code == 200:
+                    break
+            except requests.RequestException:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("LiveStudio failed to become healthy within 10s")
 
     def close(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
+        self.server.should_exit = True
+        self.thread.join(timeout=5.0)
+        if self._prev_workspace is None:
+            os.environ.pop("LATENT_FORGE_DATA_DIR", None)
+        else:
+            os.environ["LATENT_FORGE_DATA_DIR"] = self._prev_workspace
+        if self._prev_import is None:
+            os.environ.pop("LATENT_FORGE_IMPORT_SOURCE_DIR", None)
+        else:
+            os.environ["LATENT_FORGE_IMPORT_SOURCE_DIR"] = self._prev_import
 
 
 @pytest.fixture
-def studio():
-    stub = StubStudio()
+def studio(tmp_path):
+    live = LiveStudio(tmp_path)
     try:
-        yield stub
+        yield live
     finally:
-        stub.close()
+        live.close()
 
 
 @pytest.fixture
@@ -276,8 +259,8 @@ def server(tmp_path):
 
 
 @pytest.fixture
-def studio_server(tmp_path, studio):
-    srv = StdioServer(tmp_path / "data", studio_url=studio.url)
+def studio_server(studio):
+    srv = StdioServer(studio.raw_data_dir, studio_url=studio.url)
     try:
         yield srv
     finally:
@@ -362,28 +345,25 @@ def test_studio_client_reports_a_readable_error_when_nothing_listens():
     assert ok is False
     assert "Studio" in detail and "uvicorn" in detail
     with pytest.raises(StudioError):
-        client.version()
+        client.health()
 
 
-def test_studio_client_surfaces_the_servers_own_error_message():
-    stub = StubStudio()
-    stub.override = lambda method, path, body: ({"error": "该数据集有进行中的任务"}, 400)
-    try:
-        client = StudioClient(stub.url, timeout=2.0)
-        with pytest.raises(StudioError) as exc:
-            client.dataset("demo")
-        assert "该数据集有进行中的任务" in str(exc.value)
-    finally:
-        stub.close()
-
-
-def test_studio_client_posts_json_and_returns_the_body(studio):
+def test_studio_client_surfaces_the_servers_own_error_message(studio):
     client = StudioClient(studio.url, timeout=2.0)
-    assert client.version() == {"version": "9.9.9"}
-    assert client.create_job({"name": "miku"}) == {"job_id": "job123"}
-    call = studio.calls[-1]
-    assert call["method"] == "POST" and call["path"] == "/api/jobs"
-    assert call["body"] == {"name": "miku"}
+    with pytest.raises(StudioError) as exc:
+        client.patch_collection("col-does-not-exist", {"name": "nope"})
+    assert "404" in str(exc.value) and "Collection not found" in str(exc.value)
+
+
+def test_studio_client_talks_to_real_backend(studio):
+    client = StudioClient(studio.url, timeout=2.0)
+    health = client.health()
+    assert health["ok"] is True and health["api"] == "v2"
+    created = client.create_collection({"name": "miku", "datasetType": "t2i"})
+    assert created["name"] == "miku"
+    assert created["datasetType"] == "t2i"
+    listed = client.list_collections()
+    assert [c["id"] for c in listed] == [created["id"]]
 
 
 # ---------------------------------------------------- MCP over stdio (real)
@@ -396,8 +376,8 @@ def test_handshake_and_offline_tools(server):
             "ldp_build", "ldp_pack", "ldp_upscale", "ldp_presets",
             "ldp_dataset_detail", "ldp_caption_status", "ldp_comfyui_status",
             "studio_status"} <= set(names)
-    # the studio is not running in this fixture: its job tools stay hidden
-    assert "studio_create_job" not in names
+    # the studio is not running in this fixture: its v2 tools stay hidden
+    assert "studio_workspace_summary" not in names
 
 
 def test_tools_are_self_describing_for_an_agent(server):
@@ -578,438 +558,408 @@ def test_ldp_import_schema_exposes_include_txt_default_false(server):
 def test_studio_tools_appear_when_the_api_answers(studio_server):
     studio_server.connect()
     names = set(studio_server.names())
-    assert {"studio_create_job", "studio_review", "studio_reject_review",
-            "studio_restore_review", "studio_refetch_review",
-            "studio_fizgig_status", "studio_fizgig_upload",
-            "studio_fizgig_instance_list", "studio_fizgig_instance_activate",
-            "studio_fizgig_instance_update",
-            "studio_fizgig_run", "studio_fizgig_run_logs",
-            "studio_fizgig_stop", "studio_fizgig_outputs",
-            "studio_train_queue", "studio_train_enqueue",
-            "studio_train_approve", "studio_train_continue", "studio_train_stop",
-            "studio_train_retry", "studio_train_samples",
-            "studio_modal_status", "studio_modal_start", "studio_modal_stop",
-            "studio_modal_config_update",
-            "studio_workflow_list", "studio_workflow_plan", "studio_workflow_start",
-            "studio_workflow_status",
-            "studio_workflow_resume", "studio_workflow_approve_test",
-            "studio_workflow_cancel", "studio_workflow_retry",
-            "studio_workflow_node_gate", "studio_workflow_node_retry",
-            "studio_dataset_rebuild", "studio_dataset_export",
-            "studio_train_download_outputs",
-            "studio_i2i_from_collections", "studio_i2i_add_collections",
-            "studio_i2i_add_pair", "studio_i2i_remove_inbox", "studio_i2i_remove_pair",
-            "studio_i2i_state", "studio_i2i_finalize", "studio_i2i_caption",
-            "studio_i2i_build"} <= names
-    # The human gate is not an agent-callable tool: the agent can inspect and
-    # refetch, but only the browser may mark the crop done and approve.
-    assert "studio_mark_crop_done" not in names
-    assert "studio_submit_review" not in names
+    assert {
+        "studio_status",
+        "studio_workspace_summary",
+        "studio_list_collections",
+        "studio_create_collection",
+        "studio_update_collection",
+        "studio_delete_collection",
+        "studio_transfer_collection",
+        "studio_export_collection",
+        "studio_list_assets",
+        "studio_upload_assets",
+        "studio_update_asset",
+        "studio_move_assets",
+        "studio_trash_assets",
+        "studio_crop_asset",
+        "studio_ops_upscale",
+        "studio_ops_caption",
+        "studio_ops_auto_crop",
+        "studio_pairing_list",
+        "studio_pairing_state",
+        "studio_pairing_add_pool",
+        "studio_pairing_remove_pool",
+        "studio_pairing_create_pair",
+        "studio_pairing_update_pair",
+        "studio_pairing_delete_pair",
+        "studio_servers_list",
+        "studio_server_create",
+        "studio_server_update",
+        "studio_server_test",
+        "studio_server_select",
+        "studio_server_power",
+        "studio_server_delete",
+        "studio_train_queue",
+        "studio_train_enqueue",
+        "studio_train_approve_test",
+        "studio_train_continue",
+        "studio_train_control",
+        "studio_import_scan",
+        "studio_import_execute",
+    } <= names
+    # Destructive whole-workspace reset and empty-trash remain browser-only.
+    assert "studio_workspace_reset" not in names
+    assert "studio_empty_trash" not in names
 
 
-def test_studio_create_job_sends_the_recorded_fetch_config(studio_server, studio):
+def test_studio_collections_assets_ops_and_export_flow(studio_server, studio, tmp_path):
     studio_server.connect()
-    result = studio_server.call_ok("studio_create_job", {
-        "name": "miku", "sources": ["danbooru", "bing"], "tags": "hatsune_miku",
-        "tags_by_source": {"bing": "hatsune miku wallpaper"},
-        "limit": 40, "trigger": "miku", "preset": "sdxl", "upscale": True,
+    img1 = tmp_path / "one.png"
+    img2 = tmp_path / "two.png"
+    Image.new("RGB", (320, 180), (40, 80, 120)).save(img1)
+    Image.new("RGB", (320, 180), (80, 120, 40)).save(img2)
+
+    col = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_t2i_set",
+        "dataset_type": "t2i",
     })
-    assert result["job_id"] == "job123"
-    body = [c for c in studio.calls if c["method"] == "POST"
-            and c["path"] == "/api/jobs"][0]["body"]
-    assert body["name"] == "miku"
-    assert body["limit"] == 40
-    assert body["upscale"] is True and body["preset"] == "sdxl"
-    assert body["sources"] == [
-        {"name": "danbooru", "tags": "hatsune_miku"},
-        {"name": "bing", "tags": "hatsune miku wallpaper"},
-    ]
+    updated_col = studio_server.call_ok("studio_update_collection", {
+        "collection_id": col["id"],
+        "trigger_word": "miku_style",
+        "scheme": "style",
+        "caption_mode": "short",
+    })
+    assert updated_col["triggerWord"] == "miku_style"
+
+    uploaded = studio_server.call_ok("studio_upload_assets", {
+        "files": [str(img1), str(img2)],
+        "collection_id": col["id"],
+    })["assets"]
+    assert len(uploaded) == 2
+
+    patched = studio_server.call_ok("studio_update_asset", {
+        "asset_id": uploaded[0]["id"],
+        "caption": "side profile portrait",
+        "favorite": True,
+    })
+    assert patched["caption"] == "side profile portrait"
+    assert patched["favorite"] is True
+
+    cropped = studio_server.call_ok("studio_crop_asset", {
+        "asset_id": uploaded[0]["id"],
+        "action": "crop",
+        "x": 10.0,
+        "y": 10.0,
+        "w": 80.0,
+        "h": 80.0,
+    })
+    assert cropped["dimensions"] != "320x180"
+    restored = studio_server.call_ok("studio_crop_asset", {
+        "asset_id": uploaded[0]["id"],
+        "action": "restore",
+    })
+    assert restored["dimensions"] == "320x180"
+
+    auto_cropped = studio_server.call_ok("studio_ops_auto_crop", {
+        "collection_id": col["id"],
+    })
+    assert len(auto_cropped["updated"]) == 2
+
+    upscaled = studio_server.call_ok("studio_ops_upscale", {
+        "collection_id": col["id"],
+        "scale": "2x",
+        "allow_local_fallback": True,
+    })
+    assert len(upscaled["updated"]) == 2
+
+    listed = studio_server.call_ok("studio_list_assets", {
+        "collection_id": col["id"],
+        "only_uncaptioned": True,
+    })
+    assert listed["total"] == 1
+
+    col_copy = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_t2i_copy",
+        "dataset_type": "t2i",
+    })
+    transferred = studio_server.call_ok("studio_transfer_collection", {
+        "source_collection_id": col["id"],
+        "target_collection_id": col_copy["id"],
+        "mode": "copy",
+    })
+    assert len(transferred["assets"]) == 2
+
+    moved = studio_server.call_ok("studio_move_assets", {
+        "asset_ids": [transferred["assets"][1]["id"]],
+        "collection_id": None,
+        "mode": "move",
+    })
+    assert moved["assets"][0]["collectionId"] is None
+
+    trashed = studio_server.call_ok("studio_trash_assets", {
+        "asset_ids": [transferred["assets"][0]["id"]],
+        "restore": False,
+    })
+    assert trashed["assets"][0]["trashed"] is True
+    untrashed = studio_server.call_ok("studio_trash_assets", {
+        "asset_ids": [transferred["assets"][0]["id"]],
+        "restore": True,
+    })
+    assert untrashed["assets"][0]["trashed"] is False
+
+    exported = studio_server.call_ok("studio_export_collection", {
+        "collection_id": col["id"],
+        "prepend_trigger": True,
+    })
+    assert exported["layout"] == "flat"
+    assert exported["itemCount"] == 2
+    assert (studio.workspace_dir / "exports" / exported["filename"]).is_file()
+    assert Path(exported["manifestPath"]).is_file()
+
+    summary = studio_server.call_ok("studio_workspace_summary")
+    assert any(c["id"] == col["id"] and c["assetCount"] == 2 for c in summary["collections"])
+
+    cols = studio_server.call_ok("studio_list_collections", {"dataset_type": "t2i"})
+    assert cols["count"] >= 2
+
+    deleted = studio_server.call_ok("studio_delete_collection", {"collection_id": col_copy["id"]})
+    assert col_copy["id"] in deleted["trashedIds"]
 
 
-def test_studio_review_flow_hits_the_gate_endpoints(studio_server, studio):
+def test_studio_i2i_pairing_and_start_end_export_flow(studio_server, studio, tmp_path):
     studio_server.connect()
-    todo = studio_server.call_ok("studio_review", {"job_id": "job123"})
-    assert todo["status"] == "review"
-    assert "/api/jobs/job123/review" in studio.paths()
+    start_img = tmp_path / "start_a.png"
+    end_img = tmp_path / "end_a.png"
+    Image.new("RGB", (600, 400), (20, 20, 20)).save(start_img)
+    Image.new("RGB", (600, 400), (200, 120, 40)).save(end_img)
 
-    studio_server.call_ok("studio_refetch_review", {"job_id": "job123"})
-    body = [c for c in studio.calls if c["path"] == "/api/jobs/job123/review"
-            and c["method"] == "POST"][0]["body"]
-    assert body == {"rejected": [], "action": "refetch"}
+    i2i_col = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_i2i_pairs",
+        "dataset_type": "i2i",
+    })
+    studio_server.call_ok("studio_pairing_add_pool", {
+        "collection_id": i2i_col["id"],
+        "side": "start",
+        "files": [str(start_img)],
+    })
+    end_res = studio_server.call_ok("studio_pairing_add_pool", {
+        "collection_id": i2i_col["id"],
+        "side": "end",
+        "files": [str(end_img)],
+    })
+    start_id = end_res["state"]["startPool"][0]["id"]
+    end_id = end_res["state"]["endPool"][0]["id"]
+
+    paired_state = studio_server.call_ok("studio_pairing_create_pair", {
+        "collection_id": i2i_col["id"],
+        "start_asset_id": start_id,
+        "end_asset_id": end_id,
+        "instruction": "Convert monochrome sketch to warm cel style.",
+    })
+    assert len(paired_state["pairs"]) == 1
+    pair_id = paired_state["pairs"][0]["id"]
+
+    updated_state = studio_server.call_ok("studio_pairing_update_pair", {
+        "collection_id": i2i_col["id"],
+        "pair_id": pair_id,
+        "instruction": "Turn monochrome lineart into vibrant cel shading.",
+    })
+    assert "vibrant cel shading" in updated_state["pairs"][0]["instruction"]
+
+    listed = studio_server.call_ok("studio_pairing_list")
+    assert any(p["collection"]["id"] == i2i_col["id"] and p["pairCount"] == 1 for p in listed["projects"])
+
+    exported = studio_server.call_ok("studio_export_collection", {
+        "collection_id": i2i_col["id"],
+        "prepend_trigger": False,
+    })
+    assert exported["layout"] == "start-end"
+    assert exported["itemCount"] == 1
+    assert Path(exported["manifestPath"]).is_file()
+
+    unpaired_state = studio_server.call_ok("studio_pairing_delete_pair", {
+        "collection_id": i2i_col["id"],
+        "pair_id": pair_id,
+    })
+    assert len(unpaired_state["pairs"]) == 0
+    assert len(unpaired_state["startPool"]) == 1
+
+    removed = studio_server.call_ok("studio_pairing_remove_pool", {
+        "collection_id": i2i_col["id"],
+        "side": "start",
+        "asset_id": start_id,
+    })
+    assert len(removed["startPool"]) == 0
+
+    state = studio_server.call_ok("studio_pairing_state", {"collection_id": i2i_col["id"]})
+    assert len(state["endPool"]) == 1
 
 
-def test_studio_i2i_tools_hit_collection_finalize_and_build_endpoints(
-        studio_server, studio):
+def test_studio_servers_and_modal_spend_gate(studio_server, tmp_path):
     studio_server.connect()
-    result = studio_server.call_ok("studio_i2i_from_collections", {
-        "name": "paired", "start": "demo_start", "end": "demo_end",
-        "trigger": "demo", "source": "hr", "reuse_captions": True,
-        "finalize": True, "build": True,
+    listed = studio_server.call_ok("studio_servers_list", {"include_gpu_catalog": True})
+    assert listed["count"] >= 4
+    assert listed["gpuCatalog"]
+
+    modal_srv = next(s for s in listed["servers"] if s["kind"] == "modal" and s["status"] == "offline")
+    refused = studio_server.call("studio_server_power", {"server_id": modal_srv["id"]})
+    assert refused["result"]["isError"] is True
+    assert "confirm_spend=true" in error_text(refused)
+
+    # Configure a local fake modal project + CLI so real ModalRuntime invokes `MODAL_GPU=L4 modal deploy`
+    proj = tmp_path / "fake_modal_fizgig"
+    proj.mkdir(parents=True)
+    (proj / "app.py").write_text("# stub modal app\n", encoding="utf-8")
+    gpu_log = tmp_path / "modal_invocations.log"
+    fake_cli = tmp_path / "modal"
+    fake_cli.write_text(
+        f"#!/bin/sh\n"
+        f"echo \"$1|$MODAL_GPU\" >> \"{gpu_log}\"\n"
+        f"echo \"https://demo--modal-fizgig.modal.run\"\n"
+        f"exit 0\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+
+    studio_server.call_ok("studio_server_update", {
+        "server_id": modal_srv["id"],
+        "gpu": "L4 (24GB)",
+        "token": "wk-test.ws-mcp",
+        "config": {
+            "project_dir": str(proj),
+            "cli_path": str(fake_cli),
+            "app_name": "modal-fizgig",
+            "auto_proxy_token": False,
+        },
     })
-    assert result["name"] == "paired" and result["built"] is True
-    create = [c for c in studio.calls if c["path"] == "/api/datasets/i2i/from-collections"][0]
-    assert create["body"]["source"] == "hr"
-    assert create["body"]["reuse_captions"] is True
-    assert "/api/datasets/paired/i2i/finalize" in studio.paths()
-    assert "/api/datasets/paired/i2i/build" in studio.paths()
 
-    studio_server.call_ok("studio_i2i_caption", {
-        "name": "paired", "side": "end", "mode": "long", "force": True,
+    woke = studio_server.call_ok("studio_server_power", {
+        "server_id": modal_srv["id"],
+        "confirm_spend": True,
     })
-    caption = [c for c in studio.calls
-               if c["path"] == "/api/datasets/paired/i2i/caption"][0]
-    assert caption["body"] == {"side": "end", "mode": "long", "force": True}
+    assert woke["status"] in ("starting", "online")
 
-    studio_server.call_ok("studio_i2i_caption", {
-        "name": "paired", "mode": "instruction", "analyze": True,
-        "dry_run": True, "skip_degenerate": True,
-        "template_pool": ["Remove the censor."],
-        "assignment": {"0001": "bar"}, "seed": 7,
+    deadline = time.time() + 5.0
+    recorded = ""
+    while time.time() < deadline:
+        if gpu_log.is_file():
+            recorded = gpu_log.read_text(encoding="utf-8")
+            if "deploy|L4" in recorded:
+                break
+        time.sleep(0.05)
+    assert "deploy|L4" in recorded
+
+    stopped = studio_server.call_ok("studio_server_power", {
+        "server_id": modal_srv["id"],
+        "confirm_spend": True,
     })
-    instruction = [c for c in studio.calls
-                   if c["path"] == "/api/datasets/paired/i2i/caption"][-1]
-    assert instruction["body"]["mode"] == "instruction"
-    assert instruction["body"]["analyze"] is True
-    assert instruction["body"]["dry_run"] is True
-    assert instruction["body"]["skip_degenerate"] is True
-    assert instruction["body"]["template_pool"] == ["Remove the censor."]
-    assert instruction["body"]["assignment"] == {"0001": "bar"}
+    assert stopped["status"] in ("stopping", "offline")
 
-    studio_server.call_ok("studio_i2i_instruction_rollback", {"name": "paired"})
-    assert "/api/datasets/paired/i2i/instruction/rollback" in studio.paths()
-
-    studio_server.call_ok("studio_i2i_add_collections", {
-        "name": "paired", "start": "demo_start", "end": "demo_end",
-        "source": "raw", "reuse_captions": False,
+    created = studio_server.call_ok("studio_server_create", {
+        "kind": "fizgig",
+        "name": "mcp_test_fizgig",
+        "url": f"http://127.0.0.1:{free_port()}",
+        "token": "secret-token-value",
+        "activate": False,
     })
-    add = [c for c in studio.calls
-           if c["path"] == "/api/datasets/paired/i2i/from-collections"][0]
-    assert add["body"]["source"] == "raw"
-    assert add["body"]["reuse_captions"] is False
+    assert created["tokenSet"] is True
+    assert "secret-token-value" not in json.dumps(created)
 
-    studio_server.call_ok("studio_i2i_add_pair", {
-        "name": "paired", "start": "demo_start/0018_1.png", "end": "demo_end/0018.png",
-        "finalize": True,
+    patched = studio_server.call_ok("studio_server_update", {
+        "server_id": created["id"],
+        "name": "mcp_test_fizgig_v2",
+        "clear_token": True,
     })
-    pair = [c for c in studio.calls if c["path"] == "/api/datasets/paired/i2i/pairs"][0]
-    assert pair["body"] == {"start": "demo_start/0018_1.png", "end": "demo_end/0018.png"}
-    assert "/api/datasets/paired/i2i/finalize" in studio.paths()
+    assert patched["name"] == "mcp_test_fizgig_v2"
+    assert patched["tokenSet"] is False
 
-    studio_server.call_ok("studio_i2i_remove_inbox", {
-        "name": "paired", "side": "start", "file": "0018.png",
-    })
-    assert "/api/datasets/paired/i2i/inbox/start/0018.png" in studio.paths()
+    tested = studio_server.call_ok("studio_server_test", {"server_id": created["id"]})
+    assert tested["status"] == "offline"
 
-    studio_server.call_ok("studio_i2i_remove_pair", {
-        "name": "paired", "pair_id": "0001",
-    })
-    assert "/api/datasets/paired/i2i/pairs/0001" in studio.paths()
+    selected = studio_server.call_ok("studio_server_select", {"server_id": created["id"]})
+    assert any(s["id"] == created["id"] and s["active"] for s in selected["servers"])
+
+    after_del = studio_server.call_ok("studio_server_delete", {"server_id": created["id"]})
+    assert all(s["id"] != created["id"] for s in after_del["servers"])
 
 
-def test_studio_fizgig_tools_hit_the_training_endpoints(studio_server, studio):
+def test_studio_training_queue_and_approval_gate(studio_server, tmp_path):
     studio_server.connect()
-    studio_server.call_ok("studio_fizgig_status")
-    assert "/api/fizgig" in studio.paths()
-
-    studio_server.call_ok("studio_fizgig_upload", {"name": "demo"})
-    upload = [c for c in studio.calls if c["path"] == "/api/fizgig/upload"][0]
-    assert upload["body"] == {"name": "demo"}
-
-    studio_server.call_ok("studio_fizgig_stop")
-    assert "/api/fizgig/stop" in studio.paths()
-
-
-def test_studio_train_queue_tools_hit_the_queue_endpoints(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_queue")
-    assert "/api/train/queue" in studio.paths()
-
-    studio_server.call_ok("studio_train_enqueue", {
-        "name": "demo", "strategy": "test", "family": "krea2",
-        "epochs": 6, "megapixels": "1.0", "on_conflict": "suffix",
+    img = tmp_path / "train_sample.png"
+    Image.new("RGB", (256, 256), (90, 60, 140)).save(img)
+    col = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_train_set",
+        "dataset_type": "t2i",
     })
-    enqueue = [c for c in studio.calls if c["path"] == "/api/train/queue"
-               and c["method"] == "POST"][0]
-    assert enqueue["body"]["name"] == "demo"
-    assert enqueue["body"]["strategy"] == "test"
-    assert enqueue["body"]["epochs"] == 6
-    assert enqueue["body"]["on_conflict"] == "suffix"
+    studio_server.call_ok("studio_upload_assets", {
+        "files": [str(img)],
+        "collection_id": col["id"],
+    })
 
-    studio_server.call_ok("studio_train_approve", {
-        "job_id": "tq_1", "epochs": 8, "on_conflict": "overwrite",
+    servers = studio_server.call_ok("studio_servers_list", {"kind": "fizgig"})["servers"]
+    offline_fizgig = next(s for s in servers if s["status"] == "offline")
+
+    job = studio_server.call_ok("studio_train_enqueue", {
+        "dataset_id": col["id"],
+        "server_id": offline_fizgig["id"],
+        "rank": 16,
+        "epochs": 6,
+        "low_res_test_first": True,
+        "sample_prompts": ["studio portrait"],
+    })
+    assert job["phase"] == "queued"
+
+    queue = studio_server.call_ok("studio_train_queue")
+    assert any(j["id"] == job["id"] for j in queue["jobs"])
+
+    refused = studio_server.call("studio_train_approve_test", {"job_id": job["id"]})
+    assert refused["result"]["isError"] is True
+    assert "confirm_user_approval=true" in error_text(refused)
+
+    approved = studio_server.call_ok("studio_train_approve_test", {
+        "job_id": job["id"],
         "confirm_user_approval": True,
     })
-    approve = [c for c in studio.calls if c["path"] == "/api/train/queue/tq_1/approve"][0]
-    assert approve["body"]["epochs"] == 8
-    assert approve["body"]["on_conflict"] == "overwrite"
+    assert approved["phase"] == "training"
 
-    studio_server.call_ok("studio_train_samples", {"job_id": "tq_1"})
-    assert "/api/train/queue/tq_1/samples" in studio.paths()
+    cont = studio_server.call_ok("studio_train_continue", {
+        "job_id": job["id"],
+        "extra_epochs": 4,
+    })
+    assert cont["epochs"] == 10
+
+    stopped = studio_server.call_ok("studio_train_control", {
+        "job_id": job["id"],
+        "action": "stop",
+    })
+    assert stopped["phase"] == "stopped"
+
+    retried = studio_server.call_ok("studio_train_control", {
+        "job_id": job["id"],
+        "action": "retry",
+    })
+    assert retried["step"] == 0
+
+    deleted = studio_server.call_ok("studio_train_control", {
+        "job_id": job["id"],
+        "action": "delete",
+    })
+    assert deleted == {"deleted": job["id"]}
 
 
-def test_studio_train_enqueue_sends_mode_and_control_dataset(studio_server, studio):
+def test_studio_import_bridge_from_offline_ldp_collection(studio_server, studio):
     studio_server.connect()
-    studio_server.call_ok("studio_train_enqueue", {
-        "name": "pairs", "train_mode": "i2i",
-        "control_dataset": "pairs_start",
-        "edit_instruction": "remove censorship",
+    write_collection(
+        studio.raw_data_dir / "raw" / "offline_demo",
+        ["01.png", "02.png"],
+        captions={"01.png": "teal hair", "02.png": "concert stage"},
+    )
+    scanned = studio_server.call_ok("studio_import_scan")
+    assert any(f["kind"] == "raw" and f["name"] == "offline_demo" for f in scanned["folders"])
+
+    imported = studio_server.call_ok("studio_import_execute", {
+        "sources": [{"kind": "raw", "name": "offline_demo"}],
     })
-    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
-            and c["method"] == "POST"][0]["body"]
-    assert body["train_mode"] == "i2i"
-    assert body["control_dataset"] == "pairs_start"
-    assert body["edit_instruction"] == "remove censorship"
+    assert imported["collectionsCreated"] == 1
+    assert imported["assetsImported"] == 2
+    assert "workspace" not in imported
+    assert imported["workspaceAssetCount"] >= 2
 
-
-def test_studio_train_enqueue_sends_overrides(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_enqueue", {
-        "name": "demo", "overrides": {"NETWORK_DIM": 16, "FOO": 1},
-    })
-    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
-            and c["method"] == "POST"][0]["body"]
-    assert body["overrides"] == {"NETWORK_DIM": 16, "FOO": 1}
-
-
-def test_studio_train_enqueue_sends_sample_reference_options(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_enqueue", {
-        "name": "demo",
-        "sample_reference_dataset": "decensor_sample_refs",
-        "sample_references": ["1.jpg", "2.jpg"],
-        "sample_pairing": "matrix",
-        "sample_use_ref_captions": True,
-        "sample_max_outputs": 8,
-    })
-    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
-            and c["method"] == "POST"][0]["body"]
-    assert body["sample_reference_dataset"] == "decensor_sample_refs"
-    assert body["sample_references"] == ["1.jpg", "2.jpg"]
-    assert body["sample_pairing"] == "matrix"
-    assert body["sample_use_ref_captions"] is True
-    assert body["sample_max_outputs"] == 8
-
-
-def test_studio_train_continue_sends_sample_overrides(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_continue", {
-        "job_id": "tq_1", "target_epochs": 18,
-        "sample_reference_dataset": "decensor_sample_refs",
-        "sample_reference_dir": "/tmp/refs",
-        "sample_references": ["1.jpg", "2.jpg"],
-        "sample_pairing": "matrix",
-        "sample_use_ref_captions": False,
-        "sample_max_outputs": 8,
-        "sample_prompts": ["first", "second"],
-        "sample_prompts_exact": ["first", "second"],
-        "sample_every_n_epochs": 2,
-    })
-    body = [c for c in studio.calls
-            if c["path"] == "/api/train/queue/tq_1/continue"][0]["body"]
-    assert body["target_epochs"] == 18
-    assert body["sample_reference_dataset"] == "decensor_sample_refs"
-    assert body["sample_reference_dir"] == "/tmp/refs"
-    assert body["sample_references"] == ["1.jpg", "2.jpg"]
-    assert body["sample_pairing"] == "matrix"
-    assert body["sample_use_ref_captions"] is False
-    assert body["sample_max_outputs"] == 8
-    assert body["sample_prompts"] == ["first", "second"]
-    assert body["sample_prompts_exact"] == ["first", "second"]
-    assert body["sample_every_n_epochs"] == 2
-
-
-def test_studio_train_continue_omits_unset_sample_fields(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_continue", {
-        "job_id": "tq_1", "target_epochs": 18,
-    })
-    body = [c for c in studio.calls
-            if c["path"] == "/api/train/queue/tq_1/continue"][0]["body"]
-    assert body == {
-        "target_epochs": 18, "mode": "after_current", "confirm_stop": False,
-    }
-
-
-def test_studio_train_enqueue_sends_dry_run(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_enqueue", {
-        "name": "demo", "dry_run": True,
-    })
-    body = [c for c in studio.calls if c["path"] == "/api/train/queue"
-            and c["method"] == "POST"][0]["body"]
-    assert body["dry_run"] is True
-
-
-def test_studio_fizgig_instance_tools_list_activate_and_update(studio_server, studio):
-    instances = {
-        "active_id": "fz_a",
-        "instances": [
-            {"id": "fz_a", "name": "modal", "url": "https://a.modal.run",
-             "has_proxy_token": True},
-            {"id": "fz_b", "name": "myhost", "url": "http://127.0.0.1:18081",
-             "has_proxy_token": False},
-        ],
-    }
-
-    def answer(method, path, body):
-        base = path.split("?", 1)[0]
-        if base == "/api/version":
-            return {"version": "9.9.9"}
-        if base == "/api/fizgig/instances" and method == "GET":
-            return instances
-        if base.endswith("/test"):
-            if "fz_b" in base:
-                return {"reachable": False, "url": "http://127.0.0.1:18081",
-                        "detail": "Connection refused", "device": ""}
-            return {"reachable": True, "url": "https://a.modal.run",
-                    "detail": "Fizgig 可达 · NVIDIA L4", "device": "NVIDIA L4"}
-        if base.endswith("/select"):
-            return {**instances, "active_id": base.split("/")[-2]}
-        if method == "PATCH":
-            target = next(item for item in instances["instances"]
-                          if base.endswith(item["id"]))
-            updated = {**target, **(body or {})}
-            if "proxy_token" in (body or {}):
-                updated["has_proxy_token"] = bool(body["proxy_token"])
-            return {"active_id": instances["active_id"],
-                    "instances": [updated if item["id"] == target["id"] else item
-                                  for item in instances["instances"]]}
-        return {"ok": True}
-
-    studio.override = answer
-    studio_server.connect()
-    listed = studio_server.call_ok("studio_fizgig_instance_list")
-    assert listed["active_id"] == "fz_a"
-    assert listed["instances"][0]["device"] == "NVIDIA L4"
-    assert listed["instances"][1]["reachable"] is False
-    assert listed["instances"][1]["error"] == "Connection refused"
-    assert "wk-" not in json.dumps(listed)
-
-    failed = studio_server.call_ok("studio_fizgig_instance_activate", {
-        "instance_id": "fz_b",
-    })
-    assert failed["ok"] is False and failed["active_id"] == "fz_a"
-    assert not any(call["path"].endswith("/fz_b/select") for call in studio.calls)
-
-    invalid = studio_server.call_ok("studio_fizgig_instance_update", {
-        "instance_id": "fz_b", "url": "https://127.0.0.1:18081",
-    })
-    assert invalid["ok"] is False and invalid["error"] == "invalid_url"
-    assert not any(call["method"] == "PATCH" for call in studio.calls)
-
-    updated = studio_server.call_ok("studio_fizgig_instance_update", {
-        "instance_id": "fz_b", "url": "http://127.0.0.1:18082",
-        "clear_proxy_token": True,
-    })
-    patch = next(call for call in studio.calls if call["method"] == "PATCH")
-    assert patch["body"] == {"url": "http://127.0.0.1:18082", "proxy_token": ""}
-    assert updated["ok"] is True
-    assert updated["url"] == "http://127.0.0.1:18082"
-
-
-def test_studio_modal_config_update_hits_the_agent_endpoint(studio_server, studio):
-    def answer(method, path, body):
-        if path == "/api/version":
-            return {"version": "9.9.9"}
-        if path == "/api/modal/config" and method == "POST":
-            return {
-                "ok": True,
-                "config": {"gpu": body.get("gpu", "L4"), "vram_gb": 24,
-                           "usd_per_hour": 0.8, "auto_stop": body.get("auto_stop", True),
-                           "min_containers": body.get("min_containers", 0),
-                           "scaledown_seconds": body.get("scaledown_seconds", 300)},
-                "requires_redeploy": True,
-                "cost_note": "min_containers=1 且 auto_stop=false：容器常驻计费 $0.80/hr（即使无任务）",
-            }
-        return {"ok": True}
-
-    studio.override = answer
-    studio_server.connect()
-    result = studio_server.call_ok("studio_modal_config_update", {
-        "gpu": "L4", "auto_stop": False, "min_containers": 1,
-    })
-    body = next(call for call in studio.calls
-                if call["path"] == "/api/modal/config")["body"]
-    assert body == {"gpu": "L4", "auto_stop": False, "min_containers": 1}
-    assert result["ok"] is True
-    assert result["cost_note"]
-
-
-def test_studio_train_enqueue_schema_exposes_edit_instruction(studio_server):
-    studio_server.connect()
-    tools = {t["name"]: t for t in studio_server.tools()}
-    schema = tools["studio_train_enqueue"]["inputSchema"]
-    assert schema["properties"]["edit_instruction"]["type"] == "string"
-    on_conflict = schema["properties"]["on_conflict"]
-    assert on_conflict["type"] == "string"
-    assert on_conflict["default"] == "fail"
-    approve_schema = tools["studio_train_approve"]["inputSchema"]
-    assert approve_schema["properties"]["on_conflict"]["default"] == "fail"
-
-
-def test_studio_rerun_stage_posts_the_stage_body(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_rerun_stage", {"name": "demo", "stage": "upscale",
-                                                 "preset": "sdxl", "force": True})
-    body = [c for c in studio.calls
-            if c["path"] == "/api/datasets/demo/stages/upscale"][0]["body"]
-    assert body["preset"] == "sdxl" and body["force"] is True
-
-
-def test_studio_workflow_and_modal_tools(studio_server, studio):
-    studio_server.connect()
-    started = studio_server.call_ok("studio_workflow_start", {
-        "name": "demo", "mode": "collect", "sources": ["danbooru"],
-        "tags": "miku", "confirm_spend": False,
-    })
-    assert started["ok"] is True
-    create = next(call for call in studio.calls if call["path"] == "/api/workflows")
-    assert create["body"]["sources"] == [{"name": "danbooru", "tags": "miku"}]
-    studio_server.call_ok("studio_workflow_plan", {
-        "goal": "检查并验证", "name": "demo", "template": "dataset_pipeline",
-    })
-    assert any(call["path"] == "/api/workflows/plan" for call in studio.calls)
-    studio_server.call_ok("studio_workflow_plan", {
-        "goal": "只读检查", "name": "custom_demo",
-        "nodes": [{"key": "inspect", "role": "inspect"}],
-    })
-    plan_call = next(call for call in studio.calls
-                     if call["path"] == "/api/workflows/plan"
-                     and (call.get("body") or {}).get("name") == "custom_demo")
-    assert plan_call["body"]["nodes"][0]["key"] == "inspect"
-    studio_server.call_ok("studio_workflow_list")
-    studio_server.call_ok("studio_workflow_status", {"workflow_id": "wf_1"})
-    studio_server.call_ok("studio_workflow_resume", {"workflow_id": "wf_1", "confirm_spend": True})
-    refused_approval = studio_server.call("studio_workflow_approve_test", {"workflow_id": "wf_1"})
-    assert refused_approval["result"]["isError"] is True
-    studio_server.call_ok("studio_workflow_approve_test", {
-        "workflow_id": "wf_1", "confirm_user_approval": True,
-    })
-    studio_server.call_ok("studio_workflow_cancel", {"workflow_id": "wf_1"})
-    studio_server.call_ok("studio_workflow_retry", {"workflow_id": "wf_1"})
-    studio_server.call_ok("studio_workflow_node_gate", {
-        "workflow_id": "wfg_1", "node_id": "n_1", "decision": "approve",
-    })
-    studio_server.call_ok("studio_workflow_node_retry", {
-        "workflow_id": "wfg_1", "node_id": "n_1",
-    })
-
-    before = len(studio.calls)
-    refused = studio_server.call("studio_modal_start", {})
-    assert refused["result"]["isError"] is True
-    assert len(studio.calls) == before
-    studio_server.call_ok("studio_modal_start", {"confirm_spend": True})
-    assert any(call["path"] == "/api/modal/start" for call in studio.calls)
-    studio_server.call_ok("studio_modal_stop")
-
-
-def test_studio_download_and_export_tools(studio_server, studio):
-    studio_server.connect()
-    studio_server.call_ok("studio_train_download_outputs", {"job_id": "tq_1"})
-    studio_server.call_ok("studio_dataset_rebuild", {"name": "demo", "trigger": "miku"})
-    exported = studio_server.call_ok("studio_dataset_export", {"name": "demo"})
-    assert exported["path"].endswith("exports/demo.zip")
-    assert any(call["path"] == "/api/datasets/demo/export" for call in studio.calls)
+    cols = studio_server.call_ok("studio_list_collections")["collections"]
+    col = next(c for c in cols if c["name"] == "offline_demo")
+    assets = studio_server.call_ok("studio_list_assets", {"collection_id": col["id"]})
+    assert assets["total"] == 2
 
 
 def test_studio_status_explains_how_to_get_the_job_tools(server):
@@ -1027,7 +977,7 @@ def test_no_studio_skips_the_probe_entirely(tmp_path):
     try:
         srv.connect()
         names = srv.names()
-        assert "ldp_fetch" in names and "studio_create_job" not in names
+        assert "ldp_fetch" in names and "studio_workspace_summary" not in names
         stderr = srv._drain_stderr()
         assert "只注册" in stderr and "未探测" in stderr
         assert "Connect" not in stderr and "Connection" not in stderr

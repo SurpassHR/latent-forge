@@ -1,0 +1,282 @@
+"""Asset CRUD, upload, prompt generation, crop, trash, and media serving."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import time
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+
+from ..config import blobs_dir
+from ..db import get_conn, serialize_asset, serialize_collection
+from ..events import event_bus
+from ..schemas import (
+    AssetPatchIn,
+    BatchAssetIdsIn,
+    CropBoxIn,
+    MoveAssetsIn,
+    PromptGenerateIn,
+)
+from ..services import media_service
+
+router = APIRouter(tags=["assets"])
+
+
+@router.get("/api/assets")
+def list_assets() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM assets ORDER BY created_at DESC").fetchall()
+        return [serialize_asset(r) for r in rows]
+
+
+@router.post("/api/assets/upload")
+async def upload_assets(
+    files: list[UploadFile] = File(...),
+    collectionId: str | None = Form(None),
+) -> dict[str, Any]:
+    created: list[dict[str, Any]] = []
+    for f in files:
+        raw = await f.read()
+        try:
+            item = media_service.save_uploaded_file(
+                f.filename or "upload.png",
+                raw,
+                collection_id=collectionId or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        created.append(item)
+    event_bus.publish("toast", {"message": f"已上传 {len(created)} 个素材文件"})
+    return {"assets": created}
+
+
+@router.post("/api/assets/generate")
+def generate_assets(body: PromptGenerateIn) -> dict[str, Any]:
+    created = media_service.generate_prompt_assets(
+        prompt=body.prompt,
+        mode=body.mode,
+        aspect_ratio=body.aspectRatio,
+        model=body.model,
+        resolution=body.resolution,
+        thinking_level=body.thinkingLevel,
+        count=body.count,
+        collection_id=body.collectionId,
+        ingredient_ids=body.ingredientIds,
+    )
+    event_bus.publish("toast", {"message": f"已生成 {len(created)} 项素材"})
+    return {"assets": created}
+
+
+@router.post("/api/assets/move")
+def move_assets(body: MoveAssetsIn) -> dict[str, Any]:
+    if not body.assetIds:
+        return {"assets": []}
+    placeholders = ",".join("?" for _ in body.assetIds)
+    with get_conn() as conn:
+        if body.collectionId is not None:
+            col = conn.execute(
+                "SELECT id FROM collections WHERE id = ? AND trashed = 0",
+                (body.collectionId,),
+            ).fetchone()
+            if not col:
+                raise HTTPException(status_code=404, detail="Target collection not found")
+        conn.execute(
+            f"UPDATE assets SET collection_id = ? WHERE id IN ({placeholders})",
+            [body.collectionId, *body.assetIds],
+        )
+        rows = conn.execute(
+            f"SELECT * FROM assets WHERE id IN ({placeholders})", body.assetIds
+        ).fetchall()
+    updated = [serialize_asset(r) for r in rows]
+    for a in updated:
+        event_bus.publish("asset.updated", {"asset": a})
+    return {"assets": updated}
+
+
+@router.post("/api/assets/copy")
+def copy_assets(body: MoveAssetsIn) -> dict[str, Any]:
+    try:
+        return media_service.copy_assets_to_collection(body.assetIds, body.collectionId)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/api/assets/trash")
+def trash_assets(body: BatchAssetIdsIn) -> dict[str, Any]:
+    if not body.assetIds:
+        return {"assets": []}
+    now_ms = int(time.time() * 1000)
+    placeholders = ",".join("?" for _ in body.assetIds)
+    with get_conn() as conn:
+        conn.execute(
+            f"UPDATE assets SET trashed = 1, trashed_at = ? WHERE id IN ({placeholders})",
+            [now_ms, *body.assetIds],
+        )
+        rows = conn.execute(
+            f"SELECT * FROM assets WHERE id IN ({placeholders})", body.assetIds
+        ).fetchall()
+    updated = [serialize_asset(r) for r in rows]
+    for a in updated:
+        event_bus.publish("asset.updated", {"asset": a})
+    return {"assets": updated}
+
+
+@router.post("/api/assets/restore")
+def restore_assets(body: BatchAssetIdsIn) -> dict[str, Any]:
+    if not body.assetIds:
+        return {"assets": [], "restoredCollectionIds": []}
+    placeholders = ",".join("?" for _ in body.assetIds)
+    with get_conn() as conn:
+        conn.execute(
+            f"UPDATE assets SET trashed = 0, trashed_at = NULL WHERE id IN ({placeholders})",
+            body.assetIds,
+        )
+        rows = conn.execute(
+            f"SELECT * FROM assets WHERE id IN ({placeholders})", body.assetIds
+        ).fetchall()
+        # If any restored asset belongs to a trashed collection, restore its collection & ancestors too
+        col_rows = conn.execute("SELECT id, parent_id, trashed FROM collections").fetchall()
+        by_id = {r["id"]: r for r in col_rows}
+        restored_col_ids: list[str] = []
+        seen_cols: set[str] = set()
+        for r in rows:
+            cid = r["collection_id"]
+            while cid and cid in by_id:
+                if by_id[cid]["trashed"] and cid not in seen_cols:
+                    seen_cols.add(cid)
+                    restored_col_ids.append(cid)
+                cid = by_id[cid]["parent_id"]
+        if restored_col_ids:
+            col_ph = ",".join("?" for _ in restored_col_ids)
+            conn.execute(
+                f"UPDATE collections SET trashed = 0 WHERE id IN ({col_ph})",
+                restored_col_ids,
+            )
+    updated = [serialize_asset(r) for r in rows]
+    for a in updated:
+        event_bus.publish("asset.updated", {"asset": a})
+    return {"assets": updated, "restoredCollectionIds": restored_col_ids}
+
+
+@router.post("/api/assets/restore-all")
+def restore_all_trash() -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("UPDATE assets SET trashed = 0, trashed_at = NULL WHERE trashed = 1")
+        conn.execute("UPDATE collections SET trashed = 0 WHERE trashed = 1")
+        rows = conn.execute("SELECT * FROM assets ORDER BY created_at DESC").fetchall()
+        col_rows = conn.execute("SELECT * FROM collections ORDER BY created_at ASC").fetchall()
+    return {
+        "assets": [serialize_asset(r) for r in rows],
+        "collections": [serialize_collection(r) for r in col_rows],
+    }
+
+
+@router.delete("/api/assets/trash")
+def empty_trash() -> dict[str, Any]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT id FROM assets WHERE trashed = 1").fetchall()
+        ids = [r["id"] for r in rows]
+        conn.execute("DELETE FROM assets WHERE trashed = 1")
+        col_rows = conn.execute("SELECT id FROM collections WHERE trashed = 1").fetchall()
+        col_ids = [r["id"] for r in col_rows]
+        if col_ids:
+            conn.execute("DELETE FROM collections WHERE trashed = 1")
+    for aid in ids:
+        shutil.rmtree(blobs_dir() / aid, ignore_errors=True)
+    return {"deletedIds": ids, "deletedCollectionIds": col_ids}
+
+
+@router.patch("/api/assets/{asset_id}")
+def patch_asset(asset_id: str, body: AssetPatchIn) -> dict[str, Any]:
+    payload = body.model_dump(exclude_unset=True)
+    sets: list[str] = []
+    params: list[Any] = []
+    if "title" in payload:
+        sets.append("title = ?")
+        params.append(payload["title"])
+    if "favorite" in payload:
+        sets.append("favorite = ?")
+        params.append(int(bool(payload["favorite"])))
+    if "collectionId" in payload:
+        sets.append("collection_id = ?")
+        params.append(payload["collectionId"])
+    if "caption" in payload:
+        cap = payload["caption"] or ""
+        sets.extend(["caption = ?", "caption_status = ?", "caption_model = COALESCE(caption_model, '人工编辑')"])
+        params.extend([cap, "done" if cap.strip() else "none"])
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        if sets:
+            params.append(asset_id)
+            conn.execute(f"UPDATE assets SET {', '.join(sets)} WHERE id = ?", params)
+        upd = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+    serialized = serialize_asset(upd)
+    event_bus.publish("asset.updated", {"asset": serialized})
+    return serialized
+
+
+@router.post("/api/assets/{asset_id}/duplicate")
+def duplicate_asset(asset_id: str) -> dict[str, Any]:
+    try:
+        return media_service.duplicate_asset(asset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/api/assets/{asset_id}/crop")
+def crop_asset(asset_id: str, body: CropBoxIn) -> dict[str, Any]:
+    try:
+        return media_service.apply_crop(asset_id, body.x, body.y, body.w, body.h)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/assets/{asset_id}/crop/skip")
+def skip_crop_asset(asset_id: str) -> dict[str, Any]:
+    try:
+        return media_service.skip_crop(asset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/api/assets/{asset_id}/crop/restore")
+def restore_crop_asset(asset_id: str) -> dict[str, Any]:
+    try:
+        return media_service.restore_crop(asset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/media/{asset_id}")
+def serve_media(asset_id: str):
+    try:
+        path = media_service.resolve_media_path(asset_id, "current")
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(Path(path))
+
+
+@router.get("/media/{asset_id}/orig")
+def serve_media_orig(asset_id: str):
+    try:
+        path = media_service.resolve_media_path(asset_id, "orig")
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(Path(path))
+
+
+@router.get("/media/{asset_id}/thumb")
+def serve_media_thumb(asset_id: str):
+    try:
+        path = media_service.resolve_media_path(asset_id, "thumb")
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(Path(path))

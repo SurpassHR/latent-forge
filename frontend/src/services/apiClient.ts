@@ -1,0 +1,553 @@
+import type {
+  AgentConfig,
+  AgentMessage,
+  AgentSession,
+  AppSettings,
+  CaptionMode,
+  ColabAcceleratorOption,
+  CollectionItem,
+  CropBox,
+  DatasetScheme,
+  DatasetType,
+  HfBackupConfig,
+  I2IPairRef,
+  ImportExecutePayload,
+  ImportScanResult,
+  MediaAsset,
+  ModalGpuOption,
+  PairingProjectSummary,
+  PairingSide,
+  PairingState,
+  PromptSettings,
+  ServerInstance,
+  ServerKind,
+  SidebarNavItemId,
+  TrainingEnqueueInput,
+  TrainingFamilyOption,
+  TrainingJob,
+  RemoteTrainingSnapshot,
+  UpscaleJobState,
+} from '../types/flow';
+
+export interface WorkspaceSnapshot {
+  projectTitle: string;
+  projectCoverId: string | null;
+  sidebarOrder: SidebarNavItemId[];
+  appSettings: AppSettings;
+  promptSettings: PromptSettings;
+  agentConfig: AgentConfig;
+  assets: MediaAsset[];
+  collections: CollectionItem[];
+  i2iPairs?: I2IPairRef[];
+  servers: ServerInstance[];
+  trainingJobs: TrainingJob[];
+  agentSessions: AgentSession[];
+  upscaleJob?: UpscaleJobState | null;
+}
+
+export interface WorkspaceEvent {
+  type: string;
+  payload: Record<string, unknown>;
+  ts?: number;
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers || {});
+  if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const resp = await fetch(path, { ...init, headers });
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const data = await resp.json();
+      if (data?.detail) msg = String(data.detail);
+      else if (data?.error) msg = String(data.error);
+    } catch {
+      // ignore non-json error
+    }
+    throw new Error(msg);
+  }
+  if (resp.status === 204) return undefined as T;
+  return resp.json() as Promise<T>;
+}
+
+export const apiClient = {
+  getWorkspace: () => req<WorkspaceSnapshot>('/api/workspace'),
+  patchWorkspacePrefs: (
+    patch: Partial<{
+      projectTitle: string;
+      projectCoverId: string | null;
+      sidebarOrder: SidebarNavItemId[];
+      appSettings: AppSettings;
+      promptSettings: PromptSettings;
+      agentConfig: AgentConfig;
+    }>
+  ) =>
+    req<{ ok: boolean }>('/api/workspace/prefs', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  resetWorkspace: () =>
+    req<WorkspaceSnapshot>('/api/workspace/reset', { method: 'POST' }),
+
+  uploadAssets: (files: FileList | File[], collectionId: string | null) => {
+    const fd = new FormData();
+    Array.from(files).forEach((f) => fd.append('files', f));
+    if (collectionId) fd.append('collectionId', collectionId);
+    return req<{ assets: MediaAsset[] }>('/api/assets/upload', {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  generateAssets: (body: {
+    prompt: string;
+    mode: 'image' | 'video';
+    aspectRatio: string;
+    model: string;
+    resolution: string;
+    thinkingLevel: 'low' | 'medium' | 'high';
+    count: number;
+    collectionId: string | null;
+    ingredientIds: string[];
+  }) =>
+    req<{ assets: MediaAsset[] }>('/api/assets/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchAsset: (
+    id: string,
+    patch: { title?: string; favorite?: boolean; collectionId?: string | null; caption?: string }
+  ) =>
+    req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  duplicateAsset: (id: string) =>
+    req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/duplicate`, { method: 'POST' }),
+  moveAssets: (assetIds: string[], collectionId: string | null) =>
+    req<{ assets: MediaAsset[] }>('/api/assets/move', {
+      method: 'POST',
+      body: JSON.stringify({ assetIds, collectionId }),
+    }),
+  copyAssets: (assetIds: string[], collectionId: string | null) =>
+    req<{ assets: MediaAsset[]; skipped: number }>('/api/assets/copy', {
+      method: 'POST',
+      body: JSON.stringify({ assetIds, collectionId }),
+    }),
+  trashAssets: (assetIds: string[]) =>
+    req<{ assets: MediaAsset[] }>('/api/assets/trash', {
+      method: 'POST',
+      body: JSON.stringify({ assetIds }),
+    }),
+  restoreAssets: (assetIds: string[]) =>
+    req<{ assets: MediaAsset[]; restoredCollectionIds?: string[] }>('/api/assets/restore', {
+      method: 'POST',
+      body: JSON.stringify({ assetIds }),
+    }),
+  restoreAllTrash: () =>
+    req<{ assets: MediaAsset[]; collections?: CollectionItem[] }>('/api/assets/restore-all', {
+      method: 'POST',
+    }),
+  emptyTrash: () =>
+    req<{ deletedIds: string[]; deletedCollectionIds?: string[] }>('/api/assets/trash', {
+      method: 'DELETE',
+    }),
+  cropAsset: (id: string, box: CropBox) =>
+    req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/crop`, {
+      method: 'POST',
+      body: JSON.stringify(box),
+    }),
+  skipCropAsset: (id: string) =>
+    req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/crop/skip`, { method: 'POST' }),
+  restoreCropAsset: (id: string) =>
+    req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/crop/restore`, { method: 'POST' }),
+
+  createCollection: (
+    name: string,
+    parentId: string | null,
+    datasetType: DatasetType = 'normal'
+  ) =>
+    req<CollectionItem>('/api/collections', {
+      method: 'POST',
+      body: JSON.stringify({ name, parentId, datasetType }),
+    }),
+  createCollectionFromSelection: (assetIds: string[], name: string, parentId: string | null) =>
+    req<{ collection: CollectionItem; assets: MediaAsset[] }>(
+      '/api/collections/from-selection',
+      {
+        method: 'POST',
+        body: JSON.stringify({ assetIds, name, parentId }),
+      }
+    ),
+  patchCollection: (
+    id: string,
+    patch: Partial<{
+      name: string;
+      parentId: string | null;
+      favorite: boolean;
+      expanded: boolean;
+      datasetType: DatasetType;
+      triggerWord: string;
+      scheme: DatasetScheme;
+      captionMode: CaptionMode;
+    }>
+  ) =>
+    req<CollectionItem>(`/api/collections/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteCollection: (id: string) =>
+    req<{ trashedIds: string[]; trashedAssetIds?: string[]; trashedAt?: number }>(
+      `/api/collections/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+  restoreCollection: (id: string) =>
+    req<{ restoredCollectionIds: string[]; restoredAssetIds: string[] }>(
+      `/api/collections/${encodeURIComponent(id)}/restore`,
+      {
+        method: 'POST',
+      }
+    ),
+  transferCollectionAssets: (
+    sourceCollectionId: string,
+    body: {
+      targetCollectionId: string | null;
+      mode: 'copy' | 'move';
+      includeSubcollections?: boolean;
+    }
+  ) =>
+    req<{ assets: MediaAsset[]; skipped: number; mode: 'copy' | 'move' }>(
+      `/api/collections/${encodeURIComponent(sourceCollectionId)}/transfer`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  exportCollectionZip: (id: string, prependTrigger: boolean) =>
+    req<{
+      filename: string;
+      downloadUrl: string;
+      manifestPath: string;
+      itemCount: number;
+      layout?: 'flat' | 'start-end';
+      sizeBytes: number;
+    }>(`/api/collections/${encodeURIComponent(id)}/export`, {
+      method: 'POST',
+      body: JSON.stringify({ prependTrigger }),
+    }),
+
+  upscaleAssets: (assetIds: string[], scale: '2x' | '4x' = '2x', quiet = false) =>
+    req<{ updated: MediaAsset[]; engine: string; message: string }>('/api/ops/upscale', {
+      method: 'POST',
+      body: JSON.stringify({ assetIds, scale, allowLocalFallback: true, quiet }),
+    }),
+  startUpscaleJob: (assetIds: string[], scale: '2x' | '4x' = '2x') =>
+    req<UpscaleJobState>('/api/ops/upscale/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ assetIds, scale, allowLocalFallback: false }),
+    }),
+  getUpscaleJob: () => req<{ job: UpscaleJobState | null }>('/api/ops/upscale/jobs/current'),
+  cancelUpscaleJob: () =>
+    req<{ job: UpscaleJobState | null }>('/api/ops/upscale/jobs/cancel', { method: 'POST' }),
+  captionAssets: (assetIds: string[], modelName?: string, mode: CaptionMode = 'long') =>
+    req<{ updated: MediaAsset[]; offline: boolean; serverUrl?: string; message: string }>(
+      '/api/ops/caption',
+      {
+        method: 'POST',
+        body: JSON.stringify({ assetIds, modelName, mode }),
+      }
+    ),
+  autoCropAssets: (assetIds: string[]) =>
+    req<{ updated: MediaAsset[]; presets: Record<string, string>; message: string }>(
+      '/api/ops/auto-crop',
+      {
+        method: 'POST',
+        body: JSON.stringify({ assetIds }),
+      }
+    ),
+
+  testServer: (id: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  toggleServerPower: (id: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/power`, { method: 'POST' }),
+  selectServer: (id: string) =>
+    req<ServerInstance[]>(`/api/servers/${encodeURIComponent(id)}/select`, { method: 'POST' }),
+  addServer: (input: {
+    kind: ServerKind;
+    name: string;
+    url: string;
+    gpu?: string;
+    modelName?: string;
+    autoStopIdle?: boolean;
+    token?: string;
+    password?: string;
+    activate?: boolean;
+    config?: Record<string, unknown>;
+  }) =>
+    req<ServerInstance>('/api/servers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateServer: (
+    id: string,
+    patch: Partial<ServerInstance> & {
+      token?: string;
+      clearToken?: boolean;
+      password?: string;
+      clearPassword?: boolean;
+      config?: Record<string, unknown>;
+    }
+  ) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteServer: (id: string) =>
+    req<ServerInstance[]>(`/api/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  getGpuCatalog: () => req<ModalGpuOption[]>('/api/servers/gpu-catalog'),
+  getColabCatalog: () => req<ColabAcceleratorOption[]>('/api/servers/colab-catalog'),
+
+  getTrainingSchema: (serverId?: string) =>
+    req<{
+      online: boolean;
+      serverId: string;
+      serverName: string;
+      families: TrainingFamilyOption[];
+    }>(
+      serverId
+        ? `/api/training/schema?server_id=${encodeURIComponent(serverId)}`
+        : '/api/training/schema'
+    ),
+
+  enqueueTrainingJob: (input: TrainingEnqueueInput) =>
+    req<TrainingJob>('/api/training/jobs', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  approveTrainingTest: (jobId: string) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/approve-test`, {
+      method: 'POST',
+    }),
+  continueTrainingJob: (jobId: string, extraEpochs: number, serverId?: string) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/continue`, {
+      method: 'POST',
+      body: JSON.stringify(serverId ? { extraEpochs, serverId } : { extraEpochs }),
+    }),
+  stopTrainingJob: (jobId: string) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/stop`, {
+      method: 'POST',
+    }),
+  patchTrainingJobShutdown: (jobId: string, enabled: boolean) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/shutdown`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  retryTrainingJob: (jobId: string) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: 'POST',
+    }),
+  deleteTrainingJob: (jobId: string) =>
+    req<{ deleted: string }>(`/api/training/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    }),
+  getRemoteTrainingRuns: (includeHistory = true, manual = false) =>
+    req<RemoteTrainingSnapshot>(
+      `/api/training/remote-runs?include_history=${includeHistory ? 'true' : 'false'}&manual=${manual ? 'true' : 'false'}`
+    ),
+  stopRemoteTrainingRun: (serverId: string) =>
+    req<{ ok: boolean; serverId: string }>(
+      `/api/training/remote-runs/${encodeURIComponent(serverId)}/stop`,
+      { method: 'POST' }
+    ),
+  deleteRemoteTrainingRun: (serverId: string, runId: string) =>
+    req<{ deleted: string; serverId: string }>(
+      `/api/training/remote-runs/${encodeURIComponent(serverId)}/${encodeURIComponent(runId)}`,
+      { method: 'DELETE' }
+    ),
+  getHfBackupConfig: () => req<HfBackupConfig>('/api/training/hf-config'),
+  getHfDownloadToken: () => req<{ token: string }>('/api/training/hf-config/token'),
+  updateHfBackupConfig: (patch: import('../types/flow').HfBackupConfigPatch) =>
+    req<HfBackupConfig>('/api/training/hf-config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  syncHfTokenToHost: (serverId?: string, sshHost?: string) =>
+    req<NonNullable<HfBackupConfig['tokenSync']>>('/api/training/hf-config/sync-token', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(serverId ? { serverId } : {}),
+        ...(sshHost ? { sshHost } : {}),
+      }),
+    }),
+  getTrainingJobLogs: (jobId: string, since = 0, refresh = false) =>
+    req<import('../types/flow').TrainingJobLogsResponse>(
+      `/api/training/jobs/${encodeURIComponent(jobId)}/logs?since=${Math.max(0, Math.floor(since))}&refresh=${refresh ? 'true' : 'false'}`
+    ),
+  uploadTrainingJobToHf: (
+    jobId: string,
+    executor: 'auto' | 'modal-cpu' | 'fizgig-host' = 'auto',
+    targetLora?: string
+  ) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/upload-hf`, {
+      method: 'POST',
+      body: JSON.stringify({
+        executor,
+        ...(targetLora !== undefined ? { targetLora } : {}),
+      }),
+    }),
+
+  createAgentSession: (model = 'Gemini 2.5 Pro') =>
+    req<AgentSession>('/api/agent/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    }),
+  patchAgentSession: (id: string, patch: { model?: string; title?: string }) =>
+    req<AgentSession>(`/api/agent/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  sendAgentMessage: (
+    sessionId: string,
+    text: string,
+    selectedIds: string[],
+    activeCollectionId: string | null
+  ) =>
+    req<{ userMessage: AgentMessage; agentMessage: AgentMessage }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, selectedIds, activeCollectionId }),
+      }
+    ),
+
+  listPairingProjects: () => req<PairingProjectSummary[]>('/api/pairing'),
+  getPairingState: (collectionId: string) =>
+    req<PairingState>(`/api/pairing/${encodeURIComponent(collectionId)}`),
+  addPairingPoolAssets: (collectionId: string, side: PairingSide, assetIds: string[]) =>
+    req<PairingState>(`/api/pairing/${encodeURIComponent(collectionId)}/pool/assets`, {
+      method: 'POST',
+      body: JSON.stringify({ side, assetIds }),
+    }),
+  addPairingPoolFromCollection: (
+    collectionId: string,
+    side: PairingSide,
+    sourceCollectionId: string
+  ) =>
+    req<PairingState>(`/api/pairing/${encodeURIComponent(collectionId)}/pool/collection`, {
+      method: 'POST',
+      body: JSON.stringify({ side, sourceCollectionId }),
+    }),
+  uploadPairingPoolFiles: (
+    collectionId: string,
+    side: PairingSide,
+    files: FileList | File[]
+  ) => {
+    const fd = new FormData();
+    fd.append('side', side);
+    Array.from(files).forEach((f) => fd.append('files', f));
+    return req<{ uploaded: MediaAsset[]; state: PairingState }>(
+      `/api/pairing/${encodeURIComponent(collectionId)}/pool/upload`,
+      {
+        method: 'POST',
+        body: fd,
+      }
+    );
+  },
+  removePairingPoolAsset: (collectionId: string, side: PairingSide, assetId: string) =>
+    req<PairingState>(
+      `/api/pairing/${encodeURIComponent(collectionId)}/pool/${side}/${encodeURIComponent(assetId)}`,
+      { method: 'DELETE' }
+    ),
+  createPairingPair: (
+    collectionId: string,
+    startAssetId: string,
+    endAssetId: string,
+    instruction = ''
+  ) =>
+    req<PairingState>(`/api/pairing/${encodeURIComponent(collectionId)}/pairs`, {
+      method: 'POST',
+      body: JSON.stringify({ startAssetId, endAssetId, instruction }),
+    }),
+  updatePairingPair: (collectionId: string, pairId: string, instruction: string) =>
+    req<PairingState>(
+      `/api/pairing/${encodeURIComponent(collectionId)}/pairs/${encodeURIComponent(pairId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ instruction }),
+      }
+    ),
+  deletePairingPair: (collectionId: string, pairId: string) =>
+    req<PairingState>(
+      `/api/pairing/${encodeURIComponent(collectionId)}/pairs/${encodeURIComponent(pairId)}`,
+      { method: 'DELETE' }
+    ),
+
+  scanImportSources: () => req<ImportScanResult>('/api/import/scan'),
+  executeImport: (payload: ImportExecutePayload) =>
+    req<{
+      collectionsCreated: number;
+      assetsImported: number;
+      skippedFiles: number;
+      trainingJobsImported: number;
+      serversImported: number;
+      message: string;
+      workspace: WorkspaceSnapshot;
+    }>('/api/import/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};
+
+export function subscribeWorkspaceEvents(
+  onEvent: (ev: WorkspaceEvent) => void,
+  onReconnect?: () => void
+): () => void {
+  const es = new EventSource('/api/events');
+  const types = [
+    'asset.created',
+    'asset.updated',
+    'collection.updated',
+    'pairing.updated',
+    'server.updated',
+    'training.updated',
+    'training.deleted',
+    'upscale.progress',
+    'toast',
+  ];
+  const handlers: Array<[string, EventListener]> = [];
+  for (const t of types) {
+    const fn: EventListener = (raw) => {
+      try {
+        const parsed = JSON.parse((raw as MessageEvent).data) as WorkspaceEvent;
+        onEvent(parsed);
+      } catch {
+        // ignore malformed sse payload
+      }
+    };
+    es.addEventListener(t, fn);
+    handlers.push([t, fn]);
+  }
+  let hadError = false;
+  const onError = () => {
+    hadError = true;
+  };
+  const onOpen = () => {
+    if (hadError) {
+      hadError = false;
+      onReconnect?.();
+    }
+  };
+  es.addEventListener('error', onError);
+  es.addEventListener('open', onOpen);
+  return () => {
+    handlers.forEach(([t, fn]) => es.removeEventListener(t, fn));
+    es.removeEventListener('error', onError);
+    es.removeEventListener('open', onOpen);
+    es.close();
+  };
+}

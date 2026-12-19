@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
-import server as server_mod
 from tests.test_filters import make_png
 
 
@@ -45,24 +44,6 @@ class CaptionStub:
         self.httpd.server_close()
 
 
-@pytest.fixture
-def caption_stub():
-    stub = CaptionStub()
-    try:
-        yield stub
-    finally:
-        stub.close()
-
-
-@pytest.fixture(autouse=True)
-def fresh_manager(monkeypatch):
-    """Isolate the module-level JobManager (and any real in-flight jobs)
-    between tests."""
-    monkeypatch.setattr(server_mod.manager, "jobs", {})
-    monkeypatch.setattr(server_mod.manager, "server", None)
-    monkeypatch.setattr(server_mod.manager, "server_refcount", 0)
-
-
 @pytest.fixture(autouse=True)
 def no_chrome_relay(monkeypatch):
     """The chrome relay opens real browser windows on macOS — no test may do
@@ -72,6 +53,15 @@ def no_chrome_relay(monkeypatch):
     monkeypatch.setattr(chrome, "chrome_available", lambda: False)
     monkeypatch.setattr(google, "chrome_available", lambda: False)
     monkeypatch.setattr(gelbooru, "chrome_available", lambda: False)
+
+
+@pytest.fixture
+def caption_stub():
+    stub = CaptionStub()
+    try:
+        yield stub
+    finally:
+        stub.close()
 
 
 @pytest.fixture

@@ -68,52 +68,38 @@ from .upscale import (DEFAULT_COMFYUI_URL, ComfyUIClient, UpscaleOptions,
                       WorkflowTemplate, plan_upscale, upscale_dir)
 
 ROOT = Path(__file__).resolve().parent.parent
-START_STUDIO_HINT = (".venv/bin/python -m uvicorn server:app --host 127.0.0.1 "
-                     "--port 8000")
+START_STUDIO_HINT = (".venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 "
+                     "--port 8000（或执行 ./start.sh）")
 
 INSTRUCTIONS = (
-    "本地 LoRA 训练集工具链。两种用法：\n"
-    "1) 全自动（无需 web 服务）：ldp_fetch 采集 → ldp_caption 本地打标 → "
-    "ldp_normalize 几何整理 → ldp_upscale 放大到 _hr_src → 用户在 Crop 页裁剪到 _hr → "
-    "ldp_build 组装 → ldp_pack 生成 kohya 配置。"
-    "每个工具都返回受影响数据集的当前状态（stage/images/captioned）。\n"
-    "1a) 先选数据集 scheme：anime_character / real_person / style / scenery。"
-    "它决定 caption 省略什么、触发词是否有效、建议张数和步数；ldp_schemes 可看完整定义。\n"
-    "1b) 本地视频路线（动画截图）：ldp_frames 抽帧 → ldp_label 逐张审核标注 → "
-    "ldp_curate 按配额挑选 → ldp_normalize → ldp_caption → ldp_build → ldp_pack；"
-    "ldp_contact_sheet 出 12 张/屏的联系表（JPG + HTML）供审图，ldp_import 导入本地截图，"
-    "ldp_import_dataset 导入别处做好的 jpg+txt 成对数据集（导入即可继续裁剪/放大/打标/打包）。\n"
-    "1c) 视觉筛选：booru tag 命中不等于画面对题。需要判断表情/构图/是否分镜时，"
-    "必须调用 ldp_contact_sheet(inline=True) 查看实际图像，再用 ldp_label 标记 keep/reject，"
-    "最后 ldp_curate 落盘；不要只凭 meta.jsonl 的标签下结论。这条只用于离线全自动路线；"
-    "Studio 采集的最终保留/排除由用户在审核页完成，agent 不要代替人工审核。\n"
-    "1d) 误删撤回：离线数据集直接 ldp_restore；Web 审核批次用 studio_restore_review。"
-    "不要为恢复文件读源码、拼 shell mv；工具已经处理冲突、幂等与 labels verdict。\n"
-    "1e) i2i 配对：从两个已有采集建 i2i 用 studio_i2i_from_collections（source=raw|hr，"
-    "reuse_captions=True），再按需 studio_i2i_finalize、studio_i2i_caption(side=end)、"
-    "studio_i2i_build。编辑训练集用 studio_i2i_caption(mode=instruction) 写逐对指令，"
-    "先 analyze+dry_run 检查退化/超尺寸/拟写文本，再正式写入；不要用内容描述 caption。"
-    "如果裁剪后文件名冲突变成 0018_1.png，可用 studio_i2i_state 查看 "
-    "available，再 studio_i2i_add_pair 手动配对；不要手工复制 start/end 或绕过 MCP。\n"
-    "2) 带人工审核（需 Studio 在 127.0.0.1:8000 运行）：用户说采集/抓取/收集/补图时，"
-    "默认用 studio_create_job 建任务并停在审核门；人工在浏览器完成裁剪和最终确认。"
-    "只有用户明确说「全自动 / 跳过人工审核 / 无人值守」时才用 ldp_fetch 全流程；"
-    "agent 不得 approve、不得标记 crop-done，也不得自行改用 ldp_fetch 绕过审核。\n"
-    "3) 训练：连接 Fizgig 后用 studio_fizgig_* / studio_train_* 控制。"
-    "Fizgig 实例可用 studio_fizgig_instance_list / activate / update 直接查看、切换和改 URL；"
-    "Modal 的 GPU/auto_stop/min_containers 用 studio_modal_config_update，不必进设置页。"
-    "默认先入全局队列做低分辨率 test（0.25MP / 2 epochs）；test 完成停在 waiting_approval，"
-    "agent 必须把生成样例交给用户看，用户明确同意后才能 studio_train_approve 排正式训练。"
-    "开始训练会产生 GPU 费用；连接地址和代理令牌可用 studio_fizgig_instance_update 修改，不要向用户索要密码；"
-    "Fizgig 没有单独的登录密码。Modal 启动配置在「Modal 启动」，启停在侧边栏「后端控制」。\n"
-    "4) 全流程：多步任务优先用 studio_workflow_plan 创建节点 DAG（可选 dataset_pipeline 模板），"
-    "每个节点由独立子代理执行；旧环境才用 studio_workflow_start。"
-    "studio_modal_start 和 workflow 的 Modal 启动节点必须传 confirm_spend=true，"
-    "因为会启动付费 GPU。人工审核、裁剪仍必须由用户在 Web 完成；测试训练完成后的"
-    "人工确认也不可跳过，只有用户明确同意后才能 studio_workflow_node_gate、"
-    "studio_workflow_approve_test 或 "
-    "studio_train_approve。\n"
-    "数据集名只允许字母数字下划线连字符与中文；数据落在 data/raw/<名> 与 data/dataset/<名>。"
+    "Latent Forge 数据集流水线与 v2 工作区 MCP 工具。两层分工如下：\n"
+    "1) 离线引擎层（ldp_*，直接读写 data/raw/<名> 与 data/dataset/<名>，无需 web 后端）：\n"
+    "   - 自动采集流水线：ldp_fetch 采集 → ldp_caption 本地打标 → ldp_normalize 几何整理 → "
+    "ldp_upscale 放大到 _hr_src → ldp_build 组装 → ldp_pack 生成 kohya 配置；"
+    "ldp_schemes / ldp_presets 查看策略与底座预设。\n"
+    "   - 视频抽帧与精筛：ldp_frames 抽帧 → ldp_contact_sheet(inline=True) 视觉看图 → "
+    "ldp_label 逐张标注 → ldp_curate 按配额精选；误删用 ldp_restore，裁剪用 ldp_crop，"
+    "导入本地目录用 ldp_import / ldp_import_dataset，Google Flow 转换用 ldp_flow_convert。\n"
+    "   - 若要将离线产出的 data/raw/* 或 data/dataset/* 同步进新版 Web 工作区，"
+    "在 Studio 可达时调用 studio_import_scan 浏览并调用 studio_import_execute 导入。\n"
+    "2) Studio v2 工作区层（studio_*，需 FastAPI 后端运行于 http://127.0.0.1:8000）：\n"
+    "   - 工作区与集合：studio_workspace_summary 查看总览；studio_list_collections / "
+    "studio_create_collection / studio_update_collection / studio_delete_collection / "
+    "studio_transfer_collection 管理 T2I 与 I2I 集合 tree，studio_export_collection 导出 zip + manifest。\n"
+    "   - 素材与批量处理：studio_list_assets / studio_upload_assets / studio_update_asset / "
+    "studio_move_assets / studio_trash_assets / studio_crop_asset 管理资产；"
+    "studio_ops_upscale / studio_ops_caption / studio_ops_auto_crop 执行批量放大、打标与居中裁切。\n"
+    "   - I2I 图像配对：studio_pairing_list / studio_pairing_state 查看配对项目；"
+    "studio_pairing_add_pool / studio_pairing_remove_pool 管理 start/end 目标池；"
+    "studio_pairing_create_pair / studio_pairing_update_pair / studio_pairing_delete_pair "
+    "维护配对与编辑指令，完成后用 studio_export_collection 导出 start/ + end/ 结构包。\n"
+    "   - 服务节点与训练队列：studio_servers_list / studio_server_create / studio_server_update / "
+    "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
+    "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
+    "studio_train_queue / studio_train_enqueue / studio_train_continue / studio_train_control 管理训练队列；"
+    "默认先跑 0.25 MP 测试，测试样例必须展示给用户并获得明确同意后，"
+    "才能调用 studio_train_approve_test(confirm_user_approval=true) 推进正式训练。\n"
+    "3) 安全边界：破坏性的工作区全库重置与清空回收站仅保留在浏览器界面，不向 agent 暴露。"
 )
 
 
@@ -220,6 +206,7 @@ def _check_sources(sources: list[str]) -> list[str]:
 # ------------------------------------------------------- the stdio server
 
 def build_server(*, data: Path | None = None, studio: str | None = None,
+                 studio_up_override: bool | None = None,
                  flow_driver_factory=None,
                  flow_source_dir: Path | None = None) -> MCPServer:
     """Build the MCP server; ``studio`` is probed to decide which tools to expose.
@@ -236,12 +223,16 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
     # studio="" means "don't even ask": no probe, no connection error at startup
     probe = studio_url() if studio is None else studio
     client = StudioClient(probe or DEFAULT_STUDIO_URL)
-    studio_up = False
-    studio_detail = "未探测（--no-studio）"
-    if probe:
-        studio_up, studio_detail = client.reachable()
-    if not studio_up:
-        print(f"[mcp] 只注册 ldp_* 工具：{studio_detail}", file=sys.stderr, flush=True)
+    if studio_up_override is not None:
+        studio_up = bool(studio_up_override)
+        studio_detail = "in-process"
+    else:
+        studio_up = False
+        studio_detail = "未探测（--no-studio）"
+        if probe:
+            studio_up, studio_detail = client.reachable()
+        if not studio_up:
+            print(f"[mcp] 只注册 ldp_* 工具：{studio_detail}", file=sys.stderr, flush=True)
 
     server = MCPServer(
         name="latent-forge",
@@ -722,662 +713,770 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                         max_per_episode=max_per_episode, dry_run=dry_run)
         return {"ok": True, "name": name, **report, "dataset": card(name)}
 
-    # -- studio (only when the web backend answers) ----------------------
-    @tool("Studio（web 后端）是否可用，以及 studio_* 工具当前有没有注册。"
-                             "Studio 没跑时只有 ldp_* 工具可用。")
+    # -- studio v2 (only when FastAPI backend answers) ------------------
+    def _compact_asset(asset: dict) -> dict:
+        keys = (
+            "id", "title", "kind", "origin", "collectionId", "dimensions",
+            "aspectRatio", "numericRatio", "resolution", "upscaled",
+            "upscaleScale", "captionStatus", "caption", "cropBox",
+            "cropSkipped", "favorite", "trashed", "createdAt",
+        )
+        return {k: asset.get(k) for k in keys if k in asset}
+
+    def _descendant_collection_ids(collections: list[dict], root_id: str) -> list[str]:
+        children_map: dict[str, list[str]] = {}
+        known_ids: set[str] = set()
+        for col in collections:
+            cid = str(col.get("id") or "")
+            if col.get("trashed") or not cid:
+                continue
+            known_ids.add(cid)
+            pid = col.get("parentId")
+            if pid:
+                children_map.setdefault(str(pid), []).append(cid)
+        if root_id not in known_ids:
+            raise ValueError(f"未找到集合：{root_id}")
+        result: list[str] = []
+        queue = [root_id]
+        seen: set[str] = set()
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            result.append(cur)
+            queue.extend(children_map.get(cur, []))
+        return result
+
+    def _resolve_target_asset_ids(
+        asset_ids: list[str] | None,
+        collection_id: str | None,
+        *,
+        only_uncaptioned: bool = False,
+        only_unupscaled: bool = False,
+    ) -> list[str]:
+        if asset_ids:
+            return [str(aid) for aid in asset_ids if str(aid).strip()]
+        if not collection_id:
+            raise ValueError("必须提供 asset_ids 或 collection_id")
+        ws = client.workspace()
+        collections = ws.get("collections") or []
+        target_cols = set(_descendant_collection_ids(collections, collection_id))
+        paired_ids: set[str] = set()
+        for pair in ws.get("i2iPairs") or []:
+            if pair.get("collectionId") in target_cols:
+                for key in ("startAssetId", "endAssetId"):
+                    if pair.get(key):
+                        paired_ids.add(str(pair[key]))
+        resolved: list[str] = []
+        for asset in ws.get("assets") or []:
+            if asset.get("trashed") or asset.get("kind") != "image":
+                continue
+            aid = str(asset.get("id") or "")
+            if asset.get("collectionId") not in target_cols and aid not in paired_ids:
+                continue
+            if only_unupscaled and asset.get("upscaled"):
+                continue
+            if only_uncaptioned and asset.get("captionStatus") == "done":
+                continue
+            resolved.append(aid)
+        return resolved
+
+    @tool("Studio（FastAPI v2 后端）是否可用，以及 studio_* 工具当前有没有注册。"
+          "Studio 没跑时只有 ldp_* 工具可用。")
     def studio_status() -> dict:
         ok, detail = client.reachable() if probe else (False, studio_detail)
         return {
-            "reachable": ok, "url": client.base_url, "detail": detail,
+            "reachable": ok,
+            "url": client.base_url,
+            "detail": detail,
             "tools_registered": studio_up,
-            "hint": (f"Studio 未运行：在项目根目录执行 {START_STUDIO_HINT}，"
-                     "然后重启 MCP 客户端以加载 studio_* 工具")
-            if not studio_up else
-            "Studio 可用：任务会停在审核门，裁剪与最终确认只能由人工在浏览器完成；"
-            "agent 不提供 approve / crop-done 工具",
+            "hint": (
+                f"Studio 未运行：在项目根目录执行 {START_STUDIO_HINT}，"
+                "然后重启 MCP 客户端以加载 studio_* 工具"
+            ) if not studio_up else (
+                "Studio v2 可用：支持集合/素材/批量处理/I2I配对/服务节点/训练队列与离线导入桥接；"
+                "唤醒 Modal GPU 需 confirm_spend=true，正式训练批准需 confirm_user_approval=true"
+            ),
         }
 
     if studio_up:
-        @tool("画廊视图：数据集与进行中的任务（含阶段、进度、是否停在审核/已暂存）。")
-        def studio_list_datasets() -> list[dict]:
-            return client.list_datasets()
+        @tool("读取 Studio v2 工作区实时总览：项目标题、侧栏顺序、资产统计、"
+              "非回收站集合列表（含资产数与 I2I 配对数）、服务节点与训练队列摘要。")
+        def studio_workspace_summary() -> dict:
+            ws = client.workspace()
+            assets = ws.get("assets") or []
+            collections = ws.get("collections") or []
+            pairs = ws.get("i2iPairs") or []
+            servers = ws.get("servers") or []
+            jobs = ws.get("trainingJobs") or []
 
-        @tool("从两个已有采集创建 i2i 数据集：按同名文件自动配对，支持 raw 顶层或 _hr 放大图；"
-                         "reuse_captions=True 会复用源采集的 start/end caption。"
-                         "finalize=True 写入 start/end，build=True 同时组装 _control；"
-                         "build 需要 end caption 完整。")
-        def studio_i2i_from_collections(
-            name: str, start: str, end: str, trigger: str = "", scheme: str = "",
-            edit_instruction: str = "", caption_mode: str = "long",
-            source: str = "raw", reuse_captions: bool = True,
-            finalize: bool = False, build: bool = False,
-        ) -> dict:
-            if not name.strip() or name.strip() in {"start", "end"}:
-                raise ValueError("i2i 数据集名不能为空，也不能使用 start/end")
-            if source not in {"raw", "hr"}:
-                raise ValueError("source 只能是 raw 或 hr")
-            initial = client.create_i2i_from_collections({
-                "name": name.strip(), "start": start.strip(), "end": end.strip(),
-                "trigger": trigger, "scheme": scheme,
-                "edit_instruction": edit_instruction, "caption_mode": caption_mode,
-                "source": source, "reuse_captions": reuse_captions,
-            })
-            warnings = list(initial.get("warnings") or [])
-            created_pairs = len(initial.get("pairs") or [])
-            result = initial
-            finalized = bool(finalize or build)
-            if finalized:
-                result = {**initial, **client.finalize_i2i(name.strip())}
-            if build:
-                result = {**result, **client.build_i2i(name.strip())}
+            asset_counts_by_col: dict[str, int] = {}
+            active_assets = [a for a in assets if not a.get("trashed")]
+            for a in active_assets:
+                cid = a.get("collectionId")
+                if cid:
+                    asset_counts_by_col[cid] = asset_counts_by_col.get(cid, 0) + 1
+            pair_counts_by_col: dict[str, int] = {}
+            for p in pairs:
+                cid = p.get("collectionId")
+                if cid:
+                    pair_counts_by_col[cid] = pair_counts_by_col.get(cid, 0) + 1
+
             return {
-                **result, "name": name.strip(), "source": source,
-                "warnings": warnings, "created_pairs": created_pairs,
-                "finalized": finalized, "built": bool(build),
-                "next": ("已组装 i2i；可在队列中上传/训练" if build else
-                         "已写入 start/end；先补齐 end caption，再 studio_i2i_build"
-                         if finalized else
-                         "已自动配对；检查 warnings 后 studio_i2i_finalize，或重新调用并传 finalize=true"),
+                "projectTitle": ws.get("projectTitle"),
+                "sidebarOrder": ws.get("sidebarOrder"),
+                "assetCounts": {
+                    "total": len(assets),
+                    "active": len(active_assets),
+                    "trashed": len(assets) - len(active_assets),
+                    "upscaled": sum(1 for a in active_assets if a.get("upscaled")),
+                    "captioned": sum(1 for a in active_assets if a.get("captionStatus") == "done"),
+                },
+                "collections": [
+                    {
+                        "id": c.get("id"),
+                        "name": c.get("name"),
+                        "parentId": c.get("parentId"),
+                        "datasetType": c.get("datasetType"),
+                        "triggerWord": c.get("triggerWord"),
+                        "scheme": c.get("scheme"),
+                        "captionMode": c.get("captionMode"),
+                        "assetCount": asset_counts_by_col.get(c.get("id"), 0),
+                        "pairCount": pair_counts_by_col.get(c.get("id"), 0),
+                    }
+                    for c in collections
+                    if not c.get("trashed")
+                ],
+                "servers": [
+                    {
+                        "id": s.get("id"),
+                        "kind": s.get("kind"),
+                        "name": s.get("name"),
+                        "status": s.get("status"),
+                        "active": s.get("active"),
+                        "gpu": s.get("gpu"),
+                        "url": s.get("url"),
+                    }
+                    for s in servers
+                ],
+                "trainingJobs": [
+                    {
+                        "id": j.get("id"),
+                        "datasetId": j.get("datasetId"),
+                        "datasetName": j.get("datasetName"),
+                        "trainMode": j.get("trainMode"),
+                        "phase": j.get("phase"),
+                        "rank": j.get("rank"),
+                        "epochs": j.get("epochs"),
+                        "currentEpoch": j.get("currentEpoch"),
+                    }
+                    for j in jobs
+                ],
             }
 
-        @tool("把两个已有采集追加到已有 i2i 数据集（按同名文件配对）。"
-                         "source=raw|hr；reuse_captions=True 复用源 caption。"
-                         "如果裁剪后的文件因重名被导入为 0018_1.png，先看 studio_i2i_state，"
-                         "再用 studio_i2i_add_pair 手动配对，不要重建数据集。")
-        def studio_i2i_add_collections(
-            name: str, start: str, end: str, source: str = "raw",
-            reuse_captions: bool = True, finalize: bool = False,
+        @tool("列出工作区集合（含资产数、I2I 配对数、trigger/scheme/captionMode）；"
+              "可按 include_trashed 与 dataset_type (t2i|t2i_val|i2i|i2i_val) 过滤。")
+        def studio_list_collections(
+            include_trashed: bool = False, dataset_type: str = ""
         ) -> dict:
-            if source not in {"raw", "hr"}:
-                raise ValueError("source 只能是 raw 或 hr")
-            initial = client.add_i2i_collections(name, {
-                "start": start.strip(), "end": end.strip(), "source": source,
-                "reuse_captions": reuse_captions,
-            })
-            warnings = list(initial.get("warnings") or [])
-            created_pairs = len(initial.get("pairs") or [])
-            result = initial
-            if finalize:
-                result = {**initial, **client.finalize_i2i(name)}
-            return {**result, "name": name, "warnings": warnings,
-                    "created_pairs": created_pairs, "finalized": bool(finalize)}
-
-        @tool("手动添加一对 i2i：start/end 是 inbox 里的文件名，可以不同名（例如裁剪后"
-                         "的 0018_1.png 与 end/0018.png），但长宽比必须一致。"
-                         "finalize=True 会立即写入 start/end；否则之后再调用 studio_i2i_finalize。")
-        def studio_i2i_add_pair(name: str, start: str, end: str,
-                                finalize: bool = False) -> dict:
-            if not start.strip() or not end.strip():
-                raise ValueError("start/end 不能为空")
-            result = client.add_i2i_pair(name, start.strip(), end.strip())
-            if finalize:
-                result = {**result, **client.finalize_i2i(name)}
-            return {**result, "name": name, "finalized": bool(finalize),
-                    "next": "已写入 start/end；补齐 end caption 后 studio_i2i_build"
-                    if finalize else "检查配对后再 studio_i2i_finalize"}
-
-        @tool("从 i2i 的 start/end inbox 删除一个未配对文件；用于清理裁剪前的旧图"
-                         "（例如换掉尺寸错误的 0018.png）。已配对的文件用 studio_i2i_remove_pair。")
-        def studio_i2i_remove_inbox(name: str, side: str, file: str) -> dict:
-            if side not in {"start", "end"}:
-                raise ValueError("side 只能是 start 或 end")
-            return client.remove_i2i_inbox(name, side, file)
-
-        @tool("解除一个 i2i 配对（pair_id 形如 0001），随后可重新 import 或 add_pair。")
-        def studio_i2i_remove_pair(name: str, pair_id: str) -> dict:
-            return client.remove_i2i_pair(name, pair_id)
-
-        @tool("读取 i2i 配对状态：start/end 可用数、已配对数、finalize 与 caption 状态、warnings。")
-        def studio_i2i_state(name: str) -> dict:
-            return client.i2i_state(name)
-
-        @tool("把 i2i 配对写入 start/end（完成配对）。")
-        def studio_i2i_finalize(name: str) -> dict:
-            return client.finalize_i2i(name)
-
-        @tool("处理 i2i caption：普通模式启动 JoyCaption 任务（side=both|start|end）；"
-              "mode=instruction 时同步写入逐对编辑指令，不走模型，可 analyze/dry_run。")
-        def studio_i2i_caption(name: str, side: str = "end", mode: str = "long",
-                               force: bool = False,
-                               instructions: dict[str, str] | None = None,
-                               template_pool: list[str] | None = None,
-                               per_template: dict[str, list[str]] | None = None,
-                               assignment: dict[str, str] | None = None,
-                               keep_clause_prob: float = 0.6,
-                               seed: int = 42,
-                               max_words: int = 20,
-                               language: str = "en",
-                               banned_words: list[str] | None = None,
-                               analyze: bool = False,
-                               dry_run: bool = False,
-                               skip_degenerate: bool = False,
-                               preview_pairs: list[str] | None = None) -> dict:
-            if side not in {"both", "start", "end"}:
-                raise ValueError("side 只能是 both/start/end")
-            if mode == "instruction":
-                return client.caption_i2i(name, {
-                    "side": side, "mode": mode, "force": force,
-                    "instructions": instructions or {},
-                    "template_pool": template_pool or [],
-                    "per_template": per_template or {},
-                    "assignment": assignment or {},
-                    "keep_clause_prob": keep_clause_prob,
-                    "seed": seed, "max_words": max_words,
-                    "language": language, "banned_words": banned_words or [],
-                    "analyze": analyze, "dry_run": dry_run,
-                    "skip_degenerate": skip_degenerate,
-                    "preview_pairs": preview_pairs or [],
+            valid_types = {"t2i", "t2i_val", "i2i", "i2i_val"}
+            if dataset_type and dataset_type not in valid_types:
+                raise ValueError("dataset_type 只能是 t2i / t2i_val / i2i / i2i_val")
+            ws = client.workspace()
+            assets = ws.get("assets") or []
+            pairs = ws.get("i2iPairs") or []
+            asset_counts: dict[str, int] = {}
+            for a in assets:
+                if not a.get("trashed") and a.get("collectionId"):
+                    cid = a["collectionId"]
+                    asset_counts[cid] = asset_counts.get(cid, 0) + 1
+            pair_counts: dict[str, int] = {}
+            for p in pairs:
+                cid = p.get("collectionId")
+                if cid:
+                    pair_counts[cid] = pair_counts.get(cid, 0) + 1
+            items = []
+            for c in ws.get("collections") or []:
+                if not include_trashed and c.get("trashed"):
+                    continue
+                if dataset_type and c.get("datasetType") != dataset_type:
+                    continue
+                items.append({
+                    **c,
+                    "assetCount": asset_counts.get(c.get("id"), 0),
+                    "pairCount": pair_counts.get(c.get("id"), 0),
                 })
-            return client.caption_i2i(name, {"side": side, "mode": mode, "force": force})
+            return {"count": len(items), "collections": items}
 
-        @tool("回滚最近一次 mode=instruction 写入的 i2i 逐对指令（读取 _i2i/instruction.prev.json）。")
-        def studio_i2i_instruction_rollback(name: str) -> dict:
-            return client.request("POST", f"/api/datasets/{name}/i2i/instruction/rollback")
-
-        @tool("组装 i2i 数据集：end 写到 image_dir，start 写到 _control，并生成 txt/清单。")
-        def studio_i2i_build(name: str) -> dict:
-            return client.build_i2i(name)
-
-        @tool("创建采集+流水线任务（带人工审核）。sources 是数据源名列表，tags 是共享关键词，"
-                                 "tags_by_source 可给单个源单独关键词。preset 选训练底座（决定几何整理与桶参数），"
-                                 "upscale=True 则在打标后自动跑放大步。任务会停在审核门，返回 job_id 供轮询。")
-        def studio_create_job(name: str, sources: list[str], tags: str, limit: int = 10,
-                              ratings: str = "g,s", mode: str = "long", trigger: str = "",
-                              preset: str = "", scheme: str = "",
-                              upscale: bool = False, min_size: int = 512,
-                              tags_by_source: dict[str, str] | None = None) -> dict:
-            specs = [{"name": n, "tags": (tags_by_source or {}).get(n) or tags}
-                     for n in _check_sources(sources)]
-            result = client.create_job({
-                "name": name, "sources": specs, "limit": limit, "ratings": ratings,
-                "mode": mode, "trigger": trigger, "preset": preset, "scheme": scheme,
-                "upscale": upscale, "min_size": min_size,
+        @tool("创建集合（支持 dataset_type=t2i|t2i_val|i2i|i2i_val 与 parent_id）；"
+              "非 i2i 训练集可同时传 asset_ids 直接从选中资产建集。")
+        def studio_create_collection(
+            name: str,
+            dataset_type: str = "t2i",
+            parent_id: str | None = None,
+            asset_ids: list[str] | None = None,
+        ) -> dict:
+            if dataset_type not in {"t2i", "t2i_val", "i2i", "i2i_val"}:
+                raise ValueError("dataset_type 只能是 t2i / t2i_val / i2i / i2i_val")
+            if asset_ids:
+                if dataset_type == "i2i":
+                    raise ValueError(
+                        "I2I 集合请先创建集合再用 studio_pairing_add_pool 装入 start/end 池"
+                    )
+                return client.create_collection_from_selection({
+                    "name": name,
+                    "assetIds": list(asset_ids),
+                    "parentId": parent_id,
+                    "datasetType": dataset_type,
+                })
+            return client.create_collection({
+                "name": name,
+                "parentId": parent_id,
+                "datasetType": dataset_type,
             })
-            return {**result, "name": name,
-                    "next": "轮询 studio_job_status；状态到 review 后调用 studio_review "
-                            "把清单交给用户，并在浏览器里完成裁剪与最终确认；"
-                            "agent 不要 approve 或标记 crop-done"}
 
-        @tool("进行中的任务列表（id / 名称 / 阶段 / 状态）。")
-        def studio_list_jobs() -> list[dict]:
-            return client.list_jobs()
+        @tool("更新集合名称、父集合、dataset_type (t2i|t2i_val|i2i|i2i_val)、trigger_word、scheme、"
+              "caption_mode (long|short|tags) 或 favorite。")
+        def studio_update_collection(
+            collection_id: str,
+            name: str | None = None,
+            parent_id: str | None = None,
+            dataset_type: str | None = None,
+            trigger_word: str | None = None,
+            scheme: str | None = None,
+            caption_mode: str | None = None,
+            favorite: bool | None = None,
+        ) -> dict:
+            if dataset_type is not None and dataset_type not in {"t2i", "t2i_val", "i2i", "i2i_val"}:
+                raise ValueError("dataset_type 只能是 t2i / t2i_val / i2i / i2i_val")
+            if scheme is not None and scheme not in {
+                "anime_character", "real_person", "style", "scenery"
+            }:
+                raise ValueError(
+                    "scheme 只能是 anime_character / real_person / style / scenery"
+                )
+            if caption_mode is not None and caption_mode not in {"long", "short", "tags"}:
+                raise ValueError("caption_mode 只能是 long / short / tags")
+            body = {
+                key: value
+                for key, value in (
+                    ("name", name),
+                    ("parentId", parent_id),
+                    ("datasetType", dataset_type),
+                    ("triggerWord", trigger_word),
+                    ("scheme", scheme),
+                    ("captionMode", caption_mode),
+                    ("favorite", favorite),
+                )
+                if value is not None
+            }
+            if not body:
+                raise ValueError("至少提供一个要更新的字段")
+            return client.patch_collection(collection_id, body)
 
-        @tool("单个任务状态：status（queued/running/review/done/error/canceled）、stage、"
-                                 "progress、crop_done、以及 since 之后的事件日志（进度、错误原因）。")
-        def studio_job_status(job_id: str, since: int = 0) -> dict:
-            return client.job(job_id, since=since)
+        @tool("软删除集合（含子集合标记 trashed=1，资产保留在未分组库中）。")
+        def studio_delete_collection(collection_id: str) -> dict:
+            return client.delete_collection(collection_id)
 
-        @tool("审核门当前这一轮的图片清单：文件名、尺寸、是否已裁剪、分级与标签，"
-                                 "以及裁剪门状态（crop_done）和 rejected。人工在浏览器里看图、裁剪并"
-                                 "最终确认；agent 可以辅助 studio_reject_review / studio_restore_review，"
-                                 "但不能 approve 或跳过裁剪门。")
-        def studio_review(job_id: str) -> dict:
-            return {"job_id": job_id, **client.review(job_id)}
+        @tool("在集合之间批量复制或移动全部素材（mode=copy|move；支持 include_subcollections）。"
+              "target_collection_id 省略/None 表示移回未归类库（仅 move）。")
+        def studio_transfer_collection(
+            source_collection_id: str,
+            target_collection_id: str | None = None,
+            mode: str = "copy",
+            include_subcollections: bool = True,
+        ) -> dict:
+            if mode not in {"copy", "move"}:
+                raise ValueError("mode 只能是 copy 或 move")
+            return client.transfer_collection(
+                source_collection_id,
+                {
+                    "targetCollectionId": target_collection_id,
+                    "mode": mode,
+                    "includeSubcollections": bool(include_subcollections),
+                },
+            )
 
-        @tool("批量排除当前审核轮次的图片：files 为文件名列表。服务端会校验整批后移入 "
-                                 "_rejected/；需要撤回时直接调 studio_restore_review。")
-        def studio_reject_review(job_id: str, files: list[str]) -> dict:
+        @tool("按 AGENTS.md 规范导出集合 ZIP 与 SHA-256 sidecar manifest；"
+              "T2I 导出扁平 0000.<ext> + 0000.txt，I2I 导出 start/ + end/ 结构。")
+        def studio_export_collection(
+            collection_id: str, prepend_trigger: bool = True
+        ) -> dict:
+            return client.export_collection(
+                collection_id, prepend_trigger=prepend_trigger
+            )
+
+        @tool("查询并分页过滤工作区媒体资产（支持按 collection_id、未打标、未放大、收藏、回收站过滤）。")
+        def studio_list_assets(
+            collection_id: str | None = None,
+            include_trashed: bool = False,
+            only_uncaptioned: bool = False,
+            only_unupscaled: bool = False,
+            favorite_only: bool = False,
+            limit: int = 100,
+            offset: int = 0,
+        ) -> dict:
+            rows = client.list_assets()
+            filtered = []
+            for asset in rows:
+                if not include_trashed and asset.get("trashed"):
+                    continue
+                if collection_id is not None and asset.get("collectionId") != collection_id:
+                    continue
+                if only_uncaptioned and asset.get("captionStatus") == "done":
+                    continue
+                if only_unupscaled and asset.get("upscaled"):
+                    continue
+                if favorite_only and not asset.get("favorite"):
+                    continue
+                filtered.append(asset)
+            safe_offset = max(0, int(offset))
+            safe_limit = max(1, min(500, int(limit)))
+            page = [_compact_asset(a) for a in filtered[safe_offset:safe_offset + safe_limit]]
+            return {
+                "total": len(filtered),
+                "offset": safe_offset,
+                "limit": safe_limit,
+                "assets": page,
+            }
+
+        @tool("上传本机图片/视频文件到 Studio 工作区（可选指定 collection_id）。")
+        def studio_upload_assets(
+            files: list[str], collection_id: str | None = None
+        ) -> dict:
             if not files:
                 raise ValueError("files 不能为空")
-            return {"job_id": job_id, **client.reject_review(job_id, files)}
+            resolved_paths: list[Path] = []
+            for raw_path in files:
+                p = Path(raw_path).expanduser().resolve()
+                if not p.is_file():
+                    raise ValueError(f"文件不存在：{raw_path}")
+                resolved_paths.append(p)
+            return client.upload_assets(resolved_paths, collection_id=collection_id)
 
-        @tool("撤回当前审核轮次误删的图片。files 省略/空=恢复该轮全部 rejected；"
-                                 "只允许恢复 job.deleted 中记录的文件，不会覆盖活动文件。")
-        def studio_restore_review(job_id: str, files: list[str] | None = None) -> dict:
-            review = client.review(job_id)
-            target = files or review.get("rejected") or []
-            result = client.restore_review(job_id, target)
-            return {"job_id": job_id, "requested": target, **result}
-
-        @tool("补齐当前审核批次：保留已审核文件，按已排除数量重新抓取替换并再次停在审核门。"
-                                 "不提供 approve / crop-done；最终确认必须由人工在 Web 界面完成。")
-        def studio_refetch_review(job_id: str) -> dict:
-            return {"job_id": job_id,
-                    **client.submit_review(job_id, action="refetch")}
-
-        @tool("检查 Modal Fizgig 训练连接：是否已连接、GPU、当前 run、远端训练文件夹与输出。"
-                                 "连接信息可用 studio_fizgig_instance_update 修改；此工具不会返回代理令牌。")
-        def studio_fizgig_status() -> dict:
-            return client.fizgig()
-
-        @tool("只读列出全部 Fizgig 实例：当前实例、URL、是否有代理令牌、是否本地、"
-              "在线状态、GPU 设备与失败原因。永不返回明文 token。")
-        def studio_fizgig_instance_list() -> dict:
-            payload = client.fizgig_instances()
-            rows = []
-            for item in payload.get("instances") or []:
-                url = str(item.get("url") or "")
-                if not url:
-                    probe = {"reachable": False, "detail": "未填写 URL", "device": ""}
-                else:
-                    try:
-                        probe = client.test_fizgig_instance(str(item.get("id") or ""),
-                                                            timeout=15.0)
-                    except StudioError as exc:
-                        probe = {"reachable": False, "detail": str(exc), "device": ""}
-                reachable = bool(probe.get("reachable"))
-                rows.append({
-                    "id": str(item.get("id") or ""),
-                    "name": str(item.get("name") or ""),
-                    "url": url,
-                    "has_proxy_token": bool(item.get("has_proxy_token")),
-                    "is_local": _is_local_url(url),
-                    "reachable": reachable,
-                    "device": str(probe.get("device") or _device_from_detail(probe.get("detail") or "")),
-                    "error": "" if reachable else str(probe.get("detail") or ""),
-                })
-            return {"ok": True, "active_id": str(payload.get("active_id") or ""),
-                    "instances": rows}
-
-        @tool("切换当前 Fizgig 实例。先探测目标；失败时返回 instance_unreachable，"
-              "active_id 保持原值。成功后返回设备名。")
-        def studio_fizgig_instance_activate(instance_id: str) -> dict:
-            payload = client.fizgig_instances()
-            active_id = str(payload.get("active_id") or "")
-            target = next((item for item in payload.get("instances") or []
-                           if str(item.get("id") or "") == instance_id), None)
-            if target is None:
-                return {"ok": False, "error": "instance_not_found",
-                        "detail": f"实例 {instance_id} 不存在", "active_id": active_id}
-            try:
-                probe = client.test_fizgig_instance(instance_id, timeout=15.0)
-            except StudioError as exc:
-                return {"ok": False, "error": "instance_unreachable",
-                        "detail": str(exc), "active_id": active_id}
-            if not probe.get("reachable"):
-                return {"ok": False, "error": "instance_unreachable",
-                        "detail": str(probe.get("detail") or "实例不可达"),
-                        "active_id": active_id}
-            client.select_fizgig_instance(instance_id)
-            try:
-                after = client.test_fizgig_instance(instance_id, timeout=15.0)
-            except StudioError as exc:
-                after = {"reachable": False, "detail": str(exc)}
-            if not after.get("reachable"):
-                if active_id:
-                    try:
-                        client.select_fizgig_instance(active_id)
-                    except StudioError:
-                        pass
-                return {"ok": False, "error": "instance_unreachable",
-                        "detail": str(after.get("detail") or "切换后探测失败"),
-                        "active_id": active_id}
-            return {"ok": True, "active_id": instance_id, "reachable": True,
-                    "device": str(after.get("device")
-                                  or _device_from_detail(after.get("detail") or ""))}
-
-        @tool("更新一个 Fizgig 实例的 URL 或代理令牌，写后立即探测并返回结果。"
-              "clear_proxy_token=true 清除令牌；token 只回布尔。")
-        def studio_fizgig_instance_update(instance_id: str, url: str | None = None,
-                                          proxy_token: str | None = None,
-                                          clear_proxy_token: bool = False) -> dict:
-            payload = client.fizgig_instances()
-            target = next((item for item in payload.get("instances") or []
-                           if str(item.get("id") or "") == instance_id), None)
-            if target is None:
-                return {"ok": False, "error": "instance_not_found",
-                        "detail": f"实例 {instance_id} 不存在"}
-            if url is not None and str(url).lower().startswith("https://") and _is_local_url(url):
-                return {"ok": False, "error": "invalid_url",
-                        "detail": "本地/隧道地址应使用 http://，不要用 https://127.0.0.1"}
-            body: dict = {}
-            if url is not None:
-                body["url"] = url
-            if clear_proxy_token:
-                body["proxy_token"] = ""
-            elif proxy_token is not None:
-                body["proxy_token"] = proxy_token
-            if body:
-                try:
-                    payload = client.update_fizgig_instance(instance_id, body)
-                except StudioError as exc:
-                    return {"ok": False, "error": "instance_update_failed",
-                            "detail": str(exc)}
-                target = next((item for item in payload.get("instances") or []
-                               if str(item.get("id") or "") == instance_id), target)
-            try:
-                probe = client.test_fizgig_instance(instance_id, timeout=15.0)
-            except StudioError as exc:
-                probe = {"reachable": False, "detail": str(exc), "device": ""}
-            return {
-                "ok": True,
-                "instance_id": instance_id,
-                "url": str(target.get("url") or ""),
-                "has_proxy_token": bool(target.get("has_proxy_token")),
-                "probe": {
-                    "reachable": bool(probe.get("reachable")),
-                    "device": str(probe.get("device")
-                                  or _device_from_detail(probe.get("detail") or "")),
-                    "detail": str(probe.get("detail") or ""),
-                },
-            }
-
-        @tool("把已组装的 Studio 数据集打包上传到已连接的 Fizgig。name 是本地数据集名。")
-        def studio_fizgig_upload(name: str) -> dict:
-            return client.upload_fizgig_dataset(name)
-
-        @tool("读取 Fizgig 当前训练 run 的状态和增量日志（since 传上次返回的 next）。")
-        def studio_fizgig_run(since: int = 0) -> dict:
-            return client.fizgig_run(since)
-
-        @tool("读取 Fizgig 当前训练 run 的状态和增量日志（studio_fizgig_run 的同义名）。")
-        def studio_fizgig_run_logs(since: int = 0) -> dict:
-            return client.fizgig_run(since)
-
-        @tool("停止 Fizgig 当前训练 run（已保存的 epoch/state 保留）。")
-        def studio_fizgig_stop() -> dict:
-            return client.stop_fizgig()
-
-        @tool("列出 Fizgig 输出目录中的 LoRA 与 epoch checkpoint（含下载 URL）。")
-        def studio_fizgig_outputs() -> dict:
-            return client.fizgig_outputs()
-
-        @tool("查看 Modal/Fizgig 运行时：配置是否完整、部署阶段、Fizgig 就绪状态、自动释放与 workflow hold。")
-        def studio_modal_status() -> dict:
-            return client.modal_status()
-
-        @tool("更新 Modal 启动配置：GPU、auto_stop、min_containers、scaledown_seconds。"
-              "GPU 必须在白名单内；常驻计费场景会返回 cost_note。")
-        def studio_modal_config_update(gpu: str | None = None,
-                                       auto_stop: bool | None = None,
-                                       min_containers: int | None = None,
-                                       scaledown_seconds: int | None = None) -> dict:
-            body = {key: value for key, value in {
-                "gpu": gpu, "auto_stop": auto_stop,
-                "min_containers": min_containers,
-                "scaledown_seconds": scaledown_seconds,
-            }.items() if value is not None}
-            return client.update_modal_config(body)
-
-        @tool("启动 Modal 部署并唤醒 Fizgig。会占用付费 GPU，必须由用户明确要求且 "
-              "confirm_spend=true；缺少确认时拒绝启动。")
-        def studio_modal_start(confirm_spend: bool = False) -> dict:
-            if not confirm_spend:
-                raise ValueError("启动 Modal 会产生 GPU 费用；用户明确同意后传 confirm_spend=true")
-            return client.start_modal()
-
-        @tool("停止 Modal 应用并释放 GPU；Modal Volume 中的模型、数据集和输出保留。")
-        def studio_modal_stop() -> dict:
-            return client.stop_modal()
-
-        @tool("查看全局训练队列：所有数据集共享一个队列，一次只跑一个 GPU run。"
-                                 "测试 run 完成后停在 waiting_approval，需用户看样例后确认。")
-        def studio_train_queue() -> dict:
-            return client.train_queue()
-
-        @tool("用 Studio 设置里选择的 Provider/模型，根据数据集内容线索（显式 trigger、"
-              "tags、非 instruction caption）生成多条 Fizgig 采样 prompt；i2i 编辑指令"
-              "不会当作 caption。返回 prompts 列表；不会启动 GPU 训练。")
-        def studio_train_sample_prompts(dataset: str, count: int = 4,
-                                        trigger: str = "", mode: str = "test",
-                                        direction: str = "") -> dict:
-            return client.generate_sample_prompts({
-                "dataset": dataset, "count": count, "trigger": trigger,
-                "mode": mode, "direction": direction,
-            })
-
-        @tool("把数据集加入全局训练队列。默认 strategy=test（低分辨率 0.25MP / 2 epochs，"
-                                 "完成后等待用户确认）；strategy=formal 直接排正式高分辨率训练。"
-                                 "train_mode=auto 按 dataset_info 的 type/control_dir 解析；"
-                                 "i2i 可用 control_dataset 指定远端控制集。"
-                                 "sample_reference_dataset / sample_reference_dir / sample_references "
-                                 "可指定多张采样参考图，sample_pairing=one_to_one|matrix|first_only，"
-                                 "sample_use_ref_captions=true 时优先读同名 .txt；dry_run=true "
-                                 "只返回解析结果/估算/plan，不创建 job、不上传参考图。"
-                                 "on_conflict=fail|suffix|overwrite（默认 fail）：同名输出已存在时"
-                                 "fail 拒绝、suffix 自动加 _2/_3 后缀、overwrite 仅在显式选择时"
-                                 "覆盖同名输出；返回值带 resolved_lora_name 与 conflict_resolution。")
-        def studio_train_enqueue(name: str, strategy: str = "test",
-                                 family: str = "", lora_name: str = "",
-                                 epochs: int = 0, megapixels: str = "",
-                                 test_epochs: int = 0, test_megapixels: str = "",
-                                 preset: str = "", sample_prompt: str = "",
-                                 sample_prompts: list[str] | None = None,
-                                 formal_epochs: int = 0,
-                                 formal_megapixels: str = "",
-                                 train_mode: str = "auto",
-                                 control_dataset: str = "",
-                                 edit_instruction: str = "",
-                                 sample_reference_dataset: str | None = None,
-                                 sample_reference_dir: str | None = None,
-                                 sample_references: list[str] | None = None,
-                                 sample_pairing: str = "one_to_one",
-                                 sample_use_ref_captions: bool = False,
-                                 sample_max_outputs: int = 12,
-                                 dry_run: bool = False,
-                                 on_conflict: str = "fail",
-                                 overrides: dict | None = None) -> dict:
-            body = {"name": name, "strategy": strategy, "family": family,
-                    "lora_name": lora_name, "megapixels": megapixels,
-                    "test_megapixels": test_megapixels,
-                    "preset": preset, "sample_prompt": sample_prompt,
-                    "sample_prompts": sample_prompts,
-                    "formal_megapixels": formal_megapixels,
-                    "train_mode": train_mode,
-                    "control_dataset": control_dataset,
-                    "edit_instruction": edit_instruction,
-                    "sample_pairing": sample_pairing,
-                    "sample_use_ref_captions": sample_use_ref_captions,
-                    "sample_max_outputs": sample_max_outputs,
-                    "on_conflict": on_conflict,
-                    "dry_run": dry_run}
-            if sample_reference_dataset is not None:
-                body["sample_reference_dataset"] = sample_reference_dataset
-            if sample_reference_dir is not None:
-                body["sample_reference_dir"] = sample_reference_dir
-            if sample_references is not None:
-                body["sample_references"] = sample_references
-            if overrides is not None:
-                body["overrides"] = overrides
-            if epochs:
-                body["epochs"] = epochs
-            if test_epochs:
-                body["test_epochs"] = test_epochs
-            if formal_epochs:
-                body["formal_epochs"] = formal_epochs
-            return client.enqueue_training(body)
-
-        @tool("通过一个 waiting_approval 的测试 run，安排正式高分辨率训练。"
-                                 "只有用户看过测试生成结果并明确同意后，传 "
-                                 "confirm_user_approval=true 才能调用。on_conflict=fail|suffix|overwrite "
-                                 "决定正式输出名已存在时拒绝、自动加后缀还是显式覆盖。")
-        def studio_train_approve(job_id: str, epochs: int = 0,
-                                 megapixels: str = "",
-                                 on_conflict: str = "fail",
-                                 confirm_user_approval: bool = False) -> dict:
-            if not confirm_user_approval:
-                raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
-            body = {"megapixels": megapixels, "on_conflict": on_conflict}
-            if epochs:
-                body["epochs"] = epochs
-            return client.approve_training(job_id, body)
-
-        @tool("续训一个正式训练 run：target_epochs 是续训后的总 epochs（不是新增量），"
-              "从 Fizgig 最新保存的 checkpoint 继续。mode=after_current 等当前 run 完成后再开始；"
-              "mode=now 会先停止当前 run，必须由用户明确确认并传 confirm_stop=true。"
-              "不会原地修改正在运行任务的 epochs，而是新增一个 continue 队列项。"
-              "不传 sample_* 时完整继承 parent job 的参考图、pairing、prompt 与采样频率；"
-              "传 sample_reference_dataset / sample_reference_dir / sample_references / "
-              "sample_pairing / sample_use_ref_captions / sample_max_outputs / "
-              "sample_prompts_exact / sample_every_n_epochs 时按新值重新解析本次采样。")
-        def studio_train_continue(job_id: str, target_epochs: int,
-                                  mode: str = "after_current",
-                                  confirm_stop: bool = False,
-                                  sample_reference_dataset: str | None = None,
-                                  sample_reference_dir: str | None = None,
-                                  sample_references: list[str] | None = None,
-                                  sample_pairing: str | None = None,
-                                  sample_use_ref_captions: bool | None = None,
-                                  sample_max_outputs: int | None = None,
-                                  sample_prompts: list[str] | None = None,
-                                  sample_prompts_exact: list[str] | None = None,
-                                  sample_every_n_epochs: int | None = None) -> dict:
-            if mode not in ("after_current", "now"):
-                raise ValueError("mode 只能是 after_current 或 now")
-            if mode == "now" and not confirm_stop:
-                raise ValueError("立即续训会中止当前 run；用户明确确认后传 confirm_stop=true")
+        @tool("更新单个资产的 title、caption、favorite 或 collection_id。")
+        def studio_update_asset(
+            asset_id: str,
+            title: str | None = None,
+            caption: str | None = None,
+            favorite: bool | None = None,
+            collection_id: str | None = None,
+        ) -> dict:
             body = {
-                "target_epochs": target_epochs,
-                "mode": mode,
-                "confirm_stop": confirm_stop,
+                key: value
+                for key, value in (
+                    ("title", title),
+                    ("caption", caption),
+                    ("favorite", favorite),
+                    ("collectionId", collection_id),
+                )
+                if value is not None
+            }
+            if not body:
+                raise ValueError("至少提供一个要更新的字段")
+            return client.patch_asset(asset_id, body)
+
+        @tool("将一组资产移动（mode=move）或复制（mode=copy，带 SHA-256 去重）到目标集合。")
+        def studio_move_assets(
+            asset_ids: list[str],
+            collection_id: str | None = None,
+            mode: str = "move",
+        ) -> dict:
+            if not asset_ids:
+                raise ValueError("asset_ids 不能为空")
+            if mode not in {"move", "copy"}:
+                raise ValueError("mode 只能是 move 或 copy")
+            if mode == "copy":
+                return client.copy_assets(asset_ids, collection_id)
+            return client.move_assets(asset_ids, collection_id)
+
+        @tool("将资产批量移入回收站（restore=False）或从回收站恢复（restore=True）。")
+        def studio_trash_assets(
+            asset_ids: list[str], restore: bool = False
+        ) -> dict:
+            if not asset_ids:
+                raise ValueError("asset_ids 不能为空")
+            if restore:
+                return client.restore_assets(asset_ids)
+            return client.trash_assets(asset_ids)
+
+        @tool("对单个资产执行百分比裁切（action=crop, x/y/w/h 为 0~100）、"
+              "跳过裁切（action=skip）或还原裁切前原图（action=restore）。")
+        def studio_crop_asset(
+            asset_id: str,
+            action: str = "crop",
+            x: float | None = None,
+            y: float | None = None,
+            w: float | None = None,
+            h: float | None = None,
+        ) -> dict:
+            if action not in {"crop", "skip", "restore"}:
+                raise ValueError("action 只能是 crop / skip / restore")
+            if action == "skip":
+                return client.skip_crop_asset(asset_id)
+            if action == "restore":
+                return client.restore_crop_asset(asset_id)
+            if x is None or y is None or w is None or h is None:
+                raise ValueError("action=crop 时必须提供 x, y, w, h（0~100 百分比）")
+            return client.crop_asset(asset_id, float(x), float(y), float(w), float(h))
+
+        @tool("批量放大资产（优先 ComfyUI SeedVR2，allow_local_fallback=True 时回退本地高质量重采样）；"
+              "可传 asset_ids 或传 collection_id 自动解析待放大图片。")
+        def studio_ops_upscale(
+            asset_ids: list[str] | None = None,
+            collection_id: str | None = None,
+            scale: str = "2x",
+            allow_local_fallback: bool = True,
+            only_unupscaled: bool = True,
+        ) -> dict:
+            if scale not in {"2x", "4x"}:
+                raise ValueError("scale 只能是 2x 或 4x")
+            targets = _resolve_target_asset_ids(
+                asset_ids, collection_id, only_unupscaled=only_unupscaled
+            )
+            if not targets:
+                return {"updated": [], "engine": "none", "message": "没有符合条件的待放大图片"}
+            return client.upscale_assets(
+                targets, scale=scale, allow_local_fallback=allow_local_fallback
+            )
+
+        @tool("批量 AI 打标（支持 mode=long|short|tags）；可指定 asset_ids 或 collection_id。")
+        def studio_ops_caption(
+            asset_ids: list[str] | None = None,
+            collection_id: str | None = None,
+            mode: str = "long",
+            model_name: str = "",
+            only_uncaptioned: bool = True,
+        ) -> dict:
+            if mode not in {"long", "short", "tags"}:
+                raise ValueError("mode 只能是 long / short / tags")
+            targets = _resolve_target_asset_ids(
+                asset_ids, collection_id, only_uncaptioned=only_uncaptioned
+            )
+            if not targets:
+                return {"updated": [], "engine": "none", "message": "没有符合条件的待打标图片"}
+            return client.caption_assets(
+                targets, model_name=model_name or None, mode=mode
+            )
+
+        @tool("按最接近的标准训练长宽比自动居中裁切一批图片；可指定 asset_ids 或 collection_id。")
+        def studio_ops_auto_crop(
+            asset_ids: list[str] | None = None,
+            collection_id: str | None = None,
+        ) -> dict:
+            targets = _resolve_target_asset_ids(asset_ids, collection_id)
+            if not targets:
+                return {"updated": [], "presets": {}, "message": "没有符合条件的待裁切图片"}
+            return client.auto_crop_assets(targets)
+
+        @tool("列出全部 I2I 配对项目（含 startPoolCount / endPoolCount / pairCount）。")
+        def studio_pairing_list() -> dict:
+            projects = client.list_pairing_projects()
+            return {"count": len(projects), "projects": projects}
+
+        @tool("读取指定 I2I 集合的配对工作台完整状态：startPool、endPool（含已配对可复用的 End）、pairs 与 endPairCounts。")
+        def studio_pairing_state(collection_id: str) -> dict:
+            return client.pairing_state(collection_id)
+
+        @tool("向 I2I 集合的 start 或 end 池装入素材（三选一：source_collection_id / asset_ids / files 本地路径）。")
+        def studio_pairing_add_pool(
+            collection_id: str,
+            side: str,
+            source_collection_id: str | None = None,
+            asset_ids: list[str] | None = None,
+            files: list[str] | None = None,
+        ) -> dict:
+            if side not in {"start", "end"}:
+                raise ValueError("side 只能是 start 或 end")
+            modes = sum(
+                bool(x) for x in (source_collection_id, asset_ids, files)
+            )
+            if modes != 1:
+                raise ValueError("source_collection_id、asset_ids、files 必须且只能提供其中一个")
+            if source_collection_id:
+                return client.pairing_add_pool_collection(
+                    collection_id, side, source_collection_id
+                )
+            if asset_ids:
+                return client.pairing_add_pool_assets(collection_id, side, asset_ids)
+            resolved_paths: list[Path] = []
+            for raw_path in files or []:
+                p = Path(raw_path).expanduser().resolve()
+                if not p.is_file():
+                    raise ValueError(f"文件不存在：{raw_path}")
+                resolved_paths.append(p)
+            return client.pairing_upload_pool_files(collection_id, side, resolved_paths)
+
+        @tool("从 I2I 集合的 start 或 end 池移出一个未配对素材。")
+        def studio_pairing_remove_pool(
+            collection_id: str, side: str, asset_id: str
+        ) -> dict:
+            if side not in {"start", "end"}:
+                raise ValueError("side 只能是 start 或 end")
+            return client.pairing_remove_pool_asset(collection_id, side, asset_id)
+
+        @tool("在 I2I 集合内配对一张 Start 图与一张 End 图（Start 集合内唯一，End 可被多个 Start 复用；校验 2% 长宽比容差），并可选写入编辑指令。")
+        def studio_pairing_create_pair(
+            collection_id: str,
+            start_asset_id: str,
+            end_asset_id: str,
+            instruction: str = "",
+        ) -> dict:
+            return client.pairing_create_pair(
+                collection_id, start_asset_id, end_asset_id, instruction=instruction
+            )
+
+        @tool("修改已有 I2I 配对的编辑指令（instruction）。")
+        def studio_pairing_update_pair(
+            collection_id: str, pair_id: str, instruction: str
+        ) -> dict:
+            return client.pairing_update_pair(collection_id, pair_id, instruction)
+
+        @tool("解除一条 I2I 配对；其他共享同一 End 的配对与 End 池记录保持不变。")
+        def studio_pairing_delete_pair(collection_id: str, pair_id: str) -> dict:
+            return client.pairing_delete_pair(collection_id, pair_id)
+
+        @tool("列出服务节点（Fizgig / Modal / ComfyUI / Caption）；可按 kind 过滤或附带 GPU 规格目录。")
+        def studio_servers_list(
+            kind: str = "", include_gpu_catalog: bool = False
+        ) -> dict:
+            if kind and kind not in {"fizgig", "modal", "comfyui", "caption"}:
+                raise ValueError("kind 只能是 fizgig / modal / comfyui / caption")
+            rows = client.list_servers()
+            if kind:
+                rows = [s for s in rows if s.get("kind") == kind]
+            out: dict = {"count": len(rows), "servers": rows}
+            if include_gpu_catalog:
+                out["gpuCatalog"] = client.gpu_catalog()
+            return out
+
+        @tool("添加服务节点实例（kind=fizgig|modal|comfyui|caption），创建后立即探测连通性。"
+              "返回结果中敏感令牌仅显示布尔值。")
+        def studio_server_create(
+            kind: str,
+            name: str,
+            url: str,
+            gpu: str | None = None,
+            model_name: str | None = None,
+            auto_stop_idle: bool | None = None,
+            token: str | None = None,
+            password: str | None = None,
+            activate: bool = True,
+            config: dict | None = None,
+        ) -> dict:
+            if kind not in {"fizgig", "modal", "comfyui", "caption"}:
+                raise ValueError("kind 只能是 fizgig / modal / comfyui / caption")
+            body = {
+                "kind": kind,
+                "name": name,
+                "url": url,
+                "activate": bool(activate),
             }
             for key, value in (
-                ("sample_reference_dataset", sample_reference_dataset),
-                ("sample_reference_dir", sample_reference_dir),
-                ("sample_references", sample_references),
-                ("sample_pairing", sample_pairing),
-                ("sample_use_ref_captions", sample_use_ref_captions),
-                ("sample_max_outputs", sample_max_outputs),
-                ("sample_prompts", sample_prompts),
-                ("sample_prompts_exact", sample_prompts_exact),
-                ("sample_every_n_epochs", sample_every_n_epochs),
+                ("gpu", gpu),
+                ("modelName", model_name),
+                ("autoStopIdle", auto_stop_idle),
+                ("token", token),
+                ("password", password),
+                ("config", config),
             ):
                 if value is not None:
                     body[key] = value
-            return client.continue_training(job_id, body)
+            return client.create_server(body)
 
-        @tool("停止全局队列中的某个训练 run（已保存的 epoch/state 保留）。")
-        def studio_train_stop(job_id: str) -> dict:
-            return client.stop_training(job_id)
-
-        @tool("重试队列中失败/中断/被停止的 run（会带 force 重新检查并启动）。")
-        def studio_train_retry(job_id: str) -> dict:
-            return client.retry_training(job_id)
-
-        @tool("读取测试/正式 run 的生成样例（Fizgig sample 图片 URL）。")
-        def studio_train_samples(job_id: str) -> dict:
-            return client.training_samples(job_id)
-
-        @tool("把已完成正式训练的 .safetensors 下载到本机 data/train_outputs/<job_id>/，"
-              "返回本地路径和下载 URL。")
-        def studio_train_download_outputs(job_id: str) -> dict:
-            return client.download_training_outputs(job_id)
-
-        @tool("重建已组装数据集的图片与 caption 配对（从记录的 raw 目录重新组装）。")
-        def studio_dataset_rebuild(name: str, trigger: str = "") -> dict:
-            return client.rebuild(name, {"trigger": trigger})
-
-        @tool("把已组装数据集导出为 zip 到本机 data/exports/，返回路径。")
-        def studio_dataset_export(name: str, trigger: str = "") -> dict:
-            filename = f"{workspace.safe_name(name)}.zip"
-            destination = data_root / "exports" / filename
-            path = client.download_dataset_export(name, trigger, destination)
-            return {"ok": True, "name": name, "path": str(path),
-                    "url": f"/data/exports/{filename}"}
-
-        @tool("列出 Agent 工作流：全局、跨数据集的状态、当前步骤、人工等待点和训练队列关联。")
-        def studio_workflow_list() -> list[dict]:
-            return client.list_workflows()
-
-        @tool("创建工作流 DAG：把多步任务拆成带依赖的工作节点。template=dataset_pipeline "
-              "可直接生成采集→审核→数据→训练→验证的模板；custom 需要传 nodes。"
-              "每个工作节点会启动独立子代理。role 取 inspect / collect / review / caption / "
-              "upscale / build / dataset / train / verify / custom_readonly；工具由服务端白名单决定。"
-              "多步或会修改数据集的用户任务应先调用本工具，而不是连续手工调用底层工具。")
-        def studio_workflow_plan(
-            goal: str, name: str = "", template: str = "custom",
-            mode: str = "existing", nodes: list[dict] | None = None,
+        @tool("更新服务节点的 URL、GPU、模型名、空闲自动停止或认证凭据。")
+        def studio_server_update(
+            server_id: str,
+            name: str | None = None,
+            url: str | None = None,
+            gpu: str | None = None,
+            model_name: str | None = None,
+            auto_stop_idle: bool | None = None,
+            token: str | None = None,
+            clear_token: bool = False,
+            password: str | None = None,
+            clear_password: bool = False,
             config: dict | None = None,
         ) -> dict:
-            return client.create_workflow_plan({
-                "goal": goal,
-                "name": name,
-                "template": template,
-                "mode": mode,
-                "nodes": nodes or [],
-                "config": config or {},
-            })
+            body: dict = {}
+            for key, value in (
+                ("name", name),
+                ("url", url),
+                ("gpu", gpu),
+                ("modelName", model_name),
+                ("autoStopIdle", auto_stop_idle),
+                ("token", token),
+                ("password", password),
+                ("config", config),
+            ):
+                if value is not None:
+                    body[key] = value
+            if clear_token:
+                body["clearToken"] = True
+            if clear_password:
+                body["clearPassword"] = True
+            if not body:
+                raise ValueError("至少提供一个要更新的字段")
+            return client.patch_server(server_id, body)
 
-        @tool("启动端到端工作流。mode=collect 从采集开始并停在人工审核；mode=existing "
-              "使用已有数据集。confirm_spend=true 才允许在需要时启动 Modal GPU。")
-        def studio_workflow_start(
-            name: str, mode: str = "existing",
-            sources: list[str] | None = None, tags: str = "",
-            tags_by_source: dict[str, str] | None = None,
-            limit: int = 30, ratings: str = "g,s", min_size: int = 512,
-            caption_mode: str = "long", trigger: str = "", scheme: str = "",
-            preset: str = "",
-            normalize: bool = False, upscale: bool = False,
-            family: str = "krea2", lora_name: str = "", sample_prompt: str = "",
-            sample_prompts: list[str] | None = None,
-            test_epochs: int = 2, test_megapixels: str = "0.25",
-            formal_epochs: int = 12, formal_megapixels: str = "1.0",
-            on_conflict: str = "fail",
-            repeats: int = 10, batch_size: int = 1, tag_dropout: float = 0.0,
-            no_shuffle: bool = False, download_artifacts: bool = True,
-            confirm_spend: bool = False,
+        @tool("探测指定服务节点的实时连通性与延迟。")
+        def studio_server_test(server_id: str) -> dict:
+            return client.test_server(server_id)
+
+        @tool("将指定服务节点设为该类型的当前激活实例。")
+        def studio_server_select(server_id: str) -> dict:
+            return {"servers": client.select_server(server_id)}
+
+        @tool("唤醒或停止指定服务节点。唤醒离线 Modal GPU 节点会产生按分钟计费，"
+              "必须经用户明确同意后传 confirm_spend=true。")
+        def studio_server_power(
+            server_id: str, confirm_spend: bool = False
         ) -> dict:
-            specs = [{"name": item, "tags": (tags_by_source or {}).get(item) or tags}
-                     for item in (sources or [])]
-            return client.create_workflow({
-                "name": name, "mode": mode, "sources": specs, "limit": limit,
-                "ratings": ratings, "min_size": min_size, "caption_mode": caption_mode,
-                "trigger": trigger, "scheme": scheme, "preset": preset,
-                "normalize": normalize,
-                "upscale": upscale, "family": family, "lora_name": lora_name,
-                "sample_prompt": sample_prompt, "sample_prompts": sample_prompts,
-                "test_epochs": test_epochs,
-                "test_megapixels": test_megapixels, "formal_epochs": formal_epochs,
-                "formal_megapixels": formal_megapixels, "on_conflict": on_conflict,
-                "repeats": repeats,
-                "batch_size": batch_size, "tag_dropout": tag_dropout,
-                "no_shuffle": no_shuffle, "download_artifacts": download_artifacts,
-                "confirm_spend": confirm_spend,
+            servers = client.list_servers()
+            srv = next((s for s in servers if s.get("id") == server_id), None)
+            if srv is None:
+                raise ValueError(f"未找到服务节点：{server_id}")
+            if (
+                srv.get("kind") == "modal"
+                and srv.get("status") == "offline"
+                and not confirm_spend
+            ):
+                raise ValueError(
+                    "启动 Modal GPU 实例会产生按分钟计费，必须经用户明确同意后传 confirm_spend=true"
+                )
+            return client.toggle_server_power(server_id)
+
+        @tool("删除指定服务节点。")
+        def studio_server_delete(server_id: str) -> dict:
+            return {"servers": client.delete_server(server_id)}
+
+        @tool("查看 Studio v2 全局训练队列（所有任务状态、阶段、进度与采样输出）。")
+        def studio_train_queue() -> dict:
+            jobs = client.list_training_jobs()
+            return {"count": len(jobs), "jobs": jobs}
+
+        @tool("打包集合（含 I2I start/end 自动校验）并推入训练队列。"
+              "支持传 val_collection_id 关联 T2I/I2I 验证集；server_id 留空时自动选择当前激活的 Fizgig/Modal 节点。")
+        def studio_train_enqueue(
+            dataset_id: str,
+            server_id: str = "",
+            train_mode: str = "auto",
+            rank: int = 16,
+            epochs: int = 20,
+            megapixels: str = "1.0",
+            low_res_test_first: bool = True,
+            sample_at_first: bool = True,
+            val_collection_id: str | None = None,
+            sample_prompts: list[str] | None = None,
+        ) -> dict:
+            if train_mode not in {"auto", "t2i", "i2i"}:
+                raise ValueError("train_mode 只能是 auto / t2i / i2i")
+            chosen_server = server_id.strip()
+            if not chosen_server:
+                servers = client.list_servers()
+                candidates = [
+                    s for s in servers if s.get("kind") in {"fizgig", "modal"}
+                ]
+                preferred = next((s for s in candidates if s.get("active")), None)
+                if preferred is None and candidates:
+                    preferred = candidates[0]
+                if preferred is None:
+                    raise ValueError(
+                        "未找到可用的 Fizgig 或 Modal 训练节点，请先通过 studio_server_create 添加"
+                    )
+                chosen_server = str(preferred["id"])
+            return client.enqueue_training_job({
+                "datasetId": dataset_id,
+                "trainMode": train_mode,
+                "serverId": chosen_server,
+                "rank": int(rank),
+                "epochs": int(epochs),
+                "megapixels": str(megapixels or "1.0").strip() or "1.0",
+                "lowResTestFirst": bool(low_res_test_first),
+                "sampleAtFirst": bool(sample_at_first),
+                "valCollectionId": val_collection_id,
+                "samplePrompts": list(sample_prompts or []),
             })
 
-        @tool("读取单个工作流的完整步骤、事件、队列关联、人工等待原因和产物。")
-        def studio_workflow_status(workflow_id: str) -> dict:
-            return client.workflow(workflow_id)
-
-        @tool("立即推进并恢复工作流；卡在 Modal 费用门时可传 confirm_spend=true（仅用户明确同意后）。")
-        def studio_workflow_resume(workflow_id: str, confirm_spend: bool = False) -> dict:
-            return client.resume_workflow(workflow_id, confirm_spend=confirm_spend)
-
-        @tool("用户查看测试样例并明确同意后，通过工作流测试并安排正式训练。"
-              "必须由用户当轮明确确认并传 confirm_user_approval=true，不得自动调用。")
-        def studio_workflow_approve_test(workflow_id: str, epochs: int = 0,
-                                         megapixels: str = "",
-                                         on_conflict: str = "fail",
-                                         confirm_user_approval: bool = False) -> dict:
+        @tool("批准 0.25 MP 测试训练并推进正式训练。"
+              "必须先让用户确认测试样例并传 confirm_user_approval=true。")
+        def studio_train_approve_test(
+            job_id: str, confirm_user_approval: bool = False
+        ) -> dict:
             if not confirm_user_approval:
-                raise ValueError("测试通过必须由用户明确确认；传 confirm_user_approval=true")
-            body = {"megapixels": megapixels, "on_conflict": on_conflict}
-            if epochs:
-                body["epochs"] = epochs
-            return client.approve_workflow_test(workflow_id, body)
+                raise ValueError(
+                    "推进正式训练前必须先把 0.25 MP 测试样例展示给用户，经用户明确同意后传 confirm_user_approval=true"
+                )
+            return client.approve_training_test(job_id)
 
-        @tool("停止工作流：停止其活动训练、释放 workflow hold，并在由流程启动时停止 Modal。")
-        def studio_workflow_cancel(workflow_id: str) -> dict:
-            return client.cancel_workflow(workflow_id)
+        @tool("为已有训练任务追加 epochs 并继续训练。")
+        def studio_train_continue(job_id: str, extra_epochs: int = 10) -> dict:
+            if int(extra_epochs) < 1:
+                raise ValueError("extra_epochs 必须 >= 1")
+            return client.continue_training_job(job_id, int(extra_epochs))
 
-        @tool("重试工作流失败步骤；训练失败项走队列 retry，不会重复入队。")
-        def studio_workflow_retry(workflow_id: str) -> dict:
-            return client.retry_workflow(workflow_id)
+        @tool("控制已有训练任务：action=stop（停止）| retry（重新入队）| delete（删除记录）。")
+        def studio_train_control(job_id: str, action: str) -> dict:
+            if action not in {"stop", "retry", "delete"}:
+                raise ValueError("action 只能是 stop / retry / delete")
+            if action == "stop":
+                return client.stop_training_job(job_id)
+            if action == "retry":
+                return client.retry_training_job(job_id)
+            return client.delete_training_job(job_id)
 
-        @tool("打开或关闭 v2 工作流节点的人工门禁。只有用户在本轮明确批准/拒绝时才调用。")
-        def studio_workflow_node_gate(workflow_id: str, node_id: str,
-                                      decision: str = "approve") -> dict:
-            return client.release_workflow_gate(workflow_id, node_id, decision)
+        @tool("只读扫描离线 data/raw、data/dataset、train_queue 与服务器配置，"
+              "供同步导入到 Studio v2 工作区。")
+        def studio_import_scan() -> dict:
+            return client.scan_import_sources()
 
-        @tool("重试 v2 工作流中失败或取消的单个节点。")
-        def studio_workflow_node_retry(workflow_id: str, node_id: str) -> dict:
-            return client.retry_workflow_node(workflow_id, node_id)
-
-        @tool("对已存在的数据集重跑单个阶段：stage 取 fetch（补抓 count 张，走审核）/ "
-                                 "caption（补打标或 force 全部重跑）/ normalize（几何整理）/ pack（生成训练配置）/ "
-                                 "upscale（等比放大）。需要 Studio 里没有该数据集的进行中任务。")
-        def studio_rerun_stage(name: str, stage: str, count: int | None = None,
-                               mode: str = "", force: bool = False, preset: str = "",
-                               no_trim: bool = False, repeats: int = 10,
-                               batch_size: int = 1, tag_dropout: float = 0.0,
-                               no_shuffle: bool = False, base_url: str = "") -> dict:
-            body = {"count": count, "mode": mode or None, "force": force,
-                    "preset": preset, "no_trim": no_trim, "repeats": repeats,
-                    "batch_size": batch_size, "tag_dropout": tag_dropout,
-                    "no_shuffle": no_shuffle, "base_url": base_url}
-            return {"name": name, "stage": stage, **client.stage(name, stage, body)}
+        @tool("选择性将离线 data/raw 或 data/dataset（如 ldp_fetch/ldp_build 产出）、"
+              "本地目录或历史训练/节点配置导入 Studio v2 SQLite 工作区。")
+        def studio_import_execute(
+            sources: list[dict] | None = None,
+            custom_folder_path: str | None = None,
+            custom_collection_name: str | None = None,
+            training_job_ids: list[str] | None = None,
+            server_ids: list[str] | None = None,
+        ) -> dict:
+            if not (
+                sources
+                or (custom_folder_path and custom_folder_path.strip())
+                or training_job_ids
+                or server_ids
+            ):
+                raise ValueError(
+                    "至少需要指定一项导入来源（sources / custom_folder_path / training_job_ids / server_ids）"
+                )
+            res = client.execute_import({
+                "sources": list(sources or []),
+                "customFolderPath": custom_folder_path,
+                "customCollectionName": custom_collection_name,
+                "trainingJobIds": list(training_job_ids or []),
+                "serverIds": list(server_ids or []),
+            })
+            ws = res.pop("workspace", None)
+            if isinstance(ws, dict):
+                res["workspaceAssetCount"] = len(ws.get("assets") or [])
+                res["workspaceCollectionCount"] = len(ws.get("collections") or [])
+            return res
 
     return server
+
+
+def list_tool_specs(*, studio_up: bool = True) -> list[dict]:
+    """Return all MCP tool metadata without spawning stdio or HTTP loopback probes."""
+    srv = build_server(studio="", studio_up_override=studio_up)
+    specs: list[dict] = []
+    for item in srv._tool_manager.list_tools():
+        name = str(item.name)
+        specs.append({
+            "name": name,
+            "description": str(item.description or ""),
+            "layer": "studio" if name.startswith("studio_") else "ldp",
+        })
+    return specs
 
 
 def main(argv=None) -> int:

@@ -32,6 +32,7 @@ import json
 import os
 import shutil
 import time
+import uuid
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,7 +49,7 @@ DEFAULT_COMFYUI_URL = os.environ.get("COMFYUI_BASE_URL", "http://127.0.0.1:8188"
 DEFAULT_DIT_MODEL = os.environ.get("SEEDVR2_DIT_MODEL", "seedvr2_ema_3b_fp8_e4m3fn.safetensors")
 DEFAULT_VAE_MODEL = os.environ.get("SEEDVR2_VAE_MODEL", "ema_vae_fp16.safetensors")
 DEFAULT_DEVICE = os.environ.get("SEEDVR2_DEVICE", "cuda:0")
-DEFAULT_OFFLOAD = os.environ.get("SEEDVR2_OFFLOAD_DEVICE", "cpu")
+DEFAULT_OFFLOAD = os.environ.get("SEEDVR2_OFFLOAD_DEVICE", DEFAULT_DEVICE)
 # terminal nodes that make ComfyUI publish an image in /history (and therefore
 # something we can download); SaveImage writes to the output dir, PreviewImage
 # to the temp dir — both land in the same history payload
@@ -70,6 +71,9 @@ class UpscaleOptions:
     timeout: float = 900.0  # per image, generous: a 3B model on a small GPU is slow
     poll_interval: float = 2.0
     tiled: bool = True  # VAE tiling keeps large inputs from OOMing
+    cache_model: bool = True
+    encode_tiled: bool | None = None
+    decode_tiled: bool | None = None
     blocks_to_swap: int = 0
     max_short_edge: int = 1280  # T4 16GB profile; 1536 is opt-in
     max_resolution: int = 2048
@@ -173,21 +177,27 @@ def compose_workflow(image_name: str, target_short_edge: int, *,
     ComfyUI-SeedVR2 node pack (v2.5.x).
     """
     opt = options or UpscaleOptions()
+    offload = str(opt.offload_device or "none").strip() or "none"
+    # ComfyUI-SeedVR2 rejects cache_model=True when offload_device is "none".
+    cache_flag = bool(opt.cache_model) and offload.lower() != "none"
+    upscaler_offload = "none" if offload == opt.device else offload
+    encode_tiled = False if opt.encode_tiled is None else bool(opt.encode_tiled)
+    decode_tiled = bool(opt.tiled) if opt.decode_tiled is None else bool(opt.decode_tiled)
     return {
         "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
         "2": {"class_type": "SeedVR2LoadDiTModel", "inputs": {
             "model": opt.dit_model, "device": opt.device,
             "blocks_to_swap": int(opt.blocks_to_swap),
-            "swap_io_components": False, "offload_device": opt.offload_device,
-            "cache_model": "sdpa", "attention_mode": "sdpa",
+            "swap_io_components": False, "offload_device": offload,
+            "cache_model": cache_flag, "attention_mode": "sdpa",
         }},
         "3": {"class_type": "SeedVR2LoadVAEModel", "inputs": {
             "model": opt.vae_model, "device": opt.device,
-            "encode_tiled": opt.tiled, "encode_tile_size": 1024,
+            "encode_tiled": encode_tiled, "encode_tile_size": 1024,
             "encode_tile_overlap": 128,
-            "decode_tiled": opt.tiled, "decode_tile_size": 1024,
+            "decode_tiled": decode_tiled, "decode_tile_size": 1024,
             "decode_tile_overlap": 128, "tile_debug": "false",
-            "offload_device": opt.offload_device, "cache_model": False,
+            "offload_device": offload, "cache_model": cache_flag,
         }},
         "4": {"class_type": "SeedVR2VideoUpscaler", "inputs": {
             "seed": opt.seed,
@@ -196,13 +206,30 @@ def compose_workflow(image_name: str, target_short_edge: int, *,
             "uniform_batch_size": False, "color_correction": opt.color_correction,
             "temporal_overlap": 0, "prepend_frames": 0,
             "input_noise_scale": 0, "latent_noise_scale": 0,
-            "offload_device": opt.offload_device, "enable_debug": False,
+            "offload_device": upscaler_offload, "enable_debug": False,
             "image": ["1", 0], "dit": ["2", 0], "vae": ["3", 0],
         }},
         "5": {"class_type": "SaveImage", "inputs": {
             "images": ["4", 0], "filename_prefix": filename_prefix,
         }},
     }
+
+
+def _node_stage_info(workflow: dict | None, node_id: str) -> tuple[str, int, int]:
+    """Map a ComfyUI workflow node id to (stage_label, pct_low, pct_high)."""
+    node = (workflow or {}).get(str(node_id)) or {}
+    ctype = str(node.get("class_type") or "")
+    mapping = {
+        "LoadImage": ("加载原图", 12, 18),
+        "SeedVR2LoadDiTModel": ("加载 DiT 模型", 20, 38),
+        "SeedVR2LoadVAEModel": ("加载 VAE 模型", 40, 52),
+        "SeedVR2VideoUpscaler": ("SeedVR2 推理/解码", 55, 92),
+        "SaveImage": ("保存放大结果", 93, 97),
+    }
+    if ctype in mapping:
+        return mapping[ctype]
+    title = _title(node) if node else f"节点 {node_id}"
+    return (title, 50, 88)
 
 
 class ComfyUIClient:
@@ -257,26 +284,57 @@ class ComfyUIClient:
     # ---- the pipeline --------------------------------------------------
     def upload_image(self, path: Path, *, subfolder: str = "lds") -> str:
         """Upload one file into ComfyUI's input dir; returns the name to load."""
-        try:
-            with path.open("rb") as fh:
-                r = requests.post(
-                    f"{self.base_url}/upload/image",
-                    files={"image": (path.name, fh, "application/octet-stream")},
-                    data={"overwrite": "true", "subfolder": subfolder},
-                    headers=self.headers,
-                    timeout=max(self.timeout, 120.0))
-            r.raise_for_status()
-            body = r.json()
-        except Exception as exc:  # noqa: BLE001
-            raise ComfyUIError(f"上传 {path.name} 到 ComfyUI 失败: {exc}") from exc
+        last_exc: Exception | None = None
+        body: dict = {}
+        for attempt in range(3):
+            try:
+                with path.open("rb") as fh:
+                    r = requests.post(
+                        f"{self.base_url}/upload/image",
+                        files={"image": (path.name, fh, "application/octet-stream")},
+                        data={"overwrite": "true", "subfolder": subfolder},
+                        headers=self.headers,
+                        timeout=max(self.timeout, 120.0),
+                    )
+                if r.status_code in (502, 503, 504) and attempt < 2:
+                    last_exc = requests.HTTPError(f"HTTP {r.status_code}", response=r)
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                r.raise_for_status()
+                body = r.json()
+                break
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                raise ComfyUIError(f"上传 {path.name} 到 ComfyUI 失败: {exc}") from exc
+            except Exception as exc:  # noqa: BLE001
+                raise ComfyUIError(f"上传 {path.name} 到 ComfyUI 失败: {exc}") from exc
+        else:
+            raise ComfyUIError(f"上传 {path.name} 到 ComfyUI 失败: {last_exc}")
         name = body.get("name") or path.name
         sub = body.get("subfolder") or subfolder
         return f"{sub}/{name}" if sub else name
 
-    def queue(self, workflow: dict) -> str:
+    def ws_url(self, client_id: str) -> str:
+        """Build the WebSocket URL matching ``base_url`` scheme + proxy path."""
+        base = self.base_url
+        if base.startswith("https://"):
+            ws_base = "wss://" + base[len("https://"):]
+        elif base.startswith("http://"):
+            ws_base = "ws://" + base[len("http://"):]
+        else:
+            ws_base = f"ws://{base}"
+        return f"{ws_base}/ws?clientId={client_id}"
+
+    def queue(self, workflow: dict, *, client_id: str = "") -> str:
+        payload: dict = {"prompt": workflow}
+        if client_id:
+            payload["client_id"] = client_id
         try:
             r = requests.post(f"{self.base_url}/prompt",
-                              json={"prompt": workflow}, headers=self.headers,
+                              json=payload, headers=self.headers,
                               timeout=self.timeout)
             if r.status_code >= 400:
                 raise ComfyUIError(f"ComfyUI 拒绝了这个工作流（HTTP {r.status_code}）: "
@@ -321,6 +379,163 @@ class ComfyUIClient:
             if on_poll:
                 on_poll()
             time.sleep(poll_interval)
+        raise ComfyUIError(f"等待 ComfyUI 超时（{timeout:.0f}s）")
+
+    def _check_history_entry(self, prompt_id: str) -> list[dict] | None:
+        entry = self.history(prompt_id).get(prompt_id)
+        if not entry:
+            return None
+        status = (entry.get("status") or {}).get("status_str")
+        if status == "error":
+            msgs = (entry.get("status") or {}).get("messages") or []
+            raise ComfyUIError(f"ComfyUI 执行失败: {json.dumps(msgs, ensure_ascii=False)[:400]}")
+        outputs = entry.get("outputs") or {}
+        images = [img for out in outputs.values()
+                  for img in (out.get("images") or [])]
+        return images or None
+
+    def run_workflow(
+        self,
+        workflow: dict,
+        *,
+        timeout: float = 300.0,
+        poll_interval: float = 1.5,
+        on_progress=None,
+        cancel_event=None,
+    ) -> list[dict]:
+        """Queue ``workflow`` and stream per-node/per-step WS progress with HTTP fallback."""
+        client_id = uuid.uuid4().hex
+        deadline = time.time() + timeout
+        prompt_id: str | None = None
+        cur_stage = "SeedVR2 推理中"
+        cur_lo, cur_hi = 15, 92
+
+        def _emit(stage: str, percent: int, *, step: int | None = None, max_steps: int | None = None) -> None:
+            if not on_progress:
+                return
+            info: dict = {"stage": stage, "percent": max(0, min(100, int(percent)))}
+            if step is not None:
+                info["step"] = step
+            if max_steps is not None:
+                info["max_steps"] = max_steps
+            try:
+                on_progress(info)
+            except Exception:
+                pass
+
+        try:
+            from websockets.sync.client import connect as ws_connect
+        except ImportError:
+            ws_connect = None
+
+        if ws_connect is not None:
+            try:
+                with ws_connect(
+                    self.ws_url(client_id),
+                    additional_headers=self.headers or None,
+                    open_timeout=8.0,
+                    close_timeout=2.0,
+                ) as ws:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ComfyUIError("已取消放大任务")
+                    prompt_id = self.queue(workflow, client_id=client_id)
+                    _emit("已入队等待执行", 10)
+                    last_hist_check = time.monotonic()
+
+                    while time.time() < deadline:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise ComfyUIError("已取消放大任务")
+                        step_timeout = min(poll_interval, max(0.2, deadline - time.time()))
+                        try:
+                            raw = ws.recv(timeout=step_timeout)
+                        except TimeoutError:
+                            images = self._check_history_entry(prompt_id)
+                            last_hist_check = time.monotonic()
+                            if images:
+                                _emit("下载放大结果", 97)
+                                return images
+                            continue
+
+                        if time.monotonic() - last_hist_check >= 6.0:
+                            images = self._check_history_entry(prompt_id)
+                            last_hist_check = time.monotonic()
+                            if images:
+                                _emit("下载放大结果", 97)
+                                return images
+
+                        if isinstance(raw, bytes):
+                            continue
+                        try:
+                            msg = json.loads(raw)
+                        except (ValueError, TypeError):
+                            continue
+                        if not isinstance(msg, dict):
+                            continue
+                        msg_type = msg.get("type")
+                        data = msg.get("data") or {}
+                        if not isinstance(data, dict):
+                            continue
+                        msg_prompt = data.get("prompt_id")
+
+                        if msg_type == "executing" and msg_prompt in (None, prompt_id):
+                            node = data.get("node")
+                            if node is None and msg_prompt == prompt_id:
+                                images = self._check_history_entry(prompt_id)
+                                if images:
+                                    _emit("下载放大结果", 97)
+                                    return images
+                                break
+                            if node is not None:
+                                cur_stage, cur_lo, cur_hi = _node_stage_info(workflow, str(node))
+                                _emit(cur_stage, cur_lo)
+                        elif msg_type == "progress" and msg_prompt in (None, prompt_id):
+                            mx = int(data.get("max") or 0)
+                            val = int(data.get("value") or 0)
+                            if mx > 0:
+                                frac = min(1.0, max(0.0, val / mx))
+                                pct = cur_lo + int((cur_hi - cur_lo) * frac)
+                                _emit(f"{cur_stage} ({val}/{mx})", pct, step=val, max_steps=mx)
+                        elif msg_type == "progress_state" and msg_prompt == prompt_id:
+                            nodes = data.get("nodes") or {}
+                            if isinstance(nodes, dict):
+                                for nid, nstate in nodes.items():
+                                    if isinstance(nstate, dict) and nstate.get("state") == "running":
+                                        mx = int(nstate.get("max") or 0)
+                                        val = int(nstate.get("value") or 0)
+                                        stage, lo, hi = _node_stage_info(
+                                            workflow, str(nstate.get("node_id") or nid)
+                                        )
+                                        cur_stage, cur_lo, cur_hi = stage, lo, hi
+                                        if mx > 0:
+                                            frac = min(1.0, max(0.0, val / mx))
+                                            pct = lo + int((hi - lo) * frac)
+                                            _emit(f"{stage} ({val}/{mx})", pct, step=val, max_steps=mx)
+                                        else:
+                                            _emit(stage, lo)
+                                        break
+                        elif msg_type == "execution_error" and msg_prompt == prompt_id:
+                            detail = data.get("exception_message") or json.dumps(data, ensure_ascii=False)[:300]
+                            raise ComfyUIError(f"ComfyUI 执行失败: {detail}")
+            except ComfyUIError:
+                raise
+            except Exception:
+                # WebSocket unavailable or dropped mid-run; seamlessly fall back to HTTP polling.
+                pass
+
+        if prompt_id is None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ComfyUIError("已取消放大任务")
+            prompt_id = self.queue(workflow, client_id=client_id)
+
+        _emit("ComfyUI 推理中（轮询等待）", 55)
+        while time.time() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ComfyUIError("已取消放大任务")
+            images = self._check_history_entry(prompt_id)
+            if images:
+                _emit("下载放大结果", 97)
+                return images
+            time.sleep(min(poll_interval, max(0.1, deadline - time.time())))
         raise ComfyUIError(f"等待 ComfyUI 超时（{timeout:.0f}s）")
 
     def view(self, image: dict) -> bytes:

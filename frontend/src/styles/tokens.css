@@ -1,0 +1,106 @@
+/* Exact Google Flow Dark Theme Design Tokens (extracted from flow.google.com) */
+:root,
+body.dark-theme {
+  color-scheme: dark;
+
+  /* Backgrounds & Neutrals */
+  --background-neutral-000: #000000;
+  --mat-sys-background: #131314;
+  --background-color-100: #202124;
+  --background-neutral-100: #202124;
+  --background-color-200: #3c4043;
+  --background-neutral-200: #3c4043;
+  --background-neutral-300: #5f6368;
+  --background-color-300: #80868b;
+  --background-neutral-400: #80868b;
+  --background-floating: #303031;
+  --mat-sys-surface-container: #28292b;
+  --md-sys-color-surface-container-high: #333436;
+  --changelog-surface-background: #1e1f20;
+  --compact-banner-fallback-background: #25262b;
+  --collection-stack-empty-fill: #202124;
+
+  /* Glassmorphism & State Scrims */
+  --background-state-90: rgba(22, 23, 24, 0.9);
+  --background-state-75: rgba(22, 23, 24, 0.75);
+  --background-state-50: rgba(22, 23, 24, 0.5);
+  --background-state-25: rgba(22, 23, 24, 0.25);
+  --background-state-15: rgba(22, 23, 24, 0.15);
+  --background-state-10: rgba(255, 255, 255, 0.06);
+  --background-veil: rgba(0, 0, 0, 0.7);
+
+  /* Foregrounds & Tints */
+  --foreground-neutral-000: #ffffff;
+  --foreground-neutral-100: #ffffff;
+  --mat-sys-on-surface: #e3e3e3;
+  --mat-sys-on-surface-variant: #c4c7c5;
+  --foreground-secondary: rgba(255, 255, 255, 0.75);
+  --foreground-muted: rgba(255, 255, 255, 0.6);
+  --foreground-subtle: rgba(255, 255, 255, 0.45);
+  --foreground-state-50: rgba(255, 255, 255, 0.5);
+  --foreground-state-15: rgba(255, 255, 255, 0.15);
+  --interactive-tint-05: rgba(255, 255, 255, 0.05);
+  --interactive-tint-10: rgba(255, 255, 255, 0.1);
+  --interactive-tint-15: rgba(255, 255, 255, 0.15);
+  --interactive-tint-25: rgba(255, 255, 255, 0.25);
+  --interactive-tint-50: rgba(255, 255, 255, 0.5);
+  --interactive-tint-90: rgba(255, 255, 255, 0.9);
+
+  /* Outlines & Semantic Colors */
+  --outline-subtle: rgba(255, 255, 255, 0.1);
+  --mat-sys-outline: #8e918f;
+  --mat-sys-outline-variant: #444746;
+  --mat-sys-primary: #a8c7fa;
+  --mat-sys-inverse-primary: #0b57d0;
+  --color-blue-500: #2b6ad2;
+  --background-color-danger: #b22f25;
+  --foreground-danger: #f28b82;
+  --prompt-warning-icon-color: #d4633e;
+  --color-white-75: rgba(255, 255, 255, 0.75);
+
+  /* Gradients & Shadows */
+  --tile-scrim-gradient: linear-gradient(
+    180deg,
+    transparent,
+    rgba(0, 0, 0, 0.04) 20%,
+    rgba(0, 0, 0, 0.12) 40%,
+    rgba(0, 0, 0, 0.25) 60%,
+    rgba(0, 0, 0, 0.4) 80%,
+    rgba(0, 0, 0, 0.5)
+  );
+  --header-blur-background: linear-gradient(
+    180deg,
+    #000,
+    color-mix(in srgb, #000 50%, transparent) 75%,
+    transparent
+  );
+  --text-tile-background: linear-gradient(180deg, #1a1b1d, #2e2f31);
+  --glass-raised-box-shadow: 0 16px 32px -8px rgba(0, 0, 0, 0.4);
+  --shadow-color-harsh: rgba(0, 0, 0, 0.45);
+
+  /* Typography */
+  --font-display: 'Google Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-body: 'Google Sans Text', 'Google Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+
+  /* Geometry & Spacing */
+  --project-header-desktop-height: 4.75rem; /* 76px */
+  --flow-panel-border-radius: 20px;
+  --tile-border-radius: 16px;
+  --prompt-box-max-width: 37.5rem; /* 600px */
+  --prompt-box-bottom-spacing: 1.75rem;
+  --prompt-box-control-radius: 21px;
+  --prompt-box-chip-shape: 0.75rem;
+  --nested-list-row-radius: 10px;
+  --selected-high-emphasis-outline-width: 2.5px;
+
+  /* Z-index layers */
+  --z-index-header: 20;
+  --z-index-sidebar: 15;
+  --z-index-marquee: 30;
+  --z-index-prompt: 25;
+  --z-index-drag-preview: 60;
+  --z-index-popover: 70;
+  --z-index-context-menu: 80;
+  --z-index-modal: 90;
+  --z-index-toast: 100;
+}

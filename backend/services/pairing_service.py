@@ -1,0 +1,455 @@
+"""Image-to-Image pairing service backed by SQLite i2i_pool_items and i2i_pairs."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from typing import Any
+import uuid
+
+from ..db import get_conn, serialize_asset, serialize_collection
+from ..events import event_bus
+from . import dataset_service
+
+SIDES = ("start", "end")
+ASPECT_TOLERANCE = 0.02
+
+
+def _parse_dims(raw_dims: str | None) -> tuple[int, int] | None:
+    if not raw_dims or "x" not in str(raw_dims):
+        return None
+    parts = str(raw_dims).lower().split("x", 1)
+    try:
+        w, h = int(parts[0].strip()), int(parts[1].strip())
+    except ValueError:
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return w, h
+
+
+def _asset_ratio(row: dict[str, Any]) -> float:
+    parsed = _parse_dims(row.get("dimensions"))
+    if parsed:
+        return parsed[0] / parsed[1]
+    nr = float(row.get("numeric_ratio") or 0.0)
+    return nr if nr > 0 else 1.0
+
+
+def _ratio_diff_pct(start_row: dict[str, Any], end_row: dict[str, Any]) -> float:
+    rs = _asset_ratio(start_row)
+    re = _asset_ratio(end_row)
+    if rs <= 0 or re <= 0:
+        return 100.0
+    return abs(rs - re) / rs * 100.0
+
+
+def list_pair_refs(conn, collection_id: str | None = None) -> list[dict[str, Any]]:
+    where_clause = (
+        "ip.collection_id = ? AND " if collection_id is not None else ""
+    )
+    params = (collection_id,) if collection_id is not None else ()
+    rows = conn.execute(
+        f"""
+        SELECT ip.id, ip.collection_id, ip.pair_index, ip.start_asset_id, ip.end_asset_id,
+               ip.instruction, ip.created_at
+        FROM i2i_pairs ip
+        JOIN collections c ON c.id = ip.collection_id
+        JOIN assets sa ON sa.id = ip.start_asset_id
+        JOIN assets ea ON ea.id = ip.end_asset_id
+        WHERE {where_clause} c.trashed = 0
+          AND sa.trashed = 0 AND sa.kind = 'image'
+          AND ea.trashed = 0 AND ea.kind = 'image'
+        ORDER BY ip.pair_index ASC, ip.created_at ASC
+        """,
+        params,
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "collectionId": r["collection_id"],
+            "pairNumber": f"{int(r['pair_index']):04d}",
+            "pairIndex": int(r["pair_index"]),
+            "startAssetId": r["start_asset_id"],
+            "endAssetId": r["end_asset_id"],
+            "instruction": r["instruction"] or "",
+            "createdAt": int(r["created_at"]),
+        }
+        for r in rows
+    ]
+
+
+def _ensure_i2i_collection(conn, collection_id: str):
+    col = conn.execute(
+        "SELECT * FROM collections WHERE id = ? AND trashed = 0",
+        (collection_id,),
+    ).fetchone()
+    if not col:
+        raise KeyError(f"Collection not found: {collection_id}")
+    if (col["dataset_type"] or "t2i") != "i2i":
+        conn.execute(
+            "UPDATE collections SET dataset_type = 'i2i' WHERE id = ?",
+            (collection_id,),
+        )
+        col = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
+        event_bus.publish("collection.updated", {"collection": serialize_collection(col)})
+    return col
+
+
+def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
+    col = conn.execute(
+        "SELECT * FROM collections WHERE id = ? AND trashed = 0",
+        (collection_id,),
+    ).fetchone()
+    if not col:
+        raise KeyError(f"Collection not found: {collection_id}")
+
+    pool_rows = conn.execute(
+        """
+        SELECT p.side AS pool_side, p.added_at AS pool_added_at, a.*
+        FROM i2i_pool_items p
+        JOIN assets a ON a.id = p.asset_id
+        WHERE p.collection_id = ? AND a.trashed = 0 AND a.kind = 'image'
+        ORDER BY p.added_at ASC, a.created_at DESC
+        """,
+        (collection_id,),
+    ).fetchall()
+
+    pair_rows = conn.execute(
+        """
+        SELECT ip.id AS pair_id, ip.pair_index, ip.instruction, ip.created_at AS pair_created_at,
+               ip.start_asset_id, ip.end_asset_id
+        FROM i2i_pairs ip
+        JOIN assets sa ON sa.id = ip.start_asset_id
+        JOIN assets ea ON ea.id = ip.end_asset_id
+        WHERE ip.collection_id = ?
+          AND sa.trashed = 0 AND sa.kind = 'image'
+          AND ea.trashed = 0 AND ea.kind = 'image'
+        ORDER BY ip.pair_index ASC, ip.created_at ASC
+        """,
+        (collection_id,),
+    ).fetchall()
+
+    asset_ids_needed = {
+        r["start_asset_id"] for r in pair_rows
+    } | {r["end_asset_id"] for r in pair_rows}
+    pair_asset_map: dict[str, Any] = {}
+    if asset_ids_needed:
+        placeholders = ",".join("?" for _ in asset_ids_needed)
+        for ar in conn.execute(
+            f"SELECT * FROM assets WHERE id IN ({placeholders})",
+            list(asset_ids_needed),
+        ).fetchall():
+            pair_asset_map[ar["id"]] = ar
+
+    paired_start_ids = {r["start_asset_id"] for r in pair_rows}
+    end_pair_counts: dict[str, int] = {}
+    for r in pair_rows:
+        end_id = r["end_asset_id"]
+        end_pair_counts[end_id] = end_pair_counts.get(end_id, 0) + 1
+
+    start_total = 0
+    end_total = 0
+    start_pool: list[dict[str, Any]] = []
+    end_pool: list[dict[str, Any]] = []
+    for row in pool_rows:
+        serialized = serialize_asset(row)
+        if row["pool_side"] == "start":
+            start_total += 1
+            if row["id"] not in paired_start_ids:
+                start_pool.append(serialized)
+        else:
+            end_total += 1
+            end_pool.append(serialized)
+            end_pair_counts.setdefault(row["id"], 0)
+
+    pairs: list[dict[str, Any]] = []
+    for pr in pair_rows:
+        s_row = pair_asset_map.get(pr["start_asset_id"])
+        e_row = pair_asset_map.get(pr["end_asset_id"])
+        if not s_row or not e_row:
+            continue
+        diff = _ratio_diff_pct(dict(s_row), dict(e_row))
+        pairs.append(
+            {
+                "id": pr["pair_id"],
+                "pairNumber": f"{int(pr['pair_index']):04d}",
+                "pairIndex": int(pr["pair_index"]),
+                "startAsset": serialize_asset(s_row),
+                "endAsset": serialize_asset(e_row),
+                "instruction": pr["instruction"] or "",
+                "ratioDiffPct": round(diff, 2),
+                "ratioCompatible": diff <= ASPECT_TOLERANCE * 100.0,
+                "createdAt": int(pr["pair_created_at"]),
+            }
+        )
+
+    end_used = sum(1 for row in end_pool if end_pair_counts.get(row["id"], 0) > 0)
+    end_unused = len(end_pool) - end_used
+
+    return {
+        "collection": serialize_collection(col),
+        "startPool": start_pool,
+        "endPool": end_pool,
+        "pairs": pairs,
+        "endPairCounts": end_pair_counts,
+        "counts": {
+            "startTotal": start_total,
+            "endTotal": end_total,
+            "startUnpaired": len(start_pool),
+            "endUnpaired": end_unused,
+            "endUsed": end_used,
+            "endAvailable": len(end_pool),
+            "paired": len(pairs),
+        },
+    }
+
+
+def list_pairing_projects() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        cols = conn.execute(
+            """
+            SELECT * FROM collections
+            WHERE trashed = 0 AND dataset_type = 'i2i'
+            ORDER BY created_at DESC
+            """
+        ).fetchall()
+        projects: list[dict[str, Any]] = []
+        for col in cols:
+            cid = col["id"]
+            st = _build_pairing_state(conn, cid)
+            cover_url: str | None = None
+            if st["pairs"]:
+                cover_url = st["pairs"][0]["endAsset"]["thumbnailUrl"]
+            elif st["startPool"]:
+                cover_url = st["startPool"][0]["thumbnailUrl"]
+            elif st["endPool"]:
+                cover_url = st["endPool"][0]["thumbnailUrl"]
+            projects.append(
+                {
+                    "collection": st["collection"],
+                    "startPoolCount": st["counts"]["startTotal"],
+                    "endPoolCount": st["counts"]["endTotal"],
+                    "pairCount": st["counts"]["paired"],
+                    "coverUrl": cover_url,
+                }
+            )
+        return projects
+
+
+def get_pairing_state(collection_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        return _build_pairing_state(conn, collection_id)
+
+
+def add_pool_assets(collection_id: str, side: str, asset_ids: list[str]) -> dict[str, Any]:
+    if side not in SIDES:
+        raise ValueError("side 只能是 start 或 end")
+    now_ms = int(time.time() * 1000)
+    clean_ids = list(dict.fromkeys([aid for aid in asset_ids if aid]))
+
+    with get_conn() as conn:
+        _ensure_i2i_collection(conn, collection_id)
+        if clean_ids:
+            placeholders = ",".join("?" for _ in clean_ids)
+            valid_rows = conn.execute(
+                f"""
+                SELECT id FROM assets
+                WHERE trashed = 0 AND kind = 'image' AND id IN ({placeholders})
+                """,
+                clean_ids,
+            ).fetchall()
+            valid_set = {r["id"] for r in valid_rows}
+            for idx, aid in enumerate(clean_ids):
+                if aid not in valid_set:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO i2i_pool_items (
+                        id, collection_id, side, asset_id, added_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (f"pool_{uuid.uuid4().hex[:10]}", collection_id, side, aid, now_ms + idx),
+                )
+        state = _build_pairing_state(conn, collection_id)
+        pair_refs = list_pair_refs(conn, collection_id)
+
+    event_bus.publish("pairing.updated", {"collectionId": collection_id, "pairs": pair_refs})
+    return state
+
+
+def add_pool_from_collection(
+    collection_id: str, side: str, source_collection_id: str
+) -> dict[str, Any]:
+    if side not in SIDES:
+        raise ValueError("side 只能是 start 或 end")
+    with get_conn() as conn:
+        src_col = conn.execute(
+            "SELECT * FROM collections WHERE id = ? AND trashed = 0",
+            (source_collection_id,),
+        ).fetchone()
+        if not src_col:
+            raise KeyError(f"Source collection not found: {source_collection_id}")
+        ids = dataset_service.get_descendant_collection_ids(conn, source_collection_id)
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"""
+            SELECT id FROM assets
+            WHERE trashed = 0 AND kind = 'image' AND collection_id IN ({placeholders})
+            ORDER BY created_at ASC
+            """,
+            ids,
+        ).fetchall()
+        asset_ids = [r["id"] for r in rows]
+
+    return add_pool_assets(collection_id, side, asset_ids)
+
+
+def remove_pool_asset(collection_id: str, side: str, asset_id: str) -> dict[str, Any]:
+    if side not in SIDES:
+        raise ValueError("side 只能是 start 或 end")
+    col_name = "start_asset_id" if side == "start" else "end_asset_id"
+    with get_conn() as conn:
+        col = conn.execute(
+            "SELECT id FROM collections WHERE id = ? AND trashed = 0",
+            (collection_id,),
+        ).fetchone()
+        if not col:
+            raise KeyError(f"Collection not found: {collection_id}")
+        in_pair = conn.execute(
+            f"SELECT id FROM i2i_pairs WHERE collection_id = ? AND {col_name} = ?",
+            (collection_id, asset_id),
+        ).fetchone()
+        if in_pair:
+            raise ValueError("该图片已配对，请先拆开配对再移出池子")
+        conn.execute(
+            "DELETE FROM i2i_pool_items WHERE collection_id = ? AND side = ? AND asset_id = ?",
+            (collection_id, side, asset_id),
+        )
+        state = _build_pairing_state(conn, collection_id)
+        pair_refs = list_pair_refs(conn, collection_id)
+
+    event_bus.publish("pairing.updated", {"collectionId": collection_id, "pairs": pair_refs})
+    return state
+
+
+def create_pair(
+    collection_id: str,
+    start_asset_id: str,
+    end_asset_id: str,
+    instruction: str = "",
+) -> dict[str, Any]:
+    now_ms = int(time.time() * 1000)
+    with get_conn() as conn:
+        _ensure_i2i_collection(conn, collection_id)
+        start_row = conn.execute(
+            "SELECT * FROM assets WHERE id = ? AND trashed = 0 AND kind = 'image'",
+            (start_asset_id,),
+        ).fetchone()
+        end_row = conn.execute(
+            "SELECT * FROM assets WHERE id = ? AND trashed = 0 AND kind = 'image'",
+            (end_asset_id,),
+        ).fetchone()
+        if not start_row or not end_row:
+            raise KeyError("Start 或 End 图片不存在或已进入回收站")
+
+        dup = conn.execute(
+            """
+            SELECT id FROM i2i_pairs
+            WHERE collection_id = ? AND start_asset_id = ?
+            """,
+            (collection_id, start_asset_id),
+        ).fetchone()
+        if dup:
+            raise ValueError("该 Start 已经配对，同一集合内每张 Start 只能使用一次")
+
+        diff = _ratio_diff_pct(dict(start_row), dict(end_row))
+        if diff > ASPECT_TOLERANCE * 100.0:
+            s_dims = start_row["dimensions"] or "?"
+            e_dims = end_row["dimensions"] or "?"
+            raise ValueError(
+                f"长宽比相差超过 2%（{diff:.1f}%）：{s_dims} vs {e_dims}，请先裁切到同比例"
+            )
+
+        for side, aid in (("start", start_asset_id), ("end", end_asset_id)):
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO i2i_pool_items (
+                    id, collection_id, side, asset_id, added_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (f"pool_{uuid.uuid4().hex[:10]}", collection_id, side, aid, now_ms),
+            )
+
+        max_row = conn.execute(
+            "SELECT COALESCE(MAX(pair_index), 0) AS max_idx FROM i2i_pairs WHERE collection_id = ?",
+            (collection_id,),
+        ).fetchone()
+        next_index = int(max_row["max_idx"] or 0) + 1
+        pair_id = f"pair_{uuid.uuid4().hex[:10]}"
+        try:
+            conn.execute(
+                """
+                INSERT INTO i2i_pairs (
+                    id, collection_id, pair_index, start_asset_id, end_asset_id, instruction, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pair_id,
+                    collection_id,
+                    next_index,
+                    start_asset_id,
+                    end_asset_id,
+                    str(instruction or "").strip(),
+                    now_ms,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc).upper():
+                raise ValueError(
+                    "该 Start 已经配对，同一集合内每张 Start 只能使用一次"
+                ) from exc
+            raise
+        state = _build_pairing_state(conn, collection_id)
+        pair_refs = list_pair_refs(conn, collection_id)
+
+    event_bus.publish("pairing.updated", {"collectionId": collection_id, "pairs": pair_refs})
+    return {**state, "createdPairId": pair_id}
+
+
+def update_pair(collection_id: str, pair_id: str, instruction: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id FROM i2i_pairs WHERE id = ? AND collection_id = ?",
+            (pair_id, collection_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Pair not found: {pair_id}")
+        conn.execute(
+            "UPDATE i2i_pairs SET instruction = ? WHERE id = ? AND collection_id = ?",
+            (str(instruction or "").strip(), pair_id, collection_id),
+        )
+        state = _build_pairing_state(conn, collection_id)
+        pair_refs = list_pair_refs(conn, collection_id)
+
+    event_bus.publish("pairing.updated", {"collectionId": collection_id, "pairs": pair_refs})
+    return state
+
+
+def delete_pair(collection_id: str, pair_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id FROM i2i_pairs WHERE id = ? AND collection_id = ?",
+            (pair_id, collection_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Pair not found: {pair_id}")
+        conn.execute(
+            "DELETE FROM i2i_pairs WHERE id = ? AND collection_id = ?",
+            (pair_id, collection_id),
+        )
+        state = _build_pairing_state(conn, collection_id)
+        pair_refs = list_pair_refs(conn, collection_id)
+
+    event_bus.publish("pairing.updated", {"collectionId": collection_id, "pairs": pair_refs})
+    return state

@@ -1,0 +1,882 @@
+export type MediaKind = 'image' | 'video';
+export type OriginType = 'generated' | 'uploaded';
+export type ViewMode = 'grid' | 'batch';
+export type GridSize = 'small' | 'medium' | 'large';
+export type FilterTab = 'all' | 'image' | 'uploaded';
+export type ActiveRoute =
+  | 'library'
+  | 'collection'
+  | 'pairing'
+  | 'training'
+  | 'servers'
+  | 'import'
+  | 'trash'
+  | 'edit';
+export type SidebarNavItemId = 'library' | 'pairing' | 'training' | 'servers';
+export type EditorSubMode = 'view' | 'edit' | 'crop';
+export type CropPreset = '16:9' | '9:16' | '1:1' | '2:3' | '3:4' | 'free';
+export type SortMode = 'newest' | 'oldest' | 'title-asc' | 'title-desc';
+
+export type ImageModelId = 'flux-dev' | 'sdxl-base';
+export type VideoModelId = 'wan-2.1';
+export type ThinkingLevel = 'low' | 'medium' | 'high';
+
+export type DatasetType = 'normal' | 't2i' | 't2i_val' | 'i2i' | 'i2i_val';
+
+export interface DatasetTypeMeta {
+  type: DatasetType;
+  label: string;
+  shortLabel: string;
+  isValidation: boolean;
+  isTrainable: boolean;
+  baseMode: 'normal' | 't2i' | 'i2i';
+  description: string;
+}
+
+export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
+  {
+    type: 'normal',
+    label: '普通集合',
+    shortLabel: '普通',
+    isValidation: false,
+    isTrainable: false,
+    baseMode: 'normal',
+    description: '通用素材整理集合，不属于 T2I 或 I2I 训练/验证数据集',
+  },
+  {
+    type: 't2i',
+    label: 'T2I 训练集',
+    shortLabel: 'T2I 训练',
+    isValidation: false,
+    isTrainable: true,
+    baseMode: 't2i',
+    description: '用于文生图 LoRA 训练的图片与打标文本集合',
+  },
+  {
+    type: 't2i_val',
+    label: 'T2I 验证集',
+    shortLabel: 'T2I 验证',
+    isValidation: true,
+    isTrainable: false,
+    baseMode: 't2i',
+    description: '配置 T2I 采样测试提示词，推送文生图训练时作为验证集选用',
+  },
+  {
+    type: 'i2i',
+    label: 'I2I 训练集',
+    shortLabel: 'I2I 训练',
+    isValidation: false,
+    isTrainable: true,
+    baseMode: 'i2i',
+    description: '包含 Start 原图 / End 目标图配对及编辑指令的图生图训练集',
+  },
+  {
+    type: 'i2i_val',
+    label: 'I2I 验证集',
+    shortLabel: 'I2I 验证',
+    isValidation: true,
+    isTrainable: false,
+    baseMode: 'i2i',
+    description: '可为集合内每张参考图单独配置编辑提示词，推送 I2I 训练时作为采样验证集',
+  },
+];
+
+export function getDatasetTypeMeta(type?: string | null): DatasetTypeMeta {
+  return DATASET_TYPE_OPTIONS.find((o) => o.type === type) || DATASET_TYPE_OPTIONS[0];
+}
+
+export type DatasetScheme = 'anime_character' | 'real_person' | 'style' | 'scenery';
+export type CaptionMode = 'long' | 'short' | 'tags';
+export type ForgeFilterState = 'upscaled' | 'cropped' | 'captioned' | 'uncaptioned';
+
+export interface CropBox {
+  x: number; // 0..100 percentage
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface MediaAsset {
+  id: string;
+  title: string;
+  kind: MediaKind;
+  origin: OriginType;
+  aspectRatio: string; // e.g. '2:3', '16:9', '1:1', '9:16'
+  numericRatio: number; // width / height
+  dimensions?: string; // e.g. '3565x5653'
+  durationSec?: number;
+  resolution?: string; // '1K' | '2K' | '720p' | '360p'
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  prompt?: string;
+  ingredientIds?: string[];
+  thumbnailUrl: string;
+  originalThumbnailUrl?: string;
+  previewTint?: string;
+  favorite: boolean;
+  collectionId: string | null; // null = root library
+  dateGroup: string; // e.g. '今天'
+  createdAt: number;
+  trashed: boolean;
+  trashedAt?: number;
+  generating?: boolean;
+  progress?: number;
+
+  // Latent Forge capabilities
+  upscaled?: boolean;
+  upscaling?: boolean;
+  upscaleProgress?: number;
+  upscaleStage?: string;
+  upscaleScale?: '2x' | '4x';
+  cropBox?: CropBox;
+  cropSkipped?: boolean;
+  caption?: string;
+  captionStatus?: 'none' | 'running' | 'done';
+  captionModel?: string;
+}
+
+export interface CollectionItem {
+  id: string;
+  name: string;
+  parentId: string | null; // null = root collection
+  favorite: boolean;
+  dateGroup: string;
+  createdAt: number;
+  trashed: boolean;
+  expanded?: boolean;
+
+  // Dataset config fields
+  datasetType?: DatasetType;
+  triggerWord?: string;
+  scheme?: DatasetScheme;
+  captionMode?: CaptionMode;
+}
+
+export interface AppSettings {
+  viewMode: ViewMode;
+  gridSize: GridSize;
+  showTileDetails: boolean;
+  clearPromptOnSubmit: boolean;
+}
+
+export interface AdvancedFilters {
+  types: Array<'image' | 'video' | 'collection'>;
+  orientations: Array<'landscape' | 'portrait' | 'free'>;
+  origins: Array<'generated' | 'uploaded' | 'favorite'>;
+  durations: number[]; // seconds e.g. 5, 8, 15
+  resolutions: Array<'720p' | '360p' | '2K' | '1K'>;
+  forgeStates?: ForgeFilterState[];
+  sortBy: SortMode;
+}
+
+export interface PromptSettings {
+  mode: 'image' | 'video';
+  videoSubMode: 'frames' | 'ingredients';
+  aspectRatio: string;
+  imageModel: ImageModelId;
+  videoModel: VideoModelId;
+  imageResolution: '1K' | '2K';
+  videoResolution: '360p' | '720p';
+  thinkingLevel: ThinkingLevel;
+  count: 1 | 2 | 3 | 4;
+  durationStep: number; // 0..12
+}
+
+export interface AgentConfig {
+  enabled: boolean;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  confirmBeforeGenerate: 'always' | 'never';
+  defaultMode: 'image' | 'video';
+  memories: string[];
+}
+
+export type ServerKind = 'fizgig' | 'modal' | 'colab' | 'comfyui' | 'caption';
+
+export interface ModalGpuOption {
+  id: string;
+  label: string;
+  vram_gb: number;
+  usable_gb: number;
+  usd_per_hour: number;
+}
+
+export interface ColabAcceleratorOption {
+  id: string;
+  label: string;
+  kind: 'gpu' | 'tpu' | 'cpu';
+  vram_gb: number | null;
+  cli_flag: string;
+  cli_value: string;
+  tier_hint: string;
+  cu_per_hour?: number | null;
+  cu_per_hour_high_mem?: number | null;
+  cu_rate_note?: string;
+}
+
+export interface ColabUsageInfo {
+  balance?: number | null;
+  rateHourly?: number | null;
+  activeAssignments?: number | null;
+  raw?: string;
+}
+
+export interface ColabServerConfig {
+  cli_path: string;
+  session_name: string;
+  accelerator: string;
+  high_mem: boolean;
+  auth_mode: 'oauth2' | 'adc';
+  auto_stop: boolean;
+  idle_timeout_minutes: number;
+  startup_timeout_seconds: number;
+  fizgig_enabled?: boolean;
+  local_port?: number;
+  remote_port?: number;
+  drive_mount?: boolean;
+  drive_cache_dir?: string;
+  model_families?: string;
+  prefetch_models?: boolean;
+  ssh_identity?: string;
+  auto_stop_after_train?: boolean;
+  modal_project_dir?: string;
+}
+
+export interface ColabResourceStats {
+  device?: string;
+  gpu_name?: string;
+  gpu_count?: number;
+  vram_used_mb?: number | null;
+  vram_total_mb?: number | null;
+  ram_used_mb?: number | null;
+  ram_total_mb?: number | null;
+  disk_used_gb?: number | null;
+  disk_total_gb?: number | null;
+  disk_free_gb?: number | null;
+  cuda_version?: string;
+  hostname?: string;
+  python_version?: string;
+  accelerator_kind?: 'gpu' | 'tpu' | 'cpu' | string;
+}
+
+export interface FizgigLauncherConfig {
+  host: string;
+  workdir: string;
+  start_command: string;
+  stop_command: string;
+  health_url: string;
+  startup_timeout_seconds: number;
+  stop_timeout_seconds: number;
+}
+
+export interface FizgigServerConfig {
+  launcher: FizgigLauncherConfig;
+}
+
+export interface ModalServerConfig {
+  project_dir: string;
+  app_file: string;
+  cli_path: string;
+  app_name: string;
+  workspace_volume?: string;
+  profile: string;
+  environment: string;
+  gpu: string;
+  auto_gpu: boolean;
+  allowed_gpus: string[];
+  min_containers: number;
+  scaledown_seconds?: number;
+  prefetch_models: boolean;
+  auto_proxy_token: boolean;
+  auto_stop: boolean;
+  stop_grace_seconds: number;
+  startup_timeout_seconds: number;
+}
+
+export interface ModalRuntimeState {
+  configured: boolean;
+  configError: string;
+  phase: string;
+  detail: string;
+  error: string;
+  device: string;
+  deviceMatches: boolean;
+  logs: string[];
+  autoStopWait?: number | null;
+  cliResolved?: string;
+  appFileResolved?: string;
+  appState?: string;
+  activeContainers?: number | null;
+  skippedHttpProbe?: boolean;
+  cliVersion?: string;
+  authenticated?: boolean | null;
+  authHint?: string;
+  sessionName?: string;
+  sessionUrl?: string;
+  resources?: ColabResourceStats;
+  usage?: string;
+  usageInfo?: ColabUsageInfo | null;
+  activeSessions?: string[];
+  fizgigEnabled?: boolean;
+  fizgigReady?: boolean;
+  fizgigUrl?: string;
+  tunnelActive?: boolean;
+  driveMounted?: boolean;
+  driveCacheDir?: string;
+}
+
+export interface ComfyServerConfig {
+  max_short_edge: number;
+  max_resolution?: number;
+  workflow: string;
+  color_correction: string;
+  offload_device?: string;
+  cache_model?: boolean;
+  encode_tiled?: boolean;
+  decode_tiled?: boolean;
+}
+
+export interface CaptionServerConfig {
+  backend: 'local' | 'openai';
+  local: {
+    models_dir: string;
+    model_file: string;
+    mmproj_file: string;
+    port: number;
+    llama_server: string;
+  };
+  openai: {
+    base_url: string;
+    model: string;
+    max_tokens: number;
+    timeout: number;
+    temperature: number;
+    top_p: number;
+  };
+}
+
+export type ServerConfig =
+  | FizgigServerConfig
+  | ModalServerConfig
+  | ColabServerConfig
+  | ComfyServerConfig
+  | CaptionServerConfig
+  | Record<string, unknown>;
+
+export interface ServerInstance {
+  id: string;
+  kind: ServerKind;
+  name: string;
+  url: string;
+  status: 'online' | 'offline' | 'starting' | 'stopping';
+  active: boolean;
+  latencyMs?: number;
+  gpu?: string;
+  autoStopIdle?: boolean;
+  tokenSet?: boolean;
+  passwordSet?: boolean;
+  modelName?: string;
+  config?: ServerConfig;
+  runtime?: ModalRuntimeState;
+}
+
+export interface TrainingSample {
+  id: string;
+  epoch: number;
+  prompt: string;
+  thumbnailUrl: string;
+  idx?: number;
+  refUrl?: string;
+  refTitle?: string;
+}
+
+export type TrainingPhase =
+  | 'queued'
+  | 'modal_starting'
+  | 'uploading'
+  | 'testing'
+  | 'awaiting_approval'
+  | 'training'
+  | 'completed'
+  | 'stopped'
+  | 'blocked'
+  | 'failed';
+
+export type SamplePairingMode = 'one_to_one' | 'matrix' | 'first_only';
+
+export interface TrainingFamilyPreset {
+  name: string;
+  values: Record<string, string | number | boolean>;
+}
+
+export interface TrainingAdvancedField {
+  key: string;
+  label: string;
+  kind: string;
+  choices: string[];
+  default: string | number | boolean | null;
+  group: 'optimizer' | 'lora' | 'memory' | 'save' | 'sample' | string;
+}
+
+export interface TrainingFamilyOption {
+  key: string;
+  displayName: string;
+  supportsEdit: boolean;
+  defaultMode: 't2i' | 'i2i';
+  megapixelChoices?: string[];
+  defaultSampleAtFirst?: boolean;
+  presets?: TrainingFamilyPreset[];
+  advancedFields?: TrainingAdvancedField[];
+}
+
+export interface TrainingSampleRefItem {
+  id: string;
+  title: string;
+  dimensions?: string;
+  thumbnailUrl: string;
+}
+
+export interface TrainingSamplePreviewPair {
+  refId: string;
+  refTitle: string;
+  prompt: string;
+}
+
+export interface TrainingSampleConfig {
+  valCollectionId?: string | null;
+  valCollectionName?: string;
+  valCollectionType?: DatasetType | string;
+  megapixels?: string;
+  sampleAtFirst?: boolean;
+  refCollectionId?: string;
+  refAssetIds?: string[];
+  refs?: TrainingSampleRefItem[];
+  pairing?: SamplePairingMode;
+  maxOutputs?: number;
+  everyNEpochs?: number;
+  previewPairs?: TrainingSamplePreviewPair[];
+  outputsPerEpoch?: number;
+  warnings?: string[];
+  preset?: string;
+  overrides?: Record<string, string | number | boolean>;
+  shutdownAfterTrain?: boolean;
+}
+
+export interface TrainingEnqueueInput {
+  datasetId: string;
+  trainMode: 'auto' | 't2i' | 'i2i';
+  family?: string;
+  loraName?: string;
+  targetLora?: string;
+  serverId: string;
+  rank: number;
+  epochs: number;
+  megapixels?: string;
+  lowResTestFirst: boolean;
+  sampleAtFirst?: boolean;
+  valCollectionId?: string | null;
+  samplePrompts: string[];
+  sampleRefCollectionId?: string | null;
+  sampleRefAssetIds?: string[];
+  samplePairing?: SamplePairingMode;
+  sampleMaxOutputs?: number;
+  sampleEveryNEpochs?: number;
+  preset?: string;
+  overrides?: Record<string, string | number | boolean>;
+  shutdownAfterTrain?: boolean;
+}
+
+export interface HfBackupFile {
+  kind: 'lora' | 'sample' | 'state' | 'dataset' | string;
+  name: string;
+  repoPath: string;
+  size: number;
+  skipped?: boolean;
+  downloadUrl: string;
+}
+
+export interface HfBackupState {
+  ok?: boolean;
+  state: 'idle' | 'running' | 'done' | 'partial' | 'error';
+  executor?: 'modal-cpu' | 'fizgig-host' | string;
+  repo?: string;
+  prefix?: string;
+  repoUrl?: string;
+  finalDownloadUrl?: string;
+  done?: number;
+  total?: number;
+  currentFile?: string;
+  bytes?: number;
+  files?: HfBackupFile[];
+  missing?: string[];
+  skipped?: string[];
+  deletedLocal?: boolean;
+  error?: string;
+  updatedAt?: number;
+}
+
+export interface HfBackupConfig {
+  enabled: boolean;
+  repo: string;
+  path: string;
+  private: boolean;
+  modal_secret_name?: string;
+  include: { loras: boolean; samples: boolean; states: boolean; dataset: boolean };
+  delete_after_upload: boolean;
+  tokenSet?: boolean;
+  tokenSource?: 'studio' | 'env' | 'local' | '';
+  localTokenDetected: boolean;
+  tokenSync?: {
+    serverId: string;
+    serverName?: string;
+    host: string;
+    mode?: string;
+    size?: number;
+    syncedAt: number;
+    ok: boolean;
+    error?: string;
+  } | null;
+}
+
+export interface HfBackupConfigPatch {
+  enabled?: boolean;
+  repo?: string;
+  path?: string;
+  private?: boolean;
+  modal_secret_name?: string;
+  include?: { loras: boolean; samples: boolean; states: boolean; dataset: boolean };
+  delete_after_upload?: boolean;
+  token?: string;
+  clearToken?: boolean;
+}
+
+export interface TrainingJob {
+  id: string;
+  datasetId: string;
+  datasetName: string;
+  datasetSnapshotName?: string;
+  triggerWord: string;
+  trainMode: 'auto' | 't2i' | 'i2i';
+  family?: string;
+  loraName?: string;
+  targetLora?: string;
+  serverId?: string;
+  serverName: string;
+  gpu: string;
+  rank: number;
+  epochs: number;
+  currentEpoch: number;
+  step: number;
+  totalSteps: number;
+  loss: number;
+  lr: string;
+  speedItPerSec: number;
+  etaSec: number;
+  lowResTestFirst: boolean;
+  megapixels?: string;
+  sampleAtFirst?: boolean;
+  phase: TrainingPhase;
+  samplePrompts: string[];
+  sampleConfig?: TrainingSampleConfig;
+  samples: TrainingSample[];
+  loraFilename?: string;
+  error?: string;
+  fizgigRunId?: string;
+  hfBackup?: HfBackupState | null;
+  startedAt?: number | null;
+  endedAt?: number | null;
+  systemStats?: TrainingSystemStats | null;
+  createdAt: number;
+}
+
+export interface TrainingLogLine {
+  line: number;
+  text: string;
+}
+
+export interface TrainingLossPoint {
+  step: number;
+  epoch: number;
+  loss: number;
+}
+
+export interface TrainingSystemStats {
+  deviceName: string;
+  vramUsed: number;
+  vramTotal: number;
+  vramPeak: number;
+  ramUsed: number;
+  ramTotal: number;
+  ramPeak: number;
+  diskUsed: number;
+  diskTotal: number;
+  diskFree: number;
+  updatedAt: number;
+}
+
+export interface TrainingJobTelemetry {
+  stage: string;
+  speedText: string;
+  etaText: string;
+  percent: number;
+  lossHistory: TrainingLossPoint[];
+  systemStats?: TrainingSystemStats | null;
+  updatedAt: number;
+}
+
+export interface TrainingJobLogsResponse {
+  jobId: string;
+  phase: TrainingPhase | string;
+  running: boolean;
+  blocked: boolean;
+  reason: string;
+  error: string;
+  lines: TrainingLogLine[];
+  next: number;
+  totalBuffered: number;
+  telemetry: TrainingJobTelemetry;
+}
+
+export interface RemoteTrainingRun {
+  id: string;
+  serverId: string;
+  serverName: string;
+  serverUrl: string;
+  gpu: string;
+  state: string;
+  stage: string;
+  loraName: string;
+  datasetName: string;
+  family: string;
+  trainMode: 't2i' | 'i2i';
+  rank: number;
+  epochs: number;
+  currentEpoch: number;
+  step: number;
+  totalSteps: number;
+  percent: number;
+  loss: number;
+  lr: string;
+  speedItPerSec: number;
+  speedText: string;
+  etaSec: number;
+  etaText: string;
+  megapixels: string;
+  matchedJobId: string | null;
+  samples: TrainingSample[];
+  startedAt: number;
+}
+
+export interface RemoteTrainingHistoryRun {
+  id: string;
+  serverId: string;
+  serverName: string;
+  serverUrl: string;
+  loraName: string;
+  datasetName: string;
+  family: string;
+  trainMode: 't2i' | 'i2i';
+  rank: number;
+  epochs: number;
+  currentEpoch: number;
+  megapixels: string;
+  loss: number | null;
+  result: string;
+  canContinue: boolean;
+  startedAt: number;
+  endedAt: number;
+}
+
+export interface RemoteTrainingSnapshot {
+  activeRuns: RemoteTrainingRun[];
+  historyRuns: RemoteTrainingHistoryRun[];
+  servers: Array<{ id: string; name: string; online: boolean; error?: string }>;
+}
+
+export interface AgentToolCall {
+  id: string;
+  tool: string;
+  argsSummary: string;
+  status: 'running' | 'done';
+  resultSummary: string;
+}
+
+export interface AgentMessage {
+  id: string;
+  role: 'user' | 'agent';
+  text: string;
+  thinking?: string;
+  toolCalls?: AgentToolCall[];
+  createdAt: number;
+}
+
+export interface AgentSession {
+  id: string;
+  title: string;
+  model: string;
+  messages: AgentMessage[];
+  updatedAt: number;
+}
+
+export interface ContextMenuState {
+  open: boolean;
+  x: number;
+  y: number;
+  targetType: 'asset' | 'collection' | 'sidebar-collection' | 'multi' | 'canvas';
+  targetId?: string;
+}
+
+export interface DragState {
+  active: boolean;
+  assetIds: string[];
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  dropTargetType: 'collection' | 'prompt' | null;
+  dropTargetId: string | null;
+  copyMode?: boolean;
+}
+
+export interface MarqueeState {
+  active: boolean;
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  additive: boolean;
+}
+
+export interface ImportFolderCandidate {
+  id: string;
+  kind: 'raw' | 'dataset';
+  name: string;
+  path: string;
+  imageCount: number;
+  captionedCount: number;
+  triggerWord: string;
+  datasetType: 't2i' | 'i2i';
+  scheme: DatasetScheme;
+  captionMode: CaptionMode;
+  hasHr: boolean;
+  previewUrls: string[];
+  alreadyImported: boolean;
+}
+
+export interface ImportTrainingCandidate {
+  id: string;
+  loraName: string;
+  datasetName: string;
+  status: string;
+  epochs: number;
+  family: string;
+  createdAt: number;
+  sampleCount: number;
+  alreadyImported: boolean;
+}
+
+export interface ImportServerCandidate {
+  id: string;
+  kind: ServerKind;
+  name: string;
+  url: string;
+  gpu: string | null;
+  modelName: string | null;
+  hasSecret: boolean;
+  alreadyImported: boolean;
+}
+
+export interface ImportScanResult {
+  sourceRoot: string;
+  folders: ImportFolderCandidate[];
+  trainingJobs: ImportTrainingCandidate[];
+  servers: ImportServerCandidate[];
+}
+
+export interface ImportExecutePayload {
+  sources: Array<{ kind: 'raw' | 'dataset'; name: string; targetName?: string }>;
+  customFolderPath?: string;
+  customCollectionName?: string;
+  trainingJobIds: string[];
+  serverIds: string[];
+}
+
+export type PairingSide = 'start' | 'end';
+
+export interface PairingPairItem {
+  id: string;
+  pairNumber: string;
+  pairIndex: number;
+  startAsset: MediaAsset;
+  endAsset: MediaAsset;
+  instruction: string;
+  ratioDiffPct: number;
+  ratioCompatible: boolean;
+  createdAt: number;
+}
+
+export interface PairingProjectSummary {
+  collection: CollectionItem;
+  startPoolCount: number;
+  endPoolCount: number;
+  pairCount: number;
+  coverUrl: string | null;
+}
+
+export interface I2IPairRef {
+  id: string;
+  collectionId: string;
+  pairNumber: string;
+  pairIndex: number;
+  startAssetId: string;
+  endAssetId: string;
+  instruction: string;
+  createdAt: number;
+}
+
+export interface ResolvedI2IPair {
+  id: string;
+  pairNumber: string;
+  pairIndex: number;
+  startAsset: MediaAsset;
+  endAsset: MediaAsset;
+  instruction: string;
+}
+
+export interface PairingState {
+  collection: CollectionItem;
+  startPool: MediaAsset[];
+  endPool: MediaAsset[];
+  pairs: PairingPairItem[];
+  endPairCounts: Record<string, number>;
+  counts: {
+    startTotal: number;
+    endTotal: number;
+    startUnpaired: number;
+    endUnpaired: number;
+    endUsed: number;
+    endAvailable: number;
+    paired: number;
+  };
+  createdPairId?: string;
+}
+
+export interface UpscaleJobState {
+  id: string;
+  status: 'running' | 'canceling' | 'completed' | 'partial' | 'canceled' | 'failed';
+  scale: '2x' | '4x';
+  engine: string;
+  total: number;
+  completed: number;
+  failed: number;
+  pendingIds: string[];
+  completedIds: string[];
+  failedIds: string[];
+  currentAssetId: string | null;
+  currentAssetTitle: string;
+  currentStage: string;
+  currentPercent: number;
+  error: string;
+  startedAt: number;
+  updatedAt: number;
+}

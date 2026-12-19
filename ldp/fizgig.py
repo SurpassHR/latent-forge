@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import time
 import zipfile
 
 from pathlib import Path
@@ -459,6 +460,29 @@ class FizgigClient:
         """Fizgig's run history, including each run's Continue point."""
         return self.json("GET", "/api/runs")
 
+    def upload_hf(self, payload: dict) -> dict:
+        """Start training-side Hugging Face upload directly from Fizgig disk."""
+        return self.json("POST", "/api/runs/upload_hf", json_body=payload)
+
+    def hf_status(self, lora: str = "", run_id: str = "") -> dict:
+        """Read status of training-side Hugging Face upload."""
+        return self.json("GET", "/api/runs/hf_status",
+                         params={"lora": lora, "run_id": run_id})
+
+    def restore_hf(self, payload: dict) -> dict:
+        """Start training-side Hugging Face state/dataset restore for cross-machine resume."""
+        return self.json("POST", "/api/runs/restore_hf", json_body=payload)
+
+    def hf_restore_status(self, lora: str = "", run_id: str = "") -> dict:
+        """Read status of training-side Hugging Face restore."""
+        return self.json("GET", "/api/runs/hf_restore_status",
+                         params={"lora": lora, "run_id": run_id})
+
+    def run_loss(self, run_id: str = "", *, live: bool = False) -> dict:
+        """Read per-run step loss curve from Fizgig (/api/runs/loss)."""
+        params = {"live": "1"} if (live and not run_id) else {"id": run_id}
+        return self.json("GET", "/api/runs/loss", params=params)
+
     def continue_run(self, run_id: str, *, more_epochs: int) -> dict:
         """Continue a run from its newest saved state to ``more_epochs`` total.
 
@@ -536,31 +560,42 @@ class FizgigClient:
         """Read a short slice of Fizgig's SSE console stream (non-blocking-ish)."""
         out: list[dict] = []
         last = int(since or 0)
+        slice_sec = max(0.5, wait)
+        deadline = time.monotonic() + slice_sec
         try:
             response = self._request(
-                "GET", "/api/log", params={"since": last}, stream=True,
-                timeout=(5, max(0.2, wait)),
+                "GET",
+                "/api/log",
+                params={"since": last},
+                stream=True,
+                timeout=(8, max(3.0, slice_sec + 1.5)),
             )
             try:
-                for raw in response.iter_lines(decode_unicode=True):
-                    if raw is None:
-                        continue
-                    if raw.startswith("id: "):
-                        try:
-                            last = int(raw[4:].strip())
-                        except ValueError:
-                            pass
-                    elif raw.startswith("data: "):
-                        try:
-                            out.append({"line": last, "text": json.loads(raw[6:])})
-                        except ValueError:
-                            out.append({"line": last, "text": raw[6:]})
+                for raw in response.iter_lines(chunk_size=1, decode_unicode=True):
+                    if raw is not None:
+                        if raw.startswith("id: "):
+                            try:
+                                last = int(raw[4:].strip())
+                            except ValueError:
+                                pass
+                        elif raw.startswith("data: "):
+                            try:
+                                out.append({"line": last, "text": json.loads(raw[6:])})
+                            except ValueError:
+                                out.append({"line": last, "text": raw[6:]})
+                    if time.monotonic() >= deadline:
+                        break
             finally:
                 response.close()
-        except requests.Timeout:
+        except (requests.Timeout, TimeoutError):
             pass
         except requests.RequestException as exc:
-            raise FizgigError(f"读取 Fizgig 日志失败：{exc}") from exc
+            # urllib3 wraps streaming read timeouts inside ConnectionError
+            # during iter_lines(); treat that as a normal end-of-slice.
+            if "read timed out" in str(exc).lower() or "timed out" in str(exc).lower():
+                pass
+            else:
+                raise FizgigError(f"读取 Fizgig 日志失败：{exc}") from exc
         return {"lines": out, "next": last}
 
     def open_download(self, path: str) -> requests.Response:
@@ -650,7 +685,8 @@ _BOOL_OVERRIDE_KEYS = {
     "MINIMAX_IMAGE_LIKENESS_OPT", "MOSS_LORA_SFT", "MULTI_CAPTION",
     "RECAPTION_REVISE", "SAMPLE_AT_FIRST", "SAMPLE_CHECKPOINT",
     "SAMPLE_ENABLED", "SAMPLE_STRENGTHS", "SAVE_STATE",
-    "SAVE_STATE_ON_TRAIN_END", "TRAINING_MAPS", "TRAIN_SUBFOLDERS",
+    "SAVE_STATE_ON_TRAIN_END", "TRAINING_MAPS", "TRAIN_ATTENTION_ONLY",
+    "ATTENTION_ONLY", "TRAIN_SUBFOLDERS",
     "TRAIN_SUBFOLDER_REPEATS",
 }
 # These are handled outside the form's numeric casts in Fizgig's own

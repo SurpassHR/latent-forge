@@ -1,0 +1,1992 @@
+"""Launch and supervise Google Colab runtimes via google-colab-cli.
+
+Latent Forge drives the installed ``colab`` CLI (``google-colab-cli``) without
+importing internal CLI modules.  All non-interactive probes pass
+``stdin=subprocess.DEVNULL`` and bounded timeouts so an unauthenticated state
+returns cleanly with an actionable terminal login hint instead of blocking.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Callable
+
+from .atomicio import read_json, write_private_json
+
+
+STATE_FILE = "colab_state.json"
+DEFAULT_COLAB_URL = "https://colab.research.google.com"
+DEFAULT_SESSION_NAME = "latent-forge"
+DEFAULT_ACCELERATOR = "T4"
+DEFAULT_AUTH_MODE = "oauth2"
+VALID_AUTH_MODES = ("oauth2", "adc")
+ACTIVE_PHASES = {
+    "provisioning",
+    "probing",
+    "mounting_drive",
+    "bootstrapping_fizgig",
+    "starting_fizgig",
+    "opening_tunnel",
+    "stopping",
+}
+DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/fizgig_cache"
+DEFAULT_LOCAL_PORT = 18082
+DEFAULT_REMOTE_PORT = 8081
+DEFAULT_MODEL_FAMILIES = "moss_image,krea2"
+REMOTE_FIZGIG_BUNDLE_DIR = "/opt/colab-fizgig"
+REMOTE_FIZGIG_WORKSPACE = "/content/fizgig"
+REMOTE_FIZGIG_SOURCE = "/opt/fizgig"
+PROBE_MARKER = "LATENT_FORGE_COLAB_PROBE:"
+SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+SECRET_RES = (
+    re.compile(r"\bya29\.[A-Za-z0-9._-]+"),
+    re.compile(r"\b1//[A-Za-z0-9._-]+"),
+    re.compile(r"\bhf_[A-Za-z0-9]{16,}"),
+    re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"(?i)(code_challenge|state|authorization_code|refresh_token|access_token)=[^&\s\"']+"),
+)
+URL_RE = re.compile(r"https://[A-Za-z0-9.-]*colab[^\s\"'<>]*")
+
+# Matches `google-colab-cli` v0.8.1 `colab new --help`:
+#   --gpu: T4, L4, G4, H100, A100
+#   --tpu: V5E1, V6E1
+#   omitted: CPU
+# Compute unit (CU/h) values are approximate community/runtime reference rates;
+# live consumption rate comes from `colab usage` (GET /tun/m/ccu-info).
+COLAB_ACCELERATORS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "T4",
+        "label": "NVIDIA T4",
+        "kind": "gpu",
+        "vram_gb": 16,
+        "cli_flag": "--gpu",
+        "cli_value": "T4",
+        "tier_hint": "Free / Pro",
+        "cu_per_hour": 1.17,
+        "cu_per_hour_high_mem": 1.27,
+        "cu_rate_note": "~1.07–1.27 CU/h",
+    },
+    {
+        "id": "L4",
+        "label": "NVIDIA L4",
+        "kind": "gpu",
+        "vram_gb": 24,
+        "cli_flag": "--gpu",
+        "cli_value": "L4",
+        "tier_hint": "Pro",
+        "cu_per_hour": 1.71,
+        "cu_per_hour_high_mem": None,
+        "cu_rate_note": "~1.54–1.71 CU/h",
+    },
+    {
+        "id": "G4",
+        "label": "NVIDIA G4 (RTX PRO 6000)",
+        "kind": "gpu",
+        "vram_gb": 96,
+        "cli_flag": "--gpu",
+        "cli_value": "G4",
+        "tier_hint": "Pro / Pro+",
+        "cu_per_hour": 6.71,
+        "cu_per_hour_high_mem": None,
+        "cu_rate_note": "~6.4–6.7 CU/h",
+    },
+    {
+        "id": "A100",
+        "label": "NVIDIA A100",
+        "kind": "gpu",
+        "vram_gb": 40,
+        "cli_flag": "--gpu",
+        "cli_value": "A100",
+        "tier_hint": "Pro / Pro+",
+        "cu_per_hour": 5.40,
+        "cu_per_hour_high_mem": 6.77,
+        "cu_rate_note": "~5.3–7.5 CU/h",
+    },
+    {
+        "id": "H100",
+        "label": "NVIDIA H100",
+        "kind": "gpu",
+        "vram_gb": 80,
+        "cli_flag": "--gpu",
+        "cli_value": "H100",
+        "tier_hint": "Pro+",
+        "cu_per_hour": 18.05,
+        "cu_per_hour_high_mem": None,
+        "cu_rate_note": "~18.05 CU/h",
+    },
+    {
+        "id": "V5E1",
+        "label": "TPU v5e-1",
+        "kind": "tpu",
+        "vram_gb": 16,
+        "cli_flag": "--tpu",
+        "cli_value": "V5E1",
+        "tier_hint": "Pro / Pro+",
+        "cu_per_hour": 2.92,
+        "cu_per_hour_high_mem": None,
+        "cu_rate_note": "~2.92 CU/h",
+    },
+    {
+        "id": "V6E1",
+        "label": "TPU v6e-1",
+        "kind": "tpu",
+        "vram_gb": 32,
+        "cli_flag": "--tpu",
+        "cli_value": "V6E1",
+        "tier_hint": "Pro+",
+        "cu_per_hour": 4.08,
+        "cu_per_hour_high_mem": None,
+        "cu_rate_note": "~4.08 CU/h",
+    },
+    {
+        "id": "CPU",
+        "label": "CPU Runtime",
+        "kind": "cpu",
+        "vram_gb": None,
+        "cli_flag": "",
+        "cli_value": "",
+        "tier_hint": "Free / Pro",
+        "cu_per_hour": 0.08,
+        "cu_per_hour_high_mem": 0.14,
+        "cu_rate_note": "免费层不扣费，付费/高内存 ~0.08–0.14 CU/h",
+    },
+)
+
+_ACCEL_BY_ID: dict[str, dict[str, Any]] = {
+    entry["id"].upper(): entry for entry in COLAB_ACCELERATORS
+}
+
+PROBE_SCRIPT = r"""
+import json, os, platform, shutil, socket, subprocess
+
+info = {
+    "device": "",
+    "gpu_name": "",
+    "gpu_count": 0,
+    "vram_used_mb": None,
+    "vram_total_mb": None,
+    "ram_used_mb": None,
+    "ram_total_mb": None,
+    "disk_used_gb": None,
+    "disk_total_gb": None,
+    "disk_free_gb": None,
+    "cuda_version": "",
+    "hostname": socket.gethostname(),
+    "python_version": platform.python_version(),
+    "accelerator_kind": "cpu",
+}
+
+try:
+    out = subprocess.check_output(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,memory.used,memory.total",
+            "--format=csv,noheader,nounits",
+        ],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    ).strip()
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if lines:
+        parts = [p.strip() for p in lines[0].split(",")]
+        info["gpu_name"] = parts[0] if parts else ""
+        info["gpu_count"] = len(lines)
+        if len(parts) >= 3:
+            try:
+                info["vram_used_mb"] = int(float(parts[1]))
+                info["vram_total_mb"] = int(float(parts[2]))
+            except ValueError:
+                pass
+        info["device"] = info["gpu_name"]
+        info["accelerator_kind"] = "gpu"
+except Exception:
+    pass
+
+try:
+    smi = subprocess.check_output(
+        ["nvidia-smi"],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+    for ln in smi.splitlines():
+        if "CUDA Version:" in ln:
+            info["cuda_version"] = ln.split("CUDA Version:", 1)[1].strip().split()[0]
+            break
+except Exception:
+    pass
+
+if not info["device"]:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            info["gpu_name"] = torch.cuda.get_device_name(0)
+            info["gpu_count"] = int(torch.cuda.device_count())
+            info["device"] = info["gpu_name"]
+            info["accelerator_kind"] = "gpu"
+            if not info["cuda_version"] and getattr(torch.version, "cuda", None):
+                info["cuda_version"] = str(torch.version.cuda)
+            try:
+                free_b, total_b = torch.cuda.mem_get_info(0)
+                info["vram_total_mb"] = int(total_b // (1024 * 1024))
+                info["vram_used_mb"] = int((total_b - free_b) // (1024 * 1024))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+if not info["device"]:
+    tpu_chip = (
+        os.environ.get("TPU_ACCELERATOR_TYPE")
+        or os.environ.get("TPU_CHIPS_PER_HOST_BOUNDS")
+        or os.environ.get("COLAB_TPU_ADDR")
+        or ""
+    ).strip()
+    if tpu_chip:
+        info["device"] = f"TPU {tpu_chip}"
+        info["accelerator_kind"] = "tpu"
+    else:
+        info["device"] = "CPU"
+        info["accelerator_kind"] = "cpu"
+
+try:
+    mem = {}
+    with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+        for ln in fh:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                toks = v.strip().split()
+                if toks and toks[0].isdigit():
+                    mem[k.strip()] = int(toks[0])
+    total_kb = mem.get("MemTotal")
+    avail_kb = mem.get("MemAvailable")
+    if total_kb:
+        info["ram_total_mb"] = int(total_kb // 1024)
+        if avail_kb is not None:
+            info["ram_used_mb"] = int(max(0, total_kb - avail_kb) // 1024)
+except Exception:
+    pass
+
+try:
+    du = shutil.disk_usage("/")
+    gib = 1024 ** 3
+    info["disk_total_gb"] = round(du.total / gib, 1)
+    info["disk_used_gb"] = round(du.used / gib, 1)
+    info["disk_free_gb"] = round(du.free / gib, 1)
+except Exception:
+    pass
+
+print("LATENT_FORGE_COLAB_PROBE:" + json.dumps(info, ensure_ascii=False))
+""".strip() + "\n"
+
+
+class ColabRuntimeError(RuntimeError):
+    """A Colab provisioning, connectivity, or stop failure shown to the user."""
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raw = str(value).strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        number = default if value is None or value == "" else int(value)
+    except (TypeError, ValueError):
+        number = default
+    return max(minimum, min(maximum, number))
+
+
+def accelerator_catalog_payload() -> list[dict[str, Any]]:
+    return [dict(item) for item in COLAB_ACCELERATORS]
+
+
+def normalize_accelerator_id(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return DEFAULT_ACCELERATOR
+    head = raw.split("(")[0].strip()
+    token = head.split()[0].strip().upper() if head else DEFAULT_ACCELERATOR
+    token = token.replace("-", "")
+    if token.startswith("NVIDIA") and len(token) > 6:
+        token = token[6:].strip()
+    if token in _ACCEL_BY_ID:
+        return _ACCEL_BY_ID[token]["id"]
+    if "TPU" in raw.upper():
+        if "V6" in token:
+            return "V6E1"
+        if "V5" in token:
+            return "V5E1"
+    if token.startswith("A100"):
+        return "A100"
+    if token.startswith("H100"):
+        return "H100"
+    if token.startswith("T4"):
+        return "T4"
+    if token.startswith("L4"):
+        return "L4"
+    if token.startswith("G4"):
+        return "G4"
+    if token == "CPU":
+        return "CPU"
+    return DEFAULT_ACCELERATOR
+
+
+def format_accelerator_display(value: Any) -> str:
+    accel_id = normalize_accelerator_id(value)
+    entry = _ACCEL_BY_ID.get(accel_id.upper())
+    if not entry:
+        return accel_id
+    if entry.get("vram_gb"):
+        return f"{entry['id']} ({entry['vram_gb']}GB)"
+    return entry["id"]
+
+
+def normalize_auth_mode(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    return raw if raw in VALID_AUTH_MODES else DEFAULT_AUTH_MODE
+
+
+def validate_session_name(value: Any) -> str:
+    name = str(value or "").strip()
+    if not name:
+        return ""
+    if not SESSION_NAME_RE.fullmatch(name):
+        raise ColabRuntimeError(
+            "Colab 会话名只能包含字母、数字、点、下划线和短横线，且须以字母或数字开头（1-64 字符）"
+        )
+    return name
+
+
+def auth_login_hint(auth_mode: str = DEFAULT_AUTH_MODE, cli_path: str = "colab") -> str:
+    mode = normalize_auth_mode(auth_mode)
+    exe = cli_path.strip() or "colab"
+    if mode == "adc":
+        return (
+            "ADC 未授权 Colab scope，请在终端执行："
+            "gcloud auth application-default login "
+            "--scopes=openid,https://www.googleapis.com/auth/cloud-platform,"
+            "https://www.googleapis.com/auth/userinfo.email,"
+            "https://www.googleapis.com/auth/colaboratory"
+        )
+    return f"尚未完成 OAuth 登录，请在终端执行：{exe} sessions"
+
+
+def _clean_line(line: str) -> str:
+    text = ANSI_RE.sub("", str(line or "")).replace("\r", "").rstrip()
+    for pat in SECRET_RES:
+        if pat.pattern.startswith("(?i)(Bearer"):
+            text = pat.sub(r"\1[redacted]", text)
+        elif "=" in pat.pattern:
+            text = pat.sub(r"\1=[redacted]", text)
+        else:
+            text = pat.sub("[redacted]", text)
+    return text
+
+
+def _state_path(data_dir: Path) -> Path:
+    return Path(data_dir) / STATE_FILE
+
+
+def _colab_env() -> dict[str, str]:
+    """Preserve user proxy environment variables (required by Google APIs for many hosts)."""
+    env = dict(os.environ)
+    env.setdefault("NO_COLOR", "1")
+    env.setdefault("TERM", "dumb")
+    return env
+
+
+def resolve_cli(config: dict[str, Any] | None = None) -> Path | None:
+    cfg = config if isinstance(config, dict) else {}
+    configured = str(cfg.get("cli_path") or "").strip()
+    which_colab = shutil.which("colab")
+    candidates: list[Path | None] = [
+        Path(configured).expanduser() if configured else None,
+        Path(which_colab) if which_colab else None,
+        Path(sys.executable).parent / "colab",
+        Path.home() / ".local" / "bin" / "colab",
+        Path("/opt/homebrew/bin/colab"),
+        Path("/usr/local/bin/colab"),
+    ]
+    for candidate in candidates:
+        if candidate and candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def detect_cli_version(cli_path: Path | str | None, timeout: float = 5.0) -> str:
+    if not cli_path:
+        return ""
+    try:
+        result = subprocess.run(
+            [str(cli_path), "version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=_colab_env(),
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    combined = _clean_line((result.stdout or "") + " " + (result.stderr or "")).strip()
+    if result.returncode != 0 or not combined:
+        return ""
+    match = re.search(r"(?:Version:\s*)?(\d+\.\d+(?:\.\d+)*)", combined)
+    return match.group(1) if match else combined[:64]
+
+
+def _cli_prefix(config: dict[str, Any]) -> list[str]:
+    cli = str(config.get("cli_resolved") or "")
+    if not cli:
+        resolved = resolve_cli(config)
+        cli = str(resolved) if resolved else ""
+    if not cli:
+        raise ColabRuntimeError("未找到可执行的 Colab CLI（请安装 google-colab-cli 或填写 cli_path）")
+    auth_mode = normalize_auth_mode(config.get("auth_mode"))
+    return [cli, "--auth", auth_mode]
+
+
+def _session_name_or_raise(config: dict[str, Any]) -> str:
+    name = validate_session_name(config.get("session_name"))
+    if not name:
+        raise ColabRuntimeError("请先填写 Colab 会话名 (session_name)")
+    return name
+
+
+def build_new_command(config: dict[str, Any]) -> list[str]:
+    cmd = [*_cli_prefix(config), "new", "-s", _session_name_or_raise(config)]
+    accel_id = normalize_accelerator_id(config.get("accelerator"))
+    entry = _ACCEL_BY_ID.get(accel_id.upper())
+    if entry and entry.get("cli_flag") and entry.get("cli_value"):
+        cmd.extend([str(entry["cli_flag"]), str(entry["cli_value"])])
+    if _as_bool(config.get("high_mem"), False) and accel_id not in {"L4", "V5E1", "V6E1"}:
+        cmd.append("--high-mem")
+    return cmd
+
+
+def build_stop_command(config: dict[str, Any]) -> list[str]:
+    return [*_cli_prefix(config), "stop", "-s", _session_name_or_raise(config)]
+
+
+def build_status_command(config: dict[str, Any]) -> list[str]:
+    return [*_cli_prefix(config), "status", "-s", _session_name_or_raise(config)]
+
+
+def build_sessions_command(config: dict[str, Any]) -> list[str]:
+    return [*_cli_prefix(config), "sessions"]
+
+
+def build_exec_command(config: dict[str, Any], *, timeout: int = 30) -> list[str]:
+    return [
+        *_cli_prefix(config),
+        "exec",
+        "-s",
+        _session_name_or_raise(config),
+        "--timeout",
+        str(max(5, int(timeout))),
+    ]
+
+
+def build_usage_command(config: dict[str, Any]) -> list[str]:
+    return [*_cli_prefix(config), "usage"]
+
+
+def build_url_command(config: dict[str, Any]) -> list[str]:
+    return [*_cli_prefix(config), "url", "-s", _session_name_or_raise(config)]
+
+
+def resolve_ssh_identity(configured: str = "") -> Path | None:
+    """Resolve an ed25519 or ecdsa SSH key for `colab ssh` (RSA is rejected by Colab)."""
+    raw = str(configured or "").strip()
+    if raw:
+        cand = Path(raw).expanduser()
+        return cand if cand.is_file() else None
+    ssh_dir = Path.home() / ".ssh"
+    for name in ("id_ed25519", "id_ecdsa"):
+        cand = ssh_dir / name
+        if cand.is_file():
+            return cand
+    return None
+
+
+def build_drivemount_command(
+    config: dict[str, Any], mount_path: str = "/content/drive"
+) -> list[str]:
+    return [*_cli_prefix(config), "drivemount", "-s", _session_name_or_raise(config), mount_path]
+
+
+def build_upload_command(
+    config: dict[str, Any], local_path: str, remote_path: str
+) -> list[str]:
+    return [
+        *_cli_prefix(config),
+        "upload",
+        "-s",
+        _session_name_or_raise(config),
+        str(local_path),
+        str(remote_path),
+    ]
+
+
+def build_ssh_exec_command(config: dict[str, Any], remote_cmd: str) -> list[str]:
+    identity = resolve_ssh_identity(str(config.get("ssh_identity") or ""))
+    cmd = [*_cli_prefix(config), "ssh", "-s", _session_name_or_raise(config)]
+    if identity is not None:
+        cmd.extend(["-i", str(identity)])
+    cmd.extend(["--", "bash", "-lc", remote_cmd])
+    return cmd
+
+
+def build_ssh_tunnel_command(config: dict[str, Any]) -> list[str]:
+    """Build local OpenSSH port-forward command via `colab ssh --proxy-mode`."""
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        raise ColabRuntimeError("未找到本机 ssh 命令，无法建立 Colab Fizgig 本地隧道")
+    identity = resolve_ssh_identity(str(config.get("ssh_identity") or ""))
+    if identity is None:
+        raise ColabRuntimeError(
+            "未找到可用的 SSH 私钥（Colab 不支持 RSA，请执行 `ssh-keygen -t ed25519` 或填写 ssh_identity）"
+        )
+    local_port = _as_int(config.get("local_port"), DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535)
+    remote_port = _as_int(config.get("remote_port"), DEFAULT_REMOTE_PORT, minimum=1024, maximum=65535)
+    proxy_parts = [*_cli_prefix(config), "ssh", "-s", _session_name_or_raise(config), "--proxy-mode", "-i", str(identity)]
+    proxy_cmd = shlex.join(proxy_parts)
+    return [
+        ssh_bin,
+        "-N",
+        "-T",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o", f"ProxyCommand={proxy_cmd}",
+        "-i", str(identity),
+        "-L", f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+        "root@colab-runtime",
+    ]
+
+
+def looks_unauthenticated(output: str) -> bool:
+    lowered = ANSI_RE.sub("", output or "").lower()
+    patterns = (
+        "to authorize colab-cli",
+        "enter the authorization code",
+        "eof when reading a line",
+        "unauthorized",
+        "invalid_grant",
+        "credentials were not found",
+        "application default credentials",
+        "reauthentication is needed",
+        "no credentials",
+        "unauthenticated",
+        "401",
+    )
+    return any(p in lowered for p in patterns)
+
+
+def looks_session_missing(output: str) -> bool:
+    lowered = ANSI_RE.sub("", output or "").lower()
+    patterns = (
+        "no active session",
+        "session not found",
+        "no such session",
+        "not found",
+        "unknown session",
+        "does not exist",
+        "is not running",
+        "no session named",
+    )
+    return any(p in lowered for p in patterns)
+
+
+def looks_session_exists(output: str) -> bool:
+    lowered = ANSI_RE.sub("", output or "").lower()
+    return (
+        "already exists" in lowered
+        or "session already" in lowered
+        or "already running" in lowered
+    )
+
+
+def parse_probe_output(text: str) -> dict[str, Any] | None:
+    cleaned = ANSI_RE.sub("", text or "")
+    for line in reversed(cleaned.splitlines()):
+        if PROBE_MARKER in line:
+            raw_json = line.split(PROBE_MARKER, 1)[1].strip()
+            try:
+                data = json.loads(raw_json)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                return data
+    return None
+
+
+def parse_sessions_output(output: str) -> list[str]:
+    cleaned = ANSI_RE.sub("", output or "")
+    rows: list[str] = []
+    for raw in cleaned.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if "no active sessions" in low:
+            return []
+        if set(line) <= {"-", "=", "─", "━", "│", "┌", "┐", "└", "┘", "┼", "├", "┤", "┬", "┴", "+"}:
+            continue
+        if low.startswith("[colab]"):
+            continue
+        rows.append(_clean_line(line))
+    return rows
+
+
+def parse_usage_output(output: str) -> str:
+    cleaned = ANSI_RE.sub("", output or "")
+    if looks_unauthenticated(cleaned):
+        return ""
+    lines: list[str] = []
+    for raw in cleaned.splitlines():
+        line = _clean_line(raw).strip()
+        if not line:
+            continue
+        if line.lower().startswith("to authorize"):
+            return ""
+        lines.append(line)
+    return " · ".join(lines[:3])[:240]
+
+
+def parse_usage_info(output: str) -> dict[str, Any] | None:
+    """Parse structured Compute Unit metrics from `colab usage` output."""
+    cleaned = ANSI_RE.sub("", output or "").strip()
+    if not cleaned or looks_unauthenticated(cleaned):
+        return None
+    raw = parse_usage_output(cleaned)
+    if not raw:
+        return None
+
+    bal_match = re.search(r"(?i)(?:current\s+)?balance\s*:\s*([0-9]+(?:\.[0-9]+)?)", cleaned)
+    rate_match = re.search(r"(?i)(?:usage\s+)?rate\s*:\s*([0-9]+(?:\.[0-9]+)?)", cleaned)
+    cnt_match = re.search(r"(?i)active\s+assignments?\s*:\s*(\d+)", cleaned)
+
+    balance = float(bal_match.group(1)) if bal_match else None
+    rate_hourly = float(rate_match.group(1)) if rate_match else None
+    active_assignments = int(cnt_match.group(1)) if cnt_match else None
+
+    return {
+        "balance": balance,
+        "rate_hourly": rate_hourly,
+        "active_assignments": active_assignments,
+        "raw": raw,
+    }
+
+
+def extract_session_url(output: str) -> str:
+    cleaned = ANSI_RE.sub("", output or "")
+    for line in cleaned.splitlines():
+        match = URL_RE.search(line)
+        if match:
+            url = match.group(0).strip().rstrip(".,);]")
+            if url.startswith("https://"):
+                return url
+    return ""
+
+
+def _spec_norm(value: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", str(value or "").upper())
+
+
+def device_matches(want: str, device: str) -> bool:
+    """Compare requested accelerator ID against the device reported by remote probe."""
+    if not device:
+        return True
+    wanted = normalize_accelerator_id(want).upper()
+    have_raw = str(device or "").upper()
+    have_norm = _spec_norm(have_raw)
+    if wanted == "CPU":
+        return "CPU" in have_raw and not any(
+            tok in have_raw for tok in ("NVIDIA", "TESLA", "TPU", "A100", "H100", "L4", "T4", "G4")
+        )
+    if wanted == "V5E1":
+        return "TPU" in have_raw and ("V5E" in have_norm or "V5" in have_norm)
+    if wanted == "V6E1":
+        return "TPU" in have_raw and ("V6E" in have_norm or "V6" in have_norm)
+    if wanted == "G4":
+        return "G4" in have_norm or "RTXPRO6000" in have_norm or "BLACKWELL" in have_norm
+    if wanted in {"T4", "L4", "A100", "H100"}:
+        return wanted in have_norm
+    return _spec_norm(wanted) in have_norm
+
+
+def _format_probe_detail(device: str, resources: dict[str, Any] | None) -> str:
+    res = resources if isinstance(resources, dict) else {}
+    parts: list[str] = ["Colab 已就绪"]
+    if device:
+        parts.append(device)
+    vram_total = res.get("vram_total_mb")
+    ram_total = res.get("ram_total_mb")
+    if isinstance(vram_total, (int, float)) and vram_total > 0:
+        parts.append(f"VRAM {vram_total / 1024:.1f}GB")
+    if isinstance(ram_total, (int, float)) and ram_total > 0:
+        parts.append(f"RAM {ram_total / 1024:.1f}GB")
+    return " · ".join(parts)
+
+
+class ColabRuntime:
+    """Persisted Google Colab CLI session lifecycle with idle auto-stop."""
+
+    def __init__(
+        self,
+        data_dir: Callable[[], Path],
+        *,
+        config_getter: Callable[[], dict[str, Any]],
+        create_session: Callable[[dict[str, Any], Callable[[str], None]], tuple[int, str]] | None = None,
+        stop_session: Callable[[dict[str, Any]], tuple[int, str]] | None = None,
+        probe_session: Callable[[dict[str, Any]], tuple[int, str]] | None = None,
+        list_sessions: Callable[[dict[str, Any]], tuple[int, str]] | None = None,
+        get_usage: Callable[[dict[str, Any]], tuple[int, str]] | None = None,
+        get_url: Callable[[dict[str, Any]], tuple[int, str]] | None = None,
+        queue_summary: Callable[[], dict[str, Any]] | None = None,
+        hf_token_getter: Callable[[], str] | None = None,
+        mount_drive: Callable[[dict[str, Any], Callable[[str], None]], tuple[int, str]] | None = None,
+        bootstrap_fizgig: Callable[[dict[str, Any], Callable[[str], None]], tuple[int, str]] | None = None,
+        start_fizgig_service: Callable[[dict[str, Any], Callable[[str], None]], tuple[int, str]] | None = None,
+        open_tunnel: Callable[[dict[str, Any], Callable[[str], None]], Any] | None = None,
+        probe_fizgig: Callable[[str], tuple[bool, str]] | None = None,
+        sync_hf_token: Callable[[dict[str, Any], str], tuple[int, str]] | None = None,
+        clock: Callable[[], float] = time.time,
+        autostart: bool = True,
+        auto_interval: float = 5.0,
+        probe_interval: float = 3.0,
+    ):
+        self._data_dir = data_dir
+        self._config_getter = config_getter
+        self._create_session = create_session or self._run_create_session
+        self._stop_session = stop_session or self._run_stop_session
+        self._probe_session = probe_session or self._run_probe_session
+        self._list_sessions = list_sessions or self._run_list_sessions
+        self._get_usage = get_usage or self._run_get_usage
+        self._get_url = get_url or self._run_get_url
+        self._queue_summary = queue_summary
+        self._hf_token_getter = hf_token_getter
+        self._mount_drive = mount_drive or self._run_mount_drive
+        self._bootstrap_fizgig = bootstrap_fizgig or self._run_bootstrap_fizgig
+        self._start_fizgig_service = start_fizgig_service or self._run_start_fizgig_service
+        self._open_tunnel = open_tunnel or self._run_open_tunnel
+        self._probe_fizgig = probe_fizgig or self._run_probe_fizgig
+        self._sync_hf_token_fn = sync_hf_token or self._run_sync_hf_token
+        self._clock = clock
+        self._autostart = autostart
+        self._auto_interval = max(0.05, float(auto_interval))
+        self._probe_interval = max(0.02, float(probe_interval))
+
+        self._lock = threading.RLock()
+        self._state = self._read_state()
+        self._phase = str(self._state.get("phase") or "unconfigured")
+        interrupted = False
+        if self._phase in ACTIVE_PHASES:
+            interrupted = self._phase in ACTIVE_PHASES
+            self._phase = "error"
+            self._state["error"] = (
+                "Studio 重启时 Colab 生命周期流程尚未结束；请先「检测」或「停止释放」确认会话状态"
+            )
+        self._owned = bool(self._state.get("owned")) or interrupted
+        self._logs: list[str] = list(self._state.get("logs") or [])[-240:]
+        self._error = str(self._state.get("error") or "")
+        self._detail = str(self._state.get("detail") or "")
+        self._started_at = self._state.get("started_at")
+        self._ready_at = self._state.get("ready_at")
+        self._stopped_at = self._state.get("stopped_at")
+        self._idle_since = self._state.get("idle_since")
+        self._last_activity_at = self._state.get("last_activity_at")
+        self._auto_stopped = bool(self._state.get("auto_stopped"))
+        self._device = str(self._state.get("device") or "")
+        self._resources: dict[str, Any] = (
+            dict(self._state.get("resources") or {})
+            if isinstance(self._state.get("resources"), dict)
+            else {}
+        )
+        self._session_url = str(self._state.get("session_url") or "")
+        self._authenticated: bool | None = self._state.get("authenticated")
+        self._auth_hint = str(self._state.get("auth_hint") or "")
+        self._usage = str(self._state.get("usage") or "")
+        self._usage_info: dict[str, Any] | None = (
+            dict(self._state["usage_info"])
+            if isinstance(self._state.get("usage_info"), dict)
+            else None
+        )
+        self._active_sessions: list[str] = list(self._state.get("active_sessions") or [])
+        self._fizgig_ready = bool(self._state.get("fizgig_ready"))
+        self._fizgig_url = str(self._state.get("fizgig_url") or "")
+        self._drive_mounted = bool(self._state.get("drive_mounted"))
+        self._holds: dict[str, str] = {}
+        self._thread: threading.Thread | None = None
+        self._monitor: threading.Thread | None = None
+        self._monitor_stop = threading.Event()
+        self._cancel = threading.Event()
+        self._proc: subprocess.Popen[str] | None = None
+        self._tunnel_proc: subprocess.Popen[str] | None = None
+
+    # -- persistence ----------------------------------------------------
+    def _read_state(self) -> dict[str, Any]:
+        return read_json(_state_path(self._data_dir()), {}, expected_type=dict)
+
+    def _save_state_locked(self) -> None:
+        payload = {
+            "phase": self._phase,
+            "owned": self._owned,
+            "error": self._error,
+            "detail": self._detail,
+            "logs": self._logs[-240:],
+            "started_at": self._started_at,
+            "ready_at": self._ready_at,
+            "stopped_at": self._stopped_at,
+            "idle_since": self._idle_since,
+            "last_activity_at": self._last_activity_at,
+            "auto_stopped": self._auto_stopped,
+            "device": self._device,
+            "resources": self._resources,
+            "session_url": self._session_url,
+            "authenticated": self._authenticated,
+            "auth_hint": self._auth_hint,
+            "usage": self._usage,
+            "usage_info": self._usage_info,
+            "active_sessions": self._active_sessions,
+            "fizgig_ready": self._fizgig_ready,
+            "fizgig_url": self._fizgig_url,
+            "drive_mounted": self._drive_mounted,
+        }
+        write_private_json(_state_path(self._data_dir()), payload, indent=1)
+
+    def _config(self) -> dict[str, Any]:
+        raw = dict(self._config_getter() or {})
+        cli = raw.get("cli_resolved") or ""
+        if not cli:
+            resolved = resolve_cli(raw)
+            cli = str(resolved) if resolved else ""
+        session_name = str(raw.get("session_name") or "").strip()
+        session_valid = bool(session_name and SESSION_NAME_RE.fullmatch(session_name))
+        configured = bool(cli) and session_valid
+        raw["cli_resolved"] = cli
+        raw["cli_found"] = bool(cli)
+        raw["session_name"] = session_name
+        raw["accelerator"] = normalize_accelerator_id(raw.get("accelerator"))
+        raw["auth_mode"] = normalize_auth_mode(raw.get("auth_mode"))
+        raw["high_mem"] = _as_bool(raw.get("high_mem"), False)
+        raw["auto_stop"] = _as_bool(raw.get("auto_stop"), True)
+        raw["idle_timeout_minutes"] = _as_int(
+            raw.get("idle_timeout_minutes"), 60, minimum=0, maximum=1440
+        )
+        raw["startup_timeout_seconds"] = _as_int(
+            raw.get("startup_timeout_seconds"), 300, minimum=30, maximum=1800
+        )
+        raw["fizgig_enabled"] = _as_bool(raw.get("fizgig_enabled"), False)
+        raw["local_port"] = _as_int(raw.get("local_port"), DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535)
+        raw["remote_port"] = _as_int(raw.get("remote_port"), DEFAULT_REMOTE_PORT, minimum=1024, maximum=65535)
+        raw["drive_mount"] = _as_bool(raw.get("drive_mount"), True)
+        raw["drive_cache_dir"] = str(raw.get("drive_cache_dir") or DEFAULT_DRIVE_CACHE_DIR).strip() or DEFAULT_DRIVE_CACHE_DIR
+        raw["model_families"] = str(raw.get("model_families") or DEFAULT_MODEL_FAMILIES).strip() or DEFAULT_MODEL_FAMILIES
+        raw["prefetch_models"] = _as_bool(raw.get("prefetch_models"), False)
+        raw["ssh_identity"] = str(raw.get("ssh_identity") or "").strip()
+        raw["auto_stop_after_train"] = _as_bool(raw.get("auto_stop_after_train"), True)
+        raw["modal_project_dir"] = str(raw.get("modal_project_dir") or "").strip()
+        raw["configured"] = configured
+        return raw
+
+    def _log(self, line: str) -> None:
+        cleaned = _clean_line(line)
+        if not cleaned:
+            return
+        with self._lock:
+            self._logs = [*self._logs[-239:], cleaned]
+
+    # -- status ---------------------------------------------------------
+    def status(self) -> dict[str, Any]:
+        config = self._config()
+        with self._lock:
+            phase = self._phase
+            if phase == "unconfigured" and config["configured"]:
+                phase = "stopped"
+            wait: int | None = None
+            idle_mins = int(config["idle_timeout_minutes"])
+            if phase == "ready" and config["auto_stop"] and idle_mins > 0:
+                anchor = self._last_activity_at or self._ready_at or self._idle_since
+                if anchor is not None:
+                    wait = max(0, int(idle_mins * 60 - (self._clock() - float(anchor))))
+            detail = self._detail
+            if phase == "provisioning":
+                detail = f"正在申请 Colab 会话（{config['accelerator']}）…"
+            elif phase == "probing":
+                detail = "正在连接远程内核并探测 GPU / 内存 / 磁盘…"
+            elif phase == "mounting_drive":
+                detail = "正在挂载 Google Drive 模型缓存…"
+            elif phase == "bootstrapping_fizgig":
+                detail = "正在 Colab 上部署 Fizgig 与补丁（对齐 modal-fizgig）…"
+            elif phase == "starting_fizgig":
+                detail = "正在启动 Fizgig 训练服务…"
+            elif phase == "opening_tunnel":
+                detail = f"正在建立 SSH 本地隧道（127.0.0.1:{config['local_port']}）并等待就绪…"
+            elif phase == "stopping":
+                detail = "正在停止 Colab 会话并释放算力…"
+            elif phase == "stopped" and not detail:
+                detail = "Colab 会话未运行，资源已释放"
+            elif phase == "unconfigured" and not detail:
+                detail = "请先安装 google-colab-cli 并填写会话名"
+            if self._error and phase == "error":
+                detail = self._error
+            return {
+                **config,
+                "phase": phase,
+                "detail": detail,
+                "error": self._error,
+                "owned": self._owned,
+                "logs": list(self._logs),
+                "started_at": self._started_at,
+                "ready_at": self._ready_at,
+                "stopped_at": self._stopped_at,
+                "auto_stopped": self._auto_stopped,
+                "device": self._device,
+                "resources": dict(self._resources),
+                "session_url": self._session_url,
+                "authenticated": self._authenticated,
+                "auth_hint": self._auth_hint,
+                "usage": self._usage,
+                "usage_info": dict(self._usage_info) if isinstance(self._usage_info, dict) else None,
+                "active_sessions": list(self._active_sessions),
+                "fizgig_enabled": bool(config["fizgig_enabled"]),
+                "fizgig_ready": bool(self._fizgig_ready),
+                "fizgig_url": self._fizgig_url,
+                "tunnel_active": bool(self._tunnel_proc is not None and self._tunnel_proc.poll() is None) if self._tunnel_proc is not None else bool(self._fizgig_ready),
+                "drive_mounted": bool(self._drive_mounted),
+                "drive_cache_dir": str(config["drive_cache_dir"]),
+                "auto_stop_wait": wait,
+                "holds": [
+                    {"id": hold_id, "reason": reason}
+                    for hold_id, reason in self._holds.items()
+                ],
+            }
+
+    def hold_runtime(self, hold_id: str, reason: str = "") -> None:
+        with self._lock:
+            self._holds[str(hold_id)] = str(reason or "task")
+
+    def release_runtime(self, hold_id: str) -> None:
+        with self._lock:
+            self._holds.pop(str(hold_id), None)
+
+    def touch_activity(self) -> None:
+        with self._lock:
+            self._last_activity_at = self._clock()
+            self._idle_since = self._last_activity_at
+            self._save_state_locked()
+
+    # -- lifecycle ------------------------------------------------------
+    def start(self, *, wait: bool = False) -> dict[str, Any]:
+        already_running = False
+        thread: threading.Thread | None = None
+        with self._lock:
+            if self._phase in ACTIVE_PHASES:
+                already_running = True
+            else:
+                config = self._config()
+                if not config["cli_resolved"]:
+                    raise ColabRuntimeError(
+                        "未找到可执行的 Colab CLI（请安装 google-colab-cli 或配置 cli_path）"
+                    )
+                validate_session_name(config["session_name"])
+                if not config["session_name"]:
+                    raise ColabRuntimeError("Colab 启动配置不完整：请先填写会话名 (session_name)")
+                self._phase = "provisioning"
+                self._owned = False
+                self._error = ""
+                self._detail = f"正在申请 Colab 会话（{config['accelerator']}）…"
+                self._auth_hint = ""
+                self._logs = []
+                self._device = ""
+                self._resources = {}
+                self._session_url = ""
+                self._fizgig_ready = False
+                self._fizgig_url = ""
+                self._drive_mounted = False
+                self._started_at = self._clock()
+                self._ready_at = None
+                self._stopped_at = None
+                self._idle_since = None
+                self._last_activity_at = None
+                self._auto_stopped = False
+                self._cancel.clear()
+                self._save_state_locked()
+                thread = threading.Thread(
+                    target=self._start_worker,
+                    name=f"lf-colab-start-{config['session_name']}",
+                    daemon=True,
+                )
+                self._thread = thread
+                thread.start()
+                self.ensure_monitor()
+        if already_running:
+            return self.status()
+        if wait and thread is not None:
+            thread.join()
+        return self.status()
+
+    def _start_worker(self) -> None:
+        config = self._config()
+        session_name = config["session_name"]
+        accel = config["accelerator"]
+        try:
+            self._log(
+                f"申请 Colab 会话 {session_name} · 算力 {accel}"
+                f"{' · High-Mem' if config['high_mem'] else ''} · 认证 {config['auth_mode']}"
+            )
+            code, output = self._create_session(config, self._log)
+            if self._cancel.is_set():
+                return
+            if code != 0:
+                if looks_unauthenticated(output):
+                    hint = auth_login_hint(config["auth_mode"], config["cli_resolved"])
+                    with self._lock:
+                        self._authenticated = False
+                        self._auth_hint = hint
+                        self._save_state_locked()
+                    raise ColabRuntimeError(f"Colab 认证未完成：{hint}")
+                if looks_session_exists(output):
+                    self._log(f"会话 {session_name} 已存在，直接进入远端探活")
+                else:
+                    tail = _clean_line(output).strip()[-500:]
+                    raise ColabRuntimeError(
+                        f"colab new 退出码 {code}" + (f"；{tail}" if tail else "")
+                    )
+
+            with self._lock:
+                self._authenticated = True
+                self._auth_hint = ""
+                self._phase = "probing"
+                self._detail = "会话已分配，正在探测远程硬件资源…"
+                self._save_state_locked()
+
+            deadline = self._clock() + int(config["startup_timeout_seconds"])
+            last_err = "远程内核尚未响应"
+            parsed: dict[str, Any] | None = None
+            while not self._cancel.is_set() and self._clock() <= deadline:
+                p_code, p_out = self._probe_session(config)
+                if self._cancel.is_set():
+                    return
+                if p_code == 0:
+                    parsed = parse_probe_output(p_out)
+                    if parsed is not None:
+                        break
+                    last_err = "探针脚本已执行但未返回有效 JSON"
+                else:
+                    if looks_unauthenticated(p_out):
+                        hint = auth_login_hint(config["auth_mode"], config["cli_resolved"])
+                        with self._lock:
+                            self._authenticated = False
+                            self._auth_hint = hint
+                            self._save_state_locked()
+                        raise ColabRuntimeError(f"Colab 认证已失效：{hint}")
+                    last_err = _clean_line(p_out).strip()[-240:] or last_err
+                self._log(f"等待内核探活：{last_err}")
+                if self._cancel.wait(self._probe_interval):
+                    return
+
+            if self._cancel.is_set():
+                return
+            if parsed is None:
+                raise ColabRuntimeError(f"等待 Colab 探活超时：{last_err}")
+
+            session_url = ""
+            try:
+                u_code, u_out = self._get_url(config)
+                if u_code == 0:
+                    session_url = extract_session_url(u_out)
+            except Exception:
+                session_url = ""
+
+            device = str(parsed.get("device") or parsed.get("gpu_name") or "").strip()
+            detail = _format_probe_detail(device, parsed)
+            fizgig_url = ""
+            fizgig_ready = False
+            drive_mounted = False
+
+            if config.get("fizgig_enabled"):
+                if config.get("drive_mount", True):
+                    with self._lock:
+                        self._phase = "mounting_drive"
+                        self._detail = "正在挂载 Google Drive 模型缓存…"
+                        self._save_state_locked()
+                    self._log(f"挂载 Google Drive 缓存目录：{config['drive_cache_dir']}")
+                    dm_code, dm_out = self._mount_drive(config, self._log)
+                    if self._cancel.is_set():
+                        return
+                    if dm_code == 0:
+                        drive_mounted = True
+                        self._log("Google Drive 已挂载")
+                    else:
+                        self._log(
+                            f"Google Drive 挂载未完成（将回退到本地 SSD 缓存）：{_clean_line(dm_out).strip()[-240:]}"
+                        )
+
+                with self._lock:
+                    self._drive_mounted = drive_mounted
+                    self._phase = "bootstrapping_fizgig"
+                    self._detail = "正在部署 Fizgig 源码、补丁与依赖…"
+                    self._save_state_locked()
+                bs_code, bs_out = self._bootstrap_fizgig(config, self._log)
+                if self._cancel.is_set():
+                    return
+                if bs_code != 0:
+                    tail = _clean_line(bs_out).strip()[-500:]
+                    raise ColabRuntimeError(
+                        f"Colab Fizgig 部署失败（退出码 {bs_code}）" + (f"；{tail}" if tail else "")
+                    )
+
+                # Sync Hugging Face token securely (0600 file, never logged or in argv)
+                if callable(self._hf_token_getter):
+                    try:
+                        hf_tok = str(self._hf_token_getter() or "").strip()
+                        if hf_tok:
+                            tok_code, tok_out = self._sync_hf_token_fn(config, hf_tok)
+                            if tok_code == 0:
+                                self._log("已同步 Hugging Face 令牌至 Colab VM (0600)")
+                            else:
+                                self._log(f"HF 令牌同步警告：{_clean_line(tok_out).strip()[-180:]}")
+                    except Exception as exc:  # noqa: BLE001
+                        self._log(f"HF 令牌同步跳过：{_clean_line(str(exc))}")
+
+                with self._lock:
+                    self._phase = "starting_fizgig"
+                    self._detail = "正在启动 Fizgig 训练服务…"
+                    self._save_state_locked()
+                sv_code, sv_out = self._start_fizgig_service(config, self._log)
+                if self._cancel.is_set():
+                    return
+                if sv_code != 0:
+                    tail = _clean_line(sv_out).strip()[-500:]
+                    raise ColabRuntimeError(
+                        f"启动 Fizgig 服务失败（退出码 {sv_code}）" + (f"；{tail}" if tail else "")
+                    )
+
+                local_port = int(config["local_port"])
+                fizgig_url = f"http://127.0.0.1:{local_port}"
+                with self._lock:
+                    self._phase = "opening_tunnel"
+                    self._detail = f"正在建立 SSH 本地隧道 ({fizgig_url})…"
+                    self._save_state_locked()
+                tunnel_proc = self._open_tunnel(config, self._log)
+                if self._cancel.is_set():
+                    self._terminate(tunnel_proc)
+                    return
+                with self._lock:
+                    self._tunnel_proc = tunnel_proc
+
+                fz_deadline = self._clock() + max(60, int(config["startup_timeout_seconds"]))
+                last_fz = "Fizgig 隧道尚未就绪"
+                while not self._cancel.is_set() and self._clock() <= fz_deadline:
+                    if isinstance(tunnel_proc, subprocess.Popen) and tunnel_proc.poll() is not None:
+                        raise ColabRuntimeError(
+                            f"SSH 隧道进程意外退出（exit {tunnel_proc.returncode}）"
+                        )
+                    ok, fz_detail = self._probe_fizgig(fizgig_url)
+                    if ok:
+                        fizgig_ready = True
+                        detail = f"Colab Fizgig 已就绪 · {device or config['accelerator']} · {fizgig_url}"
+                        break
+                    last_fz = fz_detail or last_fz
+                    if self._cancel.wait(self._probe_interval):
+                        return
+                if self._cancel.is_set():
+                    return
+                if not fizgig_ready:
+                    raise ColabRuntimeError(f"等待 Colab Fizgig 就绪超时：{last_fz}")
+
+            usage_text, usage_info = self._refresh_usage(config)
+
+            now = self._clock()
+            with self._lock:
+                if self._cancel.is_set():
+                    return
+                self._phase = "ready"
+                self._owned = True
+                self._ready_at = now
+                self._idle_since = now
+                self._last_activity_at = now
+                self._error = ""
+                self._detail = detail
+                self._device = device
+                self._resources = parsed
+                self._session_url = session_url
+                self._fizgig_ready = fizgig_ready
+                self._fizgig_url = fizgig_url if fizgig_ready else ""
+                self._drive_mounted = drive_mounted
+                self._authenticated = True
+                self._auth_hint = ""
+                if usage_text:
+                    self._usage = usage_text
+                if usage_info is not None:
+                    self._usage_info = usage_info
+                self._save_state_locked()
+            self._log(detail)
+        except Exception as exc:  # noqa: BLE001
+            error = _clean_line(str(exc))
+            with self._lock:
+                if self._cancel.is_set():
+                    return
+                self._phase = "error"
+                self._error = error
+                self._detail = error
+                self._save_state_locked()
+            self._log(f"启动失败：{error}")
+
+    def stop(self, *, wait: bool = False, auto: bool = False) -> dict[str, Any]:
+        already_stopping = False
+        thread: threading.Thread | None = None
+        proc: subprocess.Popen[str] | None = None
+        tunnel_proc: subprocess.Popen[str] | None = None
+        with self._lock:
+            if self._phase == "stopping":
+                already_stopping = True
+            else:
+                self._phase = "stopping"
+                self._error = ""
+                self._detail = "正在停止 Colab 会话并释放算力…"
+                self._auto_stopped = auto
+                self._cancel.set()
+                proc = self._proc
+                tunnel_proc = self._tunnel_proc
+                self._tunnel_proc = None
+                self._save_state_locked()
+                thread = threading.Thread(
+                    target=self._stop_worker,
+                    name="lf-colab-stop",
+                    daemon=True,
+                )
+                thread.start()
+        if already_stopping:
+            return self.status()
+        self._terminate(proc)
+        self._terminate(tunnel_proc)
+        if wait and thread is not None:
+            thread.join()
+        return self.status()
+
+    def _stop_worker(self) -> None:
+        config = self._config()
+        try:
+            code, output = self._stop_session(config)
+            if code != 0 and not looks_session_missing(output):
+                if looks_unauthenticated(output):
+                    hint = auth_login_hint(config["auth_mode"], config["cli_resolved"])
+                    with self._lock:
+                        self._authenticated = False
+                        self._auth_hint = hint
+                        self._save_state_locked()
+                    raise ColabRuntimeError(f"Colab 认证未完成，无法停止远端会话：{hint}")
+                tail = _clean_line(output).strip()[-500:]
+                raise ColabRuntimeError(
+                    f"colab stop 退出码 {code}" + (f"；{tail}" if tail else "")
+                )
+            usage_text, usage_info = self._refresh_usage(config)
+            with self._lock:
+                self._phase = "stopped"
+                self._owned = False
+                self._stopped_at = self._clock()
+                self._idle_since = None
+                self._last_activity_at = None
+                self._device = ""
+                self._resources = {}
+                self._session_url = ""
+                self._fizgig_ready = False
+                self._fizgig_url = ""
+                self._drive_mounted = False
+                if usage_text:
+                    self._usage = usage_text
+                if usage_info is not None:
+                    self._usage_info = usage_info
+                self._detail = (
+                    "Colab 会话已因空闲超时自动停止并释放"
+                    if self._auto_stopped
+                    else "Colab 会话已停止，算力资源已释放"
+                )
+                self._save_state_locked()
+            self._log(self._detail)
+        except Exception as exc:  # noqa: BLE001
+            error = _clean_line(str(exc))
+            with self._lock:
+                self._phase = "error"
+                self._error = error
+                self._detail = error
+                self._save_state_locked()
+            self._log(f"停止失败：{error}")
+
+    def _refresh_usage(self, config: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        try:
+            u_code, u_out = self._get_usage(config)
+            if u_code == 0:
+                info = parse_usage_info(u_out)
+                raw = info["raw"] if info else parse_usage_output(u_out)
+                return raw, info
+        except Exception:
+            pass
+        return "", None
+
+    def probe(self) -> dict[str, Any]:
+        """Synchronously inspect CLI, auth status, active sessions, usage, and target VM."""
+        t0 = time.perf_counter()
+        config = self._config()
+        if not config["cli_resolved"]:
+            msg = "未找到可执行的 Colab CLI（请安装 google-colab-cli 或配置 cli_path）"
+            with self._lock:
+                self._authenticated = None
+                self._auth_hint = ""
+                self._detail = msg
+                self._device = ""
+                self._resources = {}
+                if self._phase == "ready":
+                    self._phase = "unconfigured"
+                self._save_state_locked()
+            return {
+                "online": False,
+                "latency_ms": None,
+                "device": "",
+                "detail": msg,
+                "resources": {},
+                "authenticated": None,
+                "auth_hint": "",
+                "usage": "",
+                "active_sessions": [],
+                "session_url": "",
+            }
+
+        try:
+            s_code, s_out = self._list_sessions(config)
+        except Exception as exc:  # noqa: BLE001
+            msg = _clean_line(str(exc))
+            return {
+                "online": False,
+                "latency_ms": None,
+                "device": "",
+                "detail": msg,
+                "resources": {},
+                "authenticated": None,
+                "auth_hint": "",
+                "usage": "",
+                "active_sessions": [],
+                "session_url": "",
+            }
+
+        if looks_unauthenticated(s_out):
+            hint = auth_login_hint(config["auth_mode"], config["cli_resolved"])
+            detail = f"未登录 Colab：{hint}"
+            with self._lock:
+                self._authenticated = False
+                self._auth_hint = hint
+                self._device = ""
+                self._resources = {}
+                self._session_url = ""
+                self._active_sessions = []
+                if self._phase == "ready":
+                    self._phase = "stopped"
+                self._detail = detail
+                self._save_state_locked()
+            return {
+                "online": False,
+                "latency_ms": None,
+                "device": "",
+                "detail": detail,
+                "resources": {},
+                "authenticated": False,
+                "auth_hint": hint,
+                "usage": "",
+                "active_sessions": [],
+                "session_url": "",
+            }
+
+        if s_code != 0:
+            detail = _clean_line(s_out).strip()[-300:] or f"colab sessions 退出码 {s_code}"
+            with self._lock:
+                self._detail = detail
+                self._save_state_locked()
+            return {
+                "online": False,
+                "latency_ms": None,
+                "device": "",
+                "detail": detail,
+                "resources": {},
+                "authenticated": None,
+                "auth_hint": "",
+                "usage": "",
+                "active_sessions": [],
+                "session_url": "",
+            }
+
+        active_sessions = parse_sessions_output(s_out)
+        usage, usage_info = self._refresh_usage(config)
+
+        # Probe target session if session_name is valid
+        session_name = config["session_name"]
+        if not session_name:
+            detail = "已认证；请填写会话名 (session_name) 后申请或探测算力"
+            with self._lock:
+                self._authenticated = True
+                self._auth_hint = ""
+                self._usage = usage
+                self._usage_info = usage_info
+                self._active_sessions = active_sessions
+                self._detail = detail
+                self._save_state_locked()
+            return {
+                "online": False,
+                "latency_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                "device": "",
+                "detail": detail,
+                "resources": {},
+                "authenticated": True,
+                "auth_hint": "",
+                "usage": usage,
+                "usage_info": usage_info,
+                "active_sessions": active_sessions,
+                "session_url": "",
+            }
+
+        p_code, p_out = self._probe_session(config)
+        elapsed = max(1, int(round((time.perf_counter() - t0) * 1000)))
+        if p_code == 0:
+            parsed = parse_probe_output(p_out) or {}
+            device = str(parsed.get("device") or parsed.get("gpu_name") or "").strip()
+            detail = _format_probe_detail(device, parsed)
+            session_url = ""
+            try:
+                url_code, url_out = self._get_url(config)
+                if url_code == 0:
+                    session_url = extract_session_url(url_out)
+            except Exception:
+                session_url = ""
+            fizgig_ready = False
+            fizgig_url = ""
+            if config.get("fizgig_enabled"):
+                cand_url = f"http://127.0.0.1:{int(config['local_port'])}"
+                fz_ok, _ = self._probe_fizgig(cand_url)
+                if fz_ok:
+                    fizgig_ready = True
+                    fizgig_url = cand_url
+            now = self._clock()
+            with self._lock:
+                self._authenticated = True
+                self._auth_hint = ""
+                self._usage = usage
+                self._usage_info = usage_info
+                self._active_sessions = active_sessions
+                self._device = device
+                self._resources = parsed
+                self._session_url = session_url
+                self._fizgig_ready = fizgig_ready
+                self._fizgig_url = fizgig_url
+                self._detail = detail
+                self._error = ""
+                if self._phase not in ACTIVE_PHASES:
+                    self._phase = "ready"
+                    self._ready_at = self._ready_at or now
+                    self._last_activity_at = now
+                    self._idle_since = now
+                self._save_state_locked()
+            return {
+                "online": True,
+                "latency_ms": elapsed,
+                "device": device,
+                "detail": detail,
+                "resources": parsed,
+                "authenticated": True,
+                "auth_hint": "",
+                "usage": usage,
+                "usage_info": usage_info,
+                "active_sessions": active_sessions,
+                "session_url": session_url,
+                "fizgig_ready": fizgig_ready,
+                "fizgig_url": fizgig_url,
+                "drive_mounted": bool(self._drive_mounted),
+            }
+
+        if looks_unauthenticated(p_out):
+            hint = auth_login_hint(config["auth_mode"], config["cli_resolved"])
+            detail = f"未登录 Colab：{hint}"
+            with self._lock:
+                self._authenticated = False
+                self._auth_hint = hint
+                self._device = ""
+                self._resources = {}
+                self._session_url = ""
+                self._usage = ""
+                self._usage_info = None
+                self._active_sessions = active_sessions
+                if self._phase == "ready":
+                    self._phase = "stopped"
+                self._detail = detail
+                self._save_state_locked()
+            return {
+                "online": False,
+                "latency_ms": None,
+                "device": "",
+                "detail": detail,
+                "resources": {},
+                "authenticated": False,
+                "auth_hint": hint,
+                "usage": "",
+                "usage_info": None,
+                "active_sessions": active_sessions,
+                "session_url": "",
+            }
+
+        # Authenticated, but target session is not currently active
+        detail = (
+            f"已认证，会话「{session_name}」当前未运行（可点击「唤醒启动」申请 {config['accelerator']}）"
+            if looks_session_missing(p_out)
+            else f"已认证，会话「{session_name}」未就绪：{_clean_line(p_out).strip()[-200:]}"
+        )
+        with self._lock:
+            self._authenticated = True
+            self._auth_hint = ""
+            self._usage = usage
+            self._usage_info = usage_info
+            self._active_sessions = active_sessions
+            self._device = ""
+            self._resources = {}
+            self._session_url = ""
+            if self._phase == "ready":
+                self._phase = "stopped"
+            self._detail = detail
+            self._save_state_locked()
+        return {
+            "online": False,
+            "latency_ms": None,
+            "device": "",
+            "detail": detail,
+            "resources": {},
+            "authenticated": True,
+            "auth_hint": "",
+            "usage": usage,
+            "usage_info": usage_info,
+            "active_sessions": active_sessions,
+            "session_url": "",
+        }
+
+    # -- idle auto-stop -------------------------------------------------
+    def ensure_monitor(self) -> None:
+        if not self._autostart:
+            return
+        if self._monitor and self._monitor.is_alive():
+            return
+        self._monitor_stop.clear()
+        self._monitor = threading.Thread(
+            target=self._monitor_loop,
+            name="lf-colab-monitor",
+            daemon=True,
+        )
+        self._monitor.start()
+
+    def stop_monitor(self) -> None:
+        self._monitor_stop.set()
+
+    def _monitor_loop(self) -> None:
+        while not self._monitor_stop.is_set():
+            try:
+                self.auto_tick()
+            except Exception:
+                pass
+            self._monitor_stop.wait(self._auto_interval)
+
+    def sync_hf_token(self, token: str) -> dict[str, Any]:
+        clean = str(token or "").strip()
+        if not clean:
+            raise ColabRuntimeError("HF Token 为空")
+        config = self._config()
+        if not config["configured"]:
+            raise ColabRuntimeError("Colab 配置不完整，无法同步 HF Token")
+        code, output = self._sync_hf_token_fn(config, clean)
+        if code != 0:
+            raise ColabRuntimeError(f"同步 HF Token 到 Colab 失败：{_clean_line(output).strip()[-240:]}")
+        self._log("已同步 Hugging Face 令牌至 Colab VM (0600)")
+        return {"ok": True, "sessionName": config["session_name"]}
+
+    def auto_tick(self, *, wait: bool = False) -> None:
+        queue_busy = False
+        if callable(self._queue_summary):
+            try:
+                jobs = list((self._queue_summary() or {}).get("jobs") or [])
+                queue_busy = any(
+                    job.get("status") in {"queued", "uploading", "starting", "running", "waiting_approval"}
+                    for job in jobs
+                )
+            except Exception:
+                queue_busy = True
+        with self._lock:
+            if self._phase != "ready":
+                return
+            config = self._config()
+            idle_mins = int(config["idle_timeout_minutes"])
+            if queue_busy:
+                now = self._clock()
+                self._idle_since = now
+                self._last_activity_at = now
+                self._save_state_locked()
+                return
+            if not config["auto_stop"] or idle_mins <= 0 or self._holds:
+                return
+            anchor = self._last_activity_at or self._ready_at or self._idle_since
+            if anchor is None:
+                self._idle_since = self._clock()
+                self._last_activity_at = self._idle_since
+                self._save_state_locked()
+                return
+            if self._clock() - float(anchor) < idle_mins * 60:
+                return
+        self.stop(wait=wait, auto=True)
+
+    # -- default Fizgig / Drive / SSH tunnel adapters -------------------
+    def _run_mount_drive(
+        self, config: dict[str, Any], on_line: Callable[[str], None]
+    ) -> tuple[int, str]:
+        check = subprocess.run(
+            build_exec_command(config, timeout=15),
+            input="import os; print('DRIVE_OK' if os.path.isdir('/content/drive/MyDrive') else 'DRIVE_NO')\n",
+            env=_colab_env(),
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        if check.returncode == 0 and "DRIVE_OK" in (check.stdout or ""):
+            on_line("检测到 Google Drive 已挂载 (/content/drive/MyDrive)")
+            return 0, "already mounted"
+        return self._stream_command(build_drivemount_command(config, "/content/drive"), on_line=on_line, timeout=600)
+
+    def _run_bootstrap_fizgig(
+        self, config: dict[str, Any], on_line: Callable[[str], None]
+    ) -> tuple[int, str]:
+        import colab_fizgig
+
+        bs_path = colab_fizgig.bootstrap_file()
+        p_refs, p_hf = colab_fizgig.patch_files(
+            modal_project_dir=str(config.get("modal_project_dir") or "")
+        )
+        prep_cmd = f"mkdir -p {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
+        mk = subprocess.run(
+            build_ssh_exec_command(config, prep_cmd),
+            stdin=subprocess.DEVNULL,
+            env=_colab_env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if mk.returncode != 0:
+            return mk.returncode, (mk.stderr or mk.stdout or "")
+
+        for local_f, remote_f in (
+            (bs_path, f"{REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py"),
+            (p_refs, f"{REMOTE_FIZGIG_BUNDLE_DIR}/patches/fizgig-sample-refs.patch"),
+            (p_hf, f"{REMOTE_FIZGIG_BUNDLE_DIR}/patches/fizgig-hf-upload.patch"),
+        ):
+            if not local_f.is_file():
+                continue
+            on_line(f"上传 {local_f.name} -> {remote_f}")
+            up = subprocess.run(
+                build_upload_command(config, str(local_f), remote_f),
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if up.returncode != 0:
+                return up.returncode, (up.stderr or up.stdout or "")
+
+        setup_cmd = (
+            f"python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py setup "
+            f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
+            f"--patches-dir {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
+        )
+        code, out = self._stream_command(
+            build_ssh_exec_command(config, setup_cmd),
+            on_line=on_line,
+            timeout=600,
+        )
+        if code != 0:
+            return code, out
+
+        if config.get("prefetch_models") and config.get("model_families"):
+            dl_cmd = (
+                f"python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py download "
+                f"--families {shlex.quote(str(config['model_families']))} "
+                f"--workspace {shlex.quote(REMOTE_FIZGIG_WORKSPACE)} "
+                f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
+                f"--drive-cache-dir {shlex.quote(str(config.get('drive_cache_dir') or DEFAULT_DRIVE_CACHE_DIR))}"
+            )
+            on_line(f"预拉取模型族至缓存：{config['model_families']}")
+            dl_code, dl_out = self._stream_command(
+                build_ssh_exec_command(config, dl_cmd),
+                on_line=on_line,
+                timeout=3600,
+            )
+            if dl_code != 0:
+                return dl_code, dl_out
+        return 0, out
+
+    def _run_start_fizgig_service(
+        self, config: dict[str, Any], on_line: Callable[[str], None]
+    ) -> tuple[int, str]:
+        remote_port = int(config["remote_port"])
+        drive_dir = str(config.get("drive_cache_dir") or DEFAULT_DRIVE_CACHE_DIR) if config.get("drive_mount", True) else ""
+        remote_cmd = (
+            f"mkdir -p {REMOTE_FIZGIG_WORKSPACE} && "
+            f"pkill -f 'colab-fizgig/bootstrap.py serve' >/dev/null 2>&1 || true; "
+            f"nohup python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py serve "
+            f"--host 127.0.0.1 --port {remote_port} "
+            f"--workspace {shlex.quote(REMOTE_FIZGIG_WORKSPACE)} "
+            f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
+            f"--drive-cache-dir {shlex.quote(drive_dir)} "
+            f"> {REMOTE_FIZGIG_WORKSPACE}/fizgig_server.log 2>&1 < /dev/null & "
+            f"sleep 1 && echo FIZGIG_LAUNCHED"
+        )
+        on_line(f"启动远端 Fizgig 服务 (127.0.0.1:{remote_port})")
+        return self._stream_command(
+            build_ssh_exec_command(config, remote_cmd),
+            on_line=on_line,
+            timeout=60,
+        )
+
+    def _run_open_tunnel(
+        self, config: dict[str, Any], on_line: Callable[[str], None]
+    ) -> subprocess.Popen[str]:
+        cmd = build_ssh_tunnel_command(config)
+        on_line(f"建立 SSH 隧道 127.0.0.1:{config['local_port']} -> Colab:127.0.0.1:{config['remote_port']}")
+        try:
+            return subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                env=_colab_env(),
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise ColabRuntimeError(f"启动 SSH 隧道失败：{exc}") from exc
+
+    def _run_probe_fizgig(self, url: str) -> tuple[bool, str]:
+        from .fizgig import FizgigClient, FizgigError
+
+        try:
+            client = FizgigClient(url, proxy_token="", timeout=6.0)
+            client.schema()
+            return True, "Fizgig 已就绪"
+        except FizgigError as exc:
+            return False, str(exc)
+
+    def _run_sync_hf_token(self, config: dict[str, Any], token: str) -> tuple[int, str]:
+        tmp_path: str | None = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix="lf-hf-tok-")
+            os.chmod(tmp_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(token.strip() + "\n")
+            mk = subprocess.run(
+                build_ssh_exec_command(config, "mkdir -p /root/.huggingface && chmod 700 /root/.huggingface"),
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if mk.returncode != 0:
+                return mk.returncode, (mk.stderr or mk.stdout or "")
+            up = subprocess.run(
+                build_upload_command(config, tmp_path, "/root/.huggingface/token"),
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if up.returncode != 0:
+                return up.returncode, (up.stderr or up.stdout or "")
+            ch = subprocess.run(
+                build_ssh_exec_command(config, "chmod 600 /root/.huggingface/token"),
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            return ch.returncode, (ch.stderr or ch.stdout or "")
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    # -- default CLI adapters -------------------------------------------
+    def _run_create_session(
+        self, config: dict[str, Any], on_line: Callable[[str], None]
+    ) -> tuple[int, str]:
+        command = build_new_command(config)
+        timeout = max(60, int(config["startup_timeout_seconds"]))
+        return self._stream_command(command, on_line=on_line, timeout=timeout)
+
+    def _run_stop_session(self, config: dict[str, Any]) -> tuple[int, str]:
+        command = build_stop_command(config)
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ColabRuntimeError(f"执行 colab stop 失败：{exc}") from exc
+        return result.returncode, "\n".join(
+            part for part in (result.stdout, result.stderr) if part
+        )
+
+    def _run_probe_session(self, config: dict[str, Any]) -> tuple[int, str]:
+        command = build_exec_command(config, timeout=30)
+        try:
+            result = subprocess.run(
+                command,
+                input=PROBE_SCRIPT,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 1, f"探活执行失败：{exc}"
+        return result.returncode, "\n".join(
+            part for part in (result.stdout, result.stderr) if part
+        )
+
+    def _run_list_sessions(self, config: dict[str, Any]) -> tuple[int, str]:
+        command = build_sessions_command(config)
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ColabRuntimeError(f"执行 colab sessions 失败：{exc}") from exc
+        return result.returncode, "\n".join(
+            part for part in (result.stdout, result.stderr) if part
+        )
+
+    def _run_get_usage(self, config: dict[str, Any]) -> tuple[int, str]:
+        command = build_usage_command(config)
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return 1, ""
+        return result.returncode, "\n".join(
+            part for part in (result.stdout, result.stderr) if part
+        )
+
+    def _run_get_url(self, config: dict[str, Any]) -> tuple[int, str]:
+        command = build_url_command(config)
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return 1, ""
+        return result.returncode, "\n".join(
+            part for part in (result.stdout, result.stderr) if part
+        )
+
+    def _stream_command(
+        self,
+        command: list[str],
+        *,
+        on_line: Callable[[str], None],
+        timeout: float,
+    ) -> tuple[int, str]:
+        try:
+            proc = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env=_colab_env(),
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise ColabRuntimeError(f"无法运行 Colab CLI：{exc}") from exc
+        with self._lock:
+            self._proc = proc
+        lines: list[str] = []
+        deadline = time.monotonic() + timeout
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = _clean_line(raw)
+                if line:
+                    lines.append(line)
+                    on_line(line)
+                if time.monotonic() > deadline:
+                    self._terminate(proc)
+                    raise ColabRuntimeError("Colab 命令执行超时")
+            code = proc.wait(timeout=max(1, deadline - time.monotonic()))
+        finally:
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+        return code, "\n".join(lines)
+
+    @staticmethod
+    def _terminate(proc: subprocess.Popen[str] | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (AttributeError, OSError, ProcessLookupError):
+            try:
+                proc.terminate()
+            except OSError:
+                return

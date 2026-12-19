@@ -1,0 +1,562 @@
+"""Media upload, thumbnail generation, non-destructive crop, and generation."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import time
+from typing import Any
+import uuid
+
+from PIL import Image, ImageDraw, ImageOps
+
+from ldp.crop import fraction_box, max_centered_aspect_fractions, nearest_aspect
+from ldp.media import IMAGE_EXTS, ImageValidationError, probe_image
+
+from ..config import blobs_dir, thumbs_dir
+from ..db import get_conn, serialize_asset
+from ..events import event_bus
+
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+
+
+def atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
+    try:
+        with open(part, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(part, target)
+    except BaseException:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _aspect_label(width: int, height: int) -> tuple[str, float]:
+    if width <= 0 or height <= 0:
+        return "1:1", 1.0
+    ratio = round(width / height, 4)
+    try:
+        preset = nearest_aspect(width, height)
+        if abs(preset.ratio_float - ratio) / max(ratio, 0.01) < 0.08:
+            return preset.label, ratio
+    except Exception:
+        pass
+    gcd = math.gcd(width, height) or 1
+    rw, rh = width // gcd, height // gcd
+    if rw <= 24 and rh <= 24:
+        return f"{rw}:{rh}", ratio
+    return f"{round(ratio, 2)}:1", ratio
+
+
+def generate_thumbnail(src_path: Path, asset_id: str, tag: str = "cur") -> Path | None:
+    if not src_path.exists():
+        return None
+    suffix = src_path.suffix.lower()
+    if suffix in VIDEO_EXTS or suffix == ".svg":
+        return src_path
+    thumbs_dir().mkdir(parents=True, exist_ok=True)
+    out_path = thumbs_dir() / f"{asset_id}_{tag}_{int(time.time() * 1000)}.webp"
+    with Image.open(src_path) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("RGB")
+        im.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="WEBP", quality=88)
+        atomic_write_bytes(out_path, buf.getvalue())
+    return out_path
+
+
+def save_uploaded_file(
+    filename: str,
+    data: bytes,
+    *,
+    collection_id: str | None = None,
+) -> dict[str, Any]:
+    raw_name = Path(filename or "upload.png").name
+    ext = Path(raw_name).suffix.lower() or ".png"
+    is_video = ext in VIDEO_EXTS
+    asset_id = f"ast_{uuid.uuid4().hex[:12]}"
+    now_ms = int(time.time() * 1000)
+
+    if is_video:
+        kind = "video"
+        width, height = 1280, 720
+        aspect_ratio, numeric_ratio = "16:9", round(16 / 9, 4)
+        dimensions = "1280x720"
+        resolution = "720p"
+    else:
+        try:
+            info = probe_image(data, name=raw_name, require_extension=False)
+            width, height = info.width, info.height
+        except ImageValidationError as exc:
+            raise ValueError(str(exc)) from exc
+        kind = "image"
+        aspect_ratio, numeric_ratio = _aspect_label(width, height)
+        dimensions = f"{width}x{height}"
+        resolution = "2K" if max(width, height) >= 1600 else "1K"
+
+    sha256 = hashlib.sha256(data).hexdigest()
+    asset_dir = blobs_dir() / asset_id
+    orig_path = asset_dir / f"orig{ext if ext in IMAGE_EXTS or is_video else '.png'}"
+    atomic_write_bytes(orig_path, data)
+
+    thumb_path = generate_thumbnail(orig_path, asset_id, "orig")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO assets (
+                id, title, kind, origin, aspect_ratio, numeric_ratio, dimensions,
+                resolution, orig_path, current_path, thumb_path, sha256,
+                favorite, collection_id, date_group, created_at, trashed,
+                upscaled, crop_skipped, caption, caption_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, 0, 0, '', 'none')
+            """,
+            (
+                asset_id,
+                raw_name,
+                kind,
+                "uploaded",
+                aspect_ratio,
+                numeric_ratio,
+                dimensions,
+                resolution,
+                str(orig_path),
+                str(orig_path),
+                str(thumb_path) if thumb_path else str(orig_path),
+                sha256,
+                collection_id,
+                now_ms,
+            ),
+        )
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+
+    serialized = serialize_asset(row)
+    event_bus.publish("asset.created", {"asset": serialized})
+    return serialized
+
+
+def _aspect_to_dims(aspect: str, resolution: str) -> tuple[int, int]:
+    try:
+        parts = [float(p) for p in aspect.split(":")]
+        if len(parts) == 2 and parts[0] > 0 and parts[1] > 0:
+            r = parts[0] / parts[1]
+        else:
+            r = 2 / 3
+    except ValueError:
+        r = 2 / 3
+    base = 1024 if resolution == "2K" else 768
+    if r >= 1:
+        w = int(round(base * min(r, 2.0)))
+        h = int(round(w / r))
+    else:
+        h = int(round(base / max(r, 0.5)))
+        w = int(round(h * r))
+    return max(256, w), max(256, h)
+
+
+def generate_prompt_assets(
+    *,
+    prompt: str,
+    mode: str = "image",
+    aspect_ratio: str = "2:3",
+    model: str = "Flux.1 Dev",
+    resolution: str = "1K",
+    thinking_level: str = "medium",
+    count: int = 1,
+    collection_id: str | None = None,
+    ingredient_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    width, height = _aspect_to_dims(aspect_ratio, resolution)
+    ar_label, num_ratio = _aspect_label(width, height)
+    title_base = (prompt or "未命名创作").strip()[:48]
+    created: list[dict[str, Any]] = []
+    safe_count = max(1, min(4, int(count or 1)))
+
+    for idx in range(safe_count):
+        asset_id = f"ast_{uuid.uuid4().hex[:12]}"
+        now_ms = int(time.time() * 1000) + idx
+        seed_val = int(hashlib.sha256(f"{prompt}:{idx}:{now_ms}".encode()).hexdigest()[:8], 16)
+        r0 = 24 + (seed_val % 48)
+        g0 = 28 + ((seed_val >> 6) % 52)
+        b0 = 42 + ((seed_val >> 12) % 68)
+
+        img = Image.new("RGB", (width, height), (r0, g0, b0))
+        draw = ImageDraw.Draw(img)
+        for step in range(0, height, 6):
+            t = step / max(1, height)
+            col = (
+                min(255, int(r0 + t * 54)),
+                min(255, int(g0 + t * 42)),
+                min(255, int(b0 + t * 65)),
+            )
+            draw.rectangle([0, step, width, min(height, step + 6)], fill=col)
+
+        cx, cy = width // 2, height // 2
+        rad = min(width, height) // 4
+        draw.ellipse(
+            [cx - rad, cy - rad, cx + rad, cy + rad],
+            outline=(168, 199, 250),
+            width=max(2, width // 180),
+        )
+        draw.rectangle(
+            [24, height - 64, width - 24, height - 20],
+            fill=(19, 19, 20),
+            outline=(90, 100, 120),
+        )
+        draw.text((38, height - 48), f"{model} | {title_base[:28]}", fill=(235, 240, 250))
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        sha256 = hashlib.sha256(png_bytes).hexdigest()
+
+        orig_path = blobs_dir() / asset_id / "orig.png"
+        atomic_write_bytes(orig_path, png_bytes)
+        thumb_path = generate_thumbnail(orig_path, asset_id, "gen")
+
+        title = f"{title_base} #{idx + 1}" if safe_count > 1 else title_base
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO assets (
+                    id, title, kind, origin, aspect_ratio, numeric_ratio, dimensions,
+                    duration_sec, resolution, model, thinking_level, prompt, ingredient_ids_json,
+                    orig_path, current_path, thumb_path, sha256,
+                    favorite, collection_id, date_group, created_at, trashed,
+                    upscaled, crop_skipped, caption, caption_status
+                ) VALUES (?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, 0, 0, '', 'none')
+                """,
+                (
+                    asset_id,
+                    title,
+                    "video" if mode == "video" else "image",
+                    ar_label,
+                    num_ratio,
+                    f"{width}x{height}",
+                    8 if mode == "video" else None,
+                    resolution,
+                    model,
+                    thinking_level,
+                    prompt,
+                    json.dumps(ingredient_ids or []),
+                    str(orig_path),
+                    str(orig_path),
+                    str(thumb_path) if thumb_path else str(orig_path),
+                    sha256,
+                    collection_id,
+                    now_ms,
+                ),
+            )
+            row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        serialized = serialize_asset(row)
+        event_bus.publish("asset.created", {"asset": serialized})
+        created.append(serialized)
+    return created
+
+
+def apply_crop(asset_id: str, x: float, y: float, w: float, h: float) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        source_path = Path(row["hr_path"] or row["orig_path"])
+        if not source_path.exists():
+            raise FileNotFoundError(f"Source file missing: {source_path}")
+
+    with Image.open(source_path) as im:
+        im = ImageOps.exif_transpose(im)
+        left, top, right, bottom = fraction_box(
+            im.width, im.height, x / 100.0, y / 100.0, w / 100.0, h / 100.0
+        )
+        cropped = im.crop((left, top, right, bottom))
+        cw, ch = cropped.size
+        buf = io.BytesIO()
+        cropped.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+    crop_path = blobs_dir() / asset_id / f"crop_{int(time.time() * 1000)}.png"
+    atomic_write_bytes(crop_path, png_bytes)
+    thumb_path = generate_thumbnail(crop_path, asset_id, "crop")
+    ar_label, num_ratio = _aspect_label(cw, ch)
+    box_json = json.dumps({"x": x, "y": y, "w": w, "h": h})
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE assets
+            SET current_path = ?, thumb_path = ?, dimensions = ?,
+                aspect_ratio = ?, numeric_ratio = ?, crop_box_json = ?, crop_skipped = 0
+            WHERE id = ?
+            """,
+            (
+                str(crop_path),
+                str(thumb_path) if thumb_path else str(crop_path),
+                f"{cw}x{ch}",
+                ar_label,
+                num_ratio,
+                box_json,
+                asset_id,
+            ),
+        )
+        updated = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+
+    serialized = serialize_asset(updated)
+    event_bus.publish("asset.updated", {"asset": serialized})
+    return serialized
+
+
+def auto_crop_nearest(asset_id: str) -> tuple[dict[str, Any], str]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        source_path = Path(row["hr_path"] or row["orig_path"])
+        if not source_path.exists():
+            raise FileNotFoundError(f"Source file missing: {source_path}")
+
+    with Image.open(source_path) as im:
+        im = ImageOps.exif_transpose(im)
+        w, h = im.size
+    preset = nearest_aspect(w, h)
+    fx, fy, fw, fh = max_centered_aspect_fractions(w, h, preset)
+    updated = apply_crop(asset_id, fx * 100.0, fy * 100.0, fw * 100.0, fh * 100.0)
+    return updated, preset.id
+
+
+def skip_crop(asset_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        conn.execute(
+            "UPDATE assets SET crop_skipped = 1, crop_box_json = NULL WHERE id = ?",
+            (asset_id,),
+        )
+        updated = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+    serialized = serialize_asset(updated)
+    event_bus.publish("asset.updated", {"asset": serialized})
+    return serialized
+
+
+def restore_crop(asset_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        restore_path = Path(row["hr_path"] or row["orig_path"])
+        if not restore_path.exists():
+            raise FileNotFoundError(f"Source file missing: {restore_path}")
+
+    with Image.open(restore_path) as im:
+        im = ImageOps.exif_transpose(im)
+        rw, rh = im.size
+    ar_label, num_ratio = _aspect_label(rw, rh)
+    thumb_path = generate_thumbnail(restore_path, asset_id, "restore")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE assets
+            SET current_path = ?, thumb_path = ?, dimensions = ?,
+                aspect_ratio = ?, numeric_ratio = ?, crop_box_json = NULL, crop_skipped = 0
+            WHERE id = ?
+            """,
+            (
+                str(restore_path),
+                str(thumb_path) if thumb_path else str(restore_path),
+                f"{rw}x{rh}",
+                ar_label,
+                num_ratio,
+                asset_id,
+            ),
+        )
+        updated = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+
+    serialized = serialize_asset(updated)
+    event_bus.publish("asset.updated", {"asset": serialized})
+    return serialized
+
+
+def _clone_asset_row(
+    r: dict[str, Any],
+    *,
+    target_collection_id: str | None,
+    title_suffix: str = "",
+) -> dict[str, Any]:
+    new_id = f"ast_{uuid.uuid4().hex[:12]}"
+    now_ms = int(time.time() * 1000)
+    new_dir = blobs_dir() / new_id
+    new_dir.mkdir(parents=True, exist_ok=True)
+
+    orig_src = Path(r["orig_path"])
+    new_orig = new_dir / orig_src.name
+    if orig_src.exists():
+        shutil.copy2(orig_src, new_orig)
+
+    cur_src = Path(r["current_path"])
+    if cur_src == orig_src:
+        new_cur = new_orig
+    else:
+        new_cur = new_dir / cur_src.name
+        if cur_src.exists():
+            shutil.copy2(cur_src, new_cur)
+
+    new_hr = None
+    if r.get("hr_path"):
+        hr_src = Path(r["hr_path"])
+        candidate_hr = new_dir / hr_src.name
+        if hr_src.exists():
+            shutil.copy2(hr_src, candidate_hr)
+            new_hr = str(candidate_hr)
+
+    new_thumb = generate_thumbnail(new_cur, new_id, "dup")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO assets (
+                id, title, kind, origin, aspect_ratio, numeric_ratio, dimensions,
+                duration_sec, resolution, model, thinking_level, prompt, ingredient_ids_json,
+                orig_path, current_path, hr_path, thumb_path, sha256,
+                favorite, collection_id, date_group, created_at, trashed,
+                upscaled, upscale_scale, crop_box_json, crop_skipped,
+                caption, caption_status, caption_model
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id,
+                f"{r['title']}{title_suffix}",
+                r["kind"],
+                r["origin"],
+                r["aspect_ratio"],
+                r["numeric_ratio"],
+                r.get("dimensions"),
+                r.get("duration_sec"),
+                r.get("resolution"),
+                r.get("model"),
+                r.get("thinking_level"),
+                r.get("prompt"),
+                r.get("ingredient_ids_json"),
+                str(new_orig),
+                str(new_cur),
+                new_hr,
+                str(new_thumb) if new_thumb else str(new_cur),
+                r.get("sha256"),
+                target_collection_id,
+                now_ms,
+                r["upscaled"],
+                r.get("upscale_scale"),
+                r.get("crop_box_json"),
+                r["crop_skipped"],
+                r.get("caption") or "",
+                r.get("caption_status") or "none",
+                r.get("caption_model"),
+            ),
+        )
+        new_row = conn.execute("SELECT * FROM assets WHERE id = ?", (new_id,)).fetchone()
+
+    serialized = serialize_asset(new_row)
+    event_bus.publish("asset.created", {"asset": serialized})
+    return serialized
+
+
+def duplicate_asset(asset_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        r = dict(row)
+    return _clone_asset_row(
+        r,
+        target_collection_id=r.get("collection_id"),
+        title_suffix=" 副本",
+    )
+
+
+def copy_assets_to_collection(
+    asset_ids: list[str], target_collection_id: str | None
+) -> dict[str, Any]:
+    clean_ids = list(dict.fromkeys([aid for aid in asset_ids if aid]))
+    with get_conn() as conn:
+        if target_collection_id is not None:
+            col = conn.execute(
+                "SELECT id FROM collections WHERE id = ? AND trashed = 0",
+                (target_collection_id,),
+            ).fetchone()
+            if not col:
+                raise KeyError(f"Collection not found: {target_collection_id}")
+            sha_rows = conn.execute(
+                "SELECT sha256 FROM assets WHERE trashed = 0 AND collection_id = ? AND sha256 IS NOT NULL",
+                (target_collection_id,),
+            ).fetchall()
+        else:
+            sha_rows = conn.execute(
+                "SELECT sha256 FROM assets WHERE trashed = 0 AND collection_id IS NULL AND sha256 IS NOT NULL"
+            ).fetchall()
+        existing_shas = {str(r["sha256"]) for r in sha_rows if r["sha256"]}
+
+        if not clean_ids:
+            return {"assets": [], "skipped": 0}
+
+        placeholders = ",".join("?" for _ in clean_ids)
+        src_rows = conn.execute(
+            f"SELECT * FROM assets WHERE trashed = 0 AND id IN ({placeholders})",
+            clean_ids,
+        ).fetchall()
+        by_id = {r["id"]: dict(r) for r in src_rows}
+
+    created: list[dict[str, Any]] = []
+    skipped = 0
+    for aid in clean_ids:
+        row_dict = by_id.get(aid)
+        if not row_dict:
+            continue
+        sha = str(row_dict.get("sha256") or "")
+        if sha and sha in existing_shas:
+            skipped += 1
+            continue
+        cloned = _clone_asset_row(
+            row_dict,
+            target_collection_id=target_collection_id,
+            title_suffix="",
+        )
+        if sha:
+            existing_shas.add(sha)
+        created.append(cloned)
+    return {"assets": created, "skipped": skipped}
+
+
+def resolve_media_path(asset_id: str, variant: str = "current") -> Path:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT orig_path, current_path, hr_path, thumb_path FROM assets WHERE id = ?",
+            (asset_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        if variant == "orig":
+            candidate = Path(row["orig_path"])
+        elif variant == "thumb":
+            candidate = Path(row["thumb_path"] or row["current_path"])
+            if not candidate.exists():
+                candidate = Path(row["current_path"])
+        elif variant == "hr":
+            candidate = Path(row["hr_path"] or row["current_path"])
+        else:
+            candidate = Path(row["current_path"])
+        if not candidate.exists():
+            raise FileNotFoundError(f"Media file missing: {candidate}")
+        return candidate

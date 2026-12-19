@@ -1,0 +1,471 @@
+"""Bootstrap, configure, prefetch models, and run Fizgig on Google Colab.
+
+Aligned with modal-fizgig:
+- Source: SurpassHR/Fizgig-MOSS-Image-Edit @ aa23c8852ec1438d15c6447a4b34c42ef1aab627
+- Patches: fizgig-sample-refs.patch + fizgig-hf-upload.patch
+- Workspace: fast local SSD (/content/fizgig)
+- Persistent cache: Google Drive (/content/drive/MyDrive/fizgig_cache) when mounted,
+  with graceful fallback to local cache (/content/fizgig-cache).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+FIZGIG_SOURCE_URL = os.environ.get(
+    "FIZGIG_SOURCE_URL",
+    "https://github.com/SurpassHR/Fizgig-MOSS-Image-Edit.git",
+)
+FIZGIG_REF = os.environ.get("FIZGIG_REF", "main")
+FIZGIG_COMMIT = os.environ.get(
+    "FIZGIG_COMMIT",
+    "aa23c8852ec1438d15c6447a4b34c42ef1aab627",
+)
+DEFAULT_FAMILIES = "moss_image,krea2"
+DEFAULT_WORKSPACE = Path(os.environ.get("FIZGIG_WORKSPACE", "/content/fizgig"))
+DEFAULT_SOURCE = Path(os.environ.get("FIZGIG_SOURCE_DIR", "/opt/fizgig"))
+DEFAULT_DRIVE_CACHE = Path(
+    os.environ.get("FIZGIG_DRIVE_CACHE_DIR", "/content/drive/MyDrive/fizgig_cache")
+)
+DEFAULT_LOCAL_CACHE = Path(os.environ.get("FIZGIG_LOCAL_CACHE_DIR", "/content/fizgig-cache"))
+PATCH_NAMES = ("fizgig-sample-refs.patch", "fizgig-hf-upload.patch")
+_SKIP_REQ_PKGS_IF_TORCH = frozenset({"torch", "torchvision", "torchaudio"})
+_WINDOWS_ONLY_PKGS = frozenset({"pywin32", "triton-windows", "colorama", "msvc-runtime"})
+_PKG_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
+
+
+def workspace_prefs(workspace: Path, existing: dict | None = None) -> dict:
+    """Add portable defaults without overwriting user preferences."""
+    prefs = dict(existing or {})
+    defaults = {
+        "lora_output_dir": str(workspace / "output_loras"),
+        "profiles_dir": str(workspace / "profiles"),
+        "cache_dir": str(workspace / "cache"),
+        "input_dataset_dir": str(workspace / "datasets"),
+        "input_lora_dir": str(workspace / "input_loras"),
+        "input_ref_dir": str(workspace / "input_refs"),
+        "runpod_stop_when_done": "0",
+        "lan_discovery": "0",
+        "update_check": "0",
+    }
+    for key, value in defaults.items():
+        prefs.setdefault(key, value)
+    return prefs
+
+
+def _atomic_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def resolve_cache_roots(
+    drive_cache_dir: Path | None = None,
+    local_cache_dir: Path = DEFAULT_LOCAL_CACHE,
+) -> tuple[Path, Path, bool]:
+    """Return (models_root, hf_cache_root, using_drive)."""
+    if drive_cache_dir is not None:
+        drive_path = Path(drive_cache_dir)
+        drive_mounted = drive_path.is_dir() or drive_path.parent.is_dir()
+        if drive_mounted:
+            models_root = drive_path / "models"
+            for sub in (models_root, drive_path / "huggingface", drive_path / "insightface"):
+                sub.mkdir(parents=True, exist_ok=True)
+            return models_root, drive_path, True
+
+    local_root = Path(local_cache_dir)
+    models_root = local_root / "models"
+    for sub in (models_root, local_root / "huggingface", local_root / "insightface"):
+        sub.mkdir(parents=True, exist_ok=True)
+    return models_root, local_root, False
+
+
+def _ensure_symlink(link: Path, target: Path) -> None:
+    resolved_target = target.resolve()
+    resolved_target.mkdir(parents=True, exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+
+    if link.is_symlink():
+        if link.resolve() == resolved_target:
+            return
+        link.unlink()
+    elif link.exists():
+        if any(link.iterdir()):
+            for entry in list(link.iterdir()):
+                dest = resolved_target / entry.name
+                if not dest.exists():
+                    shutil.move(str(entry), str(dest))
+                else:
+                    return
+        shutil.rmtree(link, ignore_errors=True)
+
+    link.symlink_to(resolved_target, target_is_directory=True)
+
+
+def prepare_workspace(
+    workspace: Path = DEFAULT_WORKSPACE,
+    source: Path = DEFAULT_SOURCE,
+    drive_cache_dir: Path | None = None,
+    local_cache_dir: Path = DEFAULT_LOCAL_CACHE,
+) -> tuple[dict, Path, Path, bool]:
+    """Create fast local SSD workspace dirs and link models/ to persistent cache."""
+    ws = Path(workspace)
+    src = Path(source)
+    for name in (
+        "datasets",
+        "output_loras",
+        "profiles",
+        "cache",
+        "input_loras",
+        "input_refs",
+        "user_data",
+    ):
+        (ws / name).mkdir(parents=True, exist_ok=True)
+
+    models_root, hf_cache_root, using_drive = resolve_cache_roots(
+        drive_cache_dir=drive_cache_dir,
+        local_cache_dir=local_cache_dir,
+    )
+    _ensure_symlink(ws / "models", models_root)
+    src.mkdir(parents=True, exist_ok=True)
+    _ensure_symlink(src / "user_data" / "models", models_root)
+
+    prefs_file = ws / "user_data" / "prefs.json"
+    existing: dict = {}
+    if prefs_file.exists():
+        try:
+            loaded = json.loads(prefs_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError):
+            pass
+    prefs = workspace_prefs(ws, existing)
+    _atomic_json(prefs_file, prefs)
+    return prefs, models_root, hf_cache_root, using_drive
+
+
+def runtime_env(
+    workspace: Path = DEFAULT_WORKSPACE,
+    source: Path = DEFAULT_SOURCE,
+    hf_cache_root: Path = DEFAULT_LOCAL_CACHE,
+    base: dict[str, str] | None = None,
+) -> dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    ws = Path(workspace)
+    src = Path(source)
+    hf_cache = Path(hf_cache_root)
+    cache = ws / "cache"
+    source_path = str(src / "src")
+    inherited = env.get("PYTHONPATH", "")
+    env.update(
+        {
+            "FIZGIG_HOME": str(ws),
+            "FIZGIG_USER_DATA": str(ws / "user_data"),
+            "FIZGIG_SOURCE_DIR": str(src),
+            "PYTHONPATH": source_path + (os.pathsep + inherited if inherited else ""),
+            "PYTHONUNBUFFERED": "1",
+            "FIZGIG_HF_CACHE_ROOT": str(hf_cache),
+            "HF_HOME": str(hf_cache / "huggingface"),
+            "HUGGINGFACE_HUB_CACHE": str(hf_cache / "huggingface" / "hub"),
+            "HF_HUB_CACHE": str(hf_cache / "huggingface" / "hub"),
+            "INSIGHTFACE_HOME": str(hf_cache / "insightface"),
+            "XDG_CACHE_HOME": str(hf_cache),
+            "TORCHINDUCTOR_CACHE_DIR": str(cache / "torchinductor"),
+            "TRITON_CACHE_DIR": str(cache / "triton"),
+            "HF_XET_HIGH_PERFORMANCE": "1",
+            "TOKENIZERS_PARALLELISM": "false",
+            "ORT_DISABLE_TELEMETRY": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+        }
+    )
+    if (
+        sys.platform != "win32"
+        and not env.get("PYTORCH_CUDA_ALLOC_CONF")
+        and env.get("FIZGIG_NO_EXPANDABLE") != "1"
+    ):
+        env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+    env.setdefault("KMP_BLOCKTIME", "0")
+    env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    return env
+
+
+def _prepare_runtime_dirs(env: dict[str, str]) -> None:
+    for key in (
+        "HF_HOME",
+        "HUGGINGFACE_HUB_CACHE",
+        "INSIGHTFACE_HOME",
+        "TORCHINDUCTOR_CACHE_DIR",
+        "TRITON_CACHE_DIR",
+    ):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+
+
+def _has_working_torch() -> bool:
+    try:
+        import torch  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def _filter_requirements(req_file: Path, *, skip_torch: bool) -> list[str]:
+    lines: list[str] = []
+    for raw in req_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(("--", "-r", "-f")):
+            continue
+        if "sys_platform == 'win32'" in line or 'sys_platform == "win32"' in line:
+            continue
+        match = _PKG_NAME_RE.match(line)
+        pkg = match.group(1).lower().replace("_", "-") if match else ""
+        if pkg in _WINDOWS_ONLY_PKGS:
+            continue
+        if skip_torch and pkg in _SKIP_REQ_PKGS_IF_TORCH:
+            continue
+        lines.append(line)
+    return lines
+
+
+def _apply_patch_idempotent(source: Path, patch_path: Path) -> None:
+    if not patch_path.is_file():
+        print(f"[fizgig-colab] patch missing (skipped): {patch_path}", flush=True)
+        return
+    rev = subprocess.run(
+        ["git", "-C", str(source), "apply", "--reverse", "--check", str(patch_path)],
+        capture_output=True,
+        text=True,
+    )
+    if rev.returncode == 0:
+        print(f"[fizgig-colab] patch already applied: {patch_path.name}", flush=True)
+        return
+    check = subprocess.run(
+        ["git", "-C", str(source), "apply", "--check", str(patch_path)],
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode != 0:
+        raise RuntimeError(
+            f"Patch check failed for {patch_path.name}: {(check.stderr or check.stdout).strip()}"
+        )
+    subprocess.run(["git", "-C", str(source), "apply", str(patch_path)], check=True)
+    print(f"[fizgig-colab] applied patch: {patch_path.name}", flush=True)
+
+
+def setup_fizgig(
+    source: Path = DEFAULT_SOURCE,
+    patches_dir: Path | None = None,
+    *,
+    install_deps: bool = True,
+) -> None:
+    src = Path(source)
+    pdir = Path(patches_dir) if patches_dir is not None else Path(__file__).resolve().parent / "patches"
+    if not (src / ".git").is_dir():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        if src.exists():
+            shutil.rmtree(src)
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        print(f"[fizgig-colab] cloning {FIZGIG_SOURCE_URL} ({FIZGIG_REF})", flush=True)
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "--branch", FIZGIG_REF, FIZGIG_SOURCE_URL, str(src)],
+            env=env,
+            check=True,
+        )
+    head = subprocess.check_output(
+        ["git", "-C", str(src), "rev-parse", "HEAD"], text=True
+    ).strip()
+    if head.lower() != FIZGIG_COMMIT.lower():
+        print(
+            f"[fizgig-colab] warning: HEAD={head[:12]} differs from pinned {FIZGIG_COMMIT[:12]}",
+            flush=True,
+        )
+
+    for patch_name in PATCH_NAMES:
+        _apply_patch_idempotent(src, pdir / patch_name)
+
+    if not install_deps:
+        return
+
+    req_file = src / "requirements.txt"
+    skip_torch = _has_working_torch()
+    pkgs: list[str] = []
+    if req_file.is_file():
+        pkgs = _filter_requirements(req_file, skip_torch=skip_torch)
+    for core in ("huggingface_hub", "safetensors", "bitsandbytes", "accelerate", "transformers", "diffusers"):
+        if not any(re.match(rf"^{re.escape(core)}(?:[<>=!~\[;\s]|$)", p, re.I) for p in pkgs):
+            pkgs.append(core)
+
+    uv = shutil.which("uv")
+    if uv:
+        cmd = [uv, "pip", "install", "--system", "-q", *pkgs]
+    else:
+        cmd = [sys.executable, "-m", "pip", "install", "-q", *pkgs]
+    print(f"[fizgig-colab] installing {len(pkgs)} deps (skip_torch={skip_torch})", flush=True)
+    subprocess.run(cmd, check=True)
+
+
+def download_models(
+    families: str,
+    *,
+    include_tools: bool = True,
+    include_optional: bool = False,
+    workspace: Path = DEFAULT_WORKSPACE,
+    source: Path = DEFAULT_SOURCE,
+    drive_cache_dir: Path | None = None,
+    local_cache_dir: Path = DEFAULT_LOCAL_CACHE,
+) -> int:
+    _, models_root, hf_cache_root, using_drive = prepare_workspace(
+        workspace=workspace,
+        source=source,
+        drive_cache_dir=drive_cache_dir,
+        local_cache_dir=local_cache_dir,
+    )
+    env = runtime_env(workspace=workspace, source=source, hf_cache_root=hf_cache_root)
+    _prepare_runtime_dirs(env)
+    command = [
+        sys.executable,
+        "-m",
+        "fizgig.scripts.fetch_models",
+        "--models-dir",
+        str(models_root),
+    ]
+    for family in (item.strip() for item in families.split(",")):
+        if family:
+            command.extend(["--family", family])
+    if include_tools:
+        command.extend(["--family", "tools"])
+    if include_optional:
+        command.append("--include-optional")
+    where = "Google Drive" if using_drive else "local SSD"
+    print(f"[fizgig-colab] Downloading families ({families}) -> {models_root} [{where}]", flush=True)
+    print("[fizgig-colab] " + shlex.join(command), flush=True)
+    return subprocess.run(command, cwd=source, env=env, check=False).returncode
+
+
+def serve(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8081,
+    workspace: Path = DEFAULT_WORKSPACE,
+    source: Path = DEFAULT_SOURCE,
+    drive_cache_dir: Path | None = None,
+    local_cache_dir: Path = DEFAULT_LOCAL_CACHE,
+) -> None:
+    _, models_root, hf_cache_root, using_drive = prepare_workspace(
+        workspace=workspace,
+        source=source,
+        drive_cache_dir=drive_cache_dir,
+        local_cache_dir=local_cache_dir,
+    )
+    env = runtime_env(workspace=workspace, source=source, hf_cache_root=hf_cache_root)
+    _prepare_runtime_dirs(env)
+    for name in ("FIZGIG_PASSWORD", "VNC_PASSWORD"):
+        env.pop(name, None)
+        os.environ.pop(name, None)
+
+    print(f"[fizgig-colab] Starting Fizgig web UI on {host}:{port}", flush=True)
+    print("[fizgig-colab] authentication: colab ssh --proxy-mode tunnel (loopback only)", flush=True)
+    print(f"[fizgig-colab] Workspace (SSD): {workspace}", flush=True)
+    print(
+        f"[fizgig-colab] Model cache ({'Google Drive' if using_drive else 'local fallback'}): {models_root}",
+        flush=True,
+    )
+
+    os.chdir(source)
+    sys.path.insert(0, str(Path(source) / "src"))
+    os.environ.update(env)
+
+    from fizgig import user_data
+    from fizgig.web import server
+
+    user_data.migrate()
+    server._repair_model_links()
+    server.Handler._host_ok = lambda _self: True
+    server.run_server(host, port, password=None, open_browser=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Prepare and run Fizgig on Google Colab")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    setup_p = sub.add_parser("setup", help="Clone pinned Fizgig, apply patches, install deps")
+    setup_p.add_argument("--source", default=str(DEFAULT_SOURCE))
+    setup_p.add_argument("--patches-dir", default="")
+    setup_p.add_argument("--no-install-deps", action="store_true")
+
+    prep_p = sub.add_parser("prepare", help="Create workspace layout and link persistent cache")
+    prep_p.add_argument("--workspace", default=str(DEFAULT_WORKSPACE))
+    prep_p.add_argument("--source", default=str(DEFAULT_SOURCE))
+    prep_p.add_argument("--drive-cache-dir", default=str(DEFAULT_DRIVE_CACHE))
+
+    dl_p = sub.add_parser("download", help="Prefetch model weights into persistent cache")
+    dl_p.add_argument("--families", default=DEFAULT_FAMILIES)
+    dl_p.add_argument("--include-tools", action=argparse.BooleanOptionalAction, default=True)
+    dl_p.add_argument("--include-optional", action="store_true")
+    dl_p.add_argument("--workspace", default=str(DEFAULT_WORKSPACE))
+    dl_p.add_argument("--source", default=str(DEFAULT_SOURCE))
+    dl_p.add_argument("--drive-cache-dir", default=str(DEFAULT_DRIVE_CACHE))
+
+    srv_p = sub.add_parser("serve", help="Run Fizgig web UI bound to loopback")
+    srv_p.add_argument("--host", default="127.0.0.1")
+    srv_p.add_argument("--port", type=int, default=8081)
+    srv_p.add_argument("--workspace", default=str(DEFAULT_WORKSPACE))
+    srv_p.add_argument("--source", default=str(DEFAULT_SOURCE))
+    srv_p.add_argument("--drive-cache-dir", default=str(DEFAULT_DRIVE_CACHE))
+
+    args = parser.parse_args(argv)
+    if args.command == "setup":
+        setup_fizgig(
+            source=Path(args.source),
+            patches_dir=Path(args.patches_dir) if args.patches_dir else None,
+            install_deps=not args.no_install_deps,
+        )
+        return 0
+    if args.command == "prepare":
+        drive_arg = Path(args.drive_cache_dir) if str(args.drive_cache_dir).strip() else None
+        _, models_root, _, using_drive = prepare_workspace(
+            workspace=Path(args.workspace),
+            source=Path(args.source),
+            drive_cache_dir=drive_arg,
+        )
+        print(
+            f"[fizgig-colab] prepared {args.workspace}; models={models_root} (drive={using_drive})",
+            flush=True,
+        )
+        return 0
+    if args.command == "download":
+        drive_arg = Path(args.drive_cache_dir) if str(args.drive_cache_dir).strip() else None
+        return download_models(
+            args.families,
+            include_tools=args.include_tools,
+            include_optional=args.include_optional,
+            workspace=Path(args.workspace),
+            source=Path(args.source),
+            drive_cache_dir=drive_arg,
+        )
+    drive_arg = Path(args.drive_cache_dir) if str(args.drive_cache_dir).strip() else None
+    serve(
+        host=args.host,
+        port=args.port,
+        workspace=Path(args.workspace),
+        source=Path(args.source),
+        drive_cache_dir=drive_arg,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

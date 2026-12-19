@@ -1,6 +1,0 @@
-.panel { overflow: hidden; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-md); background: var(--studio-surface-raised); }
-.head { display: flex; align-items: baseline; gap: 9px; min-height: 34px; padding: 7px 12px; }
-.head small { color: var(--studio-muted); font-family: var(--studio-font-mono); font-size: var(--studio-font-size-micro); letter-spacing: .08em; }
-.head strong { overflow: hidden; color: var(--studio-text-secondary); font-size: var(--studio-font-size-meta); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.body { padding: 0 12px 12px; border-top: 1px solid var(--studio-line); }
-.actions { display: flex; justify-content: flex-end; gap: 6px; padding-top: 8px; }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### I2I 配对复用 End 资产
+
+- Studio I2I 集合允许同一 End 资产被多个不同 Start 配对，Start 仍在集合内保持唯一；旧 SQLite 数据库会在启动时幂等重建 `i2i_pairs` 表移除 End 唯一约束，并保留 `pair_index`、`instruction`、`created_at` 与池数据。
+- 配对状态新增 `endPairCounts` / `endUsed` / `endAvailable`，`endPool` 保留已配对 End；前端 End 卡片显示「可复用 · 已用 N 次」，仍可点击或拖拽继续配对；拆掉其中一条配对不会影响其他配对或 End 池记录。
+- 导出与训练打包按配对逐条生成独立编号的 start/end/instruction 文件，共享 End 会复制到每个配对条目；补充旧 schema 迁移、共享 End 配对/拆分/状态/导出与训练 ZIP 测试。
+
 ### 移除 latent-forge 内的 Modal 部署代码
 
 - 删除 `modal/seedvr2/`、`docs/seedvr2-modal.md` 与 `tests/test_seedvr2_modal.py`：Modal App 部署不再由 latent-forge 承担，Studio 只保留对已部署 worker 的调用配置。

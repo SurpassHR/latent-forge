@@ -5,7 +5,7 @@ artifacts/
 models/*.gguf
 # a symlink to a shared weights folder (models outlive the checkout)
 /models
-data/
+/data/
 __pycache__/
 *.pyc
 .DS_Store

@@ -1613,6 +1613,7 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
             text = text.rstrip("\r\n")
             if text.startswith("\n"):
                 text = text.lstrip("\r\n")
+            _parse_loss_from_log_line(st, text)
             buf.append({"line": ln, "text": text})
             if ln > 0:
                 seen.add(ln)

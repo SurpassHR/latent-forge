@@ -1,19 +1,22 @@
 # 插件与标注数据集接口
 
-Latent Forge 的隐私检测结果以独立的 **标注数据集**（`datasetType: "annotation"`）保存。
-该类型只负责持久化检测结果与人工确认状态，不参与 T2I/I2I 训练，也不能作为合并数据集的来源。
-检测推理本身由外部插件/服务完成，插件只需把结果提交到下面的 Studio API。
+Latent Forge 的后端隐私检测引擎或外部插件可以产生检测结果，并以独立的 **标注数据集**
+（`datasetType: "annotation"`）保存。该类型只负责持久化检测结果与人工确认状态，不参与
+T2I/I2I 训练，也不能作为合并数据集的来源；插件只需把结果提交到下面的 Studio API。
+内置检测引擎与任务 API 见 [privacy-detection.md](privacy-detection.md)。
 
 ## 数据模型
 
 - 每个标注数据集是一个独立 `collections` 记录（`dataset_type = 'annotation'`），元数据存
   `annotation_datasets`。
-- 创建时为每张源图写入独立的 `assets` 记录，并在 `annotation_assets` 保存稳定引用：
-  `source_asset_id`、`source_collection_id`、`source_sha256`、`image_path`、`width`、`height`。
-  新资产直接引用源图文件，不重编码、不覆盖原始数据集；后续源集合被移动或裁剪不会改变已保存的引用。
+- `annotation_assets` 仅保存 `collection_id -> source_asset_id` 链接、来源集合、源图
+  SHA-256 与尺寸；创建标注数据集不会新增 `assets` 行，也不复制或硬链接源图。后续源集合
+  被移动或裁剪不会改变已保存的引用。
 - 标注记录存 `annotations`：`collection_id`、`asset_id`、`source_asset_id`、`label`、
   `geometry`（`kind=bbox|seg`，归一化坐标）、`confidence`、`model`、`source_run`、
   `reviewed`、`created_at`、`updated_at`。同一张图可以有多条标注。
+- 源资产被移入回收站、文件缺失或永久删除时，链接与标注保留，API 返回明确的
+  `unavailable` 状态；旧版克隆资产数据集只读兼容，可通过迁移接口转换。
 
 ### 坐标约定（`normalized-v1`）
 
@@ -21,7 +24,8 @@ Latent Forge 的隐私检测结果以独立的 **标注数据集**（`datasetTyp
 - `bbox`：`{"kind":"bbox","x":0.1,"y":0.2,"w":0.3,"h":0.4}`，`x/y/w/h` 为归一化位置与宽高，
   需满足 `w > 0`、`h > 0` 且不越界。
 - `seg`：`{"kind":"seg","points":[[x,y], ...]}`，至少 3 个归一化顶点，按多边形顺序排列。
-- 坐标相对于创建标注时源资产的 `current_path` 图像；导出时会重新校验源图 SHA-256。
+- 坐标相对于创建标注时源资产的 `current_path` 图像；显式携带源图导出时会重新校验
+  SHA-256。
 
 ## HTTP API
 
@@ -76,25 +80,29 @@ Latent Forge 的隐私检测结果以独立的 **标注数据集**（`datasetTyp
 
 导出遵循 `AGENTS.md` 的归档规则：
 
-- 位置：`data/exports/<dataset>_annotation_<YYYYMMDD-HHMMSS>.zip`（ASCII slug，时间戳为本机时区）。
+- 位置：`<data_dir>/exports/<dataset>_annotation_<YYYYMMDD-HHMMSS>.zip`（ASCII slug，时间戳
+  为本机时区）。
 - 同名已存在时追加 `-02`、`-03`…，绝不覆盖；写入先落 `.part`，校验大小、SHA-256 和 ZIP
   完整性后再 `rename`。
 - 同级 sidecar：`<archive>.manifest.json`。
-- ZIP 布局：
+- 默认只导出标注文件与源图引用/哈希，不复制图像；显式传入
+  `{"includeImages": true}` 才携带源图并校验 SHA-256。
+- 默认 ZIP 布局：
 
   ```
-  images/0000.png
   annotations/0000.json
-  images/0001.png
   annotations/0001.json
   dataset.json
   ```
 
-  每张图片与同名编号的标注 JSON 成对；`annotations/NNNN.json` 记录图片路径、图片 SHA-256、
-  源资产引用与全部标注，`dataset.json` 记录数据集级元数据，可据此完整重建。
+  `annotations/NNNN.json` 记录源资产引用、源图 SHA-256、可用性与全部标注，
+  `dataset.json` 记录数据集级元数据；携带图像时另含 `images/NNNN.*`，原样写入源图字节。
 - manifest 字段：`schema`、`kind: "annotation-export"`、`created_at`（ISO 8601 带时区）、
   `source: "annotation-dataset"`、`sourceCollectionId`、`sourceRun`、`model`、`models`、
-  `coordinateSpace`、`imageCount`、`annotationCount`、`reviewedCount`、`archive`（文件大小与
-  SHA-256）以及 `files[]`（每个归档成员的 `path` / `size` / `sha256`）。
-- 源图按原始字节写入 ZIP，不重编码、不改像素；若源图文件缺失或 SHA-256 与创建时记录的
+  `coordinateSpace`、`includeImages`、`layout`、`imageCount`、`embeddedImageCount`、
+  `annotationCount`、`reviewedCount`、`archive`（文件大小与 SHA-256）以及 `files[]`
+  （每个归档成员的 `path` / `size` / `sha256`）。
+- 携带图像时按原始字节写入，不重编码、不改像素；若源图文件缺失或 SHA-256 与记录的
   `source_sha256` 不一致，导出失败而不是生成不可追溯的包。
+- 完整字段、源图不可用语义与旧数据迁移见
+  [annotation-datasets.md](annotation-datasets.md)。

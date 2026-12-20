@@ -2063,7 +2063,7 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
         {"refId": val2["id"], "refTitle": "val_2.png", "prompt": "rmtoon, wide street scene"},
     ]
 
-    # 3. Create t2i training set + t2i_val validation set and verify prompt-only resolution
+    # 3. T2I sampling uses pure-text prompts; image validation sets are gone.
     up_t2i = client.post(
         "/api/assets/upload",
         files=[("files", ("t1.png", _make_png_bytes(128, 128, (30, 50, 70)), "image/png"))],
@@ -2074,18 +2074,10 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
     ).json()
     assert client.patch(f"/api/collections/{t2i_col['id']}", json={"triggerWord": "miku_style"}).status_code == 200
     assert client.post("/api/assets/move", json={"assetIds": [up_t2i["id"]], "collectionId": t2i_col["id"]}).status_code == 200
-
-    val_t2i = client.post(
-        "/api/collections",
-        json={"name": "char_t2i_val", "datasetType": "t2i_val"},
-    ).json()
-    assert val_t2i["datasetType"] == "t2i_val"
-    up_tval = client.post(
-        "/api/assets/upload",
-        data={"collectionId": val_t2i["id"]},
-        files=[("files", ("tv1.png", _make_png_bytes(128, 128, (70, 50, 30)), "image/png"))],
-    ).json()["assets"][0]
-    assert client.patch(f"/api/assets/{up_tval['id']}", json={"caption": "rooftop sunset portrait"}).status_code == 200
+    assert client.patch(
+        f"/api/assets/{up_t2i['id']}",
+        json={"caption": "rooftop sunset portrait"},
+    ).status_code == 200
 
     enq_t2i = client.post(
         "/api/training/jobs",
@@ -2096,7 +2088,6 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
             "rank": 16,
             "epochs": 10,
             "lowResTestFirst": False,
-            "valCollectionId": val_t2i["id"],
             "samplePrompts": [],
         },
     )
@@ -2105,7 +2096,14 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
     assert job_t2i["trainMode"] == "t2i"
     assert job_t2i["samplePrompts"] == ["miku_style, rooftop sunset portrait"]
     assert job_t2i["sampleConfig"]["refs"] == []
-    assert job_t2i["sampleConfig"]["valCollectionId"] == val_t2i["id"]
+    assert job_t2i["sampleConfig"]["valCollectionId"] is None
+    assert job_t2i["sampleConfig"]["valCollectionName"] == ""
+
+    bad_t2i_val = client.post(
+        "/api/collections",
+        json={"name": "char_t2i_val", "datasetType": "t2i_val"},
+    )
+    assert bad_t2i_val.status_code == 422
 
     # 4. Pushing a validation collection directly as datasetId must be rejected with 400
     bad_i2i = client.post(
@@ -2121,19 +2119,6 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
         },
     )
     assert bad_i2i.status_code == 400
-    bad_t2i = client.post(
-        "/api/training/jobs",
-        json={
-            "datasetId": val_t2i["id"],
-            "trainMode": "auto",
-            "serverId": "srv-fizgig-local",
-            "rank": 16,
-            "epochs": 10,
-            "lowResTestFirst": False,
-            "samplePrompts": [],
-        },
-    )
-    assert bad_t2i.status_code == 400
 
 
 def test_remote_training_runs_sync_dedup_and_controls(
@@ -3142,28 +3127,51 @@ def test_training_schema_presets_and_advanced_overrides(
 def test_training_job_name_resolves_dynamically_by_collection_id(
     client: TestClient,
 ) -> None:
-    from io import BytesIO
-    from PIL import Image
-
-    ds = client.post("/api/collections", json={"name": "old_train_name", "datasetType": "t2i"}).json()
-    val = client.post("/api/collections", json={"name": "old_val_name", "datasetType": "t2i_val"}).json()
-    buf = BytesIO()
-    Image.new("RGB", (64, 64), (80, 90, 100)).save(buf, format="PNG")
-    client.post(
+    ds = client.post(
+        "/api/collections",
+        json={"name": "old_train_name", "datasetType": "i2i"},
+    ).json()
+    val = client.post(
+        "/api/collections",
+        json={"name": "old_val_name", "datasetType": "i2i_val"},
+    ).json()
+    uploaded = client.post(
         "/api/assets/upload",
         data={"collectionId": ds["id"]},
-        files=[("files", ("t.png", buf.getvalue(), "image/png"))],
+        files=[
+            ("files", ("start.png", _make_png_bytes(64, 64, (80, 90, 100)), "image/png")),
+            ("files", ("end.png", _make_png_bytes(64, 64, (120, 70, 40)), "image/png")),
+        ],
+    ).json()["assets"]
+    pair = client.post(
+        f"/api/pairing/{ds['id']}/pairs",
+        json={
+            "startAssetId": uploaded[0]["id"],
+            "endAssetId": uploaded[1]["id"],
+            "instruction": "recolor the scene",
+        },
     )
+    assert pair.status_code == 200, pair.text
+    val_image = client.post(
+        "/api/assets/upload",
+        data={"collectionId": val["id"]},
+        files=[("files", ("val.png", _make_png_bytes(64, 64, (90, 60, 30)), "image/png"))],
+    ).json()["assets"][0]
+    assert client.patch(
+        f"/api/assets/{val_image['id']}",
+        json={"caption": "validation prompt"},
+    ).status_code == 200
     job = client.post(
         "/api/training/jobs",
         json={
             "datasetId": ds["id"],
             "valCollectionId": val["id"],
             "serverId": "srv-fizgig-local",
-            "trainMode": "t2i",
+            "trainMode": "i2i",
             "rank": 16,
             "epochs": 6,
             "lowResTestFirst": False,
+            "samplePrompts": [],
         },
     ).json()
     assert job["datasetId"] == ds["id"]

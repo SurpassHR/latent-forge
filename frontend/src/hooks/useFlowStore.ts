@@ -1235,7 +1235,7 @@ export function useFlowStore() {
             setEditingAssetId(null);
             setRoute('library');
           }
-          showToast(`已将 ${assetIds.length} 项移至回收站`, () => {
+          showToast(`已将 ${assetIds.length} 项移至归档`, () => {
             apiClient
               .restoreAssets(assetIds)
               .then(({ assets: restored }) =>
@@ -1250,7 +1250,7 @@ export function useFlowStore() {
               .catch(() => {});
           });
         })
-        .catch((err) => showToast(`移至回收站失败：${err.message}`));
+        .catch((err) => showToast(`移至归档失败：${err.message}`));
     },
     [editingAssetId, showToast]
   );
@@ -1286,8 +1286,8 @@ export function useFlowStore() {
           }
           showToast(
             trashedAssetIds.length > 0
-              ? `已将集合及 ${trashedAssetIds.length} 项内容移入回收站`
-              : '已将集合移入回收站'
+              ? `已将集合及 ${trashedAssetIds.length} 项内容移入归档`
+              : '已将集合移入归档'
           );
         })
         .catch((err) => showToast(`删除集合失败：${err.message}`));
@@ -1442,7 +1442,7 @@ export function useFlowStore() {
         } else {
           setCollections((prev) => prev.map((c) => ({ ...c, trashed: false })));
         }
-        showToast('已恢复回收站中的所有内容');
+        showToast('已恢复归档中的所有内容');
       })
       .catch((err) => showToast(`恢复失败：${err.message}`));
   }, [showToast]);
@@ -1457,7 +1457,7 @@ export function useFlowStore() {
         if (delColSet.size > 0) {
           setCollections((prev) => prev.filter((c) => !delColSet.has(c.id)));
         }
-        showToast('已清空回收站');
+        showToast('已清空归档');
       })
       .catch((err) => showToast(`清空失败：${err.message}`));
   }, [showToast]);

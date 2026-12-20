@@ -31,7 +31,7 @@ function formatShortDateTime(ts?: number): string {
 }
 
 function annotationAvailabilityLabel(asset: MediaAsset): string {
-  if (asset.availability === 'trashed') return '已移入回收站';
+  if (asset.availability === 'trashed') return '已移入归档';
   if (asset.availability === 'missing') return '源文件缺失';
   if (asset.availability === 'deleted') return '源资产已删除';
   return '源图不可用';
@@ -177,7 +177,7 @@ const ValAssetCard: React.FC<ValAssetCardProps> = ({
           <button
             type="button"
             className="mini-icon-btn"
-            title="移至回收站"
+            title="移至归档"
             onClick={(e) => {
               e.stopPropagation();
               onTrashAssets([asset.id]);
@@ -882,7 +882,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       type="button"
                       className={`merged-source-chip ${isTrashed ? 'trashed' : ''}`}
                       disabled={isTrashed}
-                      title={isTrashed ? '源子数据集已移至回收站' : `跳转到子数据集“${srcCol.name}”`}
+                      title={isTrashed ? '源子数据集已移至归档' : `跳转到子数据集“${srcCol.name}”`}
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -891,7 +891,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     >
                       <span>{srcCol?.name || sid}</span>
                       {isTrashed ? (
-                        <span className="merged-source-count">回收站</span>
+                        <span className="merged-source-count">归档</span>
                       ) : (
                         <span className="merged-source-count">
                           {getCollectionAssetCount(sid)}
@@ -1392,7 +1392,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                           <button
                             type="button"
                             className="icon-btn small"
-                            title="移至回收站"
+                            title="移至归档"
                             onClick={() => onTrashAssets([asset.id])}
                           >
                             <MaterialIcon name="delete" size={18} />

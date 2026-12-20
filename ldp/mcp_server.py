@@ -93,6 +93,7 @@ INSTRUCTIONS = (
     "studio_pairing_add_pool / studio_pairing_remove_pool 管理 start/end 目标池；"
     "studio_pairing_create_pair / studio_pairing_update_pair / studio_pairing_delete_pair "
     "维护配对与编辑指令，完成后用 studio_export_collection 导出 start/ + end/ 结构包。\n"
+    "studio_i2i_caption_pairs 按 {pairId: 指令} 批量写入配对编辑指令（不依赖打标模型）。\n"
     "   - 服务节点与训练队列：studio_servers_list / studio_server_create / studio_server_update / "
     "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"

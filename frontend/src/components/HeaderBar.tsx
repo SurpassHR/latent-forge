@@ -165,7 +165,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </span>
         ) : route === 'trash' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
-            回收站
+            归档
           </span>
         ) : (
           <>
@@ -238,7 +238,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     }}
                   >
                     <MaterialIcon name="delete" size={18} />
-                    <span>查看回收站</span>
+                    <span>查看归档</span>
                   </button>
                   <button
                     type="button"

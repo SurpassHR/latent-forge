@@ -212,7 +212,7 @@ export const AnnotationEditorModal: React.FC<AnnotationEditorModalProps> = ({
   const selectedAnnotation = annotations.find((ann) => ann.id === selectedId) || null;
 
   const availabilityText = useMemo(() => {
-    if (currentAsset?.availability === 'trashed') return '源图已被移入回收站';
+    if (currentAsset?.availability === 'trashed') return '源图已被移入归档';
     if (currentAsset?.availability === 'missing') return '源图文件缺失';
     if (currentAsset?.availability === 'deleted') return '源资产已被删除';
     if (currentAsset?.unavailable) return '源图当前不可用';

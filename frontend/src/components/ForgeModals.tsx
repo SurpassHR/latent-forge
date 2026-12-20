@@ -179,7 +179,7 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
                 <span className="merge-order-num">{idx + 1}</span>
                 <span className="merge-chip-name" title={col?.name || sid}>
                   {col?.name || sid}
-                  {isTrashed ? '（回收站）' : ''}
+                  {isTrashed ? '（归档）' : ''}
                 </span>
                 {!isTrashed && (
                   <span className="merge-chip-count">{getCollectionAssetCount(sid)}</span>

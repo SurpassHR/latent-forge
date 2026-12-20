@@ -653,7 +653,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   }}
                 >
                   <span>{srcCol?.name || sid}</span>
-                  {isTrashed && <span className="merged-source-count">回收站</span>}
+                  {isTrashed && <span className="merged-source-count">归档</span>}
                 </button>
               );
             })}

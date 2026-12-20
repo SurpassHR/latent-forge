@@ -616,7 +616,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             }}
           >
             <MaterialIcon name="delete" size={18} />
-            <span>{isMulti ? `移至回收站 (${selectedCount})` : '移至回收站'}</span>
+            <span>{isMulti ? `移至归档 (${selectedCount})` : '移至归档'}</span>
           </button>
         </>
       )}
@@ -801,7 +801,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             }}
           >
             <MaterialIcon name="delete" size={18} />
-            <span>将所有内容移至回收站</span>
+            <span>将所有内容移至归档</span>
           </button>
         </>
       )}
@@ -1082,7 +1082,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             }}
           >
             <MaterialIcon name="delete" size={18} />
-            <span>移至回收站</span>
+            <span>移至归档</span>
           </button>
         </>
       )}

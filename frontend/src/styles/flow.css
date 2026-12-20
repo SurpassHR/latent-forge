@@ -8229,7 +8229,7 @@ button:disabled {
 .archive-tile-check {
   position: absolute;
   top: 8px;
-  left: 8px;
+  right: 8px;
   z-index: 4;
   display: inline-flex;
   align-items: center;

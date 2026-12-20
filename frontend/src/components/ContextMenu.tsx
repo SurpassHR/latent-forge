@@ -615,7 +615,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               onClose();
             }}
           >
-            <MaterialIcon name="delete" size={18} />
+            <MaterialIcon name="archive" size={18} />
             <span>{isMulti ? `移至归档 (${selectedCount})` : '移至归档'}</span>
           </button>
         </>
@@ -800,7 +800,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               onClose();
             }}
           >
-            <MaterialIcon name="delete" size={18} />
+            <MaterialIcon name="archive" size={18} />
             <span>将所有内容移至归档</span>
           </button>
         </>
@@ -1081,7 +1081,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               onClose();
             }}
           >
-            <MaterialIcon name="delete" size={18} />
+            <MaterialIcon name="archive" size={18} />
             <span>移至归档</span>
           </button>
         </>

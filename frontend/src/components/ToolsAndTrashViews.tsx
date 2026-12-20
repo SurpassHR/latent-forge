@@ -413,7 +413,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                                 }
                               }}
                             >
-                              <MaterialIcon name="restore_from_trash" size={16} />
+                              <MaterialIcon name="unarchive" size={16} />
                             </button>
                           </div>
                         </div>

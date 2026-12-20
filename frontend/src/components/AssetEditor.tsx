@@ -269,7 +269,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
             title="移至归档"
             onClick={() => onTrash(asset.id)}
           >
-            <MaterialIcon name="delete" size={18} />
+            <MaterialIcon name="archive" size={18} />
           </button>
           <button
             type="button"

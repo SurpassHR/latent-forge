@@ -183,7 +183,7 @@ const ValAssetCard: React.FC<ValAssetCardProps> = ({
               onTrashAssets([asset.id]);
             }}
           >
-            <MaterialIcon name="delete" size={15} />
+            <MaterialIcon name="archive" size={15} />
           </button>
         </div>
       </div>
@@ -1395,7 +1395,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                             title="移至归档"
                             onClick={() => onTrashAssets([asset.id])}
                           >
-                            <MaterialIcon name="delete" size={18} />
+                            <MaterialIcon name="archive" size={18} />
                           </button>
                         </>
                       )}

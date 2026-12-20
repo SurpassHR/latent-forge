@@ -237,7 +237,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       onOpenTrash();
                     }}
                   >
-                    <MaterialIcon name="delete" size={18} />
+                    <MaterialIcon name="archive" size={18} />
                     <span>查看归档</span>
                   </button>
                   <button

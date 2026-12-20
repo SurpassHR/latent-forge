@@ -14,6 +14,7 @@ import type {
   PrivacyDetectionSaveResult,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
 import { PrivacyModelManagerModal } from './PrivacyModelManagerModal';
 
 interface PrivacyDetectionPageProps {
@@ -1547,19 +1548,18 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                 <div className="privacy-source-body">
                   <label className="privacy-field">
                     <span>来源集合</span>
-                    <select
+                    <FilterSelect
+                      ariaLabel="选择来源集合"
                       value={selectedCollectionId}
-                      onChange={(event) =>
-                        setSelectedCollectionId(event.target.value)
-                      }
-                    >
-                      <option value={LIBRARY_SOURCE_ID}>素材库（全部图片）</option>
-                      {collectionOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setSelectedCollectionId(val)}
+                      options={[
+                        { value: LIBRARY_SOURCE_ID, label: '素材库（全部图片）' },
+                        ...collectionOptions.map((option) => ({
+                          value: option.id,
+                          label: option.label,
+                        })),
+                      ]}
+                    />
                   </label>
                   {selectedCollectionId !== LIBRARY_SOURCE_ID && (
                     <label className="privacy-checkbox-row">
@@ -1667,15 +1667,17 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                 </label>
                 <label className="privacy-field compact">
                   <span>设备</span>
-                  <select
+                  <FilterSelect
+                    ariaLabel="选择检测设备"
                     value={device}
-                    onChange={(event) => setDevice(event.target.value)}
-                  >
-                    <option value="auto">自动</option>
-                    <option value="cpu">CPU</option>
-                    <option value="mps">MPS</option>
-                    <option value="cuda:0">CUDA:0</option>
-                  </select>
+                    onChange={(val) => setDevice(val)}
+                    options={[
+                      { value: 'auto', label: '自动' },
+                      { value: 'cpu', label: 'CPU' },
+                      { value: 'mps', label: 'MPS' },
+                      { value: 'cuda:0', label: 'CUDA:0' },
+                    ]}
+                  />
                 </label>
               </div>
 
@@ -2267,26 +2269,25 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                 ) : (
                   <label className="privacy-field">
                     <span>目标标注数据集</span>
-                    <select
+                    <FilterSelect
+                      ariaLabel="选择目标标注数据集"
                       value={saveDatasetId}
-                      onChange={(event) => setSaveDatasetId(event.target.value)}
+                      onChange={(val) => setSaveDatasetId(val)}
                       disabled={annotationDatasets.length === 0}
-                    >
-                      <option value="">
-                        {annotationDatasets.length === 0
-                          ? '暂无标注数据集，请先新建'
-                          : '请选择标注数据集'}
-                      </option>
-                      {annotationDatasets.map((dataset) => (
-                        <option
-                          key={dataset.collectionId}
-                          value={dataset.collectionId}
-                        >
-                          {dataset.name}（{dataset.annotationCount} 条 /{' '}
-                          {dataset.assetCount} 张）
-                        </option>
-                      ))}
-                    </select>
+                      options={[
+                        {
+                          value: '',
+                          label:
+                            annotationDatasets.length === 0
+                              ? '暂无标注数据集，请先新建'
+                              : '请选择标注数据集',
+                        },
+                        ...annotationDatasets.map((dataset) => ({
+                          value: dataset.collectionId,
+                          label: `${dataset.name}（${dataset.annotationCount} 条 / ${dataset.assetCount} 张）`,
+                        })),
+                      ]}
+                    />
                   </label>
                 )}
                 {targetError && (

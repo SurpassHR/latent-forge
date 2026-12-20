@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { CaptionMode, MediaAsset } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
 
 interface CaptionModalProps {
   asset: MediaAsset | null;
@@ -179,15 +180,16 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
           <div className="caption-modal-editor">
             <div className="caption-modal-field">
               <span className="caption-modal-label">打标模型</span>
-              <select
-                className="flow-select compact"
-                aria-label="选择打标模型"
+              <FilterSelect
+                className="compact"
+                ariaLabel="选择打标模型"
                 value={captionModel}
-                onChange={(e) => setCaptionModel(e.target.value)}
-              >
-                <option value="JoyCaption Beta One">JoyCaption Beta One (Metal)</option>
-                <option value="辅助模型 GPT-4o">辅助模型 · OpenAI 兼容</option>
-              </select>
+                onChange={(value) => setCaptionModel(value)}
+                options={[
+                  { value: 'JoyCaption Beta One', label: 'JoyCaption Beta One (Metal)' },
+                  { value: '辅助模型 GPT-4o', label: '辅助模型 · OpenAI 兼容' },
+                ]}
+              />
             </div>
 
             <div className="caption-modal-field">

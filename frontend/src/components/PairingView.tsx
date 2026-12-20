@@ -8,6 +8,8 @@ import type {
   PairingState,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
+import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
 
 interface PairingViewProps {
   collections: CollectionItem[];
@@ -95,6 +97,28 @@ export const PairingView: React.FC<PairingViewProps> = ({
     () => collections.filter((c) => !c.trashed && c.id !== activeCollectionId),
     [collections, activeCollectionId]
   );
+  const i2iTreeItems = useMemo<CascadeMenuItem[]>(() => {
+    const labelFor = (col: CollectionItem) =>
+      `${col.name}${col.triggerWord ? ` (${col.triggerWord})` : ''}`;
+    const ids = new Set(i2iCollections.map((c) => c.id));
+    const childrenByParent = new Map<string, CollectionItem[]>();
+    for (const col of i2iCollections) {
+      const key = col.parentId && ids.has(col.parentId) ? col.parentId : '';
+      const list = childrenByParent.get(key) || [];
+      list.push(col);
+      childrenByParent.set(key, list);
+    }
+    const build = (parentId: string, guard: Set<string>): CascadeMenuItem[] =>
+      (childrenByParent.get(parentId) || []).map((col) => {
+        const children = build(col.id, new Set(guard).add(col.id));
+        return {
+          id: col.id,
+          label: labelFor(col),
+          children: children.length > 0 ? children : undefined,
+        };
+      });
+    return build('', new Set<string>());
+  }, [i2iCollections]);
   const activeCollection = useMemo(
     () => i2iCollections.find((c) => c.id === activeCollectionId) || null,
     [i2iCollections, activeCollectionId]
@@ -563,19 +587,14 @@ export const PairingView: React.FC<PairingViewProps> = ({
       {/* Project & Export Action Bar */}
       <div className="pairing-topbar">
         <div className="pairing-topbar-left">
-          <select
-            className="flow-select pairing-project-select"
-            aria-label="选择 I2I 配对数据集"
+          <CascadeMenu
+            className="pairing-project-select"
+            ariaLabel="选择 I2I 配对数据集"
             value={activeCollectionId || ''}
-            onChange={(e) => onSelectCollection(e.target.value)}
-          >
-            {i2iCollections.map((col) => (
-              <option key={col.id} value={col.id}>
-                {col.name}
-                {col.triggerWord ? ` (${col.triggerWord})` : ''}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => onSelectCollection(value)}
+            items={i2iTreeItems}
+            placeholder="选择配对数据集"
+          />
 
           <button
             type="button"
@@ -852,25 +871,18 @@ export const PairingView: React.FC<PairingViewProps> = ({
                 </div>
                 <div className="pairing-pool-controls">
                   {sourceCollections.length > 0 && (
-                    <select
-                      className="flow-select pairing-source-select"
-                      aria-label="从集合装入 Start 池"
-                      defaultValue=""
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val) {
+                    <FilterSelect
+                      className="pairing-source-select"
+                      ariaLabel="从集合装入 Start 池"
+                      value="__load_source__"
+                      placeholder="从集合装入…"
+                      onChange={(val) => {
+                        if (val && val !== '__load_source__') {
                           handleLoadFromCollection('start', val);
-                          e.target.value = '';
                         }
                       }}
-                    >
-                      <option value="">从集合装入…</option>
-                      {sourceCollections.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={sourceCollections.map((c) => ({ value: c.id, label: c.name }))}
+                    />
                   )}
                   <button
                     type="button"
@@ -991,25 +1003,18 @@ export const PairingView: React.FC<PairingViewProps> = ({
                 </div>
                 <div className="pairing-pool-controls">
                   {sourceCollections.length > 0 && (
-                    <select
-                      className="flow-select pairing-source-select"
-                      aria-label="从集合装入 End 池"
-                      defaultValue=""
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val) {
+                    <FilterSelect
+                      className="pairing-source-select"
+                      ariaLabel="从集合装入 End 池"
+                      value="__load_source__"
+                      placeholder="从集合装入…"
+                      onChange={(val) => {
+                        if (val && val !== '__load_source__') {
                           handleLoadFromCollection('end', val);
-                          e.target.value = '';
                         }
                       }}
-                    >
-                      <option value="">从集合装入…</option>
-                      {sourceCollections.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={sourceCollections.map((c) => ({ value: c.id, label: c.name }))}
+                    />
                   )}
                   <button
                     type="button"

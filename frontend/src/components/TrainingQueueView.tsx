@@ -12,6 +12,7 @@ import type {
   TrainingSampleRefItem,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
 import { PairCompareModal } from './PairCompareModal';
 import {
   formatEpochRemainingSteps,
@@ -605,19 +606,16 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
             </div>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               {selfHostedFizgigServers.length > 1 && (
-                <select
-                  className="flow-select"
-                  style={{ height: 30, fontSize: 11.5, padding: '0 24px 0 10px' }}
-                  aria-label="选择要同步 HF Token 的自建训练机"
+                <FilterSelect
+                  className="hf-token-sync"
+                  ariaLabel="选择要同步 HF Token 的自建训练机"
                   value={syncHostServerId || selfHostedFizgigServers[0]?.id || ''}
-                  onChange={(e) => setSyncHostServerId(e.target.value)}
-                >
-                  {selfHostedFizgigServers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.status === 'online' ? '在线' : '离线'})
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSyncHostServerId(val)}
+                  options={selfHostedFizgigServers.map((s) => ({
+                    value: s.id,
+                    label: `${s.name} (${s.status === 'online' ? '在线' : '离线'})`,
+                  }))}
+                />
               )}
               {selfHostedFizgigServers.length > 0 && (
                 <button
@@ -1259,30 +1257,23 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                           />
                           <span className="train-continue-unit">ep</span>
                           {trainServers.length > 1 && (
-                            <select
-                              className="flow-select train-continue-select"
-                              aria-label={`选择任务 ${job.datasetName} 续训目标训练机`}
+                            <FilterSelect
+                              className="train-continue-select"
+                              ariaLabel={`选择任务 ${job.datasetName} 续训目标训练机`}
                               value={selectedServerId}
-                              onChange={(e) => {
-                                const val = e.target.value;
+                              onChange={(val) => {
                                 setContinueServerByJob((prev) => ({ ...prev, [job.id]: val }));
                               }}
-                            >
-                              {trainServers.map((s) => {
+                              options={trainServers.map((s) => {
                                 const isOrig = s.id === origServerId;
                                 const suffix = isOrig
                                   ? ' (原机)'
                                   : s.status === 'online'
                                     ? ' (跨机)'
                                     : ' (离线)';
-                                return (
-                                  <option key={s.id} value={s.id}>
-                                    {s.name}
-                                    {suffix}
-                                  </option>
-                                );
+                                return { value: s.id, label: `${s.name}${suffix}` };
                               })}
-                            </select>
+                            />
                           )}
                           <button
                             type="button"
@@ -1641,35 +1632,28 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                             : '';
                         return (
                           <div className="train-hf-download-control">
-                            <select
-                              className="flow-select train-hf-select"
-                              aria-label={`选择 ${job.loraName || job.datasetName} 的 LoRA 文件`}
+                            <FilterSelect
+                              className="train-hf-select"
+                              ariaLabel={`选择 ${job.loraName || job.datasetName} 的 LoRA 文件`}
                               value={activeFile.repoPath || activeFile.name}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 setSelectedLoraFileByJob((prev) => ({
                                   ...prev,
-                                  [job.id]: e.target.value,
+                                  [job.id]: val,
                                 }))
                               }
-                            >
-                              {[...loraFiles].reverse().map((f) => {
+                              options={[...loraFiles].reverse().map((f) => {
                                 const sizeMb =
                                   typeof f.size === 'number' && f.size > 0
                                     ? ` · ${(f.size / (1024 * 1024)).toFixed(1)} MB`
                                     : '';
                                 const tag = finalName && f.name === finalName ? '（最终）' : '';
-                                return (
-                                  <option
-                                    key={f.repoPath || f.name}
-                                    value={f.repoPath || f.name}
-                                  >
-                                    {f.name}
-                                    {tag}
-                                    {sizeMb}
-                                  </option>
-                                );
+                                return {
+                                  value: f.repoPath || f.name,
+                                  label: `${f.name}${tag}${sizeMb}`,
+                                };
                               })}
-                            </select>
+                            />
                             <a
                               className="train-hf-link-pill"
                               href={activeFile.downloadUrl}

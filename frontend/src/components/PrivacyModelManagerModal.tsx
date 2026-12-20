@@ -6,6 +6,7 @@ import type {
   PrivacyDetectionModelStatus,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
 
 interface PrivacyModelManagerModalProps {
   open: boolean;
@@ -811,16 +812,16 @@ export const PrivacyModelManagerModal: React.FC<
               <div className="privacy-model-form-row">
                 <label className="privacy-field">
                   <span>类型</span>
-                  <select
+                  <FilterSelect
+                    ariaLabel="选择模型类型"
                     value={kind}
-                    onChange={(event) =>
-                      setKind(event.target.value as PrivacyDetectionModelKind)
-                    }
+                    onChange={(val) => setKind(val as PrivacyDetectionModelKind)}
                     disabled={Boolean(busy)}
-                  >
-                    <option value="seg">seg · 实例分割（优先）</option>
-                    <option value="bbox">bbox · 回退检测</option>
-                  </select>
+                    options={[
+                      { value: 'seg', label: 'seg · 实例分割（优先）' },
+                      { value: 'bbox', label: 'bbox · 回退检测' },
+                    ]}
+                  />
                 </label>
                 <label className="privacy-field">
                   <span>SHA-256（可选）</span>

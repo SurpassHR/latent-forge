@@ -12,6 +12,7 @@ import type {
   ServerKind,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
 
 type ServerPatch = Partial<ServerInstance> & {
   token?: string;
@@ -1037,19 +1038,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
                             )}
                           {srv.kind === 'colab' && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
-                              <select
-                                className="flow-select gpu-pill"
-                                aria-label={`选择 ${srv.name} Colab 算力规格`}
+                              <FilterSelect
+                                className="gpu-pill"
+                                ariaLabel={`选择 ${srv.name} Colab 算力规格`}
                                 disabled={srv.status === 'starting' || srv.status === 'stopping'}
                                 value={srv.gpu || 'T4 (16GB)'}
-                                onChange={(e) => onUpdate(srv.id, { gpu: e.target.value })}
-                              >
-                                {colabOptionsForSelect(srv.gpu).map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(val) => onUpdate(srv.id, { gpu: val })}
+                                options={colabOptionsForSelect(srv.gpu).map((opt) => ({
+                                  value: opt.value,
+                                  label: opt.label,
+                                }))}
+                              />
                               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
                                 <input
                                   type="checkbox"
@@ -1062,19 +1061,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           )}
                           {srv.kind === 'modal' && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
-                              <select
-                                className="flow-select gpu-pill"
-                                aria-label={`选择 ${srv.name} GPU 规格`}
+                              <FilterSelect
+                                className="gpu-pill"
+                                ariaLabel={`选择 ${srv.name} GPU 规格`}
                                 disabled={srv.status === 'starting' || srv.status === 'stopping'}
                                 value={srv.gpu || 'L40S (48GB)'}
-                                onChange={(e) => onUpdate(srv.id, { gpu: e.target.value })}
-                              >
-                                {gpuOptionsForSelect(srv.gpu).map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(val) => onUpdate(srv.id, { gpu: val })}
+                                options={gpuOptionsForSelect(srv.gpu).map((opt) => ({
+                                  value: opt.value,
+                                  label: opt.label,
+                                }))}
+                              />
                               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
                                 <input
                                   type="checkbox"
@@ -1639,22 +1636,20 @@ export const ServersView: React.FC<ServersViewProps> = ({
                                 <div className="server-config-grid">
                                   <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
                                     <span>绑定的 Colab 算力实例</span>
-                                    <select
-                                      className="flow-select form-field"
-                                      aria-label="绑定 Colab 算力实例"
+                                    <FilterSelect
+                                      className="form-field"
+                                      ariaLabel="绑定 Colab 算力实例"
                                       value={cf.colab_server_id}
-                                      onChange={(e) => updateCf({ colab_server_id: e.target.value })}
-                                    >
-                                      {colabServers.length === 0 ? (
-                                        <option value="">（尚未添加 Colab 算力实例，请先到「Colab 算力」创建）</option>
-                                      ) : (
-                                        colabServers.map((cs) => (
-                                          <option key={cs.id} value={cs.id}>
-                                            {cs.name}（{cs.gpu || 'GPU'} · {cs.status === 'online' ? '在线' : '离线'}）
-                                          </option>
-                                        ))
-                                      )}
-                                    </select>
+                                      onChange={(val) => updateCf({ colab_server_id: val })}
+                                      options={
+                                        colabServers.length === 0
+                                          ? [{ value: '', label: '（尚未添加 Colab 算力实例，请先到「Colab 算力」创建）' }]
+                                          : colabServers.map((cs) => ({
+                                              value: cs.id,
+                                              label: `${cs.name}（${cs.gpu || 'GPU'} · ${cs.status === 'online' ? '在线' : '离线'}）`,
+                                            }))
+                                      }
+                                    />
                                   </label>
                                   <label className="server-config-field">
                                     <span>本地隧道端口 (local_port)</span>
@@ -2010,37 +2005,36 @@ export const ServersView: React.FC<ServersViewProps> = ({
                         <div className="server-config-grid">
                           <label className="server-config-field">
                             <span>主选 GPU 规格 (L4 起)</span>
-                            <select
-                              className="flow-select form-field"
-                              aria-label="配置 Modal 主选 GPU"
+                            <FilterSelect
+                              className="form-field"
+                              ariaLabel="配置 Modal 主选 GPU"
                               value={modalDraft.gpu}
-                              onChange={(e) =>
-                                setModalDraft((p) => ({ ...p, gpu: e.target.value }))
+                              onChange={(val) =>
+                                setModalDraft((p) => ({ ...p, gpu: val }))
                               }
-                            >
-                              {gpuCatalog.map((opt) => (
-                                <option key={opt.id} value={opt.id}>
-                                  {gpuOptionLabel(opt)}
-                                </option>
-                              ))}
-                            </select>
+                              options={gpuCatalog.map((opt) => ({
+                                value: opt.id,
+                                label: gpuOptionLabel(opt),
+                              }))}
+                            />
                           </label>
                           <label className="server-config-field">
                             <span>保活容器 (min_containers)</span>
-                            <select
-                              className="flow-select form-field"
-                              aria-label="配置 Modal 保活容器"
-                              value={modalDraft.min_containers}
-                              onChange={(e) =>
+                            <FilterSelect
+                              className="form-field"
+                              ariaLabel="配置 Modal 保活容器"
+                              value={String(modalDraft.min_containers)}
+                              onChange={(val) =>
                                 setModalDraft((p) => ({
                                   ...p,
-                                  min_containers: Number(e.target.value),
+                                  min_containers: Number(val),
                                 }))
                               }
-                            >
-                              <option value={1}>1 · 保持一个 GPU 容器</option>
-                              <option value={0}>0 · 仅按请求启动</option>
-                            </select>
+                              options={[
+                                { value: '1', label: '1 · 保持一个 GPU 容器' },
+                                { value: '0', label: '0 · 仅按请求启动' },
+                              ]}
+                            />
                           </label>
                         </div>
 
@@ -2238,20 +2232,21 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           </label>
                           <label className="server-config-field">
                             <span>认证模式 (auth_mode)</span>
-                            <select
-                              className="flow-select form-field"
-                              aria-label="配置 Colab 认证模式"
+                            <FilterSelect
+                              className="form-field"
+                              ariaLabel="配置 Colab 认证模式"
                               value={colabDraft.auth_mode}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 setColabDraft((p) => ({
                                   ...p,
-                                  auth_mode: e.target.value === 'adc' ? 'adc' : 'oauth2',
+                                  auth_mode: val === 'adc' ? 'adc' : 'oauth2',
                                 }))
                               }
-                            >
-                              <option value="oauth2">oauth2（浏览器 OAuth 登录）</option>
-                              <option value="adc">adc（gcloud Application Default Credentials）</option>
-                            </select>
+                              options={[
+                                { value: 'oauth2', label: 'oauth2（浏览器 OAuth 登录）' },
+                                { value: 'adc', label: 'adc（gcloud Application Default Credentials）' },
+                              ]}
+                            />
                           </label>
                           <label className="server-config-field">
                             <span>Colab CLI 路径</span>
@@ -2272,20 +2267,18 @@ export const ServersView: React.FC<ServersViewProps> = ({
                         <div className="server-config-grid">
                           <label className="server-config-field">
                             <span>加速器规格 (accelerator)</span>
-                            <select
-                              className="flow-select form-field"
-                              aria-label="配置 Colab 加速器规格"
+                            <FilterSelect
+                              className="form-field"
+                              ariaLabel="配置 Colab 加速器规格"
                               value={colabDraft.accelerator}
-                              onChange={(e) =>
-                                setColabDraft((p) => ({ ...p, accelerator: e.target.value }))
+                              onChange={(val) =>
+                                setColabDraft((p) => ({ ...p, accelerator: val }))
                               }
-                            >
-                              {colabCatalog.map((opt) => (
-                                <option key={opt.id} value={opt.id}>
-                                  {colabAccelOptionLabel(opt)}
-                                </option>
-                              ))}
-                            </select>
+                              options={colabCatalog.map((opt) => ({
+                                value: opt.id,
+                                label: colabAccelOptionLabel(opt),
+                              }))}
+                            />
                           </label>
                           <label className="server-config-field">
                             <span>空闲等待（分钟）</span>
@@ -2809,19 +2802,20 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           </label>
                           <label className="server-config-field">
                             <span>色彩校正 (color_correction)</span>
-                            <select
-                              className="flow-select form-field"
-                              aria-label="配置 ComfyUI 色彩校正"
+                            <FilterSelect
+                              className="form-field"
+                              ariaLabel="配置 ComfyUI 色彩校正"
                               value={comfyDraft.color_correction}
-                              onChange={(e) =>
-                                setComfyDraft((p) => ({ ...p, color_correction: e.target.value }))
+                              onChange={(val) =>
+                                setComfyDraft((p) => ({ ...p, color_correction: val }))
                               }
-                            >
-                              <option value="lab">lab（保色最稳）</option>
-                              <option value="wavelet">wavelet</option>
-                              <option value="adain">adain</option>
-                              <option value="none">none（不校正）</option>
-                            </select>
+                              options={[
+                                { value: 'lab', label: 'lab（保色最稳）' },
+                                { value: 'wavelet', label: 'wavelet' },
+                                { value: 'adain', label: 'adain' },
+                                { value: 'none', label: 'none（不校正）' },
+                              ]}
+                            />
                           </label>
                           <label className="server-config-field">
                             <span>长边上限 (max_resolution)</span>
@@ -2842,23 +2836,23 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           </label>
                           <label className="server-config-field">
                             <span>显存卸载策略 (offload_device)</span>
-                            <select
-                              className="flow-select form-field"
-                              aria-label="配置 ComfyUI 显存卸载策略"
+                            <FilterSelect
+                              className="form-field"
+                              ariaLabel="配置 ComfyUI 显存卸载策略"
                               value={comfyDraft.offload_device || 'cuda:0'}
-                              onChange={(e) => {
-                                const val = e.target.value;
+                              onChange={(val) => {
                                 setComfyDraft((p) => ({
                                   ...p,
                                   offload_device: val,
                                   cache_model: val === 'none' ? false : p.cache_model ?? true,
                                 }));
                               }}
-                            >
-                              <option value="cuda:0">cuda:0（常驻显存并缓存模型，最快，推荐 16GB+）</option>
-                              <option value="cpu">cpu（卸载到内存并缓存，省显存但较慢）</option>
-                              <option value="none">none（不卸载也不缓存，每次重载模型）</option>
-                            </select>
+                              options={[
+                                { value: 'cuda:0', label: 'cuda:0（常驻显存并缓存模型，最快，推荐 16GB+）' },
+                                { value: 'cpu', label: 'cpu（卸载到内存并缓存，省显存但较慢）' },
+                                { value: 'none', label: 'none（不卸载也不缓存，每次重载模型）' },
+                              ]}
+                            />
                           </label>
                           <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
                             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
@@ -3299,12 +3293,12 @@ export const ServersView: React.FC<ServersViewProps> = ({
             <div className="server-config-grid">
               <label className="server-config-field">
                 <span>服务类型</span>
-                <select
-                  className="flow-select form-field"
-                  aria-label="新增实例服务类型"
+                <FilterSelect
+                  className="form-field"
+                  ariaLabel="新增实例服务类型"
                   value={createKind}
-                  onChange={(e) => {
-                    const k = e.target.value as ServerKind;
+                  onChange={(val) => {
+                    const k = val as ServerKind;
                     setCreateKind(k);
                     setCreateUrl(
                       k === 'fizgig'
@@ -3326,13 +3320,11 @@ export const ServersView: React.FC<ServersViewProps> = ({
                     );
                     setCreateActivate(servers.filter((s) => s.kind === k).length === 0);
                   }}
-                >
-                  {KIND_ORDER.map((k) => (
-                    <option key={k} value={k}>
-                      {KIND_META[k].title}
-                    </option>
-                  ))}
-                </select>
+                  options={KIND_ORDER.map((k) => ({
+                    value: k,
+                    label: KIND_META[k].title,
+                  }))}
+                />
               </label>
 
               <label className="server-config-field">
@@ -3369,18 +3361,16 @@ export const ServersView: React.FC<ServersViewProps> = ({
                   </label>
                   <label className="server-config-field">
                     <span>主选 GPU 规格</span>
-                    <select
-                      className="flow-select form-field"
-                      aria-label="新增实例 GPU 规格"
+                    <FilterSelect
+                      className="form-field"
+                      ariaLabel="新增实例 GPU 规格"
                       value={createGpu}
-                      onChange={(e) => setCreateGpu(e.target.value)}
-                    >
-                      {gpuCatalog.map((opt) => (
-                        <option key={opt.id} value={gpuDisplayValue(opt)}>
-                          {gpuOptionLabel(opt)}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setCreateGpu(val)}
+                      options={gpuCatalog.map((opt) => ({
+                        value: gpuDisplayValue(opt),
+                        label: gpuOptionLabel(opt),
+                      }))}
+                    />
                   </label>
                 </>
               )}
@@ -3399,32 +3389,31 @@ export const ServersView: React.FC<ServersViewProps> = ({
                   </label>
                   <label className="server-config-field">
                     <span>加速器规格</span>
-                    <select
-                      className="flow-select form-field"
-                      aria-label="新增 Colab 加速器规格"
+                    <FilterSelect
+                      className="form-field"
+                      ariaLabel="新增 Colab 加速器规格"
                       value={createColabAccel}
-                      onChange={(e) => setCreateColabAccel(e.target.value)}
-                    >
-                      {colabCatalog.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {colabAccelOptionLabel(opt)}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setCreateColabAccel(val)}
+                      options={colabCatalog.map((opt) => ({
+                        value: opt.id,
+                        label: colabAccelOptionLabel(opt),
+                      }))}
+                    />
                   </label>
                   <label className="server-config-field">
                     <span>认证模式</span>
-                    <select
-                      className="flow-select form-field"
-                      aria-label="新增 Colab 认证模式"
+                    <FilterSelect
+                      className="form-field"
+                      ariaLabel="新增 Colab 认证模式"
                       value={createColabAuthMode}
-                      onChange={(e) =>
-                        setCreateColabAuthMode(e.target.value === 'adc' ? 'adc' : 'oauth2')
+                      onChange={(val) =>
+                        setCreateColabAuthMode(val === 'adc' ? 'adc' : 'oauth2')
                       }
-                    >
-                      <option value="oauth2">oauth2（OAuth 浏览器登录）</option>
-                      <option value="adc">adc（gcloud ADC）</option>
-                    </select>
+                      options={[
+                        { value: 'oauth2', label: 'oauth2（OAuth 浏览器登录）' },
+                        { value: 'adc', label: 'adc（gcloud ADC）' },
+                      ]}
+                    />
                   </label>
                   <label className="server-config-field">
                     <span>Colab CLI 路径（可选）</span>
@@ -3442,11 +3431,12 @@ export const ServersView: React.FC<ServersViewProps> = ({
                 <>
                   <label className="server-config-field" style={{ gridColumn: '1 / -1' }}>
                     <span>部署后端</span>
-                    <select
-                      className="flow-select form-field"
+                    <FilterSelect
+                      className="form-field"
+                      ariaLabel="新增 Fizgig 部署后端"
                       value={createFizgigMode}
-                      onChange={(e) => {
-                        const m = e.target.value === 'colab' ? 'colab' : 'ssh';
+                      onChange={(val) => {
+                        const m = val === 'colab' ? 'colab' : 'ssh';
                         setCreateFizgigMode(m);
                         if (m === 'colab') {
                           setCreateUrl(`http://127.0.0.1:${createColabLocalPort || 18082}`);
@@ -3457,26 +3447,28 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           setCreateUrl('http://127.0.0.1:18081');
                         }
                       }}
-                    >
-                      <option value="ssh">本机 / SSH / Modal（URL 指向 *.modal.run 自动关联 Modal）</option>
-                      <option value="colab">Google Colab（Drive 缓存 + SSH 隧道 + HF 归档）</option>
-                    </select>
+                      options={[
+                        { value: 'ssh', label: '本机 / SSH / Modal（URL 指向 *.modal.run 自动关联 Modal）' },
+                        { value: 'colab', label: 'Google Colab（Drive 缓存 + SSH 隧道 + HF 归档）' },
+                      ]}
+                    />
                   </label>
                   {createFizgigMode === 'colab' ? (
                     <>
                       <label className="server-config-field">
                         <span>绑定 Colab 实例</span>
-                        <select
-                          className="flow-select form-field"
+                        <FilterSelect
+                          className="form-field"
+                          ariaLabel="新增 Fizgig 绑定 Colab 实例"
                           value={createFizgigColabId}
-                          onChange={(e) => setCreateFizgigColabId(e.target.value)}
-                        >
-                          {servers.filter((s) => s.kind === 'colab').map((cs) => (
-                            <option key={cs.id} value={cs.id}>
-                              {cs.name}（{cs.gpu || 'GPU'}）
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(val) => setCreateFizgigColabId(val)}
+                          options={servers
+                            .filter((s) => s.kind === 'colab')
+                            .map((cs) => ({
+                              value: cs.id,
+                              label: `${cs.name}（${cs.gpu || 'GPU'}）`,
+                            }))}
+                        />
                       </label>
                       <label className="server-config-field">
                         <span>本地隧道端口</span>
@@ -3525,17 +3517,18 @@ export const ServersView: React.FC<ServersViewProps> = ({
                 <>
                   <label className="server-config-field">
                     <span>后端类型</span>
-                    <select
-                      className="flow-select form-field"
-                      aria-label="新增打标后端类型"
+                    <FilterSelect
+                      className="form-field"
+                      ariaLabel="新增打标后端类型"
                       value={createCaptionBackend}
-                      onChange={(e) =>
-                        setCreateCaptionBackend(e.target.value === 'openai' ? 'openai' : 'local')
+                      onChange={(val) =>
+                        setCreateCaptionBackend(val === 'openai' ? 'openai' : 'local')
                       }
-                    >
-                      <option value="local">内置 JoyCaption</option>
-                      <option value="openai">OpenAI 兼容 LLM</option>
-                    </select>
+                      options={[
+                        { value: 'local', label: '内置 JoyCaption' },
+                        { value: 'openai', label: 'OpenAI 兼容 LLM' },
+                      ]}
+                    />
                   </label>
                   <label className="server-config-field">
                     <span>模型名称</span>

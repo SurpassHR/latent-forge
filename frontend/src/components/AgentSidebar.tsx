@@ -10,6 +10,7 @@ import type {
   TrainingJob,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
 
 interface AgentSidebarProps {
   config: AgentConfig;
@@ -310,29 +311,25 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
         {/* Session & Model Switcher */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          <select
-            className="flow-select compact"
-            aria-label="切换 Agent 会话"
+          <FilterSelect
+            className="compact"
+            ariaLabel="切换 Agent 会话"
             value={activeSession.id}
-            onChange={(e) => onSelectSession(e.target.value)}
-          >
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => onSelectSession(value)}
+            options={sessions.map((s) => ({ value: s.id, label: s.title }))}
+          />
 
-          <select
-            className="flow-select compact"
-            aria-label="选择 Agent 模型"
+          <FilterSelect
+            className="compact"
+            ariaLabel="选择 Agent 模型"
             value={activeSession.model}
-            onChange={(e) => onUpdateModel(activeSession.id, e.target.value)}
-          >
-            <option value="Gemini 2.5 Pro">Gemini 2.5 Pro</option>
-            <option value="Claude Sonnet 4">Claude Sonnet 4</option>
-            <option value="GPT-4o (兼容)">GPT-4o (兼容)</option>
-          </select>
+            onChange={(value) => onUpdateModel(activeSession.id, value)}
+            options={[
+              { value: 'Gemini 2.5 Pro', label: 'Gemini 2.5 Pro' },
+              { value: 'Claude Sonnet 4', label: 'Claude Sonnet 4' },
+              { value: 'GPT-4o (兼容)', label: 'GPT-4o (兼容)' },
+            ]}
+          />
         </div>
       </div>
 

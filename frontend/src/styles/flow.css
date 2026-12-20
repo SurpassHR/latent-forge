@@ -8266,3 +8266,318 @@ button:disabled {
   color: var(--foreground-primary);
 }
 
+
+/* --------------------------------------------------------------------------
+   Custom Select Components (FilterSelect / CascadeMenu)
+   Replaces native <select> with searchable / hierarchical popovers.
+   -------------------------------------------------------------------------- */
+.filter-select,
+.cascade-menu {
+  display: inline-flex;
+  min-width: 0;
+  position: relative;
+}
+
+.filter-select-trigger,
+.cascade-menu-trigger {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.92);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.filter-select-trigger:hover:not(:disabled),
+.cascade-menu-trigger:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.filter-select-trigger:focus-visible,
+.cascade-menu-trigger:focus-visible {
+  border-color: rgba(168, 199, 250, 0.72);
+  box-shadow: 0 0 0 2px rgba(168, 199, 250, 0.18);
+}
+
+.filter-select-trigger:disabled,
+.cascade-menu-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.filter-select-value,
+.cascade-menu-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-select-value.empty,
+.cascade-menu-value.empty {
+  color: rgba(255, 255, 255, 0.48);
+  font-weight: 400;
+}
+
+.filter-select-caret,
+.cascade-menu-caret {
+  color: rgba(255, 255, 255, 0.65);
+  flex-shrink: 0;
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.filter-select-caret.open,
+.cascade-menu-caret.open {
+  transform: rotate(180deg);
+  color: #a8c7fa;
+}
+
+/* Popover panel: extends .flow-popover-panel with select-specific layout */
+.filter-select-panel,
+.cascade-menu-panel {
+  padding: 6px;
+  border-radius: 14px;
+  background-color: rgba(34, 35, 38, 0.98);
+  backdrop-filter: blur(44px) saturate(180%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.filter-select-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.55);
+  flex-shrink: 0;
+}
+
+.filter-select-search:focus-within {
+  border-color: rgba(168, 199, 250, 0.55);
+}
+
+.filter-select-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: rgba(255, 255, 255, 0.92);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+
+.filter-select-search input::placeholder {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.filter-select-list,
+.cascade-menu-panel {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.filter-select-option,
+.cascade-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.9);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.filter-select-option:hover,
+.filter-select-option.active,
+.cascade-menu-row:hover,
+.cascade-menu-row.active {
+  background-color: rgba(255, 255, 255, 0.11);
+}
+
+.filter-select-option.selected,
+.cascade-menu-row.selected {
+  background-color: rgba(168, 199, 250, 0.16);
+  color: #fff;
+}
+
+.filter-select-option-label,
+.cascade-menu-row-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-select-option .mat-symbol,
+.cascade-menu-row > .mat-symbol {
+  color: #a8c7fa;
+  flex-shrink: 0;
+}
+
+.cascade-menu-row.nested {
+  font-size: 12px;
+}
+
+.cascade-menu-chevron {
+  color: rgba(255, 255, 255, 0.6);
+  flex-shrink: 0;
+}
+
+.cascade-menu-leaf-dot {
+  width: 5px;
+  height: 5px;
+  margin: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+
+.cascade-menu-row.selected .cascade-menu-leaf-dot {
+  background: #a8c7fa;
+}
+
+.filter-select-empty,
+.cascade-menu-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.48);
+  text-align: center;
+}
+
+/* Variant sizing to mirror the removed .flow-select helpers */
+.filter-select.compact .filter-select-trigger,
+.cascade-menu.compact .cascade-menu-trigger {
+  height: 28px;
+  padding: 0 8px 0 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 400;
+  background-color: #202124;
+}
+
+.filter-select.form-field .filter-select-trigger,
+.cascade-menu.form-field .cascade-menu-trigger {
+  height: 36px;
+  border-radius: 10px;
+  background-color: #131314;
+  font-weight: 400;
+}
+
+.filter-select.form-field.compact .filter-select-trigger {
+  height: 32px;
+}
+
+.filter-select.gpu-pill .filter-select-trigger {
+  min-width: 146px;
+}
+
+.filter-select.pairing-project-select .filter-select-trigger {
+  height: 34px;
+  min-width: 210px;
+  padding: 0 10px 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.cascade-menu.pairing-project-select .cascade-menu-trigger {
+  height: 34px;
+  min-width: 210px;
+  padding: 0 10px 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.filter-select.pairing-source-select .filter-select-trigger {
+  height: 30px;
+  max-width: 155px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.cascade-menu.pairing-source-select .cascade-menu-trigger {
+  height: 30px;
+  max-width: 155px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.filter-select.train-continue-select .filter-select-trigger {
+  height: 22px;
+  padding: 0 7px 0 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(168, 199, 250, 0.25);
+  background-color: rgba(19, 19, 20, 0.7);
+  color: rgba(227, 227, 227, 0.92);
+  max-width: 150px;
+}
+
+.filter-select.train-hf-select .filter-select-trigger {
+  height: 26px;
+  max-width: 300px;
+  padding: 0 8px 0 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.filter-select.hf-token-sync .filter-select-trigger {
+  height: 30px;
+  font-size: 11.5px;
+  padding: 0 8px 0 10px;
+}
+
+/* Privacy page fields keep the flat input look of .privacy-field */
+.privacy-field .filter-select-trigger,
+.privacy-field .cascade-menu-trigger {
+  min-height: 34px;
+  height: 34px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--mat-sys-on-surface);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.privacy-field .filter-select-trigger:focus-visible,
+.privacy-field .cascade-menu-trigger:focus-visible {
+  border-color: rgba(168, 199, 250, 0.6);
+  box-shadow: 0 0 0 2px rgba(168, 199, 250, 0.14);
+}
+
+.privacy-field .filter-select-trigger:disabled,
+.privacy-field .cascade-menu-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

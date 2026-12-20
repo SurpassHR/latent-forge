@@ -15,6 +15,8 @@ import {
   type TrainingFamilyOption,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { FilterSelect } from './FilterSelect';
+import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
 
 /* =========================================================
    0. Shared Dynamic Source Datasets Picker (Merge T2I / I2I)
@@ -1190,6 +1192,28 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     () => activeCollections.filter((c) => getDatasetTypeMeta(c.datasetType).isTrainable),
     [activeCollections]
   );
+  const trainingTreeItems = useMemo<CascadeMenuItem[]>(() => {
+    const labelFor = (c: CollectionItem) =>
+      `${c.name} (${getDatasetTypeMeta(c.datasetType).shortLabel})`;
+    const ids = new Set(trainingCollections.map((c) => c.id));
+    const childrenByParent = new Map<string, CollectionItem[]>();
+    for (const col of trainingCollections) {
+      const key = col.parentId && ids.has(col.parentId) ? col.parentId : '';
+      const list = childrenByParent.get(key) || [];
+      list.push(col);
+      childrenByParent.set(key, list);
+    }
+    const build = (parentId: string): CascadeMenuItem[] =>
+      (childrenByParent.get(parentId) || []).map((col) => {
+        const children = build(col.id);
+        return {
+          id: col.id,
+          label: labelFor(col),
+          children: children.length > 0 ? children : undefined,
+        };
+      });
+    return build('');
+  }, [trainingCollections]);
 
   const [selectedDatasetId, setSelectedDatasetId] = useState('');
   const [serverId, setServerId] = useState(trainServers[0]?.id || 'srv-modal-l40s');
@@ -1258,13 +1282,36 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     () => activeCollections.filter((c) => c.datasetType === 'i2i_val'),
     [activeCollections]
   );
-
   const getValImages = (colId: string) => {
     const ids = new Set(getDescendantCollectionIds(colId));
     return allActiveAssets.filter(
       (a) => a.kind === 'image' && a.collectionId && ids.has(a.collectionId)
     );
   };
+
+  const i2iValTreeItems = useMemo<CascadeMenuItem[]>(() => {
+    const ids = new Set(i2iValCollections.map((c) => c.id));
+    const childrenByParent = new Map<string, CollectionItem[]>();
+    for (const col of i2iValCollections) {
+      const key = col.parentId && ids.has(col.parentId) ? col.parentId : '';
+      const list = childrenByParent.get(key) || [];
+      list.push(col);
+      childrenByParent.set(key, list);
+    }
+    const build = (parentId: string): CascadeMenuItem[] =>
+      (childrenByParent.get(parentId) || []).map((col) => {
+        const children = build(col.id);
+        const imgs = getValImages(col.id);
+        const capCnt = imgs.filter((a) => Boolean((a.caption || '').trim())).length;
+        return {
+          id: col.id,
+          label: `${col.name}（${imgs.length} 图 · 已配指令 ${capCnt}/${imgs.length}）`,
+          children: children.length > 0 ? children : undefined,
+        };
+      });
+    return build('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [i2iValCollections, getValImages]);
 
   const selectedValCol = useMemo(
     () => i2iValCollections.find((c) => c.id === valCollectionId) || null,
@@ -1572,30 +1619,28 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
         {field.label}
       </span>
       {field.choices.length > 0 ? (
-        <select
-          className="flow-select form-field"
+        <FilterSelect
+          className="form-field compact"
           style={{ height: 32 }}
           value={overridesDraft[field.key] || ''}
-          onChange={(e) => setOverrideField(field.key, e.target.value)}
-        >
-          <option value="">{defaultLabel(field.key)}</option>
-          {field.choices.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
+          onChange={(val) => setOverrideField(field.key, val)}
+          options={[
+            { value: '', label: defaultLabel(field.key) },
+            ...field.choices.map((c) => ({ value: c, label: c })),
+          ]}
+        />
       ) : field.kind === 'check' ? (
-        <select
-          className="flow-select form-field"
+        <FilterSelect
+          className="form-field compact"
           style={{ height: 32 }}
           value={overridesDraft[field.key] || ''}
-          onChange={(e) => setOverrideField(field.key, e.target.value)}
-        >
-          <option value="">{defaultLabel(field.key)}</option>
-          <option value="true">开启</option>
-          <option value="false">关闭</option>
-        </select>
+          onChange={(val) => setOverrideField(field.key, val)}
+          options={[
+            { value: '', label: defaultLabel(field.key) },
+            { value: 'true', label: '开启' },
+            { value: 'false', label: '关闭' },
+          ]}
+        />
       ) : (
         <input
           className="server-config-input"
@@ -1722,18 +1767,14 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                   <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
                     选择训练集 ({trainingCollections.length})
                   </div>
-                  <select
-                    className="flow-select form-field"
-                    aria-label="选择推送训练的数据集"
+                  <CascadeMenu
+                    className="form-field"
+                    ariaLabel="选择推送训练的数据集"
                     value={activeCol.id}
-                    onChange={(e) => setSelectedDatasetId(e.target.value)}
-                  >
-                    {trainingCollections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({getDatasetTypeMeta(c.datasetType).shortLabel})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setSelectedDatasetId(val)}
+                    items={trainingTreeItems}
+                    placeholder="选择训练集"
+                  />
                 </div>
               )}
               <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 0.7fr', gap: 12 }}>
@@ -1852,18 +1893,16 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
               目标训练服务器
             </div>
-            <select
-              className="flow-select form-field"
-              aria-label="选择目标训练服务器"
+            <FilterSelect
+              className="form-field"
+              ariaLabel="选择目标训练服务器"
               value={serverId}
-              onChange={(e) => setServerId(e.target.value)}
-            >
-              {trainServers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.status === 'online' ? '在线' : '离线'} · {s.gpu || 'GPU'})
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setServerId(val)}
+              options={trainServers.map((s) => ({
+                value: s.id,
+                label: `${s.name} (${s.status === 'online' ? '在线' : '离线'} · ${s.gpu || 'GPU'})`,
+              }))}
+            />
           </div>
           <div>
             <div
@@ -1888,22 +1927,21 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                 {schemaOnline ? `● ${schemaSourceName || 'Fizgig'} /api/schema` : '离线兜底列表'}
               </span>
             </div>
-            <select
-              className="flow-select form-field"
-              aria-label="选择基座模型系列"
+            <FilterSelect
+              className="form-field"
+              ariaLabel="选择基座模型系列"
               value={family}
-              onChange={(e) => setFamily(e.target.value)}
-            >
-              {orderedFamilies.map((f) => (
-                <option key={f.key} value={f.key}>
-                  {f.key === 'moss_image' && f.supportsEdit
+              onChange={(val) => setFamily(val)}
+              options={orderedFamilies.map((f) => ({
+                value: f.key,
+                label:
+                  f.key === 'moss_image' && f.supportsEdit
                     ? `${f.displayName}（支持 Edit / I2I）`
                     : f.supportsEdit
                       ? `${f.displayName}（支持 I2I / Edit）`
-                      : f.displayName}
-                </option>
-              ))}
-            </select>
+                      : f.displayName,
+              }))}
+            />
           </div>
           <div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
@@ -1946,18 +1984,16 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
               训练分辨率 (MP)
             </div>
-            <select
-              className="flow-select form-field"
-              aria-label="选择训练分辨率"
+            <FilterSelect
+              className="form-field"
+              ariaLabel="选择训练分辨率"
               value={megapixels}
-              onChange={(e) => setMegapixels(e.target.value)}
-            >
-              {megapixelChoices.map((mp) => (
-                <option key={mp} value={mp}>
-                  {MP_LABELS[mp] || `${mp} MP`}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setMegapixels(val)}
+              options={megapixelChoices.map((mp) => ({
+                value: mp,
+                label: MP_LABELS[mp] || `${mp} MP`,
+              }))}
+            />
           </div>
           <div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
@@ -2017,24 +2053,15 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
           ) : (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <select
-                  className="flow-select form-field"
+                <CascadeMenu
+                  className="form-field"
                   style={{ flex: 1, minWidth: 200 }}
-                  aria-label="选择 I2I 图像验证集"
+                  ariaLabel="选择 I2I 图像验证集"
                   value={valCollectionId}
-                  onChange={(e) => setValCollectionId(e.target.value)}
-                >
-                  <option value="">不使用 I2I 验证集（按训练对指令自动采样）</option>
-                  {i2iValCollections.map((vc) => {
-                    const imgs = getValImages(vc.id);
-                    const capCnt = imgs.filter((a) => Boolean((a.caption || '').trim())).length;
-                    return (
-                      <option key={vc.id} value={vc.id}>
-                        {vc.name}（{imgs.length} 图 · 已配指令 {capCnt}/{imgs.length}）
-                      </option>
-                    );
-                  })}
-                </select>
+                  onChange={(val) => setValCollectionId(val)}
+                  items={i2iValTreeItems}
+                  placeholder="不使用 I2I 验证集（按训练对指令自动采样）"
+                />
 
                 {selectedValCol && onOpenCollection && (
                   <button
@@ -2322,16 +2349,17 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                   </label>
                   <label className="server-config-field">
                     <span style={{ fontSize: 11.5 }} title="ADAPTIVE_LR">自适应学习率</span>
-                    <select
-                      className="flow-select form-field"
+                    <FilterSelect
+                      className="form-field compact"
                       style={{ height: 32 }}
                       value={overridesDraft.ADAPTIVE_LR || ''}
-                      onChange={(e) => setOverrideField('ADAPTIVE_LR', e.target.value)}
-                    >
-                      <option value="">{defaultLabel('ADAPTIVE_LR')}</option>
-                      <option value="true">开启</option>
-                      <option value="false">关闭</option>
-                    </select>
+                      onChange={(val) => setOverrideField('ADAPTIVE_LR', val)}
+                      options={[
+                        { value: '', label: defaultLabel('ADAPTIVE_LR') },
+                        { value: 'true', label: '开启' },
+                        { value: 'false', label: '关闭' },
+                      ]}
+                    />
                   </label>
                   <label className="server-config-field">
                     <span style={{ fontSize: 11.5 }} title="MAX_GRAD_NORM">梯度裁剪 (Max Grad Norm)</span>
@@ -2412,19 +2440,16 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                   </label>
                   <label className="server-config-field">
                     <span style={{ fontSize: 11.5 }} title="FAMILY_PRECISION">基座精度</span>
-                    <select
-                      className="flow-select form-field"
+                    <FilterSelect
+                      className="form-field compact"
                       style={{ height: 32 }}
                       value={overridesDraft.FAMILY_PRECISION || ''}
-                      onChange={(e) => setOverrideField('FAMILY_PRECISION', e.target.value)}
-                    >
-                      <option value="">{defaultLabel('FAMILY_PRECISION', 'auto')}</option>
-                      {precisionChoices.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setOverrideField('FAMILY_PRECISION', val)}
+                      options={[
+                        { value: '', label: defaultLabel('FAMILY_PRECISION', 'auto') },
+                        ...precisionChoices.map((c) => ({ value: c, label: c })),
+                      ]}
+                    />
                   </label>
                   {dynamicFieldsByGroup.memory.map(renderDynamicField)}
                 </div>
@@ -2461,16 +2486,17 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                   </label>
                   <label className="server-config-field">
                     <span style={{ fontSize: 11.5 }} title="SAVE_STATE_ON_TRAIN_END">结束时保存可续训 State</span>
-                    <select
-                      className="flow-select form-field"
+                    <FilterSelect
+                      className="form-field compact"
                       style={{ height: 32 }}
                       value={overridesDraft.SAVE_STATE_ON_TRAIN_END || ''}
-                      onChange={(e) => setOverrideField('SAVE_STATE_ON_TRAIN_END', e.target.value)}
-                    >
-                      <option value="">{defaultLabel('SAVE_STATE_ON_TRAIN_END', '开启')}</option>
-                      <option value="true">开启</option>
-                      <option value="false">关闭</option>
-                    </select>
+                      onChange={(val) => setOverrideField('SAVE_STATE_ON_TRAIN_END', val)}
+                      options={[
+                        { value: '', label: defaultLabel('SAVE_STATE_ON_TRAIN_END', '开启') },
+                        { value: 'true', label: '开启' },
+                        { value: 'false', label: '关闭' },
+                      ]}
+                    />
                   </label>
                   {dynamicFieldsByGroup.save.map(renderDynamicField)}
                 </div>

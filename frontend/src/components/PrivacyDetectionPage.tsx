@@ -14,6 +14,7 @@ import type {
   PrivacyDetectionSaveResult,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { PrivacyModelManagerModal } from './PrivacyModelManagerModal';
 
 interface PrivacyDetectionPageProps {
   collections: CollectionItem[];
@@ -521,6 +522,7 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   const [modelLoading, setModelLoading] = useState(true);
   const [modelError, setModelError] = useState('');
   const [downloadingModels, setDownloadingModels] = useState(false);
+  const [modelManagerOpen, setModelManagerOpen] = useState(false);
 
   const [job, setJob] = useState<PrivacyDetectionJob | null>(null);
   const [jobLoading, setJobLoading] = useState(true);
@@ -589,6 +591,14 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
       setModelLoading(false);
     }
   }, []);
+
+  const handleModelStatusChange = useCallback(
+    (status: PrivacyDetectionModelStatus) => {
+      setModelStatus(status);
+      setModelError('');
+    },
+    []
+  );
 
   const loadSavedDataset = useCallback(async (collectionId: string) => {
     setSavedDatasetId(collectionId);
@@ -871,6 +881,13 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     ? modelStatus.bbox.filter((item) => item.available).length
     : 0;
   const segAvailable = Boolean(modelStatus?.seg?.available);
+  const managedModels = modelStatus?.models || [];
+  const effectiveSegModel =
+    managedModels.find((model) => model.kind === 'seg' && model.effective) ||
+    null;
+  const effectiveBboxModels = managedModels.filter(
+    (model) => model.kind === 'bbox' && model.effective
+  );
   const anyModelAvailable = segAvailable || bboxAvailableCount > 0;
   const modelMissing = Boolean(
     modelStatus && !anyModelAvailable && !modelStatus.autoDownload
@@ -1719,12 +1736,28 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                   <span className="privacy-step">2</span>
                   <h3>检测模型</h3>
                 </div>
-                {modelLoading && <span className="privacy-muted">检查中…</span>}
+                <div className="privacy-model-card-head-actions">
+                  {modelLoading && (
+                    <span className="privacy-muted">检查中…</span>
+                  )}
+                  <button
+                    type="button"
+                    className="pairing-btn privacy-manage-models-btn"
+                    onClick={() => setModelManagerOpen(true)}
+                    aria-haspopup="dialog"
+                  >
+                    <MaterialIcon name="tune" size={15} />
+                    <span>管理模型</span>
+                  </button>
+                </div>
               </div>
               {modelStatus ? (
                 <>
                   <div className="privacy-model-row">
-                    <span className="privacy-model-name">实例分割（seg 优先）</span>
+                    <span className="privacy-model-name">
+                      实例分割（seg 优先）
+                      {effectiveSegModel ? ` · ${effectiveSegModel.name}` : ''}
+                    </span>
                     <span
                       className={`privacy-model-state ${
                         modelStatus.seg.available ? 'ok' : 'off'
@@ -1734,7 +1767,14 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                     </span>
                   </div>
                   <div className="privacy-model-row">
-                    <span className="privacy-model-name">bbox 回退</span>
+                    <span className="privacy-model-name">
+                      bbox 回退
+                      {effectiveBboxModels.length
+                        ? ` · ${effectiveBboxModels
+                            .map((model) => model.name)
+                            .join(' / ')}`
+                        : ''}
+                    </span>
                     <span
                       className={`privacy-model-state ${
                         bboxAvailableCount === modelStatus.bbox.length &&
@@ -2504,6 +2544,13 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
           </section>
         </div>
       </div>
+      <PrivacyModelManagerModal
+        open={modelManagerOpen}
+        initialStatus={modelStatus}
+        onClose={() => setModelManagerOpen(false)}
+        onStatusChange={handleModelStatusChange}
+        onToast={onToast}
+      />
     </div>
   );
 };

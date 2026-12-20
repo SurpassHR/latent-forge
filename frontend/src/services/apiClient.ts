@@ -26,6 +26,10 @@ import type {
   PairingState,
   PrivacyDetectionJob,
   PrivacyDetectionJobSummary,
+  PrivacyDetectionManagedModel,
+  PrivacyDetectionModelDeleteResult,
+  PrivacyDetectionModelDownloadResult,
+  PrivacyDetectionModelKind,
   PrivacyDetectionModelStatus,
   PrivacyDetectionSaveResult,
   PromptSettings,
@@ -628,6 +632,44 @@ export const apiClient = {
       models: Array<Record<string, unknown>>;
       cacheDir: string;
     }>('/api/privacy-detection/models/download', { method: 'POST' }),
+  downloadPrivacyDetectionModel: (body: {
+    name: string;
+    url: string;
+    kind: PrivacyDetectionModelKind;
+    sha256?: string;
+    replace?: boolean;
+    overwrite?: boolean;
+  }) =>
+    req<PrivacyDetectionModelDownloadResult>(
+      '/api/privacy-detection/models/download',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  redownloadPrivacyDetectionModel: (modelId: string) =>
+    req<PrivacyDetectionModelDownloadResult>(
+      `/api/privacy-detection/models/${encodeURIComponent(modelId)}/download`,
+      { method: 'POST' }
+    ),
+  setPrivacyDetectionModelActive: (modelId: string, active: boolean) =>
+    req<{
+      ok: boolean;
+      active: boolean;
+      model: PrivacyDetectionManagedModel;
+      cacheDir: string;
+    }>(
+      `/api/privacy-detection/models/${encodeURIComponent(modelId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ active }),
+      }
+    ),
+  deletePrivacyDetectionModel: (modelId: string) =>
+    req<PrivacyDetectionModelDeleteResult>(
+      `/api/privacy-detection/models/${encodeURIComponent(modelId)}`,
+      { method: 'DELETE' }
+    ),
   savePrivacyDetectionAnnotations: (body: {
     name?: string;
     datasetId?: string;

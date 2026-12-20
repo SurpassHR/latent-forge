@@ -301,17 +301,71 @@ export interface PrivacyDetectionJobSummary
   lastResult?: PrivacyDetectionResult | null;
 }
 
+export type PrivacyDetectionModelKind = 'seg' | 'bbox';
+
+export interface PrivacyDetectionManagedModel {
+  id: string;
+  name: string;
+  label: string;
+  kind: PrivacyDetectionModelKind;
+  filename: string;
+  relativePath: string;
+  path: string | null;
+  sourceUrl: string;
+  sha256: string;
+  actualSha256: string;
+  size: number | null;
+  actualSize: number | null;
+  downloadedAt: string | null;
+  verified: boolean;
+  available: boolean;
+  exists: boolean;
+  active: boolean;
+  effective: boolean;
+  builtin: boolean;
+  registered: boolean;
+  error: string;
+  version: string | null;
+}
+
+export interface PrivacyDetectionModelDownloadResult {
+  ok: boolean;
+  downloaded?: boolean;
+  model?: PrivacyDetectionManagedModel;
+  models?: PrivacyDetectionManagedModel[];
+  cacheDir?: string;
+  message?: string;
+}
+
+export interface PrivacyDetectionModelDeleteResult {
+  ok: boolean;
+  deleted: boolean;
+  id: string;
+  message?: string;
+  file?: string;
+  kind?: PrivacyDetectionModelKind;
+  name?: string;
+  cacheDir?: string;
+}
+
 export interface PrivacyDetectionModelStatus {
+  models?: PrivacyDetectionManagedModel[];
   seg: {
     configured: boolean;
     source: string;
     path: string | null;
     available: boolean;
     version: string | null;
+    id?: string | null;
+    name?: string | null;
+    activeModelId?: string | null;
+    effectiveModelId?: string | null;
   };
   bbox: Array<{
+    id?: string;
     name: string;
     label: string;
+    kind?: 'bbox';
     path: string;
     url: string;
     repoId: string;
@@ -322,10 +376,17 @@ export interface PrivacyDetectionModelStatus {
     available: boolean;
     error: string;
     version: string | null;
+    active?: boolean;
+    builtin?: boolean;
   }>;
+  active?: {
+    seg: string | null;
+    bbox: string[];
+  };
   cacheDir: string;
   segDir: string;
   bboxDir: string;
+  registryPath?: string;
   device: string;
   autoDownload: boolean;
   dependencies: {

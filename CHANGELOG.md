@@ -9,6 +9,8 @@
 - 按 URL 下载只允许 `http`/`https`，拒绝 `file://` 等协议与 URL/名称/id 路径穿越；流式写 `.part`，限制 4 GiB、连接/读取超时与 30 分钟总时长，校验大小/Content-Length/SHA-256 后原子重命名，失败只清理 `.part`；默认不覆盖已有同名模型（冲突 409，显式 `replace: true` 才替换），错误与 API 响应脱敏 URL 凭据和敏感 query 参数。
 - 新增 `PATCH /api/privacy-detection/models/{id}`（`{active: bool}`）激活/停用模型：seg 单激活、bbox 可多激活，未激活时继续兼容内置 bbox 与 seg 缓存扫描；检测计划按“激活 seg 优先，bbox 回退”解析。
 - 新增 `DELETE /api/privacy-detection/models/{id}` 与 `POST /api/privacy-detection/models/{id}/download`：只删除模型目录内对应文件与注册表条目，拒绝路径穿越/目录外文件；活跃检测任务正在使用或准备使用该模型时返回 409；删除与重新下载幂等可恢复。
+- 新增 `frontend/src/components/PrivacyModelManagerModal.tsx` 并在隐私检测页「检测模型」卡片增加「管理模型」入口：展示内置与自定义本地模型的名称、类型（`seg`/`bbox`）、脱敏来源链接、文件大小、SHA-256、校验/激活/当前生效/缺失状态；支持输入名称、URL、类型与可选 SHA-256 按链接下载，显示下载中、成功、校验失败、URL 非法、模型已存在与活跃任务 409 等可读状态；支持 seg/bbox 激活与停用、缺失内置模型重新下载、行内确认删除，操作期间防重复提交并在成功后同步刷新弹窗清单与页面模型摘要。
+- `apiClient` 与 `flow.ts` 补充模型下载/重新下载/激活/删除接口与清单类型；页面摘要显示当前生效的 seg 与 bbox 模型名称，刷新后从后端注册表恢复一致状态。
 - 新增 `tests/test_privacy_detection_models.py`（本地 mock HTTP、fake backend，不联网）：覆盖注册表清单、URL 下载、大小/SHA/超时校验、`.part` 清理、路径穿越与凭据脱敏、重复/不覆盖、删除与内置重下、活跃任务 409、seg 优先与 bbox 回退计划；同步更新 `docs/privacy-detection.md` 与 `README.md`。
 
 ### 标注数据集编辑器

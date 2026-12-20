@@ -589,7 +589,8 @@ def test_delete_model_file_and_registry_entry_is_idempotent(
     unknown = client.delete("/api/privacy-detection/models/seg_unknown")
     assert unknown.status_code == 404
     invalid = client.delete("/api/privacy-detection/models/..")
-    assert invalid.status_code in (400, 404)
+    # With a built frontend, StaticFiles rejects unmatched DELETE paths with 405.
+    assert invalid.status_code in (400, 404, 405)
 
 
 def test_builtin_model_delete_keeps_preset_and_can_be_redownloaded(
@@ -701,7 +702,7 @@ def test_delete_refuses_path_traversal_and_outside_files(
     traversal = client.delete(
         "/api/privacy-detection/models/%2e%2e%2foutside.pt"
     )
-    assert traversal.status_code in (400, 404)
+    assert traversal.status_code in (400, 404, 405)
     assert outside.read_bytes() == b"must-not-delete"
 
     status = client.get("/api/privacy-detection/models").json()

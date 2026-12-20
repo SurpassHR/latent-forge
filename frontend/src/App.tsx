@@ -24,6 +24,7 @@ import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { useFlowStore } from './hooks/useFlowStore';
 import { apiClient } from './services/apiClient';
 import { getDatasetTypeMeta, type CollectionItem, type ContextMenuState, type DragState, type MediaAsset } from './types/flow';
+import { partitionSelection } from './utils/selection';
 
 const MIME_EXT_MAP: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -172,6 +173,24 @@ export function App() {
     !isActiveMergedReadOnly &&
     (store.route === 'library' || store.route === 'collection');
 
+  const trashSelection = useCallback(
+    (ids: string[]) => {
+      const { assetIds, collectionIds } = partitionSelection(
+        ids,
+        store.allActiveAssets,
+        store.collections
+      );
+      if (assetIds.length === 0 && collectionIds.length === 0) return;
+      if (isActiveMergedReadOnly) {
+        blockMergedMutation('删除内容');
+        return;
+      }
+      if (assetIds.length > 0) store.trashAssets(assetIds);
+      collectionIds.forEach((collectionId) => store.trashCollection(collectionId));
+    },
+    [blockMergedMutation, isActiveMergedReadOnly, store]
+  );
+
   // Keyboard shortcuts (Escape, Cmd/Ctrl+A, Backspace/Delete, macOS Ctrl+V image paste fallback)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -312,11 +331,7 @@ export function App() {
         (store.route === 'library' || store.route === 'collection')
       ) {
         e.preventDefault();
-        if (isActiveMergedReadOnly) {
-          blockMergedMutation('删除内容');
-          return;
-        }
-        store.trashAssets(store.selectedIds);
+        trashSelection(store.selectedIds);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -333,6 +348,7 @@ export function App() {
     pushTrainTarget,
     renameTarget,
     store,
+    trashSelection,
     transferModal,
   ]);
 
@@ -1261,19 +1277,15 @@ export function App() {
           setRenameTarget({ kind: 'collection', id: c.id, value: c.name })
         }
         onTrashAssets={(ids) => {
-          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
-          const assetBatch = batch.filter((id) => store.allActiveAssets.some((a) => a.id === id));
-          const colBatch = batch.filter((id) => store.collections.some((c) => c.id === id));
-          if (assetBatch.length > 0) {
-            if (isActiveMergedReadOnly) {
-              blockMergedMutation('删除内容');
-            } else {
-              store.trashAssets(assetBatch);
-            }
-          }
-          colBatch.forEach((cid) => store.trashCollection(cid));
+          const batch =
+            store.selectedIds.length > 1
+              ? store.selectedIds
+              : ids.length > 0
+                ? ids
+                : store.selectedIds;
+          trashSelection(batch);
         }}
-        onTrashCollection={store.trashCollection}
+        onTrashCollection={(id) => trashSelection([id])}
         onCreateCollection={() =>
           setPendingCreateCollection({
             kind: 'empty',

@@ -1165,6 +1165,13 @@ export function useFlowStore() {
           if (activeCollectionId && trashedSet.has(activeCollectionId)) {
             setActiveCollectionId(null);
             setRoute('library');
+            setSelectedIds([]);
+            setPromptAttachments([]);
+          } else {
+            setSelectedIds((prev) =>
+              prev.filter((id) => !trashedSet.has(id) && !trashedAssetSet.has(id))
+            );
+            setPromptAttachments((prev) => prev.filter((id) => !trashedAssetSet.has(id)));
           }
           showToast(
             trashedAssetIds.length > 0

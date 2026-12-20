@@ -27,6 +27,7 @@ from ..schemas import (
     MoveAssetsIn,
     PromptGenerateIn,
 )
+from ..schemas import PermanentDeleteIn
 from ..services import media_service
 
 router = APIRouter(tags=["assets"])
@@ -229,6 +230,46 @@ def empty_trash() -> dict[str, Any]:
     for aid in ids:
         shutil.rmtree(blobs_dir() / aid, ignore_errors=True)
     return {"deletedIds": ids, "deletedCollectionIds": col_ids}
+
+
+@router.delete("/api/assets/permanent")
+def permanent_delete(body: PermanentDeleteIn) -> dict[str, Any]:
+    deleted_asset_ids: list[str] = []
+    deleted_collection_ids: list[str] = []
+    with get_conn() as conn:
+        if body.assetIds:
+            placeholders = ",".join("?" for _ in body.assetIds)
+            rows = conn.execute(
+                f"SELECT id FROM assets WHERE id IN ({placeholders})", body.assetIds
+            ).fetchall()
+            deleted_asset_ids = [r["id"] for r in rows]
+            conn.execute(
+                f"DELETE FROM assets WHERE id IN ({placeholders})", body.assetIds
+            )
+        if body.collectionIds:
+            placeholders = ",".join("?" for _ in body.collectionIds)
+            col_rows = conn.execute(
+                f"SELECT id FROM collections WHERE id IN ({placeholders})",
+                body.collectionIds,
+            ).fetchall()
+            deleted_collection_ids = [r["id"] for r in col_rows]
+            asset_rows = conn.execute(
+                f"SELECT id FROM assets WHERE collection_id IN ({placeholders})",
+                body.collectionIds,
+            ).fetchall()
+            child_asset_ids = [r["id"] for r in asset_rows]
+            if child_asset_ids:
+                child_ph = ",".join("?" for _ in child_asset_ids)
+                conn.execute(f"DELETE FROM assets WHERE id IN ({child_ph})", child_asset_ids)
+                deleted_asset_ids.extend(child_asset_ids)
+            conn.execute(
+                f"DELETE FROM collections WHERE id IN ({placeholders})",
+                body.collectionIds,
+            )
+    all_blob_ids = set(deleted_asset_ids)
+    for aid in all_blob_ids:
+        shutil.rmtree(blobs_dir() / aid, ignore_errors=True)
+    return {"deletedIds": deleted_asset_ids, "deletedCollectionIds": deleted_collection_ids}
 
 
 @router.patch("/api/assets/{asset_id}")

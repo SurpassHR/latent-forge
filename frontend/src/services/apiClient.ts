@@ -177,6 +177,14 @@ export const apiClient = {
     req<{ deletedIds: string[]; deletedCollectionIds?: string[] }>('/api/assets/trash', {
       method: 'DELETE',
     }),
+  permanentDelete: (ids: { assetIds: string[]; collectionIds: string[] }) =>
+    req<{ deletedIds: string[]; deletedCollectionIds: string[] }>(
+      '/api/assets/permanent',
+      {
+        method: 'DELETE',
+        body: JSON.stringify(ids),
+      }
+    ),
   cropAsset: (id: string, box: CropBox) =>
     req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/crop`, {
       method: 'POST',

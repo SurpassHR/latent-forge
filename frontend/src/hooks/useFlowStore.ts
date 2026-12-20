@@ -1417,34 +1417,19 @@ export function useFlowStore() {
   const deleteFromArchive = useCallback(
     (ids: { assets: string[]; collections: string[] }) => {
       if (ids.assets.length === 0 && ids.collections.length === 0) return;
-      const assetSet = new Set(ids.assets);
-      const colSet = new Set(ids.collections);
-      const snapshotAssets = assets.filter((a) => assetSet.has(a.id));
-      const snapshotCollections = collections.filter((c) => colSet.has(c.id));
-      const extraAssets = assets.filter(
-        (a) => a.trashed && a.collectionId && colSet.has(a.collectionId)
-      );
-      setAssets((prev) => prev.filter((a) => !assetSet.has(a.id)));
-      setCollections((prev) => prev.filter((c) => !colSet.has(c.id)));
-      const total = ids.assets.length + ids.collections.length;
-      showToast(`已删除 ${total} 项归档内容`, () => {
-        setAssets((prev) => {
-          let next = prev;
-          [...snapshotAssets, ...extraAssets].forEach((u) => {
-            next = upsertById(next, u);
-          });
-          return next;
-        });
-        setCollections((prev) => {
-          let next = prev;
-          snapshotCollections.forEach((c) => {
-            next = upsertById(next, c);
-          });
-          return next;
-        });
-      });
+      apiClient
+        .permanentDelete({ assetIds: ids.assets, collectionIds: ids.collections })
+        .then(({ deletedIds, deletedCollectionIds }) => {
+          const delSet = new Set(deletedIds);
+          const delColSet = new Set(deletedCollectionIds);
+          setAssets((prev) => prev.filter((a) => !delSet.has(a.id)));
+          setCollections((prev) => prev.filter((c) => !delColSet.has(c.id)));
+          const total = deletedIds.length + deletedCollectionIds.length;
+          showToast(`已永久删除 ${total} 项归档内容`);
+        })
+        .catch((err) => showToast(`删除失败：${err.message}`));
     },
-    [assets, collections, showToast]
+    [showToast]
   );
 
   const restoreAllTrash = useCallback(() => {

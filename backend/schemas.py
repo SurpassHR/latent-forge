@@ -24,6 +24,11 @@ class BatchAssetIdsIn(BaseModel):
     assetIds: list[str] = Field(default_factory=list)
 
 
+class PermanentDeleteIn(BaseModel):
+    assetIds: list[str] = Field(default_factory=list)
+    collectionIds: list[str] = Field(default_factory=list)
+
+
 class MoveAssetsIn(BaseModel):
     assetIds: list[str] = Field(default_factory=list)
     collectionId: str | None = None

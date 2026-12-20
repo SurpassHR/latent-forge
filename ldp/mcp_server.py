@@ -1298,6 +1298,92 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
         def studio_pairing_delete_pair(collection_id: str, pair_id: str) -> dict:
             return client.pairing_delete_pair(collection_id, pair_id)
 
+        def _normalize_pair_instructions(instructions) -> dict[str, str]:
+            """dict[pair_id -> text] or list[{pairId, instruction}] -> clean mapping."""
+            raw: list[tuple[str, object]] = []
+            if isinstance(instructions, dict):
+                raw = [(str(k), v) for k, v in instructions.items()]
+            elif isinstance(instructions, list):
+                for item in instructions:
+                    if not isinstance(item, dict):
+                        raise ValueError(
+                            "instructions 列表项必须是 {pairId, instruction} 对象")
+                    pair_id = str(item.get("pairId") or "").strip()
+                    if not pair_id:
+                        raise ValueError("instructions 列表项缺少 pairId")
+                    raw.append((pair_id, item.get("instruction")))
+            else:
+                raise ValueError(
+                    "instructions 必须是 dict[pairId->instruction] 或 list[{pairId, instruction}]")
+            merged: dict[str, str] = {}
+            for pair_id, value in raw:
+                text = str(value or "").strip()
+                if text:
+                    merged[pair_id] = text
+            return merged
+
+        @tool("按 agent 提供的编辑指令批量写入 I2I 配对的 instruction（不依赖打标模型）。"
+              "instructions 支持 dict[pairId->instruction] 或 list[{pairId, instruction}]；"
+              "集合必须存在且为 i2i 类型；未知 pair id、空指令与只含继承配对的条目记入 skipped。"
+              "only_uncaptioned=true 时跳过已有指令的配对。返回 updated / skipped / pairs。")
+        def studio_i2i_caption_pairs(
+            collection_id: str,
+            instructions: dict | list,
+            pair_ids: list[str] | None = None,
+            only_uncaptioned: bool = False,
+        ) -> dict:
+            mapping = _normalize_pair_instructions(instructions)
+            if not mapping:
+                raise ValueError("instructions 中没有非空指令")
+            ws = client.workspace()
+            target = None
+            for c in ws.get("collections") or []:
+                if c.get("id") == collection_id:
+                    target = c
+                    break
+            if target is None:
+                raise ValueError(f"集合不存在或已移入回收站：{collection_id}")
+            if target.get("datasetType") != "i2i":
+                raise ValueError(
+                    f"集合 {target.get('name')!r} 不是 i2i 类型"
+                    f"（datasetType={target.get('datasetType')!r}）")
+            state = client.pairing_state(collection_id)
+            pair_map = {p["id"]: p for p in state.get("pairs") or []}
+            wanted = [str(pid).strip() for pid in (pair_ids or []) if str(pid).strip()]
+            if wanted:
+                unknown = [pid for pid in wanted if pid not in mapping]
+                if unknown:
+                    raise ValueError(f"pair_ids 中没有对应指令的 id：{unknown}")
+                targets = {pid: mapping[pid] for pid in wanted}
+            else:
+                targets = dict(mapping)
+            updated: list[dict] = []
+            skipped: list[dict] = []
+            for pair_id, text in targets.items():
+                pair = pair_map.get(pair_id)
+                if pair is None:
+                    skipped.append({"pairId": pair_id, "reason": "unknown_pair"})
+                    continue
+                if pair.get("isInherited"):
+                    skipped.append({"pairId": pair_id, "reason": "inherited_pair"})
+                    continue
+                if only_uncaptioned and (pair.get("instruction") or "").strip():
+                    skipped.append({"pairId": pair_id, "reason": "already_captioned"})
+                    continue
+                result = client.pairing_update_pair(collection_id, pair_id, text)
+                updated.append({
+                    "pairId": pair_id,
+                    "pairNumber": result.get("pairNumber") or pair.get("pairNumber"),
+                    "instruction": text,
+                })
+            return {
+                "collectionId": collection_id,
+                "updated": updated,
+                "skipped": skipped,
+                "pairs": updated,
+                "counts": {"updated": len(updated), "skipped": len(skipped)},
+            }
+
         @tool("列出服务节点（Fizgig / Modal / ComfyUI / Caption）；可按 kind 过滤或附带 GPU 规格目录。")
         def studio_servers_list(
             kind: str = "", include_gpu_catalog: bool = False

@@ -164,6 +164,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_pairing_create_pair` | 将一张 Start 图与一张 End 图配对（Start 集合内唯一，End 可被多个 Start 复用；自动校验 2% 长宽比容差），并可选写入编辑指令 |
 | `studio_pairing_update_pair` | 修改已有 I2I 配对的编辑指令（`instruction`） |
 | `studio_pairing_delete_pair` | 解除一条 I2I 配对；其他共享同一 End 的配对与 End 池记录保持不变 |
+| `studio_i2i_caption_pairs` | 按 agent 提供的编辑指令批量写入 I2I 配对的 `instruction`（`dict[pairId->instruction]` 或 `list[{pairId, instruction}]`，不依赖打标模型；支持 `pair_ids` 子集与 `only_uncaptioned`） |
 
 #### 服务节点与训练队列
 

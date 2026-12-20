@@ -583,6 +583,7 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
         "studio_pairing_create_pair",
         "studio_pairing_update_pair",
         "studio_pairing_delete_pair",
+        "studio_i2i_caption_pairs",
         "studio_servers_list",
         "studio_server_create",
         "studio_server_update",
@@ -784,6 +785,101 @@ def test_studio_i2i_pairing_and_start_end_export_flow(studio_server, studio, tmp
 
     state = studio_server.call_ok("studio_pairing_state", {"collection_id": i2i_col["id"]})
     assert len(state["endPool"]) == 1
+
+
+def test_studio_i2i_caption_pairs_writes_agent_instructions(studio_server, studio, tmp_path):
+    studio_server.connect()
+    starts = []
+    for i, color in enumerate([(30, 30, 30), (90, 60, 40)]):
+        img = tmp_path / f"pair_start_{i}.png"
+        Image.new("RGB", (600, 400), color).save(img)
+        starts.append(img)
+    end = tmp_path / "pair_end.png"
+    Image.new("RGB", (600, 400), (220, 200, 180)).save(end)
+
+    i2i_col = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_i2i_caption",
+        "dataset_type": "i2i",
+    })
+    studio_server.call_ok("studio_pairing_add_pool", {
+        "collection_id": i2i_col["id"],
+        "side": "start",
+        "files": [str(p) for p in starts],
+    })
+    end_res = studio_server.call_ok("studio_pairing_add_pool", {
+        "collection_id": i2i_col["id"],
+        "side": "end",
+        "files": [str(end)],
+    })
+    end_id = end_res["state"]["endPool"][0]["id"]
+    pair_ids = []
+    for start_img in starts:
+        assets = studio_server.call_ok("studio_list_assets", {
+            "collection_id": i2i_col["id"]})["assets"]
+        start_id = next(a["id"] for a in assets if a["title"] == start_img.name)
+        paired = studio_server.call_ok("studio_pairing_create_pair", {
+            "collection_id": i2i_col["id"],
+            "start_asset_id": start_id,
+            "end_asset_id": end_id,
+        })
+        new_pair = next(p for p in paired["pairs"]
+                        if p["startAsset"]["id"] == start_id)
+        pair_ids.append(new_pair["id"])
+
+    # dict form with one unknown pair id (skipped) plus a list form for the rest.
+    result = studio_server.call_ok("studio_i2i_caption_pairs", {
+        "collection_id": i2i_col["id"],
+        "instructions": {
+            pair_ids[0]: "Remove the mosaic over her pussy.",
+            "pair_bogus": "Remove the bar over nothing.",
+            pair_ids[1]: "Remove the black censor bars over his penis.",
+        },
+    })
+    assert result["collectionId"] == i2i_col["id"]
+    assert result["counts"] == {"updated": 2, "skipped": 1}
+    assert [u["pairId"] for u in result["updated"]] == pair_ids
+    assert result["skipped"] == [
+        {"pairId": "pair_bogus", "reason": "unknown_pair"}]
+
+    state = studio_server.call_ok("studio_pairing_state", {
+        "collection_id": i2i_col["id"]})
+    by_id = {p["id"]: p for p in state["pairs"]}
+    assert by_id[pair_ids[0]]["instruction"] == "Remove the mosaic over her pussy."
+    assert by_id[pair_ids[1]]["instruction"] == "Remove the black censor bars over his penis."
+
+    # only_uncaptioned now skips both pairs; the list form rewrites pair 1 only.
+    rerun = studio_server.call_ok("studio_i2i_caption_pairs", {
+        "collection_id": i2i_col["id"],
+        "instructions": [{"pairId": pair_ids[0], "instruction": "first"},
+                         {"pairId": pair_ids[1], "instruction": "second"}],
+        "only_uncaptioned": True,
+    })
+    assert rerun["counts"] == {"updated": 0, "skipped": 2}
+    assert {s["reason"] for s in rerun["skipped"]} == {"already_captioned"}
+
+    scoped = studio_server.call_ok("studio_i2i_caption_pairs", {
+        "collection_id": i2i_col["id"],
+        "instructions": {pair_ids[0]: "Remove the mosaic and restore the detail."},
+        "pair_ids": [pair_ids[0]],
+    })
+    assert [u["pairId"] for u in scoped["updated"]] == [pair_ids[0]]
+    state = studio_server.call_ok("studio_pairing_state", {
+        "collection_id": i2i_col["id"]})
+    by_id = {p["id"]: p for p in state["pairs"]}
+    assert by_id[pair_ids[0]]["instruction"] == "Remove the mosaic and restore the detail."
+    assert by_id[pair_ids[1]]["instruction"] == "Remove the black censor bars over his penis."
+
+    # empty instructions and non-i2i collections are rejected outright.
+    empty = studio_server.call("studio_i2i_caption_pairs", {
+        "collection_id": i2i_col["id"], "instructions": {pair_ids[0]: "   "}})
+    assert empty["result"]["isError"] is True
+    t2i_col = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_i2i_caption_t2i", "dataset_type": "t2i"})
+    wrong = studio_server.call("studio_i2i_caption_pairs", {
+        "collection_id": t2i_col["id"],
+        "instructions": {pair_ids[0]: "Remove the mosaic."}})
+    assert wrong["result"]["isError"] is True
+    assert "不是 i2i" in error_text(wrong)
 
 
 def test_studio_servers_and_modal_spend_gate(studio_server, tmp_path):

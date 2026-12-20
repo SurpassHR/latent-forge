@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -19,6 +20,7 @@ import re
 import threading
 import time
 from typing import Any, Iterable
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 import uuid
 
 import numpy as np
@@ -42,6 +44,30 @@ BBOX_REVISION = "e07b01219ff1807e1885015f439d788b038f49bd"
 DEFAULT_CONFIDENCE = 0.25
 JOB_SCHEMA = 1
 ACTIVE_STATUSES = {"queued", "running", "canceling"}
+REGISTRY_SCHEMA = 1
+MODEL_KINDS = ("seg", "bbox")
+MODEL_DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+MAX_MODEL_DOWNLOAD_BYTES = 4 * 1024 * 1024 * 1024
+MODEL_DOWNLOAD_MAX_SECONDS = 1800.0
+MODEL_DOWNLOAD_TIMEOUT = (10.0, 60.0)
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+SENSITIVE_QUERY_KEYS = {
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth",
+    "credential",
+    "key",
+    "password",
+    "secret",
+    "sig",
+    "signature",
+    "token",
+    "x-amz-credential",
+    "x-amz-security-token",
+    "x-amz-signature",
+}
 
 # Pinned fallback weights. Sizes and SHA-256 values come from the Hugging Face
 # LFS metadata at BBOX_REVISION; downloads use /resolve/<commit>/... and are
@@ -76,6 +102,26 @@ class PrivacyDetectionError(RuntimeError):
 
 class PrivacyModelUnavailableError(PrivacyDetectionError):
     """A model file or inference dependency is missing, invalid, or unreadable."""
+
+
+class PrivacyModelValidationError(PrivacyDetectionError):
+    """Invalid model name, URL, kind, id, or path."""
+
+
+class PrivacyModelVerificationError(PrivacyModelUnavailableError):
+    """A downloaded or cached model failed size/SHA-256 verification."""
+
+
+class PrivacyModelExistsError(PrivacyDetectionError):
+    """A model with the same id or file already exists."""
+
+
+class PrivacyModelInUseError(PrivacyDetectionError):
+    """An active detection job is currently using the model."""
+
+
+class PrivacyModelNotFoundError(PrivacyDetectionError):
+    """The requested managed model does not exist."""
 
 
 class UnsupportedPrivacyModelError(PrivacyDetectionError):
@@ -116,6 +162,7 @@ _JOB_THREADS: dict[str, threading.Thread] = {}
 
 _DOWNLOAD_LOCKS_LOCK = threading.Lock()
 _DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
+_REGISTRY_LOCK = threading.RLock()
 _HASH_CACHE_LOCK = threading.Lock()
 _HASH_CACHE: dict[tuple[str, int, int], str] = {}
 
@@ -191,6 +238,640 @@ def verify_bbox_model(spec: dict[str, Any], path: Path | None = None) -> tuple[b
     return True, ""
 
 
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _iso_from_mtime(path: Path) -> str | None:
+    try:
+        return datetime.fromtimestamp(
+            path.stat().st_mtime, tz=timezone.utc
+        ).isoformat(timespec="seconds")
+    except OSError:
+        return None
+
+
+def _redact_url(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "<invalid-url>"
+    if not parts.scheme and not parts.netloc:
+        return raw
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    if "@" in parts.netloc:
+        netloc = f"***@{netloc}"
+    query_pairs: list[tuple[str, str]] = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        lowered = key.lower()
+        sensitive = lowered in SENSITIVE_QUERY_KEYS or any(
+            marker in lowered
+            for marker in (
+                "token",
+                "secret",
+                "password",
+                "signature",
+                "credential",
+                "api_key",
+                "apikey",
+            )
+        )
+        query_pairs.append((key, "***" if sensitive else value))
+    query = urlencode(query_pairs)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+
+
+def _safe_exception_text(
+    exc: Exception, url: str = "", redacted_url: str | None = None
+) -> str:
+    text = str(exc)
+    display = redacted_url if redacted_url is not None else _redact_url(url)
+    if url and display and url != display:
+        text = text.replace(url, display)
+    text = re.sub(r"(?i)(https?://)([^/@\s]+)@", r"\1***@", text)
+    text = re.sub(
+        r"(?i)([?&](?:token|access_token|api_key|apikey|key|auth|signature|sig|password|secret)=)[^&\s]+",
+        r"\1***",
+        text,
+    )
+    return text[:500]
+
+
+def _validate_model_url(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        raise PrivacyModelValidationError("模型下载 URL 不能为空")
+    if len(raw) > 4096:
+        raise PrivacyModelValidationError("模型下载 URL 过长")
+    if any(ord(ch) < 32 or ch.isspace() for ch in raw) or "\\" in raw:
+        raise PrivacyModelValidationError("模型下载 URL 包含非法空白或控制字符")
+    try:
+        parts = urlsplit(raw)
+    except ValueError as exc:
+        raise PrivacyModelValidationError("模型下载 URL 无效") from exc
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise PrivacyModelValidationError("模型下载只支持 http/https 链接")
+    if not parts.hostname:
+        raise PrivacyModelValidationError("模型下载 URL 缺少主机名")
+    raw_path = parts.path or ""
+    decoded_variants = [raw_path]
+    current = raw_path
+    for _ in range(3):
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        decoded_variants.append(decoded)
+        current = decoded
+    for candidate_path in decoded_variants:
+        if "\\" in candidate_path or "\x00" in candidate_path:
+            raise PrivacyModelValidationError("模型下载 URL 路径非法")
+        segments = [segment for segment in candidate_path.split("/") if segment]
+        if any(segment == ".." or segment.startswith("..") for segment in segments):
+            raise PrivacyModelValidationError("模型下载 URL 不能包含路径穿越")
+    return raw
+
+
+def _normalize_model_name(name: str) -> tuple[str, str]:
+    raw = str(name or "").strip()
+    if not raw:
+        raise PrivacyModelValidationError("模型名称不能为空")
+    if len(raw) > 128:
+        raise PrivacyModelValidationError("模型名称过长")
+    if (
+        "/" in raw
+        or "\\" in raw
+        or ".." in raw
+        or "\x00" in raw
+        or any(ord(ch) < 32 for ch in raw)
+    ):
+        raise PrivacyModelValidationError("模型名称包含非法字符或路径穿越")
+    stem = raw[:-3] if raw.lower().endswith(".pt") else raw
+    if not stem or not MODEL_NAME_RE.fullmatch(stem):
+        raise PrivacyModelValidationError(
+            "模型名称只允许 ASCII 字母、数字、点、下划线和连字符，且以字母或数字开头"
+        )
+    slug = stem.lower()
+    if ".." in slug or slug in {".", ".."}:
+        raise PrivacyModelValidationError("模型名称包含路径穿越")
+    return raw, slug
+
+
+def _validate_model_id(model_id: str) -> str:
+    raw = str(model_id or "").strip()
+    if (
+        not raw
+        or ".." in raw
+        or "/" in raw
+        or "\\" in raw
+        or "\x00" in raw
+        or not MODEL_ID_RE.fullmatch(raw)
+    ):
+        raise PrivacyModelValidationError("模型 id 非法")
+    return raw
+
+
+def _models_root() -> Path:
+    return privacy_models_dir().resolve()
+
+
+def _registry_path() -> Path:
+    return privacy_models_dir() / "models.json"
+
+
+def _safe_relative_model_path(kind: str, filename: str) -> str:
+    if kind not in MODEL_KINDS:
+        raise PrivacyModelValidationError("模型类型必须是 seg 或 bbox")
+    name = str(filename or "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+        raise PrivacyModelValidationError("模型文件名非法")
+    return f"{kind}/{name}"
+
+
+def _resolve_model_path(entry: dict[str, Any]) -> Path:
+    root = _models_root()
+    kind = str(entry.get("kind") or "")
+    filename = str(entry.get("filename") or "")
+    if kind not in MODEL_KINDS:
+        raise PrivacyModelValidationError("模型类型非法")
+    relative = str(
+        entry.get("relativePath") or _safe_relative_model_path(kind, filename)
+    )
+    rel_path = Path(relative)
+    if (
+        rel_path.is_absolute()
+        or "\\" in relative
+        or "\x00" in relative
+        or any(part in {"", ".."} for part in rel_path.parts)
+        or rel_path.parts != (kind, filename)
+    ):
+        raise PrivacyModelValidationError("模型路径非法")
+    candidate = root / rel_path
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError as exc:
+        raise PrivacyModelValidationError("模型路径无法解析") from exc
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise PrivacyModelValidationError("模型路径超出模型目录") from exc
+    if resolved == root:
+        raise PrivacyModelValidationError("模型路径非法")
+    return candidate
+
+
+def _default_registry() -> dict[str, Any]:
+    return {
+        "schema": REGISTRY_SCHEMA,
+        "updatedAt": None,
+        "models": [],
+        "deletedIds": [],
+    }
+
+
+def _load_registry_unlocked() -> dict[str, Any]:
+    path = _registry_path()
+    if not path.is_file():
+        return _default_registry()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _default_registry()
+    if not isinstance(data, dict):
+        return _default_registry()
+    models = data.get("models")
+    cleaned: list[dict[str, Any]] = []
+    if isinstance(models, list):
+        for item in models:
+            if (
+                isinstance(item, dict)
+                and item.get("id")
+                and item.get("kind") in MODEL_KINDS
+                and item.get("filename")
+            ):
+                cleaned.append(dict(item))
+    deleted = data.get("deletedIds")
+    deleted_ids = (
+        [str(item) for item in deleted if item] if isinstance(deleted, list) else []
+    )
+    return {
+        "schema": REGISTRY_SCHEMA,
+        "updatedAt": data.get("updatedAt"),
+        "models": cleaned,
+        "deletedIds": deleted_ids[-200:],
+    }
+
+
+def _save_registry_unlocked(registry: dict[str, Any]) -> None:
+    registry["schema"] = REGISTRY_SCHEMA
+    registry["updatedAt"] = _iso_now()
+    registry["models"] = list(registry.get("models") or [])
+    registry["deletedIds"] = list(registry.get("deletedIds") or [])[-200:]
+    try:
+        _atomic_write_json(_registry_path(), registry)
+    except OSError as exc:
+        raise PrivacyModelUnavailableError(f"模型注册表写入失败：{exc}") from exc
+
+
+def _ensure_registry_initialized() -> None:
+    with _REGISTRY_LOCK:
+        if _registry_path().exists():
+            return
+        registry = _default_registry()
+        entries: list[dict[str, Any]] = []
+        for spec in BBOX_MODEL_SPECS:
+            entry = _builtin_entry(spec)
+            ok, _reason = verify_bbox_model(spec)
+            entry["verified"] = ok
+            if ok:
+                entry["downloadedAt"] = (
+                    _iso_from_mtime(_bbox_model_path(spec)) or _iso_now()
+                )
+            entries.append(entry)
+        registry["models"] = entries
+        _save_registry_unlocked(registry)
+
+
+def _builtin_model_id(spec: dict[str, Any]) -> str:
+    name = str(spec.get("name") or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9._-]+", "-", name).strip("-") or "model"
+    return f"bbox_{slug}"
+
+
+def _builtin_entry(spec: dict[str, Any]) -> dict[str, Any]:
+    filename = str(spec["filename"])
+    return {
+        "id": _builtin_model_id(spec),
+        "name": str(spec.get("name") or Path(filename).stem),
+        "label": str(spec.get("label") or spec.get("name") or filename),
+        "kind": "bbox",
+        "filename": filename,
+        "relativePath": f"bbox/{filename}",
+        "sourceUrl": _bbox_model_url(spec),
+        "sha256": str(spec.get("sha256") or "").lower(),
+        "size": int(spec["size"]) if spec.get("size") else None,
+        "downloadedAt": None,
+        "verified": False,
+        "active": False,
+        "builtin": True,
+        "registered": True,
+        "repoId": str(spec.get("repo_id") or ""),
+        "revision": str(spec.get("revision") or ""),
+        "repoPath": str(spec.get("repo_path") or ""),
+    }
+
+
+def _builtin_spec_for_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
+    for spec in BBOX_MODEL_SPECS:
+        if _builtin_model_id(spec) == entry.get("id"):
+            return spec
+    for spec in BBOX_MODEL_SPECS:
+        if str(spec.get("filename") or "") == str(entry.get("filename") or ""):
+            return spec
+    return None
+
+
+def _effective_entries_unlocked(
+    registry: dict[str, Any] | None = None,
+    *,
+    include_discovered: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    reg = registry if registry is not None else _load_registry_unlocked()
+    persisted = {
+        str(item["id"]): dict(item) for item in reg.get("models") or []
+    }
+    entries: list[dict[str, Any]] = []
+    for spec in BBOX_MODEL_SPECS:
+        entry = _builtin_entry(spec)
+        saved = persisted.pop(entry["id"], None)
+        if saved:
+            entry["active"] = bool(saved.get("active"))
+            for key in ("downloadedAt", "createdAt", "updatedAt"):
+                if saved.get(key):
+                    entry[key] = saved[key]
+        entries.append(entry)
+    for entry in persisted.values():
+        entry["kind"] = str(entry.get("kind") or "")
+        entry["filename"] = str(entry.get("filename") or "")
+        entry["relativePath"] = str(
+            entry.get("relativePath")
+            or f"{entry['kind']}/{entry['filename']}"
+        )
+        entry.setdefault("name", entry["id"])
+        entry.setdefault("label", entry.get("name") or entry["id"])
+        entry.setdefault("sourceUrl", "")
+        entry.setdefault("sha256", "")
+        entry.setdefault("size", None)
+        entry.setdefault("downloadedAt", None)
+        entry.setdefault("verified", False)
+        entry.setdefault("active", False)
+        entry.setdefault("builtin", False)
+        entry.setdefault("registered", True)
+        entries.append(entry)
+    if include_discovered:
+        known_paths: set[str] = set()
+        for entry in entries:
+            try:
+                known_paths.add(str(_resolve_model_path(entry)))
+            except PrivacyModelValidationError:
+                continue
+        existing_ids = {str(entry.get("id")) for entry in entries}
+        root = _models_root()
+        for kind in MODEL_KINDS:
+            directory = root / kind
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.pt")):
+                if not path.is_file() or path.name.startswith("."):
+                    continue
+                try:
+                    resolved = path.resolve(strict=False)
+                    resolved.relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                if str(path) in known_paths or str(resolved) in known_paths:
+                    continue
+                known_paths.add(str(path))
+                stem = path.stem
+                slug = (
+                    re.sub(r"[^a-z0-9._-]+", "-", stem.lower()).strip("-")
+                    or "model"
+                )
+                model_id = f"{kind}_{slug}"
+                suffix = 2
+                while model_id in existing_ids:
+                    model_id = f"{kind}_{slug}-{suffix}"
+                    suffix += 1
+                existing_ids.add(model_id)
+                entries.append(
+                    {
+                        "id": model_id,
+                        "name": stem,
+                        "label": stem,
+                        "kind": kind,
+                        "filename": path.name,
+                        "relativePath": f"{kind}/{path.name}",
+                        "sourceUrl": "",
+                        "sha256": "",
+                        "size": None,
+                        "downloadedAt": _iso_from_mtime(path),
+                        "verified": False,
+                        "active": False,
+                        "builtin": False,
+                        "registered": False,
+                    }
+                )
+    return entries, reg
+
+
+def _verify_model_entry(
+    entry: dict[str, Any],
+) -> tuple[bool, str, int | None, str | None, Path | None]:
+    try:
+        path = _resolve_model_path(entry)
+    except PrivacyModelValidationError as exc:
+        return False, str(exc), None, None, None
+    if not path.is_file():
+        return False, "模型文件不存在", None, None, path
+    try:
+        actual_size = path.stat().st_size
+    except OSError as exc:
+        return False, f"无法读取模型文件：{exc}", None, None, path
+    if actual_size <= 0:
+        return False, "模型文件为空", actual_size, None, path
+    expected_size = entry.get("size")
+    if expected_size is not None:
+        try:
+            expected_int = int(expected_size)
+        except (TypeError, ValueError):
+            expected_int = None
+        if expected_int is not None and actual_size != expected_int:
+            return (
+                False,
+                f"大小不匹配（期望 {expected_int}，实际 {actual_size}）",
+                actual_size,
+                None,
+                path,
+            )
+    expected_sha = str(entry.get("sha256") or "").strip().lower()
+    try:
+        actual_sha = sha256_file(path)
+    except OSError as exc:
+        return False, f"无法校验模型文件：{exc}", actual_size, None, path
+    if expected_sha and actual_sha != expected_sha:
+        return False, "SHA-256 校验失败", actual_size, actual_sha, path
+    return True, "", actual_size, actual_sha, path
+
+
+def _active_bbox_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        entry
+        for entry in entries
+        if entry.get("kind") == "bbox" and entry.get("active")
+    ]
+
+
+def _effective_bbox_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    active = _active_bbox_entries(entries)
+    if active:
+        return active
+    return [
+        entry
+        for entry in entries
+        if entry.get("kind") == "bbox" and entry.get("builtin")
+    ]
+
+
+def _active_seg_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        entry
+        for entry in entries
+        if entry.get("kind") == "seg" and entry.get("active")
+    ]
+
+
+def _model_version(
+    entry: dict[str, Any], verified: bool, actual_sha: str | None
+) -> str | None:
+    if not verified:
+        return None
+    sha = str(entry.get("sha256") or actual_sha or "")
+    if entry.get("kind") == "bbox" and entry.get("builtin"):
+        repo_id = str(entry.get("repoId") or "")
+        revision = str(entry.get("revision") or "")
+        repo_path = str(entry.get("repoPath") or "")
+        if repo_id and revision and repo_path:
+            return f"{repo_id}@{revision}#{repo_path}"
+    return f"local:{entry.get('filename') or ''}@{sha[:12]}"
+
+
+def _model_public_payload(entry: dict[str, Any]) -> dict[str, Any]:
+    ok, reason, actual_size, actual_sha, path = _verify_model_entry(entry)
+    exists = bool(path is not None and path.is_file())
+    expected_size = entry.get("size")
+    try:
+        size_value = int(expected_size) if expected_size is not None else actual_size
+    except (TypeError, ValueError):
+        size_value = actual_size
+    sha = str(entry.get("sha256") or "").lower() or (actual_sha or "")
+    source_url = str(entry.get("sourceUrl") or "")
+    return {
+        "id": str(entry.get("id") or ""),
+        "name": str(entry.get("name") or entry.get("id") or ""),
+        "label": str(
+            entry.get("label") or entry.get("name") or entry.get("id") or ""
+        ),
+        "kind": str(entry.get("kind") or ""),
+        "filename": str(entry.get("filename") or ""),
+        "relativePath": str(
+            entry.get("relativePath")
+            or f"{entry.get('kind')}/{entry.get('filename')}"
+        ),
+        "path": str(path) if path is not None else None,
+        "sourceUrl": _redact_url(source_url) if source_url else "",
+        "sha256": sha,
+        "actualSha256": actual_sha or "",
+        "size": size_value,
+        "actualSize": actual_size,
+        "downloadedAt": entry.get("downloadedAt")
+        or (_iso_from_mtime(path) if exists and path is not None else None),
+        "verified": ok,
+        "available": ok,
+        "exists": exists,
+        "active": bool(entry.get("active")),
+        "builtin": bool(entry.get("builtin")),
+        "registered": bool(entry.get("builtin") or entry.get("registered", True)),
+        "error": "" if ok else reason,
+        "version": _model_version(entry, ok, actual_sha),
+    }
+
+
+def _stored_entry_from_effective(
+    entry: dict[str, Any],
+    *,
+    actual_size: int | None = None,
+    actual_sha: str | None = None,
+    registered: bool = True,
+) -> dict[str, Any]:
+    stored: dict[str, Any] = {
+        "id": str(entry["id"]),
+        "name": str(entry.get("name") or entry["id"]),
+        "label": str(entry.get("label") or entry.get("name") or entry["id"]),
+        "kind": str(entry["kind"]),
+        "filename": str(entry.get("filename") or ""),
+        "relativePath": str(
+            entry.get("relativePath")
+            or f"{entry['kind']}/{entry.get('filename')}"
+        ),
+        "sourceUrl": str(entry.get("sourceUrl") or ""),
+        "sha256": str(entry.get("sha256") or actual_sha or "").lower(),
+        "size": entry.get("size")
+        if entry.get("size") is not None
+        else actual_size,
+        "downloadedAt": entry.get("downloadedAt"),
+        "verified": bool(entry.get("verified")),
+        "active": bool(entry.get("active")),
+        "builtin": bool(entry.get("builtin")),
+        "registered": bool(registered),
+        "createdAt": entry.get("createdAt"),
+        "updatedAt": entry.get("updatedAt"),
+    }
+    for key in ("repoId", "revision", "repoPath"):
+        if entry.get(key):
+            stored[key] = entry[key]
+    return stored
+
+
+def _record_builtin_download(spec: dict[str, Any]) -> None:
+    entry = _builtin_entry(spec)
+    now = _iso_now()
+    with _REGISTRY_LOCK:
+        registry = _load_registry_unlocked()
+        existing = next(
+            (
+                item
+                for item in registry.get("models") or []
+                if item.get("id") == entry["id"]
+            ),
+            None,
+        )
+        if existing:
+            entry["active"] = bool(existing.get("active"))
+            entry["createdAt"] = existing.get("createdAt") or now
+            entry["downloadedAt"] = existing.get("downloadedAt") or now
+        else:
+            entry["createdAt"] = now
+            entry["downloadedAt"] = now
+        entry["verified"] = True
+        entry["registered"] = True
+        entry["updatedAt"] = now
+        registry["models"] = [
+            item
+            for item in registry.get("models") or []
+            if item.get("id") != entry["id"]
+        ]
+        registry["models"].append(entry)
+        registry["deletedIds"] = [
+            item
+            for item in registry.get("deletedIds") or []
+            if item != entry["id"]
+        ]
+        _save_registry_unlocked(registry)
+
+
+def _active_job_for_path_unlocked(
+    path: Path, *, model_id: str = "", active_flag: bool = False
+) -> str | None:
+    try:
+        target = str(path.resolve(strict=False))
+    except OSError:
+        target = str(path)
+    with _JOB_LOCK:
+        for job_id, job in _JOBS.items():
+            if job.get("status") not in ACTIVE_STATUSES:
+                continue
+            model = job.get("model") or {}
+            candidates: list[dict[str, Any]] = []
+            seg = model.get("seg")
+            if isinstance(seg, dict):
+                candidates.append(seg)
+            for item in model.get("bbox") or []:
+                if isinstance(item, dict):
+                    candidates.append(item)
+            if model_id:
+                for candidate in candidates:
+                    if candidate.get("id") == model_id:
+                        return str(job_id)
+            for candidate in candidates:
+                candidate_path = candidate.get("path")
+                if not candidate_path:
+                    continue
+                try:
+                    resolved = str(Path(str(candidate_path)).resolve(strict=False))
+                except OSError:
+                    resolved = str(candidate_path)
+                if resolved == target:
+                    return str(job_id)
+            if active_flag and not candidates:
+                return str(job_id)
+    return None
+
+
+def _active_job_for_model_unlocked(entry: dict[str, Any]) -> str | None:
+    try:
+        path = _resolve_model_path(entry)
+    except PrivacyModelValidationError:
+        path = _models_root() / str(entry.get("relativePath") or "")
+    return _active_job_for_path_unlocked(
+        path,
+        model_id=str(entry.get("id") or ""),
+        active_flag=bool(entry.get("active")),
+    )
+
+
 def _download_lock_for(path: Path) -> threading.Lock:
     key = str(path)
     with _DOWNLOAD_LOCKS_LOCK:
@@ -206,8 +887,9 @@ def _missing_models_message(missing: list[str]) -> str:
     return (
         f"隐私检测模型缺失或校验失败：{detail}。"
         f"请调用 POST /api/privacy-detection/models/download 下载固定版本 "
-        f"（{BBOX_REPO_ID}@{BBOX_REVISION}），或手动将权重放入 "
-        f"{privacy_models_dir() / 'bbox'}；也可用 LATENT_FORGE_PRIVACY_SEG_MODEL "
+        f"（{BBOX_REPO_ID}@{BBOX_REVISION}），或通过模型管理接口下载/激活模型；"
+        f"也可手动将权重放入 {privacy_models_dir() / 'bbox'} 或 "
+        f"{privacy_models_dir() / 'seg'}；也可用 LATENT_FORGE_PRIVACY_SEG_MODEL "
         f"指向本地实例分割权重。"
     )
 
@@ -219,10 +901,15 @@ def _stream_download(
     expected_size: int | None,
     expected_sha256: str | None,
     cancel_event: threading.Event | None,
-    timeout: tuple[float, float] = (10.0, 120.0),
-) -> None:
+    timeout: tuple[float, float] = MODEL_DOWNLOAD_TIMEOUT,
+    max_bytes: int | None = MAX_MODEL_DOWNLOAD_BYTES,
+    max_seconds: float | None = MODEL_DOWNLOAD_MAX_SECONDS,
+    redacted_url: str | None = None,
+) -> tuple[int, str]:
+    display_url = redacted_url if redacted_url is not None else _redact_url(url)
     hasher = hashlib.sha256()
     total = 0
+    started = time.monotonic()
     response = None
     try:
         response = _http_get(
@@ -233,33 +920,83 @@ def _stream_download(
         )
         status = int(getattr(response, "status_code", 200))
         if status != 200:
-            raise PrivacyModelUnavailableError(f"下载失败：HTTP {status}（{url}）")
+            raise PrivacyModelUnavailableError(
+                f"下载失败：HTTP {status}（{display_url}）"
+            )
+        final_url = getattr(response, "url", None)
+        if final_url:
+            try:
+                final_scheme = urlsplit(str(final_url)).scheme.lower()
+            except ValueError:
+                final_scheme = ""
+            if final_scheme and final_scheme not in {"http", "https"}:
+                raise PrivacyModelUnavailableError(
+                    f"下载重定向到不支持的协议（{final_scheme}）"
+                )
+        if (
+            max_seconds is not None
+            and time.monotonic() - started > max_seconds
+        ):
+            raise PrivacyModelUnavailableError("模型下载超时")
+        headers = getattr(response, "headers", None) or {}
+        content_length = headers.get("Content-Length") or headers.get("content-length")
+        if content_length is not None and max_bytes is not None:
+            try:
+                declared = int(content_length)
+            except (TypeError, ValueError):
+                declared = None
+            if declared is not None and declared > max_bytes:
+                raise PrivacyModelVerificationError(
+                    f"下载文件过大（{declared} > {max_bytes} 字节）"
+                )
         with open(part_path, "wb") as handle:
-            for chunk in response.iter_content(chunk_size=1024 * 1024):
+            for chunk in response.iter_content(
+                chunk_size=MODEL_DOWNLOAD_CHUNK_SIZE
+            ):
                 if cancel_event is not None and cancel_event.is_set():
                     raise PrivacyDetectionCanceled("模型下载已取消")
+                if (
+                    max_seconds is not None
+                    and time.monotonic() - started > max_seconds
+                ):
+                    raise PrivacyModelUnavailableError("模型下载超时")
                 if not chunk:
                     continue
+                total += len(chunk)
+                if max_bytes is not None and total > max_bytes:
+                    raise PrivacyModelVerificationError(
+                        f"下载文件超过大小限制（{max_bytes} 字节）"
+                    )
                 handle.write(chunk)
                 hasher.update(chunk)
-                total += len(chunk)
             handle.flush()
             os.fsync(handle.fileno())
+        if total == 0:
+            raise PrivacyModelVerificationError("下载文件为空")
+        if (
+            max_seconds is not None
+            and time.monotonic() - started > max_seconds
+        ):
+            raise PrivacyModelUnavailableError("模型下载超时")
         if expected_size is not None and total != expected_size:
-            raise PrivacyModelUnavailableError(
+            raise PrivacyModelVerificationError(
                 f"下载文件大小不匹配（期望 {expected_size}，实际 {total}）"
             )
         digest = hasher.hexdigest()
         if expected_sha256 and digest != expected_sha256:
-            raise PrivacyModelUnavailableError(
+            raise PrivacyModelVerificationError(
                 f"下载文件 SHA-256 校验失败（期望 {expected_sha256[:12]}…，实际 {digest[:12]}…）"
             )
+        return total, digest
     except PrivacyDetectionCanceled:
         raise
     except PrivacyModelUnavailableError:
         raise
     except requests.RequestException as exc:
-        raise PrivacyModelUnavailableError(f"模型下载失败（网络错误）：{exc}") from exc
+        detail = _safe_exception_text(exc, url, display_url)
+        raise PrivacyModelUnavailableError(
+            f"模型下载失败（网络错误）：{detail}"
+        ) from exc
     except OSError as exc:
         raise PrivacyModelUnavailableError(f"模型写入失败：{exc}") from exc
     finally:
@@ -281,23 +1018,27 @@ def download_bbox_model(
     with _download_lock_for(target):
         ok, _reason = verify_bbox_model(spec, target)
         if ok:
+            _record_builtin_download(spec)
             return target
         part = target.with_name(
             f".{target.name}.{os.getpid()}.{threading.get_ident()}.part"
         )
         try:
+            url = _bbox_model_url(spec)
             _stream_download(
-                _bbox_model_url(spec),
+                url,
                 part,
                 expected_size=int(spec["size"]) if spec.get("size") else None,
                 expected_sha256=str(spec.get("sha256") or "") or None,
                 cancel_event=cancel_event,
+                redacted_url=_redact_url(url),
             )
             os.replace(part, target)
             try:
                 os.chmod(target, 0o600)
             except OSError:
                 pass
+            _record_builtin_download(spec)
         finally:
             if part.exists():
                 try:
@@ -317,11 +1058,14 @@ def download_bbox_models() -> dict[str, Any]:
         try:
             if not was_valid:
                 target = download_bbox_model(spec)
+            else:
+                _record_builtin_download(spec)
         except PrivacyModelUnavailableError as exc:
             errors.append(f"{spec['filename']}：{exc}")
             continue
         models.append(
             {
+                "id": _builtin_model_id(spec),
                 "name": spec["name"],
                 "label": spec.get("label") or spec["name"],
                 "path": str(target),
@@ -343,8 +1087,415 @@ def download_bbox_models() -> dict[str, Any]:
     }
 
 
+def download_model_from_url(
+    *,
+    name: str,
+    url: str,
+    kind: str,
+    sha256: str | None = None,
+    replace: bool = False,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Download a model from http/https into the managed cache atomically."""
+    kind_norm = str(kind or "").strip().lower()
+    if kind_norm not in MODEL_KINDS:
+        raise PrivacyModelValidationError("模型类型必须是 seg 或 bbox")
+    raw_name, slug = _normalize_model_name(name)
+    validated_url = _validate_model_url(url)
+    expected_sha: str | None = None
+    if sha256 is not None and str(sha256).strip():
+        candidate = str(sha256).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", candidate):
+            raise PrivacyModelValidationError("sha256 必须是 64 位十六进制字符串")
+        expected_sha = candidate
+    model_id = f"{kind_norm}_{slug}"
+    builtin_spec = (
+        _builtin_spec_for_entry({"id": model_id})
+        if kind_norm == "bbox"
+        else None
+    )
+    is_builtin_url = bool(
+        builtin_spec is not None
+        and validated_url == _bbox_model_url(builtin_spec)
+    )
+    if is_builtin_url:
+        spec_sha = str(builtin_spec.get("sha256") or "").lower()
+        if expected_sha and spec_sha and expected_sha != spec_sha:
+            raise PrivacyModelValidationError(
+                "内置模型的 sha256 与固定版本不一致"
+            )
+        if not expected_sha and spec_sha:
+            expected_sha = spec_sha
+        filename = str(builtin_spec["filename"])
+        expected_size = (
+            int(builtin_spec["size"]) if builtin_spec.get("size") else None
+        )
+    else:
+        filename = f"{slug}.pt"
+        expected_size = None
+    relative = _safe_relative_model_path(kind_norm, filename)
+    target = _resolve_model_path(
+        {"kind": kind_norm, "filename": filename, "relativePath": relative}
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    display_url = _redact_url(validated_url)
+
+    with _download_lock_for(target):
+        existing: dict[str, Any] | None = None
+        with _REGISTRY_LOCK:
+            entries, registry = _effective_entries_unlocked()
+            existing = next(
+                (entry for entry in entries if entry.get("id") == model_id),
+                None,
+            )
+            path_owner = next(
+                (
+                    entry
+                    for entry in entries
+                    if entry.get("id") != model_id
+                    and str(entry.get("relativePath") or "")
+                    == relative
+                ),
+                None,
+            )
+            if path_owner is not None:
+                raise PrivacyModelExistsError(
+                    f"目标模型文件 {relative} 已由模型 {path_owner.get('id')} 管理"
+                )
+            if existing is not None:
+                same_source = (
+                    str(existing.get("sourceUrl") or "") == validated_url
+                )
+                existing_ok, _reason, _size, existing_sha, _path = (
+                    _verify_model_entry(existing)
+                )
+                if existing.get("builtin") and replace:
+                    if existing_ok or not same_source:
+                        raise PrivacyModelExistsError(
+                            "内置模型不能通过 replace 覆盖；请先删除后使用固定 URL 重新下载"
+                        )
+                if not replace:
+                    existing_digest = str(
+                        existing.get("sha256") or existing_sha or ""
+                    ).lower()
+                    expected_matches = (
+                        expected_sha is None
+                        or existing_digest == expected_sha
+                    )
+                    if existing_ok and same_source and expected_matches:
+                        public = _model_public_payload(existing)
+                        return {
+                            "ok": True,
+                            "downloaded": False,
+                            "model": public,
+                            "models": [public],
+                            "cacheDir": str(privacy_models_dir()),
+                        }
+                    if target.exists() or not same_source:
+                        raise PrivacyModelExistsError(
+                            f"模型 {model_id} 已存在；如需替换请显式传入 replace=true"
+                        )
+                job_id = _active_job_for_model_unlocked(existing)
+                if job_id:
+                    raise PrivacyModelInUseError(
+                        f"模型 {model_id} 正被活跃检测任务 {job_id} 使用，无法替换"
+                    )
+            elif target.exists() and not replace:
+                raise PrivacyModelExistsError(
+                    f"目标模型文件已存在：{relative}；如需替换请显式传入 replace=true"
+                )
+            elif target.exists() and replace:
+                job_id = _active_job_for_path_unlocked(target, model_id=model_id)
+                if job_id:
+                    raise PrivacyModelInUseError(
+                        f"模型 {model_id} 正被活跃检测任务 {job_id} 使用，无法替换"
+                    )
+
+        part = target.with_name(
+            f".{target.name}.{os.getpid()}.{threading.get_ident()}.part"
+        )
+        try:
+            actual_size, actual_sha = _stream_download(
+                validated_url,
+                part,
+                expected_size=expected_size,
+                expected_sha256=expected_sha,
+                cancel_event=cancel_event,
+                timeout=MODEL_DOWNLOAD_TIMEOUT,
+                max_bytes=MAX_MODEL_DOWNLOAD_BYTES,
+                max_seconds=MODEL_DOWNLOAD_MAX_SECONDS,
+                redacted_url=display_url,
+            )
+            with _REGISTRY_LOCK:
+                registry = _load_registry_unlocked()
+                current_entry = next(
+                    (
+                        item
+                        for item in registry.get("models") or []
+                        if item.get("id") == model_id
+                    ),
+                    None,
+                )
+                if current_entry is not None and not replace:
+                    raise PrivacyModelExistsError(
+                        f"模型 {model_id} 已存在；如需替换请显式传入 replace=true"
+                    )
+                job_id = _active_job_for_path_unlocked(
+                    target, model_id=model_id
+                )
+                if job_id:
+                    raise PrivacyModelInUseError(
+                        f"模型 {model_id} 正被活跃检测任务 {job_id} 使用，无法替换"
+                    )
+                if target.exists() and not replace:
+                    raise PrivacyModelExistsError(
+                        f"目标模型文件已存在：{relative}；如需替换请显式传入 replace=true"
+                    )
+                os.replace(part, target)
+                try:
+                    os.chmod(target, 0o600)
+                except OSError:
+                    pass
+                now = _iso_now()
+                active_value = bool(
+                    current_entry.get("active")
+                    if current_entry is not None
+                    else (existing.get("active") if existing else False)
+                )
+                created_at = (
+                    (current_entry.get("createdAt") if current_entry else None)
+                    or (existing.get("createdAt") if existing else None)
+                    or now
+                )
+                entry = {
+                    "id": model_id,
+                    "name": raw_name,
+                    "label": raw_name,
+                    "kind": kind_norm,
+                    "filename": filename,
+                    "relativePath": relative,
+                    "sourceUrl": validated_url,
+                    "sha256": expected_sha or actual_sha,
+                    "size": actual_size,
+                    "downloadedAt": now,
+                    "verified": True,
+                    "active": active_value,
+                    "builtin": is_builtin_url,
+                    "registered": True,
+                    "createdAt": created_at,
+                    "updatedAt": now,
+                }
+                if is_builtin_url and builtin_spec is not None:
+                    entry["repoId"] = str(builtin_spec.get("repo_id") or "")
+                    entry["revision"] = str(builtin_spec.get("revision") or "")
+                    entry["repoPath"] = str(builtin_spec.get("repo_path") or "")
+                registry["models"] = [
+                    item
+                    for item in registry.get("models") or []
+                    if item.get("id") != model_id
+                ]
+                registry["models"].append(entry)
+                registry["deletedIds"] = [
+                    item
+                    for item in registry.get("deletedIds") or []
+                    if item != model_id
+                ]
+                _save_registry_unlocked(registry)
+        finally:
+            if part.exists():
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+
+    public = _model_public_payload(entry)
+    return {
+        "ok": True,
+        "downloaded": True,
+        "model": public,
+        "models": [public],
+        "cacheDir": str(privacy_models_dir()),
+    }
+
+
+def set_model_active(model_id: str, *, active: bool) -> dict[str, Any]:
+    """Activate or deactivate a managed model (single active seg, multi bbox)."""
+    mid = _validate_model_id(model_id)
+    with _REGISTRY_LOCK:
+        entries, registry = _effective_entries_unlocked()
+        entry = next((item for item in entries if item.get("id") == mid), None)
+        if entry is None:
+            raise PrivacyModelNotFoundError(f"模型不存在：{mid}")
+        ok, reason, actual_size, actual_sha, path = _verify_model_entry(entry)
+        if active and not ok:
+            raise PrivacyModelUnavailableError(
+                f"模型 {mid} 不可用，无法激活：{reason}"
+            )
+        stored = _stored_entry_from_effective(
+            entry,
+            actual_size=actual_size,
+            actual_sha=actual_sha,
+            registered=True,
+        )
+        now = _iso_now()
+        stored["active"] = bool(active)
+        stored["verified"] = ok
+        stored["createdAt"] = stored.get("createdAt") or now
+        stored["updatedAt"] = now
+        if not stored.get("downloadedAt"):
+            stored["downloadedAt"] = entry.get("downloadedAt") or (
+                _iso_from_mtime(path) if path is not None else None
+            )
+        models = [
+            item
+            for item in registry.get("models") or []
+            if item.get("id") != mid
+        ]
+        if entry.get("kind") == "seg" and active:
+            for other in models:
+                if other.get("kind") == "seg":
+                    other["active"] = False
+        models.append(stored)
+        registry["models"] = models
+        registry["deletedIds"] = [
+            item
+            for item in registry.get("deletedIds") or []
+            if item != mid
+        ]
+        _save_registry_unlocked(registry)
+    return {
+        "ok": True,
+        "active": bool(active),
+        "model": _model_public_payload(stored),
+        "cacheDir": str(privacy_models_dir()),
+    }
+
+
+def delete_model(model_id: str) -> dict[str, Any]:
+    """Delete a managed model file and registry entry; refuse active jobs."""
+    mid = _validate_model_id(model_id)
+    with _REGISTRY_LOCK:
+        entries, registry = _effective_entries_unlocked()
+        entry = next((item for item in entries if item.get("id") == mid), None)
+        if entry is None:
+            if mid in {str(item) for item in registry.get("deletedIds") or []}:
+                return {
+                    "ok": True,
+                    "deleted": False,
+                    "id": mid,
+                    "message": "模型已删除",
+                }
+            raise PrivacyModelNotFoundError(f"模型不存在：{mid}")
+        job_id = _active_job_for_model_unlocked(entry)
+        if job_id:
+            raise PrivacyModelInUseError(
+                f"模型 {mid} 正被活跃检测任务 {job_id} 使用，无法删除；"
+                "请先取消或等待任务完成"
+            )
+        try:
+            target = _resolve_model_path(entry)
+        except PrivacyModelValidationError as exc:
+            raise PrivacyModelValidationError(
+                f"拒绝删除模型目录外的文件：{exc}"
+            ) from exc
+        deleted_file = False
+        if target.is_symlink() or target.is_file():
+            try:
+                target.unlink()
+                deleted_file = True
+            except OSError as exc:
+                raise PrivacyModelUnavailableError(
+                    f"删除模型文件失败：{exc}"
+                ) from exc
+        elif target.exists():
+            raise PrivacyModelValidationError("模型路径不是普通文件，拒绝删除")
+        before = len(registry.get("models") or [])
+        registry["models"] = [
+            item
+            for item in registry.get("models") or []
+            if item.get("id") != mid
+        ]
+        removed_entry = len(registry["models"]) != before
+        deleted_ids = [
+            str(item) for item in registry.get("deletedIds") or [] if item
+        ]
+        if mid not in deleted_ids:
+            deleted_ids.append(mid)
+        registry["deletedIds"] = deleted_ids[-200:]
+        _save_registry_unlocked(registry)
+        return {
+            "ok": True,
+            "deleted": deleted_file or removed_entry,
+            "id": mid,
+            "file": str(target),
+            "kind": entry.get("kind"),
+            "name": entry.get("name"),
+            "cacheDir": str(privacy_models_dir()),
+        }
+
+
+def redownload_model(model_id: str) -> dict[str, Any]:
+    """Re-download a missing or corrupt managed model from its source URL."""
+    mid = _validate_model_id(model_id)
+    entries, _registry = _effective_entries_unlocked()
+    entry = next((item for item in entries if item.get("id") == mid), None)
+    if entry is None:
+        raise PrivacyModelNotFoundError(f"模型不存在：{mid}")
+    job_id = _active_job_for_model_unlocked(entry)
+    if job_id:
+        raise PrivacyModelInUseError(
+            f"模型 {mid} 正被活跃检测任务 {job_id} 使用，无法重新下载；"
+            "请先取消或等待任务完成"
+        )
+    ok, _reason, _size, _sha, _path = _verify_model_entry(entry)
+    if ok:
+        public = _model_public_payload(entry)
+        return {
+            "ok": True,
+            "downloaded": False,
+            "model": public,
+            "models": [public],
+            "cacheDir": str(privacy_models_dir()),
+        }
+    if entry.get("builtin"):
+        spec = _builtin_spec_for_entry(entry)
+        if spec is None:
+            raise PrivacyModelUnavailableError("内置模型配置缺失")
+        download_bbox_model(spec)
+        refreshed_entries, _ = _effective_entries_unlocked()
+        refreshed = next(
+            (item for item in refreshed_entries if item.get("id") == mid),
+            entry,
+        )
+        public = _model_public_payload(refreshed)
+        return {
+            "ok": True,
+            "downloaded": True,
+            "model": public,
+            "models": [public],
+            "cacheDir": str(privacy_models_dir()),
+        }
+    source_url = str(entry.get("sourceUrl") or "").strip()
+    if not source_url:
+        raise PrivacyModelValidationError(
+            "该模型没有可重新下载的来源 URL；请通过 URL 重新下载"
+        )
+    return download_model_from_url(
+        name=str(entry.get("name") or mid),
+        url=source_url,
+        kind=str(entry["kind"]),
+        sha256=str(entry.get("sha256") or "") or None,
+        replace=True,
+    )
+
+
 def resolve_seg_model_path() -> tuple[Path | None, str]:
-    """Return (path, source). Env override wins; otherwise scan the seg cache."""
+    """Return (path, source). Active managed seg wins; then env; then cache."""
+    entries, _registry = _effective_entries_unlocked(include_discovered=False)
+    for entry in _active_seg_entries(entries):
+        ok, _reason, _size, _sha, path = _verify_model_entry(entry)
+        if ok and path is not None:
+            return path, "registry"
     env_path = os.environ.get("LATENT_FORGE_PRIVACY_SEG_MODEL", "").strip()
     if env_path:
         path = Path(env_path).expanduser().resolve()
@@ -362,21 +1513,51 @@ def resolve_seg_model_path() -> tuple[Path | None, str]:
 
 
 def _preflight_models() -> None:
+    entries, _registry = _effective_entries_unlocked(include_discovered=False)
     seg_path, _source = resolve_seg_model_path()
     if seg_path is not None and seg_path.is_file():
         return
     missing: list[str] = []
-    for spec in BBOX_MODEL_SPECS:
-        path = _bbox_model_path(spec)
-        ok, reason = verify_bbox_model(spec, path)
+    custom_missing = False
+    for entry in _effective_bbox_entries(entries):
+        ok, reason, _size, _sha, path = _verify_model_entry(entry)
         if not ok:
-            missing.append(f"{spec['filename']}（{reason}；缓存路径 {path}）")
+            if not entry.get("builtin"):
+                custom_missing = True
+            cache_path = path or (
+                _models_root()
+                / str(entry.get("relativePath") or entry.get("filename") or "")
+            )
+            missing.append(
+                f"{entry.get('filename')}（{reason}；缓存路径 {cache_path}）"
+            )
     if not missing:
         return
+    if custom_missing or not privacy_auto_download():
+        raise PrivacyModelUnavailableError(_missing_models_message(missing))
     if privacy_auto_download():
         # The worker downloads pinned weights off the request thread.
         return
-    raise PrivacyModelUnavailableError(_missing_models_message(missing))
+
+
+def _plan_bbox_entry(
+    entry: dict[str, Any], path: Path, actual_sha: str | None
+) -> dict[str, Any]:
+    version = _model_version(entry, True, actual_sha)
+    return {
+        "id": str(entry.get("id") or ""),
+        "name": str(entry.get("name") or entry.get("id") or "bbox"),
+        "label": str(
+            entry.get("label") or entry.get("name") or entry.get("id") or ""
+        ),
+        "path": str(path),
+        "version": version or "",
+        "revision": str(entry.get("revision") or ""),
+        "builtin": bool(entry.get("builtin")),
+        "sourceUrl": _redact_url(str(entry.get("sourceUrl") or ""))
+        if entry.get("sourceUrl")
+        else "",
+    }
 
 
 def resolve_model_plan(
@@ -386,81 +1567,166 @@ def resolve_model_plan(
     progress: Any = None,
 ) -> dict[str, Any]:
     """Resolve seg preference and bbox fallback weights without loading them."""
+    entries, _registry = _effective_entries_unlocked()
+    warnings: list[str] = []
+    for entry in _active_seg_entries(entries):
+        ok, reason, _size, _sha, _path = _verify_model_entry(entry)
+        if not ok:
+            warnings.append(
+                f"激活的分割模型 {entry.get('name') or entry.get('id')} 不可用：{reason}"
+            )
     seg_path, seg_source = resolve_seg_model_path()
     seg_available = bool(seg_path is not None and seg_path.is_file())
     seg_info: dict[str, Any] | None = None
     if seg_path is not None:
+        seg_entry: dict[str, Any] | None = None
+        seg_resolved = seg_path.resolve(strict=False)
+        for entry in entries:
+            if entry.get("kind") != "seg":
+                continue
+            try:
+                if (
+                    _resolve_model_path(entry).resolve(strict=False)
+                    == seg_resolved
+                ):
+                    seg_entry = entry
+                    break
+            except PrivacyModelValidationError:
+                continue
         seg_info = {
+            "id": str(seg_entry.get("id")) if seg_entry else None,
+            "name": str(
+                seg_entry.get("name") if seg_entry else seg_path.name
+            ),
+            "label": str(seg_entry.get("label") or "") if seg_entry else "",
             "path": str(seg_path),
             "source": seg_source,
             "available": seg_available,
+            "builtin": bool(seg_entry.get("builtin")) if seg_entry else False,
             "version": f"local:{seg_path.name}@{sha256_file(seg_path)[:12]}"
             if seg_available
             else None,
         }
 
-    warnings: list[str] = []
+    bbox_specs = _effective_bbox_entries(entries)
     bbox_entries: list[dict[str, Any]] = []
     missing: list[tuple[dict[str, Any], Path, str]] = []
-    for spec in BBOX_MODEL_SPECS:
-        path = _bbox_model_path(spec)
-        ok, reason = verify_bbox_model(spec, path)
+    for entry in bbox_specs:
+        ok, reason, _size, actual_sha, path = _verify_model_entry(entry)
+        target_path = path or (
+            _models_root()
+            / str(entry.get("relativePath") or entry.get("filename") or "")
+        )
         if ok:
             bbox_entries.append(
-                {
-                    "name": spec["name"],
-                    "label": spec.get("label") or spec["name"],
-                    "path": str(path),
-                    "version": f"{spec['repo_id']}@{spec['revision']}#{spec['repo_path']}",
-                    "revision": spec["revision"],
-                }
+                _plan_bbox_entry(entry, target_path, actual_sha)
             )
         else:
-            missing.append((spec, path, reason))
+            missing.append((entry, target_path, reason))
 
     if download and missing:
-        for spec, _path, _reason in missing:
+        remaining_missing: list[tuple[dict[str, Any], Path, str]] = []
+        for entry, path, reason in missing:
+            spec = (
+                _builtin_spec_for_entry(entry)
+                if entry.get("builtin")
+                else None
+            )
+            if spec is None:
+                remaining_missing.append((entry, path, reason))
+                continue
             if cancel_event is not None and cancel_event.is_set():
                 raise PrivacyDetectionCanceled("任务已取消")
             if progress:
-                progress({"stage": f"下载模型 {spec['filename']}", "percent": 0})
+                progress(
+                    {
+                        "stage": f"下载模型 {entry.get('filename')}",
+                        "percent": 0,
+                    }
+                )
             try:
                 final_path = download_bbox_model(spec, cancel_event=cancel_event)
             except PrivacyDetectionCanceled:
                 raise
             except PrivacyModelUnavailableError as exc:
-                warnings.append(f"{spec['filename']} 下载失败：{exc}")
+                warnings.append(
+                    f"{entry.get('filename')} 下载失败：{exc}"
+                )
+                remaining_missing.append((entry, path, reason))
                 continue
             bbox_entries.append(
-                {
-                    "name": spec["name"],
-                    "label": spec.get("label") or spec["name"],
-                    "path": str(final_path),
-                    "version": f"{spec['repo_id']}@{spec['revision']}#{spec['repo_path']}",
-                    "revision": spec["revision"],
-                }
+                _plan_bbox_entry(
+                    entry,
+                    final_path,
+                    sha256_file(final_path) if final_path.is_file() else None,
+                )
             )
+        missing = remaining_missing
 
-    if not seg_available and len(bbox_entries) < len(BBOX_MODEL_SPECS):
-        missing_desc = [f"{spec['filename']}（{reason}）" for spec, _path, reason in missing]
+    expected_count = len(bbox_specs)
+    if not seg_available and len(bbox_entries) < expected_count:
+        missing_desc = [
+            f"{entry.get('filename')}（{reason}）"
+            for entry, _path, reason in missing
+        ]
         missing_desc.extend(warnings)
         raise PrivacyModelUnavailableError(_missing_models_message(missing_desc))
 
-    fallback_available = len(bbox_entries) >= len(BBOX_MODEL_SPECS)
+    fallback_available = len(bbox_entries) >= expected_count
     if seg_available and not fallback_available:
         warnings.append("bbox 回退模型不完整；分割模型无结果时可能无法回退到 bbox")
 
     return {
         "seg": seg_info,
         "bbox": bbox_entries,
+        "bboxExpectedCount": expected_count,
         "fallbackAvailable": fallback_available,
         "warnings": warnings,
     }
 
 
 def model_status() -> dict[str, Any]:
+    _ensure_registry_initialized()
+    entries, _registry = _effective_entries_unlocked()
     seg_path, seg_source = resolve_seg_model_path()
     seg_available = bool(seg_path is not None and seg_path.is_file())
+    active_seg = _active_seg_entries(entries)
+    effective_bbox = _effective_bbox_entries(entries)
+    effective_bbox_ids = {str(entry.get("id")) for entry in effective_bbox}
+    effective_seg_id: str | None = None
+    if seg_path is not None:
+        seg_resolved = seg_path.resolve(strict=False)
+        for entry in entries:
+            if entry.get("kind") != "seg":
+                continue
+            try:
+                if (
+                    _resolve_model_path(entry).resolve(strict=False)
+                    == seg_resolved
+                ):
+                    effective_seg_id = str(entry.get("id"))
+                    break
+            except PrivacyModelValidationError:
+                continue
+    models_public: list[dict[str, Any]] = []
+    for entry in entries:
+        payload = _model_public_payload(entry)
+        payload["effective"] = bool(
+            (
+                entry.get("kind") == "seg"
+                and effective_seg_id is not None
+                and entry.get("id") == effective_seg_id
+            )
+            or (
+                entry.get("kind") == "bbox"
+                and str(entry.get("id")) in effective_bbox_ids
+            )
+        )
+        models_public.append(payload)
+    seg_entry = next(
+        (entry for entry in entries if entry.get("id") == effective_seg_id),
+        None,
+    )
     seg = {
         "configured": seg_path is not None,
         "source": seg_source,
@@ -469,35 +1735,65 @@ def model_status() -> dict[str, Any]:
         "version": f"local:{seg_path.name}@{sha256_file(seg_path)[:12]}"
         if seg_available
         else None,
+        "id": effective_seg_id,
+        "name": str(
+            seg_entry.get("name")
+            if seg_entry is not None
+            else (seg_path.name if seg_path is not None else "")
+        )
+        or None,
+        "activeModelId": str(active_seg[0].get("id")) if active_seg else None,
+        "effectiveModelId": effective_seg_id,
     }
     bbox: list[dict[str, Any]] = []
-    for spec in BBOX_MODEL_SPECS:
-        path = _bbox_model_path(spec)
-        ok, reason = verify_bbox_model(spec, path)
+    for entry in effective_bbox:
+        payload = _model_public_payload(entry)
         bbox.append(
             {
-                "name": spec["name"],
-                "label": spec.get("label") or spec["name"],
-                "path": str(path),
-                "url": _bbox_model_url(spec),
-                "repoId": spec["repo_id"],
-                "revision": spec["revision"],
-                "repoPath": spec["repo_path"],
-                "sha256": spec["sha256"],
-                "size": spec["size"],
-                "available": ok,
-                "error": "" if ok else reason,
-                "version": f"{spec['repo_id']}@{spec['revision']}#{spec['repo_path']}"
-                if ok
-                else None,
+                "id": payload["id"],
+                "name": payload["name"],
+                "label": payload["label"],
+                "kind": "bbox",
+                "path": payload["path"]
+                or str(
+                    _models_root()
+                    / str(
+                        entry.get("relativePath")
+                        or entry.get("filename")
+                        or ""
+                    )
+                ),
+                "url": _redact_url(str(entry.get("sourceUrl") or ""))
+                if entry.get("sourceUrl")
+                else "",
+                "repoId": str(entry.get("repoId") or ""),
+                "revision": str(entry.get("revision") or ""),
+                "repoPath": str(entry.get("repoPath") or ""),
+                "sha256": payload["sha256"],
+                "size": payload["size"],
+                "available": payload["available"],
+                "error": payload["error"],
+                "version": payload["version"],
+                "active": payload["active"],
+                "builtin": payload["builtin"],
             }
         )
     return {
+        "models": models_public,
         "seg": seg,
         "bbox": bbox,
+        "active": {
+            "seg": str(active_seg[0].get("id")) if active_seg else None,
+            "bbox": [
+                str(entry.get("id"))
+                for entry in entries
+                if entry.get("kind") == "bbox" and entry.get("active")
+            ],
+        },
         "cacheDir": str(privacy_models_dir()),
         "segDir": str(privacy_models_dir() / "seg"),
         "bboxDir": str(privacy_models_dir() / "bbox"),
+        "registryPath": str(_registry_path()),
         "device": privacy_device(),
         "autoDownload": privacy_auto_download(),
         "dependencies": {
@@ -1538,6 +2834,20 @@ def _run_job(job_id: str) -> None:
             return
 
         warnings = list(plan.get("warnings") or [])
+        with _JOB_LOCK:
+            job = _JOBS.get(job_id)
+            if job is not None:
+                job["model"] = {
+                    "seg": plan.get("seg")
+                    if plan.get("seg") and plan["seg"].get("available")
+                    else None,
+                    "bbox": copy.deepcopy(plan.get("bbox") or []),
+                    "device": device,
+                    "fallbackAvailable": bool(plan.get("fallbackAvailable")),
+                    "warnings": list(warnings),
+                }
+                job["updatedAt"] = _now_ms()
+                _persist_job_unlocked(job)
         seg_model: LoadedModel | None = None
         seg_info = plan.get("seg")
         if seg_info and seg_info.get("available"):
@@ -1547,7 +2857,7 @@ def _run_job(job_id: str) -> None:
                     Path(str(seg_info["path"])),
                     kind="seg",
                     device=device,
-                    label="",
+                    label=str(seg_info.get("label") or ""),
                 )
                 seg_info = {
                     **seg_info,
@@ -1585,6 +2895,14 @@ def _run_job(job_id: str) -> None:
             except PrivacyModelUnavailableError as exc:
                 warnings.append(str(exc))
                 continue
+            if not entry.get("builtin"):
+                try:
+                    digest = sha256_file(Path(str(entry["path"])))[:12]
+                    loaded.version = (
+                        f"local:{Path(str(entry['path'])).name}@{digest}"
+                    )
+                except OSError:
+                    pass
             bbox_models.append((entry, loaded))
             bbox_public.append(
                 {
@@ -1603,7 +2921,8 @@ def _run_job(job_id: str) -> None:
             "seg": seg_info if seg_info and seg_info.get("available") else None,
             "bbox": bbox_public,
             "device": device,
-            "fallbackAvailable": len(bbox_models) >= len(BBOX_MODEL_SPECS),
+            "fallbackAvailable": len(bbox_models)
+            >= int(plan.get("bboxExpectedCount") or len(BBOX_MODEL_SPECS)),
             "warnings": warnings,
         }
         seg_fallback_hint = ""

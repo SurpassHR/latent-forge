@@ -34,6 +34,19 @@ class PrivacyDetectionSaveIn(BaseModel):
     annotations: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class PrivacyModelDownloadIn(BaseModel):
+    name: str | None = None
+    url: str | None = None
+    kind: str | None = None
+    sha256: str | None = None
+    replace: bool = False
+    overwrite: bool = False
+
+
+class PrivacyModelPatchIn(BaseModel):
+    active: bool
+
+
 def _save_detections(
     body: PrivacyDetectionSaveIn, *, job_id: str = ""
 ) -> dict[str, Any]:
@@ -103,11 +116,81 @@ def get_model_status() -> dict[str, Any]:
 
 
 @router.post("/models/download")
-def download_models() -> dict[str, Any]:
+def download_models(body: PrivacyModelDownloadIn | None = None) -> dict[str, Any]:
     try:
-        return service.download_bbox_models()
+        if body is None or (
+            body.name is None and body.url is None and body.kind is None
+        ):
+            return service.download_bbox_models()
+        if not body.name or not body.url or not body.kind:
+            raise service.PrivacyModelValidationError(
+                "按链接下载模型需要同时提供 name、url、kind"
+            )
+        return service.download_model_from_url(
+            name=body.name,
+            url=body.url,
+            kind=body.kind,
+            sha256=body.sha256,
+            replace=bool(body.replace or body.overwrite),
+        )
+    except service.PrivacyModelExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.PrivacyModelInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.PrivacyModelVerificationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except service.PrivacyModelUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except service.PrivacyModelValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except service.PrivacyDetectionCanceled as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/models/{model_id}/download")
+def redownload_model(model_id: str) -> dict[str, Any]:
+    try:
+        return service.redownload_model(model_id)
+    except service.PrivacyModelNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except service.PrivacyModelExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.PrivacyModelInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.PrivacyModelVerificationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except service.PrivacyModelUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except service.PrivacyModelValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except service.PrivacyDetectionCanceled as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.patch("/models/{model_id}")
+def patch_model(model_id: str, body: PrivacyModelPatchIn) -> dict[str, Any]:
+    try:
+        return service.set_model_active(model_id, active=body.active)
+    except service.PrivacyModelNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except service.PrivacyModelUnavailableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.PrivacyModelValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/models/{model_id}")
+def delete_model(model_id: str) -> dict[str, Any]:
+    try:
+        return service.delete_model(model_id)
+    except service.PrivacyModelNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except service.PrivacyModelInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except service.PrivacyModelUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except service.PrivacyModelValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/save")

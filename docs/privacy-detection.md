@@ -1,6 +1,6 @@
 # 隐私部位检测后端
 
-Latent Forge 提供批量图像隐私部位检测 API：分割模型优先输出 polygon，模型不支持实例分割或没有分割结果时回退到两个固定的 bbox 模型。本功能只包含后端检测与后台任务，不包含前端页面、标注数据集持久化或插件注册系统。
+Latent Forge 提供批量图像隐私部位检测 API：分割模型优先输出 polygon，模型不支持实例分割或没有分割结果时回退到 bbox 模型。模型由本机缓存目录中的注册表管理，支持列出、按 URL 下载、激活/停用、删除与重新下载；未显式激活时继续兼容内置 bbox 与 seg 缓存扫描。本功能只包含后端检测与后台任务，不包含插件注册系统。
 
 ## 快速开始
 
@@ -18,6 +18,25 @@ Latent Forge 提供批量图像隐私部位检测 API：分割模型优先输出
 curl -X POST http://127.0.0.1:8000/api/privacy-detection/models/download
 ```
 
+查看本地模型清单（包含内置 bbox 预置项、已下载模型、校验状态与激活状态）：
+
+```bash
+curl http://127.0.0.1:8000/api/privacy-detection/models
+```
+
+按 URL 下载、激活或删除模型（`url` 只允许 `http://` / `https://`）：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/privacy-detection/models/download \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "my-seg", "kind": "seg", "url": "https://example.com/my-seg.pt", "sha256": "<64位十六进制>"}'
+
+curl -X PATCH http://127.0.0.1:8000/api/privacy-detection/models/seg_my-seg \
+  -H 'Content-Type: application/json' -d '{"active": true}'
+
+curl -X DELETE http://127.0.0.1:8000/api/privacy-detection/models/seg_my-seg
+```
+
 也可以用环境变量或请求参数指定设备后创建检测任务：
 
 ```bash
@@ -32,9 +51,10 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 
 ### 1. 分割模型优先（`kind=seg`）
 
-只要配置或本地缓存中存在实例分割权重，任务会优先加载它：
+只要存在可用的分割权重，任务会优先加载它，优先级如下：
 
-- 环境变量 `LATENT_FORGE_PRIVACY_SEG_MODEL=/abs/path/your-seg.pt` 指定权重文件（优先级最高）。
+- 注册表中显式激活的 `seg` 模型（`active: true`，同一时间只保留一个激活的 seg 模型）。
+- 未显式激活（或激活模型不可用）时，环境变量 `LATENT_FORGE_PRIVACY_SEG_MODEL=/abs/path/your-seg.pt`。
 - 否则扫描缓存目录 `models/privacy_detection/seg/`：依次查找 `privacy-seg.pt`、`seg.pt`，再取按文件名排序的第一个 `*.pt`。
 
 权重必须是 Ultralytics YOLO 实例分割模型（加载后 `model.task == "segment"`）。推理时优先使用模型输出的 `masks.xy` 多边形；如果只有 `masks.data`，后端会用纯 NumPy 轮廓追踪把二值 mask 转成 polygon，再做 RDP 简化。每个实例输出一个最大的外轮廓 polygon，坐标为归一化 `[0, 1]`。
@@ -43,7 +63,12 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 
 ### 2. bbox 回退（`kind=bbox`）
 
-回退使用以下两个模型，固定到 Hugging Face commit `e07b01219ff1807e1885015f439d788b038f49bd`：
+回退模型的选择规则：
+
+- 注册表中存在显式激活的 `bbox` 模型时，只运行这些激活模型（可同时激活多个，结果合并）。
+- 没有任何显式激活的 bbox 模型时，继续使用下面两个内置 bbox 模型（兼容旧行为）。
+
+内置 bbox 模型固定到 Hugging Face commit `e07b01219ff1807e1885015f439d788b038f49bd`，并作为可管理的预置条目出现在模型清单中；删除后仍保留预置项，可通过 `POST /api/privacy-detection/models/{id}/download` 或空 body 的 `POST /api/privacy-detection/models/download` 从原固定 URL 重新下载：
 
 | 模型 | 仓库路径 | 下载 URL（`/resolve/`） | 大小 | SHA-256 |
 |---|---|---|---|---|
@@ -57,7 +82,7 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 - 分割模型推理失败；
 - 分割模型对当前图片没有返回任何 polygon（包括空结果或只有 box）。
 
-两个 bbox 模型会依次运行，结果合并；每个检测输出归一化 bbox（`x/y/width/height`）。
+多个 bbox 模型会依次运行，结果合并；每个检测输出归一化 bbox（`x/y/width/height`）。
 
 ## 模型缓存与下载
 
@@ -69,17 +94,27 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 - bbox 权重目录：`<cache>/bbox/`
   - `<cache>/bbox/vagina-v2.6.pt`
   - `<cache>/bbox/penis.pt`
+- 模型注册表：`<cache>/models.json`（原子写入、权限 `0600`）
 
-模型文件不会写入 `data/`、`artifacts/` 或仓库；测试也不下载权重。
+注册表记录每个模型的 `id`、`name`、`kind`（`seg` / `bbox`）、`filename`、`sourceUrl`、`sha256`、`size`、`downloadedAt`、`verified`、`active`、`builtin` 等元数据。模型文件只会写入 `<cache>/seg/` 或 `<cache>/bbox/`，不会写入仓库其他目录、`data/` 或 `artifacts/`；测试也不下载权重。
+
+### 支持的文件格式与类型
+
+- 只接受 Ultralytics YOLO 权重 `.pt`（下载接口固定以 `.pt` 保存）。
+- `kind=seg`：实例分割模型，加载后要求 `task == "segment"`；普通检测模型会被识别为不支持分割并回退到 bbox。
+- `kind=bbox`：目标检测模型，输出归一化 bbox。
+- 模型 `name` 只允许 ASCII 字母、数字、点、下划线和连字符（以字母或数字开头，最长 64 字符）；模型 id 形如 `seg_<slug>` / `bbox_<slug>`，内置条目为 `bbox_vagina`、`bbox_penis`。
 
 ### 下载与校验
 
-- 使用固定 commit 的 `/resolve/<commit>/...` URL，不跟随分支最新版本。
-- 先写入同目录的唯一 `.part` 文件，流式计算大小与 SHA-256；全部匹配后再 `os.replace()` 原子替换到目标路径。
-- 校验失败、网络错误或取消时只清理 `.part`，不会留下半个模型文件；已有损坏缓存会在下一次成功下载后被原子替换。
-- 下载是幂等的：目标文件已通过大小和 SHA-256 校验时直接复用，不重复下载。
+- 内置 bbox 使用固定 commit 的 `/resolve/<commit>/...` URL，不跟随分支最新版本。
+- 按 URL 下载只允许 `http://` / `https://`，拒绝 `file://`、`ftp://`、`data:` 等协议；拒绝 URL 路径中的 `..` / 编码路径穿越；模型名、id、文件名均校验为单层 ASCII 安全名称，不能包含 `/`、`\`、`..` 或控制字符。
+- 先写入同目录的唯一 `.part` 文件，流式写入并计算大小与 SHA-256；默认大小上限 4 GiB、连接/读取超时 10s/60s、总时长上限 30 分钟。全部校验通过后再 `os.replace()` 原子重命名到目标路径。
+- 校验失败、网络错误、超时或取消时只清理 `.part`，不会留下半个模型文件；已有损坏缓存可通过重新下载修复。
+- 默认不覆盖已有同名模型：相同来源 URL 且文件校验通过时幂等返回 `downloaded: false`；不同来源的同名模型或目标路径上的孤儿文件返回 `409`。文件缺失时可用同一 URL 重新下载（包括删除后的内置预置项）；只有显式传入 `replace: true`（兼容 `overwrite: true`）才允许原子替换已有文件（内置模型已有文件时不可通过 `replace` 覆盖）。
+- 下载与删除均幂等可恢复：失败后重试不会残留半文件或错误注册项；已删除的模型重复删除返回 `deleted: false`。
 - 并发下载同一模型时按目标路径加锁，避免重复写入。
-- `POST /api/privacy-detection/models/download` 显式触发下载与校验；`GET /api/privacy-detection/models` 返回缓存状态、期望 commit、SHA-256、大小和推理依赖是否安装。
+- 不记录下载 URL 日志；错误信息与 API 响应中的 URL 会隐藏 userinfo 和常见敏感 query 参数（如 `token`、`access_key`、`signature`）。原始 URL 仅保存在权限 `0600` 的本地注册表中，用于后续重新下载。
 
 ### 自动下载
 
@@ -160,8 +195,17 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 
 ### 模型状态与下载
 
-- `GET /api/privacy-detection/models`：返回 `seg`、`bbox`、`cacheDir`、`device`、`autoDownload`、`dependencies`。
-- `POST /api/privacy-detection/models/download`：幂等下载并校验两个 bbox 回退权重；失败返回 503 和可读错误。
+- `GET /api/privacy-detection/models`：返回本地模型清单与状态。
+  - `models[]`：所有本地/内置模型，包含 `id`、`name`、`kind`、`filename`、`path`、`sourceUrl`、`sha256`、`size`、`actualSize`、`downloadedAt`、`exists`、`verified`、`available`、`active`、`effective`、`builtin`、`error`、`version`。
+  - 兼容字段：`seg`（`configured`、`source`、`path`、`available`、`version` 等）、`bbox`（当前生效的 bbox 模型摘要，保留 `name`、`label`、`url`、`repoId`、`revision`、`repoPath`、`sha256`、`size`、`available`、`error`、`version`）、`cacheDir`、`segDir`、`bboxDir`、`registryPath`、`device`、`autoDownload`、`dependencies`。
+  - `active`：`{"seg": <id|null>, "bbox": [<id>...]}`。
+- `POST /api/privacy-detection/models/download`：
+  - 无 body（或 body 不含 `name`/`url`/`kind`）：兼容旧接口，幂等下载并校验两个内置 bbox 回退权重。
+  - 带 JSON body：`{"name": "...", "url": "https://...", "kind": "seg|bbox", "sha256": "<可选64位hex>", "replace": false}`（`overwrite` 为 `replace` 的兼容别名）；成功返回 `{"ok": true, "downloaded": true, "model": {...}, "models": [...], "cacheDir": "..."}`，相同来源已校验通过时 `downloaded` 为 `false`。
+  - 状态码：非法名称/URL/类型/SHA 格式返回 `400`；同名冲突或内置模型替换返回 `409`；大小/SHA/Content-Length 校验失败返回 `422`；网络/超时/写入失败返回 `503`。
+- `PATCH /api/privacy-detection/models/{id}`：body `{"active": true|false}`。激活 seg 会自动停用其他 seg；bbox 可同时激活多个；激活不存在的模型返回 `404`，激活文件缺失或校验失败的模型返回 `409`。停用全部 bbox 后自动回退到内置 bbox。
+- `POST /api/privacy-detection/models/{id}/download`：按注册表记录（内置模型用固定 URL）重新下载并校验；文件已通过校验时幂等返回 `downloaded: false`；损坏或缺失时修复。
+- `DELETE /api/privacy-detection/models/{id}`：只删除 `<cache>/<kind>/<filename>` 内对应文件与注册表条目；拒绝路径穿越、符号链接越界或模型目录外文件（`400`）。若有活跃检测任务（`queued` / `running` / `canceling`）正在使用或准备使用该模型，返回 `409` 并给出任务 id，不会破坏运行中任务；删除后 seg 回退到环境变量/缓存扫描，bbox 回退到内置模型。未知 id 返回 `404`，已删除 id 重复删除返回 `200` 且 `deleted: false`。
 
 ### 任务状态
 
@@ -237,10 +281,10 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest tests/test_privacy_detection.py tests/test_privacy_detection_empty_save.py -q
+.venv/bin/python -m pytest tests/test_privacy_detection.py tests/test_privacy_detection_models.py tests/test_privacy_detection_empty_save.py -q
 ```
 
-测试使用 fake backend 与临时模型目录，覆盖：
+测试使用 fake backend、临时模型目录与本地 mock HTTP，不联网，覆盖：
 
 - 分割模型优先（mask → polygon，bbox 模型不被调用）；
 - 分割模型不支持实例分割或没有 polygon 时回退 bbox；
@@ -250,14 +294,21 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 - 取消任务、进度与 SSE 事件；
 - 重启后活动任务标记为 `interrupted`；
 - 模型下载的固定 commit、SHA-256 校验、`.part` 清理、幂等与损坏缓存恢复。
+- 模型注册表清单、内置预置条目与兼容摘要字段；
+- URL 下载流式 `.part`、大小/Content-Length/超时/SHA 校验、失败清理与可恢复重试；
+- `file://`、非法协议、路径穿越、非法名称/id/SHA 拒绝，URL 凭据与令牌脱敏；
+- 重复下载不覆盖、显式 `replace`、孤儿文件拒绝；
+- 删除文件与注册表条目、内置模型删除后按固定 URL 重新下载、重复删除幂等；
+- 活跃检测任务使用模型时删除返回 409（seg 与 bbox）；
+- 激活 seg 优先、bbox 激活与回退内置模型、检测计划与真实任务执行。
 - 零标注图片新建/追加、已有链接幂等、源图回收/缺失/非图片校验、手动补标与空检测批量保存。
 
 真实权重推理不依赖测试环境，也不会在测试中联网下载。
 
 ## 已知限制
 
-- 不实现插件框架或插件注册系统；模型选择固定为「分割优先 + 两个 bbox 回退」。
+- 不实现插件框架或插件注册系统；模型选择为「激活 seg 优先 + bbox 回退」，未激活时兼容内置 bbox 与 seg 缓存扫描。
 - 标注数据集只保存源图链接与标注文件，不复制源图。
-- 分割权重由用户自行提供；仓库只固定 bbox 回退权重的下载版本。
+- 分割权重需由用户提供或按 URL 下载；仓库只固定内置 bbox 回退权重的下载版本。
 - 每个 mask 实例只输出最大的外轮廓 polygon；不处理孔洞或多个分离区域。
 - 当前只支持图片文件，不处理视频、PDF 或压缩包。

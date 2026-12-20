@@ -614,7 +614,11 @@ latent-forge/
   标注数据集，已有链接幂等跳过，响应返回 `addedAssets` / `addedAnnotations` / `totalAssets` /
   `totalAnnotations`，名称冲突返回 409 且不覆盖 ·
   `GET /api/privacy-detection/models` 模型缓存状态 · `POST /api/privacy-detection/models/download`
-  幂等下载并校验固定 commit 的 bbox 回退权重（详见 [docs/privacy-detection.md](docs/privacy-detection.md)）
+  幂等下载并校验固定 commit 的 bbox 回退权重（无 body 兼容旧行为；带 `name`/`url`/`kind` 时按
+  http/https 链接下载并校验）· `PATCH /api/privacy-detection/models/{id}` 激活/停用 seg 或 bbox
+  模型 · `POST /api/privacy-detection/models/{id}/download` 重新下载修复 · `DELETE /api/privacy-detection/models/{id}`
+  删除本地模型（活跃任务占用返回 409）；检测计划优先使用激活 seg 与 bbox，未激活时兼容内置 bbox
+  与 seg 缓存（详见 [docs/privacy-detection.md](docs/privacy-detection.md)）
 - **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`
   本机/SSH 命令、健康检查、日志与超时
 - **Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与代理令牌

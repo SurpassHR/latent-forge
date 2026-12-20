@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 隐私检测模型管理
+
+- 在 `privacy_models_dir` 下新增原子写入的模型注册表 `models.json`（`0600`），记录 `id`、`name`、`kind`（`seg`/`bbox`）、`filename`、`sourceUrl`、`sha256`、`size`、`downloadedAt`、`verified`、`active` 等元数据；内置 bbox 模型作为可管理预置条目，删除后保留预置项并可按固定 URL 重新下载。
+- `GET /api/privacy-detection/models` 返回完整 `models[]` 清单（存在/校验/大小/类型/激活/生效/错误）与 `active` 摘要，同时保留原有 `seg`/`bbox` 兼容字段；`POST /api/privacy-detection/models/download` 支持 `{name, url, kind, sha256?, replace?}` 按链接下载，无 body 继续兼容固定 bbox 下载。
+- 按 URL 下载只允许 `http`/`https`，拒绝 `file://` 等协议与 URL/名称/id 路径穿越；流式写 `.part`，限制 4 GiB、连接/读取超时与 30 分钟总时长，校验大小/Content-Length/SHA-256 后原子重命名，失败只清理 `.part`；默认不覆盖已有同名模型（冲突 409，显式 `replace: true` 才替换），错误与 API 响应脱敏 URL 凭据和敏感 query 参数。
+- 新增 `PATCH /api/privacy-detection/models/{id}`（`{active: bool}`）激活/停用模型：seg 单激活、bbox 可多激活，未激活时继续兼容内置 bbox 与 seg 缓存扫描；检测计划按“激活 seg 优先，bbox 回退”解析。
+- 新增 `DELETE /api/privacy-detection/models/{id}` 与 `POST /api/privacy-detection/models/{id}/download`：只删除模型目录内对应文件与注册表条目，拒绝路径穿越/目录外文件；活跃检测任务正在使用或准备使用该模型时返回 409；删除与重新下载幂等可恢复。
+- 新增 `tests/test_privacy_detection_models.py`（本地 mock HTTP、fake backend，不联网）：覆盖注册表清单、URL 下载、大小/SHA/超时校验、`.part` 清理、路径穿越与凭据脱敏、重复/不覆盖、删除与内置重下、活跃任务 409、seg 优先与 bbox 回退计划；同步更新 `docs/privacy-detection.md` 与 `README.md`。
+
 ### 标注数据集编辑器
 
 - 新增 `frontend/src/components/AnnotationEditorModal.tsx`：在标注数据集中打开链接源图即可查看全部 `bbox`/`seg` overlay，拖动 `seg` 顶点、`bbox` 四角/边控制点或整体移动并实时预览；支持坐标/标签/人工确认编辑、添加矩形/多边形、选择与删除标注（`Delete`/`Backspace`，输入框/textarea/contenteditable 聚焦时不拦截）。

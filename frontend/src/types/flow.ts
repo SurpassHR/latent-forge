@@ -10,6 +10,7 @@ export type ActiveRoute =
   | 'training'
   | 'servers'
   | 'import'
+  | 'privacy'
   | 'trash'
   | 'edit';
 export type SidebarNavItemId = 'library' | 'pairing' | 'training' | 'servers';
@@ -137,6 +138,182 @@ export interface AnnotationDatasetSummary {
   assetCount: number;
   annotationCount: number;
   reviewedCount: number;
+}
+
+export interface AnnotationDatasetAsset extends MediaAsset {
+  assetId: string;
+  sourceAssetId: string;
+  sourceCollectionId: string;
+  sourceSha256?: string;
+  width: number | null;
+  height: number | null;
+  annotations: AnnotationRecord[];
+  annotationCount: number;
+  reviewedCount: number;
+}
+
+export interface AnnotationDatasetDetail extends AnnotationDatasetSummary {
+  assets: AnnotationDatasetAsset[];
+  annotations: AnnotationRecord[];
+}
+
+export type PrivacyDetectionJobStatus =
+  | 'queued'
+  | 'running'
+  | 'canceling'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'canceled'
+  | 'interrupted';
+
+export interface PrivacyDetectionSource {
+  kind: 'asset' | 'collection' | 'file';
+  id?: string;
+  collectionId?: string;
+  assetId?: string;
+  title?: string;
+  path?: string;
+}
+
+export interface PrivacyDetectionBBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PrivacyDetectionGeometry {
+  kind: 'seg' | 'bbox';
+  points?: [number, number][];
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface PrivacyDetectionItem {
+  label: string;
+  confidence: number;
+  kind: 'seg' | 'bbox';
+  geometry: PrivacyDetectionGeometry;
+  bbox: PrivacyDetectionBBox;
+  model: string;
+}
+
+export interface PrivacyDetectionResult {
+  index: number;
+  source: PrivacyDetectionSource;
+  status: 'ok' | 'empty' | 'error';
+  detections: PrivacyDetectionItem[];
+  error: string | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number;
+  engine: 'seg' | 'bbox' | null;
+  fallbackReason: string;
+}
+
+export interface PrivacyDetectionJobModel {
+  seg?: {
+    available?: boolean;
+    supported?: boolean;
+    version?: string | null;
+    source?: string;
+    reason?: string;
+  } | null;
+  bbox?: Array<{
+    name: string;
+    label?: string;
+    path?: string;
+    version?: string;
+    loaded?: boolean;
+  }>;
+  device?: string | null;
+  fallbackAvailable?: boolean;
+  warnings?: string[];
+}
+
+export interface PrivacyDetectionJob {
+  schema?: number;
+  id: string;
+  status: PrivacyDetectionJobStatus;
+  stage: string;
+  total: number;
+  processed: number;
+  completed: number;
+  failed: number;
+  progress: number;
+  percent: number;
+  confidence?: number;
+  device?: string;
+  current?: {
+    index: number;
+    total: number;
+    source: PrivacyDetectionSource;
+  } | null;
+  items?: Array<{
+    source: PrivacyDetectionSource;
+    path: string | null;
+    preflightError?: string;
+  }>;
+  results: PrivacyDetectionResult[];
+  model?: PrivacyDetectionJobModel;
+  error?: string;
+  createdAt: number;
+  startedAt?: number | null;
+  updatedAt: number;
+  finishedAt?: number | null;
+}
+
+export interface PrivacyDetectionJobSummary
+  extends Omit<PrivacyDetectionJob, 'results' | 'items'> {
+  resultCount: number;
+  lastResult?: PrivacyDetectionResult | null;
+}
+
+export interface PrivacyDetectionModelStatus {
+  seg: {
+    configured: boolean;
+    source: string;
+    path: string | null;
+    available: boolean;
+    version: string | null;
+  };
+  bbox: Array<{
+    name: string;
+    label: string;
+    path: string;
+    url: string;
+    repoId: string;
+    revision: string;
+    repoPath: string;
+    sha256: string;
+    size: number;
+    available: boolean;
+    error: string;
+    version: string | null;
+  }>;
+  cacheDir: string;
+  segDir: string;
+  bboxDir: string;
+  device: string;
+  autoDownload: boolean;
+  dependencies: {
+    ultralytics: boolean;
+    torch: boolean;
+  };
+}
+
+export interface PrivacyDetectionSaveResult {
+  dataset: AnnotationDatasetDetail;
+  target: {
+    collectionId: string;
+    name: string;
+  };
+  addedAssets: number;
+  addedAnnotations: number;
+  totalAnnotations: number;
 }
 
 export type DatasetScheme = 'anime_character' | 'real_person' | 'style' | 'scenery';

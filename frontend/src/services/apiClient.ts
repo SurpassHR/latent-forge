@@ -2,6 +2,9 @@ import type {
   AgentConfig,
   AgentMessage,
   AgentSession,
+  AnnotationDatasetDetail,
+  AnnotationDatasetSummary,
+  AnnotationGeometry,
   AppSettings,
   CaptionMode,
   ColabAcceleratorOption,
@@ -18,6 +21,10 @@ import type {
   PairingProjectSummary,
   PairingSide,
   PairingState,
+  PrivacyDetectionJob,
+  PrivacyDetectionJobSummary,
+  PrivacyDetectionModelStatus,
+  PrivacyDetectionSaveResult,
   PromptSettings,
   ServerInstance,
   ServerKind,
@@ -523,6 +530,69 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listAnnotationDatasets: () =>
+    req<AnnotationDatasetSummary[]>('/api/annotation-datasets'),
+  getAnnotationDataset: (collectionId: string) =>
+    req<AnnotationDatasetDetail>(
+      `/api/annotation-datasets/${encodeURIComponent(collectionId)}`
+    ),
+
+  createPrivacyDetectionJob: (body: {
+    assetIds?: string[];
+    collectionIds?: string[];
+    files?: string[];
+    confidence?: number;
+    device?: string;
+    includeSubcollections?: boolean;
+  }) =>
+    req<{ job: PrivacyDetectionJob }>('/api/privacy-detection/jobs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getPrivacyDetectionJob: (jobId: string) =>
+    req<{ job: PrivacyDetectionJob }>(
+      `/api/privacy-detection/jobs/${encodeURIComponent(jobId)}`
+    ),
+  listPrivacyDetectionJobs: (limit = 20) =>
+    req<{ jobs: PrivacyDetectionJobSummary[] }>(
+      `/api/privacy-detection/jobs?limit=${Math.max(1, Math.min(200, Math.floor(limit)))}`
+    ),
+  cancelPrivacyDetectionJob: (jobId: string) =>
+    req<{ job: PrivacyDetectionJob }>(
+      `/api/privacy-detection/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST' }
+    ),
+  getPrivacyDetectionModels: () =>
+    req<PrivacyDetectionModelStatus>('/api/privacy-detection/models'),
+  downloadPrivacyDetectionModels: () =>
+    req<{
+      ok: boolean;
+      models: Array<Record<string, unknown>>;
+      cacheDir: string;
+    }>('/api/privacy-detection/models/download', { method: 'POST' }),
+  savePrivacyDetectionAnnotations: (body: {
+    name?: string;
+    datasetId?: string;
+    parentId?: string | null;
+    sourceCollectionId?: string | null;
+    model?: string;
+    sourceRun?: string;
+    jobId?: string;
+    detections: Array<{
+      assetId: string;
+      label: string;
+      geometry: AnnotationGeometry;
+      confidence: number | null;
+      model?: string;
+      sourceRun?: string;
+      reviewed: boolean;
+    }>;
+  }) =>
+    req<PrivacyDetectionSaveResult>('/api/privacy-detection/save', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };
 
 export function subscribeWorkspaceEvents(
@@ -539,6 +609,8 @@ export function subscribeWorkspaceEvents(
     'training.updated',
     'training.deleted',
     'upscale.progress',
+    'privacy_detection.progress',
+    'privacy_detection.result',
     'toast',
   ];
   const handlers: Array<[string, EventListener]> = [];

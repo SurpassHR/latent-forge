@@ -268,6 +268,27 @@ export LDS_MODELS_DIR=~/Models/joycaption   # 或者 ln -s <已有模型目录> 
 任务在后台线程执行，支持素材 / 集合 / 文件列表来源、进度查询、取消与重启后标记中断；
 完整配置、设备选择、API 与输出格式见 [docs/privacy-detection.md](docs/privacy-detection.md)。
 
+### Studio 独立页面
+
+左侧栏底部的「隐私检测」是独立工具入口（不属于插件系统，也不参与 `sidebarOrder` 拖拽排序），
+与素材库 / 配对 / 训练 / 服务四个主导航项视觉分离。使用步骤：
+
+1. 选择来源：从素材库或某个集合（可选包含子集合）批量检测，或把本地图像拖入页面 / 点击选择；
+   页面会显示待处理图片数量。
+2. 按需调整置信度阈值与设备，点击「开始检测」；运行中显示实时进度，可随时取消。
+3. 在结果画布查看叠加层：优先绘制实例分割 polygon（`seg`），没有 polygon 时回退到 bbox；
+   每条叠加显示 label 与 confidence，可点选检测框/多边形。
+4. 人工复核：选中后可点击删除，或按 `Delete` / `Backspace` 删除所选标注（焦点在输入框、
+   textarea、select 或 contenteditable 时不会拦截按键）；可逐条切换「已复核」或整图标记。
+5. 在保存面板确认目标数据集（新建或追加到已有标注数据集）与标注数量后保存。名称冲突会明确提示
+   且不会覆盖现有内容；保存成功后左侧栏出现新的「标注数据集」，其训练入口保持禁用。
+
+刷新页面后会通过本地存储恢复最近任务与已保存标注数据集。页面不会把图片内容、检测结果或
+绝对路径写入日志/遥测。限制：实例分割模型能力取决于本地是否提供 seg 权重（未提供时仅能使用
+bbox 回退模型）；bbox 模型缺失时页面会给出下载入口与依赖提示；取消或服务重启导致的中断任务
+保留已完成结果并支持重新检测；标注数据集仅用于保存人工确认结果，不能加入训练队列或作为合并来源。
+来源选择会自动排除标注数据集中的引用副本，避免对已保存标注的图片重复检测。
+
 ## 命令行（同一引擎）
 
 ```bash
@@ -580,6 +601,8 @@ latent-forge/
   （`assetIds` / `collectionIds` / `files`，可选 `confidence` / `device`）·
   `GET /api/privacy-detection/jobs` 列表 · `GET /api/privacy-detection/jobs/{id}` 状态、进度与逐图结果 ·
   `POST /api/privacy-detection/jobs/{id}/cancel` 取消 ·
+  `POST /api/privacy-detection/save` 与 `POST /api/privacy-detection/jobs/{id}/save` 将人工确认后的
+  `detections` 保存为新建（`name`）或已有（`datasetId`）标注数据集，名称冲突返回 409 且不覆盖 ·
   `GET /api/privacy-detection/models` 模型缓存状态 · `POST /api/privacy-detection/models/download`
   幂等下载并校验固定 commit 的 bbox 回退权重（详见 [docs/privacy-detection.md](docs/privacy-detection.md)）
 - **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`

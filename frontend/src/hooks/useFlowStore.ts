@@ -50,6 +50,7 @@ const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'training',
   'servers',
   'import',
+  'privacy',
   'trash',
   'edit',
 ]);
@@ -345,6 +346,15 @@ export function useFlowStore() {
       );
     }
   }, []);
+
+  const refreshWorkspace = useCallback(async () => {
+    try {
+      const snap = await apiClient.getWorkspace();
+      applySnapshot(snap);
+    } catch {
+      // Keep the current snapshot when a background refresh fails.
+    }
+  }, [applySnapshot]);
 
   const refreshRemoteTrainingRuns = useCallback(
     async (includeHistory = true, silent = false, force = false, manual = false) => {
@@ -2368,6 +2378,7 @@ export function useFlowStore() {
     setAgentConfig,
     route,
     setRoute,
+    refreshWorkspace,
     activeCollectionId,
     activePairingCollectionId,
     setActivePairingCollectionId,

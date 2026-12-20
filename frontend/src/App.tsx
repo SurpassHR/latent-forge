@@ -16,6 +16,7 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { MaterialIcon } from './components/MaterialIcon';
 import { PairCompareModal } from './components/PairCompareModal';
 import { PairingView } from './components/PairingView';
+import { PrivacyDetectionPage } from './components/PrivacyDetectionPage';
 import { PromptComposer } from './components/PromptComposer';
 import { ServersView } from './components/ServersView';
 import { TrashView } from './components/ToolsAndTrashViews';
@@ -470,9 +471,14 @@ export function App() {
 
   const activeCollection = store.collections.find((c) => c.id === store.activeCollectionId) || null;
   const headerTitle =
-    store.route === 'collection' && activeCollection ? activeCollection.name : store.projectTitle;
+    store.route === 'privacy'
+      ? '隐私检测'
+      : store.route === 'collection' && activeCollection
+        ? activeCollection.name
+        : store.projectTitle;
 
   const handleHeaderTitleChange = (val: string) => {
+    if (store.route === 'privacy') return;
     if (store.route === 'collection' && activeCollection) {
       store.renameCollection(activeCollection.id, val);
     } else {
@@ -535,7 +541,13 @@ export function App() {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => {
-        if (e.defaultPrevented || store.route === 'pairing') return;
+        if (
+          e.defaultPrevented ||
+          store.route === 'pairing' ||
+          store.route === 'privacy'
+        ) {
+          return;
+        }
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
           e.preventDefault();
           if (isActiveMergedReadOnly) {
@@ -585,7 +597,8 @@ export function App() {
             store.route === 'pairing' ||
             store.route === 'training' ||
             store.route === 'servers' ||
-            store.route === 'import'
+            store.route === 'import' ||
+            store.route === 'privacy'
           ) {
             store.setRoute('library');
           }
@@ -655,6 +668,7 @@ export function App() {
           onOpenPairing={() => store.openPairing()}
           onOpenTraining={() => store.setRoute('training')}
           onOpenServers={() => store.setRoute('servers')}
+          onOpenPrivacy={() => store.setRoute('privacy')}
           onReorderSidebar={store.setSidebarOrder}
           onOpenTrash={() => store.setRoute('trash')}
           onCollectionContextMenu={(e, colId) =>
@@ -673,7 +687,17 @@ export function App() {
         />
 
         <main className="workspace-main">
-          {store.route === 'pairing' ? (
+          {store.route === 'privacy' ? (
+            <PrivacyDetectionPage
+              collections={store.collections}
+              assets={store.allActiveAssets}
+              getResolvedCollectionAssets={store.getResolvedCollectionAssets}
+              onAssetsUploaded={store.appendUploadedAssets}
+              onRefreshWorkspace={store.refreshWorkspace}
+              onOpenCollection={store.openCollection}
+              onToast={store.showToast}
+            />
+          ) : store.route === 'pairing' ? (
             <PairingView
               collections={store.collections}
               activeCollectionId={store.activePairingCollectionId}
@@ -974,7 +998,7 @@ export function App() {
         </main>
 
         {/* Right Docked Agent Sidebar */}
-        {store.route !== 'trash' && (
+        {store.route !== 'trash' && store.route !== 'privacy' && (
           <AgentSidebar
             config={store.agentConfig}
             sessions={store.agentSessions}

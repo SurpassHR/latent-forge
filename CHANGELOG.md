@@ -19,6 +19,10 @@
 - 标注导出默认只导出标注文件与源图引用/哈希，不复制图像；显式 `includeImages: true` 才携带源图并在 manifest 中标记 `includeImages`/`layout`/`embeddedImageCount`。导出遵循归档规范：`data/exports/<slug>_annotation_<YYYYMMDD-HHMMSS>.zip`，先写 `.part` 并校验大小、SHA-256 与 ZIP 完整性后 rename，同名自动追加 `-02` 不覆盖；sidecar manifest 记录 schema、带时区时间、来源、模型信息、坐标约定、归档与逐文件哈希。
 - 旧版克隆资产的标注数据集保留 `annotation_assets_legacy` 并以 `legacy-cloned` 只读兼容；提供 `POST /api/annotation-datasets/migrate?dryRun=true|false` 迁移，保留源图与克隆资产、不覆盖已有文件。
 - 新增/更新 `tests/test_annotation_dataset.py`，覆盖无新增 assets、无图片复制、标注文件重建与不可覆盖、源图回收/缺失/删除行为、导出 manifest/哈希、显式携带图像、旧数据只读兼容与 dry-run 迁移；同步更新 README 与 `docs/annotation-datasets.md`。
+- 新增 Studio 独立「隐私检测」页面（左侧栏独立入口，与主导航视觉分离且不参与 `sidebarOrder` 拖拽排序，不属于插件系统）：支持从集合/本地图像批量检测、实时进度与取消、seg 优先/bbox 回退叠加、逐条复核与 `Delete`/`Backspace` 删除、保存到新建或已有标注数据集，并恢复刷新前的任务与已保存标注。
+- 结果画布按图片 URL 跟踪加载状态，修复缓存缩略图先触发 `onLoad` 后叠加层不显示的问题；来源选择排除标注数据集中的引用副本，避免待处理数量虚高与重复检测。
+- 隐私检测 API 新增 `POST /api/privacy-detection/save` 与 `POST /api/privacy-detection/jobs/{job_id}/save`：校验并保存人工确认标注（bbox `width/height` 归一化为 `w/h`），新建数据集名称冲突返回 409 不覆盖，追加已有数据集时复用源图引用并发布 `collection.updated`。
+- 新增 `tests/test_privacy_detection_page.py`，覆盖保存/冲突/追加契约、独立路由与侧栏入口、overlay、键盘保护、任务恢复/取消/错误态与日志脱敏；同步更新 README 使用步骤与限制。
 
 ### 隐私部位检测后端
 

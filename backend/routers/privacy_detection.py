@@ -21,6 +21,41 @@ class PrivacyDetectionJobIn(BaseModel):
     includeSubcollections: bool = True
 
 
+class PrivacyDetectionSaveIn(BaseModel):
+    name: str = ""
+    datasetId: str | None = None
+    parentId: str | None = None
+    sourceCollectionId: str | None = None
+    model: str = ""
+    sourceRun: str = ""
+    jobId: str = ""
+    detections: list[dict[str, Any]] = Field(default_factory=list)
+    annotations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def _save_detections(
+    body: PrivacyDetectionSaveIn, *, job_id: str = ""
+) -> dict[str, Any]:
+    detections = [*(body.detections or []), *(body.annotations or [])]
+    try:
+        return service.save_detections(
+            detections=detections,
+            name=body.name,
+            dataset_id=body.datasetId,
+            parent_id=body.parentId,
+            source_collection_id=body.sourceCollectionId,
+            model=body.model,
+            source_run=body.sourceRun,
+            job_id=body.jobId or job_id,
+        )
+    except service.PrivacyDetectionNameConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/jobs")
 def create_detection_job(body: PrivacyDetectionJobIn) -> dict[str, Any]:
     try:
@@ -71,3 +106,15 @@ def download_models() -> dict[str, Any]:
         return service.download_bbox_models()
     except service.PrivacyModelUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/save")
+def save_detections(body: PrivacyDetectionSaveIn) -> dict[str, Any]:
+    return _save_detections(body)
+
+
+@router.post("/jobs/{job_id}/save")
+def save_job_detections(
+    job_id: str, body: PrivacyDetectionSaveIn
+) -> dict[str, Any]:
+    return _save_detections(body, job_id=job_id)

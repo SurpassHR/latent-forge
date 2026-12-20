@@ -42,6 +42,7 @@ interface LeftSidebarProps {
   onOpenPairing: () => void;
   onOpenTraining: () => void;
   onOpenServers: () => void;
+  onOpenPrivacy: () => void;
   onReorderSidebar: (nextOrder: SidebarNavItemId[]) => void;
   onOpenTrash: () => void;
   onCollectionContextMenu: (e: React.MouseEvent, colId: string) => void;
@@ -75,6 +76,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onOpenPairing,
   onOpenTraining,
   onOpenServers,
+  onOpenPrivacy,
   onReorderSidebar,
   onOpenTrash,
   onCollectionContextMenu,
@@ -635,6 +637,26 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       aria-label="项目导航"
     >
       {sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
+
+      {/* 独立功能入口：不参与 sidebarOrder 拖拽排序 */}
+      <div className="sidenav-section-divider" role="separator" aria-label="独立功能" />
+      <div
+        role="button"
+        tabIndex={0}
+        className={`nav-pill-row privacy-nav-entry ${route === 'privacy' ? 'active' : ''}`}
+        onClick={onOpenPrivacy}
+        onKeyDown={(e) => e.key === 'Enter' && onOpenPrivacy()}
+        title={collapsed ? '隐私检测' : '隐私检测 · 独立页面'}
+        aria-label="隐私检测"
+      >
+        <MaterialIcon name="privacy_tip" size={20} filled={route === 'privacy'} />
+        {!collapsed && (
+          <>
+            <span className="nav-label">隐私检测</span>
+            <span className="privacy-nav-badge">独立</span>
+          </>
+        )}
+      </div>
 
       <div className="sidenav-spacer" />
 

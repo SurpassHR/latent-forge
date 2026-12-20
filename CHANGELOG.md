@@ -11,6 +11,29 @@
 - 标注导出遵循归档规范：`data/exports/<slug>_annotation_<YYYYMMDD-HHMMSS>.zip`，先写 `.part` 并校验大小、SHA-256 与 ZIP 完整性后 rename，同名自动追加 `-02` 不覆盖；ZIP 内 `images/NNNN.*` 与 `annotations/NNNN.json` 成对并可重建，sidecar manifest 记录 schema、带时区时间、来源、模型信息、坐标约定、归档与逐文件哈希。
 - 新增 `tests/test_annotation_dataset.py`，覆盖类型兼容、CRUD、导出 manifest/哈希/不覆盖、训练与合并拒绝、旧 DB 迁移；同步更新 README 与 `docs/plugins.md`。
 
+### 隐私部位检测后端
+
+- 新增 `backend/services/privacy_detection_service.py` 与 `backend/routers/privacy_detection.py`：
+  批量图像隐私部位检测 API（创建任务、查询进度/结果、列表、取消、模型状态与下载），
+  来源支持素材、集合（可递归子集合）与文件列表，按素材 id / 路径去重。
+- 检测几何优先实例分割：配置 `LATENT_FORGE_PRIVACY_SEG_MODEL` 或把 Ultralytics 实例分割
+  权重放入 `models/privacy_detection/seg/` 时，使用 `masks.xy` 或 `masks.data` 轮廓追踪转
+  polygon（归一化坐标，`kind=seg`）；模型不支持实例分割、加载/推理失败或没有 polygon 时
+  逐图回退到 `ashllay/YOLO_Models@e07b01219ff1807e1885015f439d788b038f49bd` 的
+  `bbox/vagina-v2.6.pt` 与 `bbox/penis.pt`（`kind=bbox`）。
+- bbox 权重下载固定 commit，使用 `.part` 流式写入、大小与 SHA-256 校验、原子 `os.replace`
+  和按路径加锁；支持幂等复用、损坏缓存修复与失败清理 `.part`。默认缓存
+  `models/privacy_detection/`（`/models` 已 gitignore），可用 `LATENT_FORGE_PRIVACY_MODEL_DIR`
+  覆盖；模型缺失返回可读错误，服务不崩溃。`ultralytics` 在 `requirements.txt` 中标注为可选懒加载依赖。
+- 检测任务在后台线程执行，不阻塞 FastAPI 请求线程；任务快照原子持久化到
+  `<data_dir>/privacy_detection/jobs/<job_id>.json`（`0600`），启动时把 `queued` /
+  `running` / `canceling` 任务标记为 `interrupted`；复用 `/api/events` 发布
+  `privacy_detection.progress` / `privacy_detection.result`。
+- 逐图输出 `label`、`confidence`、`kind`、归一化 `geometry` / `bbox`、`model` 版本与
+  `error`；损坏图、缺失文件与空结果不阻塞整批（任务可进入 `partial` / `completed`）。
+- 新增 `tests/test_privacy_detection.py`（fake backend，无真实权重、无联网）与
+  `docs/privacy-detection.md`；同步更新 README API/目录说明。
+
 ### I2I 配对复用 End 资产
 
 - Studio I2I 集合允许同一 End 资产被多个不同 Start 配对，Start 仍在集合内保持唯一；旧 SQLite 数据库会在启动时幂等重建 `i2i_pairs` 表移除 End 唯一约束，并保留 `pair_index`、`instruction`、`created_at` 与池数据。

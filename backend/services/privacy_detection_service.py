@@ -1,0 +1,1821 @@
+"""Privacy-region detection service with seg-first inference and bbox fallback.
+
+Model weights live in a local cache (``models/privacy_detection`` by default, or
+``LATENT_FORGE_PRIVACY_MODEL_DIR``), never in ``data/`` archives or git. The two
+bbox fallback weights are pinned to a Hugging Face commit and verified by size
+and SHA-256 before an atomic rename into the cache.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+from typing import Any, Iterable
+import uuid
+
+import numpy as np
+from PIL import Image, UnidentifiedImageError
+import requests
+
+from ..config import (
+    privacy_auto_download,
+    privacy_device,
+    privacy_jobs_dir,
+    privacy_models_dir,
+)
+from ..db import get_conn
+from ..events import event_bus
+
+
+BBOX_REPO_ID = "ashllay/YOLO_Models"
+BBOX_REVISION = "e07b01219ff1807e1885015f439d788b038f49bd"
+DEFAULT_CONFIDENCE = 0.25
+JOB_SCHEMA = 1
+ACTIVE_STATUSES = {"queued", "running", "canceling"}
+
+# Pinned fallback weights. Sizes and SHA-256 values come from the Hugging Face
+# LFS metadata at BBOX_REVISION; downloads use /resolve/<commit>/... and are
+# verified before os.replace().
+BBOX_MODEL_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "vagina",
+        "label": "vagina",
+        "repo_id": BBOX_REPO_ID,
+        "revision": BBOX_REVISION,
+        "repo_path": "bbox/vagina-v2.6.pt",
+        "filename": "vagina-v2.6.pt",
+        "sha256": "a86b183e49cc9b1facc18d43cea6d44cf9c0cff0b83e9a6f80e593b454e940e3",
+        "size": 22491694,
+    },
+    {
+        "name": "penis",
+        "label": "penis",
+        "repo_id": BBOX_REPO_ID,
+        "revision": BBOX_REVISION,
+        "repo_path": "bbox/penis.pt",
+        "filename": "penis.pt",
+        "sha256": "70298e4304075fdca36cdb8860540f62694a000019da64ef31e6f78983d175b9",
+        "size": 6252014,
+    },
+)
+
+
+class PrivacyDetectionError(RuntimeError):
+    """Base error for privacy detection."""
+
+
+class PrivacyModelUnavailableError(PrivacyDetectionError):
+    """A model file or inference dependency is missing, invalid, or unreadable."""
+
+
+class UnsupportedPrivacyModelError(PrivacyDetectionError):
+    """The configured segmentation weight does not support instance segmentation."""
+
+
+class PrivacyDetectionCanceled(PrivacyDetectionError):
+    """Cooperative cancellation was requested."""
+
+
+@dataclass
+class RawDetection:
+    label: str
+    confidence: float
+    bbox: tuple[float, float, float, float]
+    mask: list[tuple[float, float]] | None = None
+
+
+@dataclass
+class LoadedModel:
+    kind: str
+    path: Path
+    version: str
+    device: str
+    label: str = ""
+    raw: Any = None
+    names: dict[int, str] = field(default_factory=dict)
+
+
+_JOB_LOCK = threading.RLock()
+_JOBS: dict[str, dict[str, Any]] = {}
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_JOB_THREADS: dict[str, threading.Thread] = {}
+
+_DOWNLOAD_LOCKS_LOCK = threading.Lock()
+_DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
+_HASH_CACHE_LOCK = threading.Lock()
+_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+
+# Patchable seam for tests (no network in tests).
+_http_get = requests.get
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _dependency_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def sha256_file(path: Path) -> str:
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = None
+    if key is not None:
+        with _HASH_CACHE_LOCK:
+            cached = _HASH_CACHE.get(key)
+        if cached is not None:
+            return cached
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    if key is not None:
+        with _HASH_CACHE_LOCK:
+            if len(_HASH_CACHE) > 256:
+                _HASH_CACHE.clear()
+            _HASH_CACHE[key] = value
+    return value
+
+
+def _bbox_model_path(spec: dict[str, Any]) -> Path:
+    return privacy_models_dir() / "bbox" / str(spec["filename"])
+
+
+def _bbox_model_url(spec: dict[str, Any]) -> str:
+    return (
+        f"https://huggingface.co/{spec['repo_id']}/resolve/"
+        f"{spec['revision']}/{spec['repo_path']}"
+    )
+
+
+def verify_bbox_model(spec: dict[str, Any], path: Path | None = None) -> tuple[bool, str]:
+    target = path or _bbox_model_path(spec)
+    if not target.is_file():
+        return False, "模型文件不存在"
+    try:
+        actual_size = target.stat().st_size
+    except OSError as exc:
+        return False, f"无法读取模型文件：{exc}"
+    expected_size = spec.get("size")
+    if expected_size and actual_size != int(expected_size):
+        return False, f"大小不匹配（期望 {expected_size}，实际 {actual_size}）"
+    expected_sha = str(spec.get("sha256") or "")
+    if expected_sha:
+        try:
+            actual_sha = sha256_file(target)
+        except OSError as exc:
+            return False, f"无法校验模型文件：{exc}"
+        if actual_sha != expected_sha:
+            return False, "SHA-256 校验失败"
+    return True, ""
+
+
+def _download_lock_for(path: Path) -> threading.Lock:
+    key = str(path)
+    with _DOWNLOAD_LOCKS_LOCK:
+        lock = _DOWNLOAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DOWNLOAD_LOCKS[key] = lock
+        return lock
+
+
+def _missing_models_message(missing: list[str]) -> str:
+    detail = "；".join(missing) if missing else "未找到可用的分割或 bbox 模型"
+    return (
+        f"隐私检测模型缺失或校验失败：{detail}。"
+        f"请调用 POST /api/privacy-detection/models/download 下载固定版本 "
+        f"（{BBOX_REPO_ID}@{BBOX_REVISION}），或手动将权重放入 "
+        f"{privacy_models_dir() / 'bbox'}；也可用 LATENT_FORGE_PRIVACY_SEG_MODEL "
+        f"指向本地实例分割权重。"
+    )
+
+
+def _stream_download(
+    url: str,
+    part_path: Path,
+    *,
+    expected_size: int | None,
+    expected_sha256: str | None,
+    cancel_event: threading.Event | None,
+    timeout: tuple[float, float] = (10.0, 120.0),
+) -> None:
+    hasher = hashlib.sha256()
+    total = 0
+    response = None
+    try:
+        response = _http_get(
+            url,
+            stream=True,
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        status = int(getattr(response, "status_code", 200))
+        if status != 200:
+            raise PrivacyModelUnavailableError(f"下载失败：HTTP {status}（{url}）")
+        with open(part_path, "wb") as handle:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise PrivacyDetectionCanceled("模型下载已取消")
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                hasher.update(chunk)
+                total += len(chunk)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if expected_size is not None and total != expected_size:
+            raise PrivacyModelUnavailableError(
+                f"下载文件大小不匹配（期望 {expected_size}，实际 {total}）"
+            )
+        digest = hasher.hexdigest()
+        if expected_sha256 and digest != expected_sha256:
+            raise PrivacyModelUnavailableError(
+                f"下载文件 SHA-256 校验失败（期望 {expected_sha256[:12]}…，实际 {digest[:12]}…）"
+            )
+    except PrivacyDetectionCanceled:
+        raise
+    except PrivacyModelUnavailableError:
+        raise
+    except requests.RequestException as exc:
+        raise PrivacyModelUnavailableError(f"模型下载失败（网络错误）：{exc}") from exc
+    except OSError as exc:
+        raise PrivacyModelUnavailableError(f"模型写入失败：{exc}") from exc
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def download_bbox_model(
+    spec: dict[str, Any],
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Download and verify one pinned bbox model atomically; idempotent."""
+    target = _bbox_model_path(spec)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _download_lock_for(target):
+        ok, _reason = verify_bbox_model(spec, target)
+        if ok:
+            return target
+        part = target.with_name(
+            f".{target.name}.{os.getpid()}.{threading.get_ident()}.part"
+        )
+        try:
+            _stream_download(
+                _bbox_model_url(spec),
+                part,
+                expected_size=int(spec["size"]) if spec.get("size") else None,
+                expected_sha256=str(spec.get("sha256") or "") or None,
+                cancel_event=cancel_event,
+            )
+            os.replace(part, target)
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+        finally:
+            if part.exists():
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+    return target
+
+
+def download_bbox_models() -> dict[str, Any]:
+    """Ensure both pinned bbox fallback weights exist and verify them."""
+    models: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for spec in BBOX_MODEL_SPECS:
+        target = _bbox_model_path(spec)
+        was_valid, _reason = verify_bbox_model(spec, target)
+        try:
+            if not was_valid:
+                target = download_bbox_model(spec)
+        except PrivacyModelUnavailableError as exc:
+            errors.append(f"{spec['filename']}：{exc}")
+            continue
+        models.append(
+            {
+                "name": spec["name"],
+                "label": spec.get("label") or spec["name"],
+                "path": str(target),
+                "repoId": spec["repo_id"],
+                "revision": spec["revision"],
+                "repoPath": spec["repo_path"],
+                "sha256": spec["sha256"],
+                "size": spec["size"],
+                "downloaded": not was_valid,
+                "verified": True,
+            }
+        )
+    if errors:
+        raise PrivacyModelUnavailableError("bbox 模型下载失败：" + "；".join(errors))
+    return {
+        "ok": True,
+        "models": models,
+        "cacheDir": str(privacy_models_dir()),
+    }
+
+
+def resolve_seg_model_path() -> tuple[Path | None, str]:
+    """Return (path, source). Env override wins; otherwise scan the seg cache."""
+    env_path = os.environ.get("LATENT_FORGE_PRIVACY_SEG_MODEL", "").strip()
+    if env_path:
+        path = Path(env_path).expanduser().resolve()
+        return path, "env" if path.is_file() else "env-missing"
+    seg_dir = privacy_models_dir() / "seg"
+    for filename in ("privacy-seg.pt", "seg.pt"):
+        candidate = seg_dir / filename
+        if candidate.is_file():
+            return candidate, "cache"
+    if seg_dir.is_dir():
+        candidates = sorted(seg_dir.glob("*.pt"))
+        if candidates:
+            return candidates[0], "cache"
+    return None, "none"
+
+
+def _preflight_models() -> None:
+    seg_path, _source = resolve_seg_model_path()
+    if seg_path is not None and seg_path.is_file():
+        return
+    missing: list[str] = []
+    for spec in BBOX_MODEL_SPECS:
+        path = _bbox_model_path(spec)
+        ok, reason = verify_bbox_model(spec, path)
+        if not ok:
+            missing.append(f"{spec['filename']}（{reason}；缓存路径 {path}）")
+    if not missing:
+        return
+    if privacy_auto_download():
+        # The worker downloads pinned weights off the request thread.
+        return
+    raise PrivacyModelUnavailableError(_missing_models_message(missing))
+
+
+def resolve_model_plan(
+    *,
+    download: bool = False,
+    cancel_event: threading.Event | None = None,
+    progress: Any = None,
+) -> dict[str, Any]:
+    """Resolve seg preference and bbox fallback weights without loading them."""
+    seg_path, seg_source = resolve_seg_model_path()
+    seg_available = bool(seg_path is not None and seg_path.is_file())
+    seg_info: dict[str, Any] | None = None
+    if seg_path is not None:
+        seg_info = {
+            "path": str(seg_path),
+            "source": seg_source,
+            "available": seg_available,
+            "version": f"local:{seg_path.name}@{sha256_file(seg_path)[:12]}"
+            if seg_available
+            else None,
+        }
+
+    warnings: list[str] = []
+    bbox_entries: list[dict[str, Any]] = []
+    missing: list[tuple[dict[str, Any], Path, str]] = []
+    for spec in BBOX_MODEL_SPECS:
+        path = _bbox_model_path(spec)
+        ok, reason = verify_bbox_model(spec, path)
+        if ok:
+            bbox_entries.append(
+                {
+                    "name": spec["name"],
+                    "label": spec.get("label") or spec["name"],
+                    "path": str(path),
+                    "version": f"{spec['repo_id']}@{spec['revision']}#{spec['repo_path']}",
+                    "revision": spec["revision"],
+                }
+            )
+        else:
+            missing.append((spec, path, reason))
+
+    if download and missing:
+        for spec, _path, _reason in missing:
+            if cancel_event is not None and cancel_event.is_set():
+                raise PrivacyDetectionCanceled("任务已取消")
+            if progress:
+                progress({"stage": f"下载模型 {spec['filename']}", "percent": 0})
+            try:
+                final_path = download_bbox_model(spec, cancel_event=cancel_event)
+            except PrivacyDetectionCanceled:
+                raise
+            except PrivacyModelUnavailableError as exc:
+                warnings.append(f"{spec['filename']} 下载失败：{exc}")
+                continue
+            bbox_entries.append(
+                {
+                    "name": spec["name"],
+                    "label": spec.get("label") or spec["name"],
+                    "path": str(final_path),
+                    "version": f"{spec['repo_id']}@{spec['revision']}#{spec['repo_path']}",
+                    "revision": spec["revision"],
+                }
+            )
+
+    if not seg_available and len(bbox_entries) < len(BBOX_MODEL_SPECS):
+        missing_desc = [f"{spec['filename']}（{reason}）" for spec, _path, reason in missing]
+        missing_desc.extend(warnings)
+        raise PrivacyModelUnavailableError(_missing_models_message(missing_desc))
+
+    fallback_available = len(bbox_entries) >= len(BBOX_MODEL_SPECS)
+    if seg_available and not fallback_available:
+        warnings.append("bbox 回退模型不完整；分割模型无结果时可能无法回退到 bbox")
+
+    return {
+        "seg": seg_info,
+        "bbox": bbox_entries,
+        "fallbackAvailable": fallback_available,
+        "warnings": warnings,
+    }
+
+
+def model_status() -> dict[str, Any]:
+    seg_path, seg_source = resolve_seg_model_path()
+    seg_available = bool(seg_path is not None and seg_path.is_file())
+    seg = {
+        "configured": seg_path is not None,
+        "source": seg_source,
+        "path": str(seg_path) if seg_path is not None else None,
+        "available": seg_available,
+        "version": f"local:{seg_path.name}@{sha256_file(seg_path)[:12]}"
+        if seg_available
+        else None,
+    }
+    bbox: list[dict[str, Any]] = []
+    for spec in BBOX_MODEL_SPECS:
+        path = _bbox_model_path(spec)
+        ok, reason = verify_bbox_model(spec, path)
+        bbox.append(
+            {
+                "name": spec["name"],
+                "label": spec.get("label") or spec["name"],
+                "path": str(path),
+                "url": _bbox_model_url(spec),
+                "repoId": spec["repo_id"],
+                "revision": spec["revision"],
+                "repoPath": spec["repo_path"],
+                "sha256": spec["sha256"],
+                "size": spec["size"],
+                "available": ok,
+                "error": "" if ok else reason,
+                "version": f"{spec['repo_id']}@{spec['revision']}#{spec['repo_path']}"
+                if ok
+                else None,
+            }
+        )
+    return {
+        "seg": seg,
+        "bbox": bbox,
+        "cacheDir": str(privacy_models_dir()),
+        "segDir": str(privacy_models_dir() / "seg"),
+        "bboxDir": str(privacy_models_dir() / "bbox"),
+        "device": privacy_device(),
+        "autoDownload": privacy_auto_download(),
+        "dependencies": {
+            "ultralytics": _dependency_available("ultralytics"),
+            "torch": _dependency_available("torch"),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Mask -> polygon conversion and Ultralytics backend
+# ---------------------------------------------------------------------------
+
+
+def _shoelace(points: list[tuple[int, int]] | list[tuple[float, float]]) -> float:
+    area = 0.0
+    count = len(points)
+    for index in range(count):
+        x1, y1 = points[index]
+        x2, y2 = points[(index + 1) % count]
+        area += x1 * y2 - x2 * y1
+    return area / 2.0
+
+
+def _polygon_area(points: list[list[float]]) -> float:
+    if len(points) < 3:
+        return 0.0
+    area = 0.0
+    for index, (x1, y1) in enumerate(points):
+        x2, y2 = points[(index + 1) % len(points)]
+        area += x1 * y2 - x2 * y1
+    return abs(area) / 2.0
+
+
+def _remove_collinear(
+    points: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    if len(points) <= 3:
+        return list(points)
+    out: list[tuple[float, float]] = []
+    count = len(points)
+    for index in range(count):
+        ax, ay = points[index - 1]
+        bx, by = points[index]
+        cx, cy = points[(index + 1) % count]
+        cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        if abs(cross) > 1e-9:
+            out.append((bx, by))
+    return out
+
+
+def _rdp(
+    points: list[tuple[float, float]], epsilon: float
+) -> list[tuple[float, float]]:
+    if len(points) <= 2:
+        return list(points)
+    stack = [(0, len(points) - 1)]
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    while stack:
+        start, end = stack.pop()
+        if end <= start + 1:
+            continue
+        ax, ay = points[start]
+        bx, by = points[end]
+        dx, dy = bx - ax, by - ay
+        length = (dx * dx + dy * dy) ** 0.5
+        best_index = -1
+        best_distance = -1.0
+        for index in range(start + 1, end):
+            px, py = points[index]
+            if length <= 1e-9:
+                distance = ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5
+            else:
+                distance = abs(dy * px - dx * py + bx * ay - by * ax) / length
+            if distance > best_distance:
+                best_distance = distance
+                best_index = index
+        if best_distance > epsilon and best_index >= 0:
+            keep[best_index] = True
+            stack.append((start, best_index))
+            stack.append((best_index, end))
+    return [point for point, kept in zip(points, keep) if kept]
+
+
+def _rdp_closed(
+    points: list[tuple[float, float]], epsilon: float
+) -> list[tuple[float, float]]:
+    if len(points) <= 3:
+        return list(points)
+    x0, y0 = points[0]
+    farthest = max(
+        range(1, len(points)),
+        key=lambda index: (points[index][0] - x0) ** 2 + (points[index][1] - y0) ** 2,
+    )
+    first = _rdp(points[: farthest + 1], epsilon)
+    second = _rdp(points[farthest:] + [points[0]], epsilon)
+    merged = first[:-1] + second[:-1]
+    return merged if len(merged) >= 3 else list(points)
+
+
+def mask_to_polygon(mask: Any) -> list[list[float]]:
+    """Trace the largest outer contour of a boolean mask into pixel coordinates."""
+    array = np.asarray(mask, dtype=bool)
+    if array.ndim != 2 or not array.any():
+        return []
+    padded = np.pad(array, 1, mode="constant", constant_values=False)
+    edges: dict[tuple[int, int], list[tuple[int, int]]] = {}
+
+    def add_edge(src: tuple[int, int], dst: tuple[int, int]) -> None:
+        edges.setdefault(src, []).append(dst)
+
+    ys, xs = np.nonzero(padded)
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        if not padded[y - 1, x]:
+            add_edge((x, y), (x + 1, y))
+        if not padded[y, x + 1]:
+            add_edge((x + 1, y), (x + 1, y + 1))
+        if not padded[y + 1, x]:
+            add_edge((x + 1, y + 1), (x, y + 1))
+        if not padded[y, x - 1]:
+            add_edge((x, y + 1), (x, y))
+    if not edges:
+        return []
+
+    def edge_rank(
+        previous: tuple[int, int], candidate: tuple[int, int]
+    ) -> int:
+        right = (-previous[1], previous[0])
+        if candidate == right:
+            return 0
+        if candidate == previous:
+            return 1
+        if candidate == (-right[0], -right[1]):
+            return 2
+        return 3
+
+    best: list[tuple[int, int]] = []
+    best_area = 0.0
+    while edges:
+        start = min(edges.keys())
+        contour = [start]
+        current = start
+        previous_dir: tuple[int, int] | None = None
+        while True:
+            candidates = edges.get(current)
+            if not candidates:
+                break
+            if previous_dir is not None and len(candidates) > 1:
+                candidates.sort(
+                    key=lambda nxt: edge_rank(
+                        previous_dir, (nxt[0] - current[0], nxt[1] - current[1])
+                    )
+                )
+            nxt = candidates.pop(0)
+            if not candidates:
+                del edges[current]
+            contour.append(nxt)
+            previous_dir = (nxt[0] - current[0], nxt[1] - current[1])
+            current = nxt
+            if current == start:
+                break
+        if len(contour) >= 4:
+            area = abs(_shoelace(contour))
+            if area > best_area:
+                best_area = area
+                best = contour
+    if len(best) < 4:
+        return []
+    points = best[:-1] if best[0] == best[-1] else best
+    points = [(float(x - 1), float(y - 1)) for x, y in points]
+    points = _remove_collinear(points)
+    points = _rdp_closed(points, 0.75)
+    if len(points) < 3:
+        return []
+    return [[x, y] for x, y in points]
+
+
+def _to_numpy(value: Any) -> np.ndarray | None:
+    if value is None:
+        return None
+    if hasattr(value, "detach"):
+        value = value.detach()
+    if hasattr(value, "cpu"):
+        value = value.cpu()
+    if hasattr(value, "numpy"):
+        value = value.numpy()
+    return np.asarray(value)
+
+
+def _extract_mask_polygons(
+    masks: Any, image_size: tuple[int, int]
+) -> list[list[tuple[float, float]] | None] | None:
+    if masks is None:
+        return None
+    xy = getattr(masks, "xy", None)
+    if xy is not None:
+        try:
+            entries = list(xy)
+        except TypeError:
+            entries = []
+        if entries:
+            polygons: list[list[tuple[float, float]] | None] = []
+            for item in entries:
+                array = _to_numpy(item)
+                if array is None or array.ndim != 2 or array.shape[0] < 3:
+                    polygons.append(None)
+                else:
+                    polygons.append(
+                        [(float(point[0]), float(point[1])) for point in array[:, :2]]
+                    )
+            return polygons
+    data = getattr(masks, "data", None)
+    if data is None:
+        return None
+    array = _to_numpy(data)
+    if array is None or array.ndim != 3:
+        return None
+    _count, mask_height, mask_width = array.shape
+    scale_x = image_size[0] / max(1, mask_width)
+    scale_y = image_size[1] / max(1, mask_height)
+    polygons = []
+    for mask in array:
+        polygon = mask_to_polygon(mask > 0.5)
+        if not polygon:
+            polygons.append(None)
+        else:
+            polygons.append([(x * scale_x, y * scale_y) for x, y in polygon])
+    return polygons
+
+
+class UltralyticsBackend:
+    """Lazy Ultralytics YOLO loader/inferencer (optional dependency)."""
+
+    def __init__(self) -> None:
+        self._yolo_cls: Any = None
+
+    def _yolo(self) -> Any:
+        if self._yolo_cls is None:
+            try:
+                from ultralytics import YOLO
+            except ImportError as exc:
+                raise PrivacyModelUnavailableError(
+                    '隐私检测推理依赖未安装：请执行 `pip install "ultralytics>=8.3"`'
+                    "（会自动安装 torch）。"
+                ) from exc
+            self._yolo_cls = YOLO
+        return self._yolo_cls
+
+    def resolve_device(self, requested: str | None) -> str:
+        wanted = (requested or privacy_device() or "auto").strip().lower()
+        if not wanted:
+            wanted = "auto"
+        if wanted != "auto":
+            if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", wanted):
+                raise ValueError(
+                    f"不支持的设备：{requested}（可选 auto / cpu / mps / cuda:0）"
+                )
+            return wanted
+        try:
+            import torch
+        except ImportError:
+            return "cpu"
+        if torch.cuda.is_available():
+            return "cuda:0"
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps"
+        return "cpu"
+
+    def load(
+        self,
+        path: Path,
+        *,
+        kind: str,
+        device: str,
+        label: str = "",
+    ) -> LoadedModel:
+        yolo_cls = self._yolo()
+        try:
+            model = yolo_cls(str(path))
+        except Exception as exc:
+            raise PrivacyModelUnavailableError(
+                f"模型加载失败（{path.name}）：{exc}"
+            ) from exc
+        task = str(getattr(model, "task", "") or "").lower()
+        if kind == "seg" and task != "segment":
+            raise UnsupportedPrivacyModelError(
+                f"模型 {path.name} 不支持实例分割（task={task or 'unknown'}）"
+            )
+        raw_names = getattr(model, "names", None)
+        names: dict[int, str] = {}
+        if isinstance(raw_names, dict):
+            names = {int(key): str(value) for key, value in raw_names.items()}
+        elif isinstance(raw_names, (list, tuple)):
+            names = {index: str(value) for index, value in enumerate(raw_names)}
+        digest = sha256_file(path)[:12]
+        if kind == "seg":
+            version = f"local:{path.name}@{digest}"
+        else:
+            version = f"{BBOX_REPO_ID}@{BBOX_REVISION}#{path.name}@{digest}"
+        return LoadedModel(
+            kind=kind,
+            path=path,
+            version=version,
+            device=device,
+            label=label,
+            raw=model,
+            names=names,
+        )
+
+    def predict(
+        self,
+        loaded: LoadedModel,
+        image: Image.Image,
+        *,
+        confidence: float,
+    ) -> list[RawDetection]:
+        model = loaded.raw
+        try:
+            results = model.predict(
+                source=image,
+                conf=float(confidence),
+                device=loaded.device,
+                verbose=False,
+            )
+        except Exception as exc:
+            raise PrivacyDetectionError(
+                f"推理失败（{loaded.path.name}）：{exc}"
+            ) from exc
+        detections: list[RawDetection] = []
+        for result in results or []:
+            boxes = getattr(result, "boxes", None)
+            if boxes is None or len(boxes) == 0:
+                continue
+            xyxy = _to_numpy(getattr(boxes, "xyxy", None))
+            confs = _to_numpy(getattr(boxes, "conf", None))
+            clss = _to_numpy(getattr(boxes, "cls", None))
+            if xyxy is None or confs is None:
+                continue
+            polygons = _extract_mask_polygons(
+                getattr(result, "masks", None), image.size
+            )
+            result_names = getattr(result, "names", None) or loaded.names
+            for index in range(len(xyxy)):
+                cls_index = (
+                    int(clss[index])
+                    if clss is not None and index < len(clss)
+                    else 0
+                )
+                if isinstance(result_names, dict):
+                    label_value = result_names.get(
+                        cls_index, result_names.get(str(cls_index))
+                    )
+                    label = str(
+                        label_value
+                        if label_value is not None
+                        else (loaded.label or cls_index)
+                    )
+                elif isinstance(result_names, (list, tuple)) and cls_index < len(
+                    result_names
+                ):
+                    label = str(result_names[cls_index])
+                else:
+                    label = str(loaded.label or cls_index)
+                box = xyxy[index]
+                polygon = (
+                    polygons[index]
+                    if polygons is not None and index < len(polygons)
+                    else None
+                )
+                detections.append(
+                    RawDetection(
+                        label=label,
+                        confidence=float(confs[index]),
+                        bbox=(
+                            float(box[0]),
+                            float(box[1]),
+                            float(box[2]),
+                            float(box[3]),
+                        ),
+                        mask=polygon,
+                    )
+                )
+        return detections
+
+
+def create_backend() -> UltralyticsBackend:
+    """Patchable factory for the inference backend."""
+    return UltralyticsBackend()
+
+
+def _clamp01(value: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if number != number:
+        return 0.0
+    return max(0.0, min(1.0, number))
+
+
+def _round6(value: float) -> float:
+    return round(_clamp01(value), 6)
+
+
+def _normalize_raw_detection(
+    raw: RawDetection,
+    width: int,
+    height: int,
+    *,
+    model_version: str,
+    allow_mask: bool = True,
+) -> dict[str, Any] | None:
+    if width <= 0 or height <= 0:
+        return None
+    mask = raw.mask if allow_mask else None
+    if mask and len(mask) >= 3:
+        points = [
+            [_round6(x / width), _round6(y / height)] for x, y in mask
+        ]
+        if len(points) >= 3:
+            xs = [point[0] for point in points]
+            ys = [point[1] for point in points]
+            bbox = {
+                "x": round(min(xs), 6),
+                "y": round(min(ys), 6),
+                "width": round(max(0.0, max(xs) - min(xs)), 6),
+                "height": round(max(0.0, max(ys) - min(ys)), 6),
+            }
+            return {
+                "label": str(raw.label),
+                "confidence": round(_clamp01(raw.confidence), 4),
+                "kind": "seg",
+                "geometry": {"kind": "seg", "points": points},
+                "bbox": bbox,
+                "model": model_version,
+            }
+    x1, y1, x2, y2 = raw.bbox
+    x1n, x2n = sorted((_round6(x1 / width), _round6(x2 / width)))
+    y1n, y2n = sorted((_round6(y1 / height), _round6(y2 / height)))
+    bbox = {
+        "x": x1n,
+        "y": y1n,
+        "width": round(max(0.0, x2n - x1n), 6),
+        "height": round(max(0.0, y2n - y1n), 6),
+    }
+    return {
+        "label": str(raw.label),
+        "confidence": round(_clamp01(raw.confidence), 4),
+        "kind": "bbox",
+        "geometry": {"kind": "bbox", **bbox},
+        "bbox": bbox,
+        "model": model_version,
+    }
+
+
+def _detect_image(
+    backend: Any,
+    *,
+    seg_model: LoadedModel | None,
+    bbox_models: list[tuple[dict[str, Any], LoadedModel]],
+    image_path: Path,
+    confidence: float,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    result: dict[str, Any] = {
+        "status": "error",
+        "detections": [],
+        "error": None,
+        "width": None,
+        "height": None,
+        "durationMs": 0,
+        "engine": None,
+        "fallbackReason": "",
+    }
+    if cancel_event is not None and cancel_event.is_set():
+        raise PrivacyDetectionCanceled("任务已取消")
+    try:
+        with Image.open(image_path) as image:
+            image.load()
+            width, height = image.size
+            rgb = image.convert("RGB")
+    except FileNotFoundError:
+        result["error"] = f"图片不存在：{image_path}"
+        result["durationMs"] = int((time.monotonic() - started) * 1000)
+        return result
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        result["error"] = f"图片无法解码：{exc}"
+        result["durationMs"] = int((time.monotonic() - started) * 1000)
+        return result
+    result["width"] = width
+    result["height"] = height
+
+    detections: list[dict[str, Any]] = []
+    engine_used: str | None = None
+    fallback_reason = ""
+    any_model_ok = False
+    model_errors: list[str] = []
+
+    seg_box_candidates: list[dict[str, Any]] = []
+    if seg_model is not None:
+        try:
+            raws = backend.predict(seg_model, rgb, confidence=confidence)
+            any_model_ok = True
+        except PrivacyDetectionCanceled:
+            raise
+        except Exception as exc:
+            fallback_reason = f"分割模型推理失败：{exc}"
+            model_errors.append(f"分割模型：{exc}")
+            raws = []
+        for raw in raws:
+            if raw.mask and len(raw.mask) >= 3:
+                detection = _normalize_raw_detection(
+                    raw,
+                    width,
+                    height,
+                    model_version=seg_model.version,
+                    allow_mask=True,
+                )
+                if detection and detection["kind"] == "seg":
+                    detections.append(detection)
+            else:
+                detection = _normalize_raw_detection(
+                    raw,
+                    width,
+                    height,
+                    model_version=seg_model.version,
+                    allow_mask=False,
+                )
+                if detection:
+                    seg_box_candidates.append(detection)
+        if detections:
+            engine_used = "seg"
+        elif not fallback_reason:
+            fallback_reason = "分割模型未返回 polygon"
+
+    if not detections:
+        bbox_detections: list[dict[str, Any]] = []
+        for entry, model in bbox_models:
+            if cancel_event is not None and cancel_event.is_set():
+                raise PrivacyDetectionCanceled("任务已取消")
+            try:
+                raws = backend.predict(model, rgb, confidence=confidence)
+                any_model_ok = True
+            except PrivacyDetectionCanceled:
+                raise
+            except Exception as exc:
+                model_errors.append(f"{entry.get('name', 'bbox')}：{exc}")
+                continue
+            for raw in raws:
+                detection = _normalize_raw_detection(
+                    raw,
+                    width,
+                    height,
+                    model_version=model.version,
+                    allow_mask=False,
+                )
+                if detection:
+                    bbox_detections.append(detection)
+        if bbox_detections:
+            detections.extend(bbox_detections)
+            engine_used = "bbox"
+        elif seg_box_candidates:
+            detections.extend(seg_box_candidates)
+            engine_used = "seg"
+        elif model_errors and not any_model_ok:
+            result["error"] = "；".join(model_errors)
+
+    result["detections"] = detections
+    result["engine"] = engine_used
+    result["fallbackReason"] = fallback_reason if engine_used == "bbox" else ""
+    if result["error"] is None:
+        result["status"] = "ok" if detections else "empty"
+    result["durationMs"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Job persistence and lifecycle
+# ---------------------------------------------------------------------------
+
+
+def _jobs_dir() -> Path:
+    directory = privacy_jobs_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    return directory
+
+
+def _job_path(job_id: str) -> Path:
+    safe = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(job_id))
+    return _jobs_dir() / f"{safe}.json"
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.part")
+    data = json.dumps(payload, ensure_ascii=False, indent=2)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _persist_job_unlocked(job: dict[str, Any]) -> None:
+    _atomic_write_json(_job_path(str(job["id"])), job)
+
+
+def _load_job_file(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("id"):
+        return None
+    return data
+
+
+def sync_jobs_on_startup() -> None:
+    """Load persisted jobs; mark jobs that were active at shutdown as interrupted."""
+    directory = _jobs_dir()
+    now = _now_ms()
+    loaded: dict[str, dict[str, Any]] = {}
+    for path in sorted(directory.glob("*.json")):
+        job = _load_job_file(path)
+        if job is None:
+            continue
+        if job.get("status") in ACTIVE_STATUSES:
+            job["status"] = "interrupted"
+            job["stage"] = "interrupted"
+            job["error"] = "服务重启，检测任务已中断；请重新创建任务"
+            job["current"] = None
+            job["updatedAt"] = now
+            job["finishedAt"] = now
+            _persist_job_unlocked(job)
+        loaded[str(job["id"])] = job
+    with _JOB_LOCK:
+        _JOBS.clear()
+        _JOBS.update(loaded)
+        _CANCEL_EVENTS.clear()
+        _JOB_THREADS.clear()
+
+
+def _load_job_from_disk(job_id: str) -> dict[str, Any] | None:
+    path = _job_path(job_id)
+    if not path.is_file():
+        return None
+    return _load_job_file(path)
+
+
+def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
+    summary = copy.deepcopy(
+        {key: value for key, value in job.items() if key not in ("results", "items")}
+    )
+    results = job.get("results") or []
+    summary["resultCount"] = len(results)
+    summary["lastResult"] = copy.deepcopy(results[-1]) if results else None
+    return summary
+
+
+def _publish_job(job: dict[str, Any], *, result: dict[str, Any] | None = None) -> None:
+    event_bus.publish("privacy_detection.progress", {"job": _job_summary(job)})
+    if result is not None:
+        event_bus.publish(
+            "privacy_detection.result",
+            {"jobId": job["id"], "result": copy.deepcopy(result)},
+        )
+
+
+def get_job(job_id: str) -> dict[str, Any] | None:
+    with _JOB_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            job = _load_job_from_disk(job_id)
+            if job is not None:
+                _JOBS[job_id] = job
+        return copy.deepcopy(job) if job is not None else None
+
+
+def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
+    capped = max(1, min(200, int(limit)))
+    with _JOB_LOCK:
+        try:
+            directory = privacy_jobs_dir()
+            if directory.is_dir():
+                for path in directory.glob("*.json"):
+                    if path.stem in _JOBS:
+                        continue
+                    job = _load_job_file(path)
+                    if job is not None:
+                        _JOBS[str(job["id"])] = job
+        except OSError:
+            pass
+        jobs = sorted(
+            _JOBS.values(),
+            key=lambda item: int(item.get("createdAt") or 0),
+            reverse=True,
+        )[:capped]
+        return [_job_summary(job) for job in jobs]
+
+
+def _dedupe_strings(values: Iterable[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values or []:
+        text = str(value or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out
+
+
+def _collection_tree_ids(conn: Any, root_id: str) -> list[str]:
+    ids = [root_id]
+    seen = {root_id}
+    frontier = [root_id]
+    while frontier:
+        placeholders = ",".join("?" for _ in frontier)
+        rows = conn.execute(
+            f"SELECT id FROM collections WHERE parent_id IN ({placeholders}) AND trashed = 0",
+            frontier,
+        ).fetchall()
+        next_frontier: list[str] = []
+        for row in rows:
+            collection_id = str(row["id"])
+            if collection_id not in seen:
+                seen.add(collection_id)
+                ids.append(collection_id)
+                next_frontier.append(collection_id)
+        frontier = next_frontier
+    return ids
+
+
+def _resolve_sources(
+    asset_ids: Iterable[str],
+    collection_ids: Iterable[str],
+    files: Iterable[str],
+    include_subcollections: bool,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen_asset_ids: set[str] = set()
+    seen_paths: set[str] = set()
+
+    def add_asset_item(
+        item: dict[str, Any],
+        *,
+        asset_id: str | None = None,
+        path: str | None = None,
+    ) -> None:
+        if asset_id and asset_id in seen_asset_ids:
+            return
+        if path and path in seen_paths:
+            return
+        if asset_id:
+            seen_asset_ids.add(asset_id)
+        if path:
+            seen_paths.add(path)
+        items.append(item)
+
+    with get_conn() as conn:
+        for asset_id in _dedupe_strings(asset_ids):
+            row = conn.execute(
+                "SELECT id, title, current_path, kind, trashed FROM assets WHERE id = ?",
+                (asset_id,),
+            ).fetchone()
+            if not row or row["trashed"] or row["kind"] != "image":
+                add_asset_item(
+                    {
+                        "source": {"kind": "asset", "id": asset_id, "title": ""},
+                        "path": None,
+                        "preflightError": "素材不存在、已回收或不是图片",
+                    },
+                    asset_id=asset_id,
+                )
+                continue
+            path = str(row["current_path"] or "")
+            add_asset_item(
+                {
+                    "source": {
+                        "kind": "asset",
+                        "id": asset_id,
+                        "title": row["title"],
+                        "path": path,
+                    },
+                    "path": path,
+                },
+                asset_id=asset_id,
+                path=path or None,
+            )
+
+        for collection_id in _dedupe_strings(collection_ids):
+            collection = conn.execute(
+                "SELECT id, name, trashed FROM collections WHERE id = ?",
+                (collection_id,),
+            ).fetchone()
+            if not collection or collection["trashed"]:
+                raise ValueError(f"集合不存在或已回收：{collection_id}")
+            tree_ids = (
+                _collection_tree_ids(conn, collection_id)
+                if include_subcollections
+                else [collection_id]
+            )
+            placeholders = ",".join("?" for _ in tree_ids)
+            rows = conn.execute(
+                f"""
+                SELECT id, title, current_path, collection_id
+                FROM assets
+                WHERE collection_id IN ({placeholders})
+                  AND trashed = 0 AND kind = 'image'
+                ORDER BY created_at ASC
+                """,
+                tree_ids,
+            ).fetchall()
+            for row in rows:
+                asset_id = str(row["id"])
+                path = str(row["current_path"] or "")
+                add_asset_item(
+                    {
+                        "source": {
+                            "kind": "collection",
+                            "id": collection_id,
+                            "collectionId": row["collection_id"],
+                            "assetId": asset_id,
+                            "title": row["title"],
+                            "path": path,
+                        },
+                        "path": path,
+                    },
+                    asset_id=asset_id,
+                    path=path or None,
+                )
+
+    for raw_path in files or []:
+        text = str(raw_path or "").strip()
+        if not text:
+            continue
+        candidate = Path(text).expanduser()
+        try:
+            resolved = str(candidate.resolve())
+        except OSError:
+            resolved = str(candidate.absolute())
+        if resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+        if not candidate.exists():
+            items.append(
+                {
+                    "source": {"kind": "file", "path": resolved},
+                    "path": None,
+                    "preflightError": f"文件不存在：{resolved}",
+                }
+            )
+        elif not candidate.is_file():
+            items.append(
+                {
+                    "source": {"kind": "file", "path": resolved},
+                    "path": None,
+                    "preflightError": f"不是文件：{resolved}",
+                }
+            )
+        else:
+            items.append(
+                {
+                    "source": {"kind": "file", "path": resolved},
+                    "path": resolved,
+                }
+            )
+    return items
+
+
+def _resolve_confidence(value: float | None) -> float:
+    if value is None:
+        env = os.environ.get("LATENT_FORGE_PRIVACY_CONFIDENCE", "").strip()
+        try:
+            value = float(env) if env else DEFAULT_CONFIDENCE
+        except ValueError:
+            value = DEFAULT_CONFIDENCE
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("confidence 必须是 0 到 1 之间的数字") from exc
+    if not (0.0 <= confidence <= 1.0):
+        raise ValueError("confidence 必须在 0 到 1 之间")
+    return confidence
+
+
+def _validate_device_request(value: str | None) -> str:
+    requested = (value if value is not None else privacy_device()).strip().lower()
+    if not requested:
+        requested = "auto"
+    if not re.fullmatch(r"(auto|cpu|mps|cuda(:\d+)?)", requested):
+        raise ValueError(f"不支持的设备：{value}（可选 auto / cpu / mps / cuda:0）")
+    return requested
+
+
+def _update_prepare_stage(job_id: str, info: dict[str, Any]) -> None:
+    with _JOB_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            return
+        job["stage"] = str(info.get("stage") or "preparing")
+        job["updatedAt"] = _now_ms()
+        _persist_job_unlocked(job)
+        snapshot = copy.deepcopy(job)
+    _publish_job(snapshot)
+
+
+def _finish_job(
+    job_id: str,
+    *,
+    status: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any] | None:
+    with _JOB_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            return None
+        if status is None:
+            if int(job.get("completed") or 0) == 0 and int(job.get("failed") or 0) > 0:
+                status = "failed"
+            elif int(job.get("failed") or 0) > 0:
+                status = "partial"
+            else:
+                status = "completed"
+        now = _now_ms()
+        job["status"] = status
+        job["stage"] = {
+            "completed": "completed",
+            "partial": "completed",
+            "failed": "failed",
+            "canceled": "canceled",
+            "interrupted": "interrupted",
+        }.get(status, status)
+        job["current"] = None
+        if status in ("completed", "partial"):
+            job["progress"] = 1.0
+            job["percent"] = 100
+        if error is not None:
+            job["error"] = str(error)
+        job["updatedAt"] = now
+        job["finishedAt"] = now
+        _persist_job_unlocked(job)
+        snapshot = copy.deepcopy(job)
+    _publish_job(snapshot)
+    try:
+        if status == "completed":
+            event_bus.publish(
+                "toast",
+                {
+                    "message": f"隐私检测完成：{snapshot['completed']}/{snapshot['total']} 张"
+                },
+            )
+        elif status == "partial":
+            event_bus.publish(
+                "toast",
+                {
+                    "message": (
+                        f"隐私检测完成：成功 {snapshot['completed']} 张，"
+                        f"失败 {snapshot['failed']} 张"
+                    )
+                },
+            )
+        elif status == "failed":
+            event_bus.publish(
+                "toast",
+                {"message": f"隐私检测失败：{snapshot.get('error') or '未知错误'}"},
+            )
+        elif status == "canceled":
+            event_bus.publish(
+                "toast",
+                {
+                    "message": (
+                        f"已取消隐私检测（已处理 {snapshot.get('processed', 0)}/"
+                        f"{snapshot.get('total', 0)} 张）"
+                    )
+                },
+            )
+    except Exception:
+        pass
+    return snapshot
+
+
+def _run_job(job_id: str) -> None:
+    try:
+        with _JOB_LOCK:
+            cancel_event = _CANCEL_EVENTS.get(job_id) or threading.Event()
+            job = _JOBS.get(job_id)
+            if job is None:
+                return
+            if cancel_event.is_set():
+                pass
+            else:
+                now = _now_ms()
+                job["status"] = "running"
+                job["stage"] = "preparing"
+                job["startedAt"] = now
+                job["updatedAt"] = now
+                _persist_job_unlocked(job)
+                snapshot = copy.deepcopy(job)
+        if cancel_event.is_set():
+            _finish_job(job_id, status="canceled", error="任务已取消")
+            return
+        _publish_job(snapshot)
+
+        backend = create_backend()
+        with _JOB_LOCK:
+            job = _JOBS.get(job_id)
+            if job is None:
+                return
+            requested_device = str(job.get("device") or "auto")
+        device = backend.resolve_device(requested_device)
+
+        plan = resolve_model_plan(
+            download=privacy_auto_download(),
+            cancel_event=cancel_event,
+            progress=lambda info: _update_prepare_stage(job_id, info),
+        )
+        if cancel_event.is_set():
+            _finish_job(job_id, status="canceled", error="任务已取消")
+            return
+
+        warnings = list(plan.get("warnings") or [])
+        seg_model: LoadedModel | None = None
+        seg_info = plan.get("seg")
+        if seg_info and seg_info.get("available"):
+            _update_prepare_stage(job_id, {"stage": "加载分割模型", "percent": 0})
+            try:
+                seg_model = backend.load(
+                    Path(str(seg_info["path"])),
+                    kind="seg",
+                    device=device,
+                    label="",
+                )
+                seg_info = {
+                    **seg_info,
+                    "supported": True,
+                    "version": seg_model.version,
+                    "reason": "",
+                }
+            except UnsupportedPrivacyModelError as exc:
+                warnings.append(str(exc))
+                seg_info = {**seg_info, "supported": False, "reason": str(exc)}
+            except PrivacyModelUnavailableError as exc:
+                warnings.append(str(exc))
+                seg_info = {**seg_info, "supported": False, "reason": str(exc)}
+        elif seg_info is not None:
+            seg_info = {
+                **seg_info,
+                "supported": False,
+                "reason": "分割权重不存在",
+            }
+
+        bbox_models: list[tuple[dict[str, Any], LoadedModel]] = []
+        bbox_public: list[dict[str, Any]] = []
+        for entry in plan.get("bbox") or []:
+            _update_prepare_stage(
+                job_id,
+                {"stage": f"加载模型 {entry.get('name', 'bbox')}", "percent": 0},
+            )
+            try:
+                loaded = backend.load(
+                    Path(str(entry["path"])),
+                    kind="bbox",
+                    device=device,
+                    label=str(entry.get("label") or entry.get("name") or ""),
+                )
+            except PrivacyModelUnavailableError as exc:
+                warnings.append(str(exc))
+                continue
+            bbox_models.append((entry, loaded))
+            bbox_public.append(
+                {
+                    **entry,
+                    "version": loaded.version,
+                    "loaded": True,
+                }
+            )
+        if seg_model is None and not bbox_models:
+            raise PrivacyModelUnavailableError(
+                "没有可用的隐私检测模型："
+                + ("；".join(warnings) if warnings else "未找到分割或 bbox 权重")
+            )
+
+        model_public = {
+            "seg": seg_info if seg_info and seg_info.get("available") else None,
+            "bbox": bbox_public,
+            "device": device,
+            "fallbackAvailable": len(bbox_models) >= len(BBOX_MODEL_SPECS),
+            "warnings": warnings,
+        }
+        seg_fallback_hint = ""
+        if seg_model is None and seg_info is not None:
+            seg_fallback_hint = str(seg_info.get("reason") or "分割模型不可用")
+        with _JOB_LOCK:
+            job = _JOBS.get(job_id)
+            if job is None:
+                return
+            job["model"] = model_public
+            job["stage"] = "detecting"
+            job["updatedAt"] = _now_ms()
+            _persist_job_unlocked(job)
+            snapshot = copy.deepcopy(job)
+        _publish_job(snapshot)
+
+        with _JOB_LOCK:
+            job = _JOBS.get(job_id)
+            if job is None:
+                return
+            items = list(job.get("items") or [])
+            confidence = float(job.get("confidence") or DEFAULT_CONFIDENCE)
+        total = len(items)
+
+        for index, item in enumerate(items):
+            if cancel_event.is_set():
+                break
+            with _JOB_LOCK:
+                job = _JOBS.get(job_id)
+                if job is None:
+                    return
+                job["current"] = {
+                    "index": index,
+                    "total": total,
+                    "source": copy.deepcopy(item.get("source") or {}),
+                }
+                job["stage"] = "detecting"
+                job["updatedAt"] = _now_ms()
+                _persist_job_unlocked(job)
+                snapshot = copy.deepcopy(job)
+            _publish_job(snapshot)
+
+            if item.get("preflightError") or not item.get("path"):
+                item_result: dict[str, Any] = {
+                    "index": index,
+                    "source": copy.deepcopy(item.get("source") or {}),
+                    "status": "error",
+                    "detections": [],
+                    "error": str(item.get("preflightError") or "缺少图片路径"),
+                    "width": None,
+                    "height": None,
+                    "durationMs": 0,
+                    "engine": None,
+                    "fallbackReason": "",
+                }
+            else:
+                try:
+                    item_result = _detect_image(
+                        backend,
+                        seg_model=seg_model,
+                        bbox_models=bbox_models,
+                        image_path=Path(str(item["path"])),
+                        confidence=confidence,
+                        cancel_event=cancel_event,
+                    )
+                except PrivacyDetectionCanceled:
+                    break
+                except Exception as exc:
+                    item_result = {
+                        "index": index,
+                        "source": copy.deepcopy(item.get("source") or {}),
+                        "status": "error",
+                        "detections": [],
+                        "error": str(exc),
+                        "width": None,
+                        "height": None,
+                        "durationMs": 0,
+                        "engine": None,
+                        "fallbackReason": "",
+                    }
+                if (
+                    seg_fallback_hint
+                    and item_result.get("engine") == "bbox"
+                    and not item_result.get("fallbackReason")
+                ):
+                    item_result["fallbackReason"] = (
+                        f"分割模型不可用：{seg_fallback_hint}"
+                    )
+                item_result["index"] = index
+                item_result["source"] = copy.deepcopy(item.get("source") or {})
+            if cancel_event.is_set():
+                break
+
+            with _JOB_LOCK:
+                job = _JOBS.get(job_id)
+                if job is None:
+                    return
+                job["results"].append(item_result)
+                job["processed"] = int(job.get("processed") or 0) + 1
+                if item_result["status"] == "error":
+                    job["failed"] = int(job.get("failed") or 0) + 1
+                else:
+                    job["completed"] = int(job.get("completed") or 0) + 1
+                job["progress"] = round(
+                    job["processed"] / max(1, int(job.get("total") or total)), 4
+                )
+                job["percent"] = int(round(job["progress"] * 100))
+                job["updatedAt"] = _now_ms()
+                _persist_job_unlocked(job)
+                snapshot = copy.deepcopy(job)
+            _publish_job(snapshot, result=item_result)
+
+        if cancel_event.is_set():
+            _finish_job(job_id, status="canceled", error="任务已取消")
+        else:
+            _finish_job(job_id)
+    except PrivacyDetectionCanceled:
+        _finish_job(job_id, status="canceled", error="任务已取消")
+    except PrivacyModelUnavailableError as exc:
+        _finish_job(job_id, status="failed", error=str(exc))
+    except Exception as exc:
+        _finish_job(job_id, status="failed", error=f"隐私检测任务失败：{exc}")
+    finally:
+        with _JOB_LOCK:
+            _CANCEL_EVENTS.pop(job_id, None)
+            _JOB_THREADS.pop(job_id, None)
+
+
+def create_job(
+    *,
+    asset_ids: Iterable[str] = (),
+    collection_ids: Iterable[str] = (),
+    files: Iterable[str] = (),
+    confidence: float | None = None,
+    device: str | None = None,
+    include_subcollections: bool = True,
+) -> dict[str, Any]:
+    """Create and start a background privacy-detection batch job."""
+    items = _resolve_sources(
+        asset_ids, collection_ids, files, include_subcollections
+    )
+    if not items:
+        raise ValueError(
+            "请至少提供一张图片：assetIds / collectionIds / files 不能为空"
+        )
+    resolved_confidence = _resolve_confidence(confidence)
+    requested_device = _validate_device_request(device)
+    _preflight_models()
+
+    job_id = f"pd_{uuid.uuid4().hex[:10]}"
+    now = _now_ms()
+    job: dict[str, Any] = {
+        "schema": JOB_SCHEMA,
+        "id": job_id,
+        "status": "queued",
+        "stage": "queued",
+        "total": len(items),
+        "processed": 0,
+        "completed": 0,
+        "failed": 0,
+        "progress": 0.0,
+        "percent": 0,
+        "confidence": resolved_confidence,
+        "device": requested_device,
+        "current": None,
+        "items": items,
+        "results": [],
+        "model": {
+            "seg": None,
+            "bbox": [],
+            "device": None,
+            "fallbackAvailable": False,
+            "warnings": [],
+        },
+        "error": "",
+        "createdAt": now,
+        "startedAt": None,
+        "updatedAt": now,
+        "finishedAt": None,
+    }
+    cancel_event = threading.Event()
+    with _JOB_LOCK:
+        _JOBS[job_id] = job
+        _CANCEL_EVENTS[job_id] = cancel_event
+        _persist_job_unlocked(job)
+        snapshot = copy.deepcopy(job)
+    _publish_job(snapshot)
+
+    thread = threading.Thread(
+        target=_run_job,
+        args=(job_id,),
+        name=f"privacy-detection-{job_id}",
+        daemon=True,
+    )
+    with _JOB_LOCK:
+        _JOB_THREADS[job_id] = thread
+    thread.start()
+    return snapshot
+
+
+def cancel_job(job_id: str) -> dict[str, Any] | None:
+    """Request cooperative cancellation; idempotent for finished jobs."""
+    with _JOB_LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            job = _load_job_from_disk(job_id)
+            if job is not None:
+                _JOBS[job_id] = job
+        if job is None:
+            return None
+        if job.get("status") in ("queued", "running"):
+            event = _CANCEL_EVENTS.get(job_id)
+            if event is not None:
+                event.set()
+            job["status"] = "canceling"
+            job["stage"] = "canceling"
+            job["updatedAt"] = _now_ms()
+            _persist_job_unlocked(job)
+        snapshot = copy.deepcopy(job)
+    _publish_job(snapshot)
+    return snapshot

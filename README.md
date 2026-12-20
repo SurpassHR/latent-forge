@@ -247,6 +247,19 @@ cd ..
 export LDS_MODELS_DIR=~/Models/joycaption   # 或者 ln -s <已有模型目录> ./models
 ```
 
+## 隐私部位检测（批量后端）
+
+后端提供批量图像隐私部位检测任务：优先使用本地实例分割权重（mask → polygon，`kind=seg`），
+模型不支持实例分割或没有 polygon 结果时回退到两个固定 commit 的 bbox 模型
+（`ashllay/YOLO_Models@e07b01219ff1807e1885015f439d788b038f49bd` 的
+`bbox/vagina-v2.6.pt` 与 `bbox/penis.pt`）。权重缓存在 `models/privacy_detection/`
+（可用 `LATENT_FORGE_PRIVACY_MODEL_DIR` 覆盖），不会写入 `data/` 归档或 git；下载使用
+`.part` + 大小/SHA-256 校验 + 原子替换，可重复执行。
+
+推理依赖 `ultralytics` 为可选安装并懒加载（`pip install "ultralytics>=8.3"`）。
+任务在后台线程执行，支持素材 / 集合 / 文件列表来源、进度查询、取消与重启后标记中断；
+完整配置、设备选择、API 与输出格式见 [docs/privacy-detection.md](docs/privacy-detection.md)。
+
 ## 命令行（同一引擎）
 
 ```bash
@@ -411,7 +424,7 @@ latent-forge/
 │   ├── migrations/      # 旧 JSON/SQLite 迁移墓碑
 │   └── agent/           # Agent 会话、Pi 快照、workspace，以及 runtime/ 独立 Pi 配置（auth 0600）
 ├── artifacts/           # 实验产物（gitignored；可丢弃，需 manifest）
-└── models/              # JoyCaption GGUF
+└── models/              # JoyCaption GGUF 与 privacy_detection/ 模型缓存（gitignored）
 ```
 
 > 命名说明：产品名、仓库目录、GitHub repo、launchd 标签（`com.latent-forge`）和
@@ -553,6 +566,12 @@ latent-forge/
 - **打标后端**：`GET/PUT /api/caption` 选择内置 JoyCaption 或 OpenAI 兼容 LLM（API Key 不回传）
   · `POST /api/caption/models` 按 Provider / Base URL 发现模型
   · `POST /api/caption/test` 检测 · `POST /api/caption/start|stop` 启停本地服务
+- **隐私部位检测**：`POST /api/privacy-detection/jobs` 创建批量检测任务
+  （`assetIds` / `collectionIds` / `files`，可选 `confidence` / `device`）·
+  `GET /api/privacy-detection/jobs` 列表 · `GET /api/privacy-detection/jobs/{id}` 状态、进度与逐图结果 ·
+  `POST /api/privacy-detection/jobs/{id}/cancel` 取消 ·
+  `GET /api/privacy-detection/models` 模型缓存状态 · `POST /api/privacy-detection/models/download`
+  幂等下载并校验固定 commit 的 bbox 回退权重（详见 [docs/privacy-detection.md](docs/privacy-detection.md)）
 - **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`
   本机/SSH 命令、健康检查、日志与超时
 - **Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与代理令牌

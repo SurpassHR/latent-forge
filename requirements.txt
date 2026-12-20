@@ -10,3 +10,6 @@ beautifulsoup4>=4.12
 cryptography>=42
 xclienttransaction>=1.0.3
 huggingface_hub>=0.34
+# Optional privacy-detection inference (lazy-imported; not needed for tests/API startup):
+# ultralytics>=8.3
+#   - pulls in torch and inference runtime; install only on hosts running detection.

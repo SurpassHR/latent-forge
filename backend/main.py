@@ -10,8 +10,20 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import REPO_ROOT, ensure_dirs
 from .db import init_db
-from .routers import agent, assets, collections, events, imports, ops, pairing, servers, training, workspace
-from .services import training_service
+from .routers import (
+    agent,
+    assets,
+    collections,
+    events,
+    imports,
+    ops,
+    pairing,
+    privacy_detection,
+    servers,
+    training,
+    workspace,
+)
+from .services import privacy_detection_service, training_service
 
 
 @asynccontextmanager
@@ -19,6 +31,7 @@ async def lifespan(_app: FastAPI):
     ensure_dirs()
     init_db()
     training_service.sync_active_runs_on_startup()
+    privacy_detection_service.sync_jobs_on_startup()
     yield
 
 
@@ -47,6 +60,7 @@ app.include_router(agent.router)
 app.include_router(imports.router)
 app.include_router(pairing.router)
 app.include_router(events.router)
+app.include_router(privacy_detection.router)
 
 frontend_dist = REPO_ROOT / "frontend" / "dist"
 if frontend_dist.exists():

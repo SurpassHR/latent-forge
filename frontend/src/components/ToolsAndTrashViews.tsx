@@ -36,6 +36,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   onDeleteSelected,
 }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
+    try {
+      const stored = localStorage.getItem('archive-collapsed-groups');
+      return stored ? new Set(JSON.parse(stored)) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
   const [marquee, setMarquee] = useState<MarqueeState>({
     active: false,
     startX: 0,
@@ -114,6 +122,21 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       } else {
         groupIds.forEach((id) => next.add(id));
       }
+      return next;
+    });
+  };
+
+  const toggleGroupCollapse = (groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) {
+        next.delete(groupKey);
+      } else {
+        next.add(groupKey);
+      }
+      try {
+        localStorage.setItem('archive-collapsed-groups', JSON.stringify([...next]));
+      } catch { /* ignore */ }
       return next;
     });
   };
@@ -306,11 +329,18 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           {groups.map((group) => (
             <section key={group.key} className="archive-group">
               <div className="section-header-row">
-                <h2 className="section-date-heading">
+                <button
+                  type="button"
+                  className="archive-group-toggle"
+                  onClick={() => toggleGroupCollapse(group.key)}
+                  aria-expanded={!collapsedGroups.has(group.key)}
+                >
+                  <MaterialIcon name={collapsedGroups.has(group.key) ? 'chevron_right' : 'expand_more'} size={18} />
                   {group.label}（{group.entries.length}）
-                </h2>
+                </button>
                 <div className="section-divider-line" />
-                <label className="archive-group-select-all" data-no-marquee>
+                {!collapsedGroups.has(group.key) && (
+                  <label className="archive-group-select-all" data-no-marquee>
                   <input
                     type="checkbox"
                     checked={
@@ -322,7 +352,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   />
                   <span>全选</span>
                 </label>
+                )}
               </div>
+              {!collapsedGroups.has(group.key) && (
               <div className="fluid-grid">
                 {group.entries.map((entry) => {
                   const collection =
@@ -407,6 +439,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   );
                 })}
               </div>
+              )}
             </section>
           ))}
         </>

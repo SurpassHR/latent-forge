@@ -8156,6 +8156,76 @@ button:disabled {
   margin-bottom: 12px;
 }
 
+.archive-group-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--foreground-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.archive-group-select-all input {
+  accent-color: #a8c7fa;
+}
+
+.archive-type-badge {
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(16, 18, 20, 0.72);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.9);
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.archive-type-badge.type-t2i {
+  border-color: rgba(168, 199, 250, 0.45);
+  color: #a8c7fa;
+}
+
+.archive-type-badge.type-i2i,
+.archive-type-badge.type-i2i_val {
+  border-color: rgba(129, 230, 217, 0.4);
+  color: #81e6d9;
+}
+
+.archive-type-badge.type-annotation {
+  border-color: rgba(253, 214, 99, 0.45);
+  color: #fdd663;
+}
+
+.tile-bottom-bar:has(> .archive-type-badge) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+/* Sticky floating action capsule pinned to the archive scroll viewport */
+.archive-bottom-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  padding: 12px 0;
+}
+
+.archive-bottom-bar .base-prompt-box {
+  pointer-events: auto;
+}
+
 .archive-tile-check {
   position: absolute;
   top: 8px;

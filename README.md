@@ -35,6 +35,10 @@
   （参与合并的源数据集不会被覆盖，原始采集目录也保留）。
 - **标注数据集**：隐私检测结果可保存为独立 `datasetType: "annotation"` 集合（显示为「标注数据集」），
   每张图可保存多条 `bbox`/`seg` 归一化坐标标注、置信度、模型与来源 run、人工确认状态。
+  Studio 内置标注编辑器：打开图片可查看全部 overlay，拖动 `seg` 顶点或 `bbox` 四角/边控制点、
+  精确输入坐标、选择/添加/删除标注（`Delete`/`Backspace`，输入框聚焦时不拦截），保存时以
+  归一化坐标写入标注文件并刷新；未保存切换会确认，冲突/网络错误保留草稿，源图不可用时只读并
+  保留已有标注。
   标注数据集只保存自己的标注文件/元数据（`<data_dir>/annotations/<collection_id>/`），通过
   `annotation_assets` 链接源资产，不新建 `assets` 记录、不复制或硬链接图片；不参与 T2I/I2I
   训练，也不能作为合并来源；UI 会禁用训练入口并明确提示。源图被回收、缺失或删除时 API 返回
@@ -497,7 +501,8 @@ latent-forge/
 
 - **标注数据集**：`POST/GET /api/annotation-datasets` · `GET /api/annotation-datasets/{id}` ·
   `GET/POST /api/annotation-datasets/{id}/annotations` ·
-  `PATCH/DELETE /api/annotation-datasets/{id}/annotations/{annotation_id}` ·
+  `PATCH/DELETE /api/annotation-datasets/{id}/annotations/{annotation_id}`（`PATCH` 支持
+  `expectedUpdatedAt`，过期修改或源图不可用返回 `409`） ·
   `POST /api/annotation-datasets/{id}/export`（`POST /api/collections/{id}/export` 同样支持）。
   从检测结果创建独立集合，仅保存源资产链接与标注文件，不复制源图；拒绝加入训练队列或作为
   T2I/I2I 合并来源。导出默认仅含标注文件与源图引用/哈希，`includeImages: true` 才携带源图；

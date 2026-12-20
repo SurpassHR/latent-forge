@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 标注数据集编辑器
+
+- 新增 `frontend/src/components/AnnotationEditorModal.tsx`：在标注数据集中打开链接源图即可查看全部 `bbox`/`seg` overlay，拖动 `seg` 顶点、`bbox` 四角/边控制点或整体移动并实时预览；支持坐标/标签/人工确认编辑、添加矩形/多边形、选择与删除标注（`Delete`/`Backspace`，输入框/textarea/contenteditable 聚焦时不拦截）。
+- 保存以归一化坐标写入标注文件（新建 `POST`、修改 `PATCH` + `expectedUpdatedAt`、删除 `DELETE` tombstone），成功后重新拉取并派发 `lf:annotation-updated` 刷新集合计数与卡片；刷新/重开后位置保留，不复制或改写源图。
+- 未保存修改在切换图片/关闭时确认，并注册 `beforeunload` 保护；源图被回收、文件缺失、资产删除或加载失败时显示只读横幅与占位，保留已有标注并可返回列表；保存冲突（409）、校验失败与网络错误显示可读提示并保留草稿。
+- 后端补齐标注编辑 API 校验：`bbox`/`seg` kind 与字段互斥、有限数值与 `[0,1]` 范围、`seg` 至少 3 点、标注归属与源资产存在性；过期 `expectedUpdatedAt` 返回 409，成功更新保证 `updatedAt` 递增，源图不可用时拒绝新建/更新；只写标注 revision 文件，不修改图像。
+- 新增 `tests/test_annotation_editor_api.py`，覆盖归一化更新持久化、源图/资产不变、409 冲突、越界/非法 kind/NaN/归属校验、源图回收/缺失/删除只读、新建与删除文件；同步更新 `README.md` 与 `docs/annotation-datasets.md`。
+
 ### T2I 纯文本采样验证与 `t2i_val` 移除
 
 - 从数据集类型选项、前端类型/排序/徽章/合并兼容、HTTP API schema、SQLite 新写入校验和 MCP 工具中移除 `t2i_val`；`i2i_val` 与 `annotation` 保持不变。

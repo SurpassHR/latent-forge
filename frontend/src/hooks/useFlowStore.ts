@@ -14,6 +14,8 @@ import {
   type AgentConfig,
   type AgentMessage,
   type AgentSession,
+  type AnnotationDatasetDetail,
+  type AnnotationDatasetSummary,
   type AppSettings,
   type CaptionMode,
   type CollectionItem,
@@ -235,6 +237,17 @@ function syncAssetsWithUpscaleJob(
   return changed ? next : prev;
 }
 
+function normalizeAnnotationDetail(detail: AnnotationDatasetDetail): AnnotationDatasetDetail {
+  return {
+    ...detail,
+    assets: (detail.assets || []).map((asset) => ({
+      ...asset,
+      thumbnailUrl: asset.thumbnailUrl || '',
+      annotationCollectionId: detail.collectionId,
+    })),
+  };
+}
+
 function upsertById<T extends { id: string }>(list: T[], item: T, prepend = false): T[] {
   const exists = list.some((x) => x.id === item.id);
   if (exists) return list.map((x) => (x.id === item.id ? item : x));
@@ -247,6 +260,12 @@ export function useFlowStore() {
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
   const [i2iPairs, setI2IPairs] = useState<I2IPairRef[]>([]);
+  const [annotationDatasets, setAnnotationDatasets] = useState<
+    Record<string, AnnotationDatasetDetail>
+  >({});
+  const [annotationSummaries, setAnnotationSummaries] = useState<
+    Record<string, AnnotationDatasetSummary>
+  >({});
   const [appSettings, setAppSettingsState] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [promptSettings, setPromptSettingsState] = useState<PromptSettings>(DEFAULT_PROMPT_SETTINGS);
   const [agentConfig, setAgentConfigState] = useState<AgentConfig>(DEFAULT_AGENT_CONFIG);
@@ -356,6 +375,36 @@ export function useFlowStore() {
     }
   }, [applySnapshot]);
 
+  const loadAnnotationDataset = useCallback(
+    async (collectionId: string, opts?: { silent?: boolean }) => {
+      try {
+        const detail = await apiClient.getAnnotationDataset(collectionId);
+        const normalized = normalizeAnnotationDetail(detail);
+        setAnnotationDatasets((prev) => ({ ...prev, [collectionId]: normalized }));
+        return normalized;
+      } catch (err) {
+        if (!opts?.silent) {
+          showToast(
+            `加载标注数据集失败：${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const loadAnnotationSummaries = useCallback(async () => {
+    try {
+      const list = await apiClient.getAnnotationDatasets();
+      setAnnotationSummaries(
+        Object.fromEntries(list.map((item) => [item.collectionId, item]))
+      );
+    } catch {
+      // Collection cards can fall back to zero until the detail is opened.
+    }
+  }, []);
+
   const refreshRemoteTrainingRuns = useCallback(
     async (includeHistory = true, silent = false, force = false, manual = false) => {
       if (
@@ -437,6 +486,13 @@ export function useFlowStore() {
           setEditorSubMode('view');
           setRoute(validCollectionId ? 'collection' : 'library');
         }
+        void loadAnnotationSummaries();
+        const activeAnnotationCol = (snap.collections || []).find(
+          (c) => c.id === nav.activeCollectionId && c.datasetType === 'annotation'
+        );
+        if (activeAnnotationCol) {
+          void loadAnnotationDataset(activeAnnotationCol.id, { silent: true });
+        }
         const hasActiveJob = (snap.trainingJobs || []).some(
           (j) =>
             j.phase === 'modal_starting' ||
@@ -451,6 +507,16 @@ export function useFlowStore() {
       .catch((err) => {
         showToast(`无法连接后端服务：${err instanceof Error ? err.message : String(err)}`);
       });
+
+    const onAnnotationUpdated = (raw: Event) => {
+      if (!active) return;
+      const detail = (raw as CustomEvent<{ collectionId?: string }>).detail;
+      if (detail?.collectionId) {
+        void loadAnnotationDataset(detail.collectionId, { silent: true });
+      }
+      void loadAnnotationSummaries();
+    };
+    window.addEventListener('lf:annotation-updated', onAnnotationUpdated);
 
     const unsubscribe = subscribeWorkspaceEvents(
       (ev) => {
@@ -511,9 +577,16 @@ export function useFlowStore() {
 
     return () => {
       active = false;
+      window.removeEventListener('lf:annotation-updated', onAnnotationUpdated);
       unsubscribe();
     };
-  }, [applySnapshot, refreshRemoteTrainingRuns, showToast]);
+  }, [
+    applySnapshot,
+    loadAnnotationDataset,
+    loadAnnotationSummaries,
+    refreshRemoteTrainingRuns,
+    showToast,
+  ]);
 
   useEffect(() => {
     upscaleActiveRef.current = Boolean(
@@ -641,6 +714,9 @@ export function useFlowStore() {
   const getResolvedCollectionAssets = useCallback(
     (collectionId: string, deduplicateSha256?: boolean): MediaAsset[] => {
       const col = collections.find((c) => c.id === collectionId);
+      if (col?.datasetType === 'annotation') {
+        return annotationDatasets[collectionId]?.assets ?? [];
+      }
       const shouldDedup =
         deduplicateSha256 ?? ((col?.sourceCollectionIds?.length ?? 0) > 0);
       const effIds = getEffectiveCollectionIds(collectionId, true);
@@ -669,7 +745,7 @@ export function useFlowStore() {
       }
       return out;
     },
-    [assets, collections, getEffectiveCollectionIds]
+    [annotationDatasets, assets, collections, getEffectiveCollectionIds]
   );
 
   const syncCollectionI2IPairs = useCallback(
@@ -772,18 +848,35 @@ export function useFlowStore() {
   const getCollectionAssetCount = useCallback(
     (collectionId: string): number => {
       const col = collections.find((c) => c.id === collectionId);
+      if (col?.datasetType === 'annotation') {
+        return (
+          annotationDatasets[collectionId]?.assetCount ??
+          annotationSummaries[collectionId]?.assetCount ??
+          0
+        );
+      }
       if (col?.datasetType === 'i2i') {
         const pairCount = getResolvedCollectionPairs(collectionId).length;
         if (pairCount > 0 || (col.sourceCollectionIds?.length ?? 0) > 0) return pairCount;
       }
       return getResolvedCollectionAssets(collectionId).length;
     },
-    [collections, getResolvedCollectionAssets, getResolvedCollectionPairs]
+    [
+      annotationDatasets,
+      annotationSummaries,
+      collections,
+      getResolvedCollectionAssets,
+      getResolvedCollectionPairs,
+    ]
   );
 
   const getCollectionCoverUrl = useCallback(
     (collectionId: string): string | undefined => {
       const col = collections.find((c) => c.id === collectionId);
+      if (col?.datasetType === 'annotation') {
+        const annotationAssets = annotationDatasets[collectionId]?.assets ?? [];
+        return annotationAssets.find((a) => a.thumbnailUrl)?.thumbnailUrl || undefined;
+      }
       if (col?.datasetType === 'i2i') {
         const pairs = getResolvedCollectionPairs(collectionId);
         if (pairs.length > 0) {
@@ -793,7 +886,12 @@ export function useFlowStore() {
       const resolved = getResolvedCollectionAssets(collectionId);
       return resolved[0]?.thumbnailUrl;
     },
-    [collections, getResolvedCollectionAssets, getResolvedCollectionPairs]
+    [
+      annotationDatasets,
+      collections,
+      getResolvedCollectionAssets,
+      getResolvedCollectionPairs,
+    ]
   );
 
   const openCollection = useCallback(
@@ -801,8 +899,12 @@ export function useFlowStore() {
       setActiveCollectionId(collectionId);
       setRoute('collection');
       clearSelection();
+      const col = collections.find((c) => c.id === collectionId);
+      if (col?.datasetType === 'annotation') {
+        void loadAnnotationDataset(collectionId);
+      }
     },
-    [clearSelection]
+    [clearSelection, collections, loadAnnotationDataset]
   );
 
   const openLibraryRoot = useCallback(() => {
@@ -2227,10 +2329,17 @@ export function useFlowStore() {
       ? new Set(getResolvedCollectionAssets(activeCol.id, true).map((a) => a.id))
       : null;
     const targetCol = route === 'collection' ? activeCollectionId : null;
-    const filtered = assets.filter((a) => {
+    const annotationSourceAssets =
+      route === 'collection' && activeCol?.datasetType === 'annotation'
+        ? annotationDatasets[activeCol.id]?.assets ?? []
+        : null;
+    const sourceAssets = annotationSourceAssets ?? assets;
+    const filtered = sourceAssets.filter((a) => {
       if (route === 'trash') return a.trashed;
-      if (a.trashed) return false;
-      if (mergedSourceSet) {
+      if (a.trashed && !a.unavailable) return false;
+      if (annotationSourceAssets) {
+        // Annotation views show only assets linked by the active dataset.
+      } else if (mergedSourceSet) {
         if (!mergedSourceSet.has(a.id)) return false;
       } else if (a.collectionId !== targetCol) {
         return false;
@@ -2281,7 +2390,8 @@ export function useFlowStore() {
       }
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
-        const hay = `${a.title} ${a.prompt || ''} ${a.caption || ''} ${a.model || ''}`.toLowerCase();
+        const annotationLabels = (a.annotations || []).map((ann) => ann.label).join(' ');
+        const hay = `${a.title} ${a.prompt || ''} ${a.caption || ''} ${a.model || ''} ${annotationLabels}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -2295,7 +2405,17 @@ export function useFlowStore() {
     else if (advancedFilters.sortBy === 'title-desc')
       sorted.sort((a, b) => b.title.localeCompare(a.title));
     return sorted;
-  }, [assets, collections, route, activeCollectionId, getResolvedCollectionAssets, filterTab, advancedFilters, searchQuery]);
+  }, [
+    annotationDatasets,
+    assets,
+    collections,
+    route,
+    activeCollectionId,
+    getResolvedCollectionAssets,
+    filterTab,
+    advancedFilters,
+    searchQuery,
+  ]);
 
   const allActiveAssets = useMemo(() => assets.filter((a) => !a.trashed), [assets]);
   const trashedAssets = useMemo(() => assets.filter((a) => a.trashed), [assets]);
@@ -2365,6 +2485,9 @@ export function useFlowStore() {
     trashedCollections,
     collections,
     i2iPairs,
+    annotationDatasets,
+    annotationSummaries,
+    loadAnnotationDataset,
     activeCollectionPairs,
     getResolvedCollectionPairs,
     getResolvedCollectionAssets,

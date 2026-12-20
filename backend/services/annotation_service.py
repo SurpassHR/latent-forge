@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import errno
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -45,6 +46,10 @@ COORDINATE_SPACE: dict[str, Any] = {
 STORAGE_LINKED = "linked"
 STORAGE_LEGACY = "legacy-cloned"
 ANNOTATION_FILE_SCHEMA = 1
+
+
+class AnnotationConflictError(ValueError):
+    """Raised when an annotation edit conflicts with current state."""
 
 
 def _now_ms() -> int:
@@ -169,6 +174,43 @@ def _clean_geometry(geometry: dict[str, Any] | AnnotationGeometryIn) -> dict[str
         model = geometry
     else:
         model = AnnotationGeometryIn.model_validate(geometry)
+    eps = 1e-6
+
+    def _finite(value: Any, label: str) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} 必须是数字") from exc
+        if not math.isfinite(number):
+            raise ValueError(f"{label} 必须是有限数字")
+        return number
+
+    if model.kind == "bbox":
+        if model.points is not None:
+            raise ValueError("bbox 不能包含 points")
+        x = _finite(model.x, "bbox.x")
+        y = _finite(model.y, "bbox.y")
+        w = _finite(model.w, "bbox.w")
+        h = _finite(model.h, "bbox.h")
+        if x < -eps or y < -eps or w <= 0 or h <= 0:
+            raise ValueError("bbox 的 x/y/w/h 必须有效且 w/h > 0")
+        if x + w > 1 + eps or y + h > 1 + eps:
+            raise ValueError("bbox 必须位于归一化坐标 [0,1] 内")
+        return model.normalized()
+    if model.kind != "seg":
+        raise ValueError(f"不支持的标注 geometry kind：{model.kind!r}")
+    if any(value is not None for value in (model.x, model.y, model.w, model.h)):
+        raise ValueError("seg 不能包含 bbox 字段")
+    points = model.points or []
+    if len(points) < 3:
+        raise ValueError("seg 至少需要 3 个归一化坐标点")
+    for idx, point in enumerate(points):
+        if len(point) != 2:
+            raise ValueError("seg 每个点必须是 [x, y]")
+        px = _finite(point[0], f"seg.points[{idx}].x")
+        py = _finite(point[1], f"seg.points[{idx}].y")
+        if not (-eps <= px <= 1 + eps) or not (-eps <= py <= 1 + eps):
+            raise ValueError("seg 坐标必须在 [0,1] 内")
     return model.normalized()
 
 
@@ -353,6 +395,25 @@ def _resolve_link(
         "width": width,
         "height": height,
     }
+
+
+def _ensure_source_available(
+    conn: sqlite3.Connection, link: dict[str, Any]
+) -> None:
+    resolved = _resolve_link(conn, link)
+    availability = str(resolved.get("availability") or "")
+    if availability == "available":
+        return
+    reason = str(resolved.get("unavailable_reason") or "")
+    if availability == "trashed" or reason == "source_asset_trashed":
+        detail = "源图已被移入回收站"
+    elif availability == "missing" or reason == "source_file_missing":
+        detail = "源图文件缺失"
+    elif availability == "deleted" or reason == "source_asset_deleted":
+        detail = "源资产已被删除"
+    else:
+        detail = "源图当前不可用"
+    raise AnnotationConflictError(f"{detail}，标注当前为只读，无法保存修改")
 
 
 def _serialize_annotation(
@@ -1249,7 +1310,7 @@ def create_annotation(
     if isinstance(body, dict):
         body = AnnotationCreateIn.model_validate(body)
     label = _clean_label(body.label)
-    geometry = body.geometry.normalized()
+    geometry = _clean_geometry(body.geometry)
     confidence = _clean_confidence(body.confidence)
     now_ms = _now_ms()
     ann_id = f"ann_{uuid.uuid4().hex[:12]}"
@@ -1261,6 +1322,7 @@ def create_annotation(
         link = _find_link(conn, collection_id, source_id)
         if not link:
             raise ValueError(f"图片 {body.assetId} 不属于该标注数据集")
+        _ensure_source_available(conn, link)
         if _next_annotation_revision(collection_id, ann_id) != 1:
             raise ValueError(f"标注文件已存在，拒绝覆盖：{ann_id}")
         doc = _annotation_doc(
@@ -1321,6 +1383,8 @@ def update_annotation(
     collection_id: str,
     annotation_id: str,
     body: AnnotationPatchIn | dict[str, Any],
+    *,
+    expected_updated_at: int | None = None,
 ) -> dict[str, Any]:
     if isinstance(body, dict):
         body = AnnotationPatchIn.model_validate(body)
@@ -1336,6 +1400,12 @@ def update_annotation(
         ).fetchone()
         if not existing:
             raise KeyError(f"Annotation not found: {annotation_id}")
+        now_ms = max(now_ms, int(existing["updated_at"]) + 1)
+        if (
+            expected_updated_at is not None
+            and int(existing["updated_at"]) != int(expected_updated_at)
+        ):
+            raise AnnotationConflictError("标注已被其他操作更新，请刷新后重试")
         link = _find_link(
             conn,
             collection_id,
@@ -1371,6 +1441,7 @@ def update_annotation(
             changed = True
         if not changed:
             raise ValueError("至少提供一个要更新的标注字段")
+        _ensure_source_available(conn, link)
 
         revision = _next_annotation_revision(collection_id, annotation_id)
         doc = _annotation_doc(

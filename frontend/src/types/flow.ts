@@ -113,6 +113,9 @@ export interface AnnotationRecord {
   collectionId: string;
   assetId: string;
   sourceAssetId?: string;
+  sourceCollectionId?: string;
+  imageSha256?: string;
+  coordinateSpaceId?: string;
   label: string;
   geometry: AnnotationGeometry;
   confidence: number | null;
@@ -121,6 +124,25 @@ export interface AnnotationRecord {
   reviewed: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface AnnotationCreateInput {
+  assetId: string;
+  label: string;
+  geometry: AnnotationGeometry;
+  confidence?: number | null;
+  model?: string;
+  sourceRun?: string;
+  reviewed?: boolean;
+}
+
+export interface AnnotationPatchInput {
+  label?: string;
+  geometry?: AnnotationGeometry;
+  confidence?: number | null;
+  model?: string;
+  sourceRun?: string;
+  reviewed?: boolean;
 }
 
 export interface AnnotationDatasetSummary {
@@ -136,8 +158,20 @@ export interface AnnotationDatasetSummary {
   updatedAt: number;
   trashed: boolean;
   assetCount: number;
+  availableAssetCount?: number;
+  unavailableAssetCount?: number;
   annotationCount: number;
   reviewedCount: number;
+  storageMode?: string;
+  legacy?: boolean;
+  writable?: boolean;
+  linked?: boolean;
+}
+
+export interface AnnotationDatasetDetail extends AnnotationDatasetSummary {
+  coordinateSpace?: Record<string, unknown>;
+  assets: AnnotationDatasetAsset[];
+  annotations: AnnotationRecord[];
 }
 
 export interface AnnotationDatasetAsset extends MediaAsset {
@@ -150,11 +184,6 @@ export interface AnnotationDatasetAsset extends MediaAsset {
   annotations: AnnotationRecord[];
   annotationCount: number;
   reviewedCount: number;
-}
-
-export interface AnnotationDatasetDetail extends AnnotationDatasetSummary {
-  assets: AnnotationDatasetAsset[];
-  annotations: AnnotationRecord[];
 }
 
 export type PrivacyDetectionJobStatus =
@@ -365,6 +394,30 @@ export interface MediaAsset {
   caption?: string;
   captionStatus?: 'none' | 'running' | 'done';
   captionModel?: string;
+
+  // Annotation dataset linked-source fields (never a copied image)
+  linked?: boolean;
+  availability?: 'available' | 'trashed' | 'missing' | 'deleted' | string;
+  unavailable?: boolean;
+  unavailableReason?: string;
+  sourceAssetId?: string;
+  sourceCollectionId?: string;
+  sourceSha256?: string;
+  width?: number | null;
+  height?: number | null;
+  annotations?: AnnotationRecord[];
+  annotationCount?: number;
+  reviewedCount?: number;
+  source?: {
+    assetId: string;
+    collectionId: string;
+    sha256: string;
+    imagePath?: string | null;
+    width?: number | null;
+    height?: number | null;
+    availability: string;
+  };
+  annotationCollectionId?: string;
 }
 
 export interface CollectionItem {

@@ -2,9 +2,12 @@ import type {
   AgentConfig,
   AgentMessage,
   AgentSession,
+  AnnotationCreateInput,
   AnnotationDatasetDetail,
   AnnotationDatasetSummary,
   AnnotationGeometry,
+  AnnotationPatchInput,
+  AnnotationRecord,
   AppSettings,
   CaptionMode,
   ColabAcceleratorOption,
@@ -58,6 +61,16 @@ export interface WorkspaceEvent {
   ts?: number;
 }
 
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {});
   if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -73,7 +86,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore non-json error
     }
-    throw new Error(msg);
+    throw new ApiError(msg, resp.status);
   }
   if (resp.status === 204) return undefined as T;
   return resp.json() as Promise<T>;
@@ -252,6 +265,54 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ prependTrigger }),
     }),
+
+  getAnnotationDatasets: () =>
+    req<AnnotationDatasetSummary[]>('/api/annotation-datasets'),
+  getAnnotationDataset: (collectionId: string) =>
+    req<AnnotationDatasetDetail>(
+      `/api/annotation-datasets/${encodeURIComponent(collectionId)}`
+    ),
+  listAnnotations: (collectionId: string, assetId?: string) => {
+    const qs = assetId ? `?assetId=${encodeURIComponent(assetId)}` : '';
+    return req<AnnotationRecord[]>(
+      `/api/annotation-datasets/${encodeURIComponent(collectionId)}/annotations${qs}`
+    );
+  },
+  createAnnotation: (collectionId: string, body: AnnotationCreateInput) =>
+    req<AnnotationRecord>(
+      `/api/annotation-datasets/${encodeURIComponent(collectionId)}/annotations`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  updateAnnotation: (
+    collectionId: string,
+    annotationId: string,
+    patch: AnnotationPatchInput,
+    expectedUpdatedAt?: number
+  ) => {
+    const qs =
+      expectedUpdatedAt != null
+        ? `?expectedUpdatedAt=${encodeURIComponent(String(expectedUpdatedAt))}`
+        : '';
+    return req<AnnotationRecord>(
+      `/api/annotation-datasets/${encodeURIComponent(collectionId)}/annotations/${encodeURIComponent(
+        annotationId
+      )}${qs}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    );
+  },
+  deleteAnnotation: (collectionId: string, annotationId: string) =>
+    req<{ deletedId: string; deleted: boolean }>(
+      `/api/annotation-datasets/${encodeURIComponent(collectionId)}/annotations/${encodeURIComponent(
+        annotationId
+      )}`,
+      { method: 'DELETE' }
+    ),
 
   upscaleAssets: (assetIds: string[], scale: '2x' | '4x' = '2x', quiet = false) =>
     req<{ updated: MediaAsset[]; engine: string; message: string }>('/api/ops/upscale', {
@@ -533,10 +594,6 @@ export const apiClient = {
 
   listAnnotationDatasets: () =>
     req<AnnotationDatasetSummary[]>('/api/annotation-datasets'),
-  getAnnotationDataset: (collectionId: string) =>
-    req<AnnotationDatasetDetail>(
-      `/api/annotation-datasets/${encodeURIComponent(collectionId)}`
-    ),
 
   createPrivacyDetectionJob: (body: {
     assetIds?: string[];

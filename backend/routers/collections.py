@@ -460,6 +460,8 @@ def create_annotation(
 ) -> dict[str, Any]:
     try:
         return annotation_service.create_annotation(collection_id, body)
+    except annotation_service.AnnotationConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -468,10 +470,20 @@ def create_annotation(
 
 @router.patch("/annotation-datasets/{collection_id}/annotations/{annotation_id}")
 def update_annotation(
-    collection_id: str, annotation_id: str, body: AnnotationPatchIn
+    collection_id: str,
+    annotation_id: str,
+    body: AnnotationPatchIn,
+    expectedUpdatedAt: int | None = None,
 ) -> dict[str, Any]:
     try:
-        return annotation_service.update_annotation(collection_id, annotation_id, body)
+        return annotation_service.update_annotation(
+            collection_id,
+            annotation_id,
+            body,
+            expected_updated_at=expectedUpdatedAt,
+        )
+    except annotation_service.AnnotationConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -539,6 +551,8 @@ def create_collection_annotation(
 ) -> dict[str, Any]:
     try:
         return annotation_service.create_annotation(collection_id, body)
+    except annotation_service.AnnotationConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -547,10 +561,20 @@ def create_collection_annotation(
 
 @router.patch("/collections/{collection_id}/annotations/{annotation_id}")
 def update_collection_annotation(
-    collection_id: str, annotation_id: str, body: AnnotationPatchIn
+    collection_id: str,
+    annotation_id: str,
+    body: AnnotationPatchIn,
+    expectedUpdatedAt: int | None = None,
 ) -> dict[str, Any]:
     try:
-        return annotation_service.update_annotation(collection_id, annotation_id, body)
+        return annotation_service.update_annotation(
+            collection_id,
+            annotation_id,
+            body,
+            expected_updated_at=expectedUpdatedAt,
+        )
+    except annotation_service.AnnotationConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

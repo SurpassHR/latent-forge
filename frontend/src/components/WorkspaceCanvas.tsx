@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnnotationEditorModal } from './AnnotationEditorModal';
 import { MaterialIcon } from './MaterialIcon';
 import {
   getDatasetTypeMeta,
@@ -27,6 +28,13 @@ function formatShortDateTime(ts?: number): string {
   if (Number.isNaN(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function annotationAvailabilityLabel(asset: MediaAsset): string {
+  if (asset.availability === 'trashed') return '已移入回收站';
+  if (asset.availability === 'missing') return '源文件缺失';
+  if (asset.availability === 'deleted') return '源资产已删除';
+  return '源图不可用';
 }
 
 interface WorkspaceCanvasProps {
@@ -299,6 +307,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     additive: false,
   });
   const [detailAssetId, setDetailAssetId] = useState<string | null>(null);
+  const [annotationEditorAsset, setAnnotationEditorAsset] = useState<MediaAsset | null>(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const initialSelectedBeforeMarquee = useRef<string[]>([]);
@@ -306,6 +315,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const suppressNextClickRef = useRef(false);
 
   const rowHeight = GRID_HEIGHTS[appSettings.gridSize];
+  const isAnnotationView =
+    route === 'collection' && activeCollection?.datasetType === 'annotation';
+
+  useEffect(() => {
+    if (!isAnnotationView) setAnnotationEditorAsset(null);
+  }, [isAnnotationView]);
+
+  const openAssetOrAnnotation = (
+    assetId: string,
+    mode: 'view' | 'edit' | 'crop' = 'view'
+  ) => {
+    if (isAnnotationView) {
+      const target =
+        assets.find((asset) => asset.id === assetId) ||
+        allActiveAssets.find((asset) => asset.id === assetId);
+      if (target) setAnnotationEditorAsset(target);
+      return;
+    }
+    onOpenAsset(assetId, mode);
+  };
 
   useEffect(() => {
     if (!sortMenuOpen) return;
@@ -587,7 +616,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return;
     }
     lastClickedIdRef.current = assetId;
-    onOpenAsset(assetId, 'view');
+    openAssetOrAnnotation(assetId, 'view');
   };
 
   // Interleave root/nested collections and assets in Flow's exact visual order
@@ -626,7 +655,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     assets.forEach((a) => entries.push({ kind: 'asset', item: a }));
   }
 
-  const detailAsset = allActiveAssets.find((a) => a.id === detailAssetId) || null;
+  const detailAsset =
+    assets.find((a) => a.id === detailAssetId) ||
+    allActiveAssets.find((a) => a.id === detailAssetId) ||
+    null;
 
   return (
     <div
@@ -1291,15 +1323,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               >
                 <div
                   className="batch-thumb-wrap"
-                  onClick={() => onOpenAsset(asset.id, 'view')}
+                  onClick={() => openAssetOrAnnotation(asset.id, 'view')}
                 >
-                  <img src={asset.thumbnailUrl} alt={asset.title} />
+                  {asset.unavailable || !asset.thumbnailUrl ? (
+                    <div className="annotation-unavailable-tile">
+                      <MaterialIcon name="image_not_supported" size={28} />
+                      <span>源图不可用</span>
+                    </div>
+                  ) : (
+                    <img src={asset.thumbnailUrl} alt={asset.title} />
+                  )}
                 </div>
                 <div className="batch-meta-col">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <span style={{ fontWeight: 600, fontSize: 15 }}>{asset.title}</span>
                     <div className="batch-actions-bar">
-                      {asset.kind === 'image' && (
+                      {!isAnnotationView && asset.kind === 'image' && (
                         <>
                           <button
                             type="button"
@@ -1323,30 +1362,43 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                           </button>
                         </>
                       )}
-                      <button
-                        type="button"
-                        className="icon-btn small"
-                        title="下载"
-                        onClick={() => onDownloadAsset(asset)}
-                      >
-                        <MaterialIcon name="download" size={18} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn small"
-                        title="重复使用提示"
-                        onClick={() => onReusePrompt(asset)}
-                      >
-                        <MaterialIcon name="keyboard_return" size={18} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn small"
-                        title="移至回收站"
-                        onClick={() => onTrashAssets([asset.id])}
-                      >
-                        <MaterialIcon name="delete" size={18} />
-                      </button>
+                      {isAnnotationView ? (
+                        <button
+                          type="button"
+                          className="editor-header-btn"
+                          onClick={() => openAssetOrAnnotation(asset.id, 'view')}
+                        >
+                          <MaterialIcon name="label" size={15} />
+                          <span>编辑标注</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-btn small"
+                            title="下载"
+                            onClick={() => onDownloadAsset(asset)}
+                          >
+                            <MaterialIcon name="download" size={18} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn small"
+                            title="重复使用提示"
+                            onClick={() => onReusePrompt(asset)}
+                          >
+                            <MaterialIcon name="keyboard_return" size={18} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn small"
+                            title="移至回收站"
+                            onClick={() => onTrashAssets([asset.id])}
+                          >
+                            <MaterialIcon name="delete" size={18} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -1590,6 +1642,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         正在生成… {asset.progress ?? 10}%
                       </span>
                     </div>
+                  ) : asset.unavailable || !asset.thumbnailUrl ? (
+                    <div className="annotation-unavailable-tile">
+                      <MaterialIcon name="image_not_supported" size={34} />
+                      <span>{annotationAvailabilityLabel(asset)}</span>
+                    </div>
                   ) : (
                     <img
                       className="tile-img"
@@ -1599,6 +1656,24 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     />
                   )}
                   <div className="tile-scrim" />
+
+                  {isAnnotationView && (
+                    <div
+                      className={`annotation-tile-badge ${
+                        asset.unavailable ? 'unavailable' : ''
+                      }`}
+                    >
+                      <MaterialIcon
+                        name={asset.unavailable ? 'lock' : 'label'}
+                        size={12}
+                      />
+                      <span>
+                        {asset.unavailable
+                          ? annotationAvailabilityLabel(asset)
+                          : `${asset.annotationCount ?? asset.annotations?.length ?? 0} 条标注`}
+                      </span>
+                    </div>
+                  )}
 
                   {asset.kind === 'video' && !asset.generating && (
                     <div className="video-duration-pill">
@@ -1638,7 +1713,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     </div>
                   )}
 
-                  {!asset.generating && (
+                  {!asset.generating && !isAnnotationView && (
                     <div className="tile-hover-top" onClick={(e) => e.stopPropagation()}>
                       <div className="tile-pill-group">
                         <button
@@ -1683,7 +1758,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                             type="button"
                             className="tile-overlay-btn"
                             title="裁切图片"
-                            onClick={() => onOpenAsset(asset.id, 'crop')}
+                            onClick={() => openAssetOrAnnotation(asset.id, 'crop')}
                           >
                             <MaterialIcon name="crop" size={16} />
                           </button>
@@ -1705,7 +1780,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       >
                         {asset.title}
                       </button>
-                      {route === 'collection' &&
+                      {!isAnnotationView &&
+                        route === 'collection' &&
                         activeCollection &&
                         (activeCollection.sourceCollectionIds?.length ?? 0) > 0 &&
                         asset.collectionId &&
@@ -1790,35 +1866,59 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           </div>
 
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              style={{
-                height: 30,
-                padding: '0 12px',
-                borderRadius: 999,
-                background: 'rgba(255,255,255,0.1)',
-                fontSize: 12,
-              }}
-              onClick={() => {
-                onAddToPrompt([detailAsset.id]);
-                setDetailAssetId(null);
-              }}
-            >
-              添加到提示
-            </button>
-            <button
-              type="button"
-              className="editor-primary-pill"
-              style={{ height: 30, fontSize: 12 }}
-              onClick={() => {
-                onReusePrompt(detailAsset);
-                setDetailAssetId(null);
-              }}
-            >
-              重复使用提示
-            </button>
+            {isAnnotationView ? (
+              <button
+                type="button"
+                className="editor-primary-pill"
+                style={{ height: 30, fontSize: 12 }}
+                onClick={() => {
+                  openAssetOrAnnotation(detailAsset.id, 'view');
+                  setDetailAssetId(null);
+                }}
+              >
+                编辑标注
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  style={{
+                    height: 30,
+                    padding: '0 12px',
+                    borderRadius: 999,
+                    background: 'rgba(255,255,255,0.1)',
+                    fontSize: 12,
+                  }}
+                  onClick={() => {
+                    onAddToPrompt([detailAsset.id]);
+                    setDetailAssetId(null);
+                  }}
+                >
+                  添加到提示
+                </button>
+                <button
+                  type="button"
+                  className="editor-primary-pill"
+                  style={{ height: 30, fontSize: 12 }}
+                  onClick={() => {
+                    onReusePrompt(detailAsset);
+                    setDetailAssetId(null);
+                  }}
+                >
+                  重复使用提示
+                </button>
+              </>
+            )}
           </div>
         </div>
+      )}
+
+      {annotationEditorAsset && activeCollection?.datasetType === 'annotation' && (
+        <AnnotationEditorModal
+          collectionId={activeCollection.id}
+          initialAsset={annotationEditorAsset}
+          onClose={() => setAnnotationEditorAsset(null)}
+        />
       )}
     </div>
   );

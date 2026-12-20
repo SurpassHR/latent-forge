@@ -29,6 +29,7 @@ import os
 import sys
 
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from PIL import Image
@@ -94,6 +95,10 @@ INSTRUCTIONS = (
     "studio_pairing_create_pair / studio_pairing_update_pair / studio_pairing_delete_pair "
     "维护配对与编辑指令，完成后用 studio_export_collection 导出 start/ + end/ 结构包。\n"
     "studio_i2i_caption_pairs 按 {pairId: 指令} 批量写入配对编辑指令（不依赖打标模型）。\n"
+    "   - 隐私部位检测：studio_privacy_models 确认模型可用 → studio_privacy_detect 发起检测"
+    "（异步，立即返回 job_id）→ 反复 studio_privacy_job_status 轮询到 completed / partial / "
+    "canceled / failed → 审核后 studio_privacy_save_annotations 写入标注数据集；"
+    "studio_privacy_list_jobs 查看历史任务。\n"
     "   - 服务节点与训练队列：studio_servers_list / studio_server_create / studio_server_update / "
     "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
@@ -1231,6 +1236,108 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             if not targets:
                 return {"updated": [], "presets": {}, "message": "没有符合条件的待裁切图片"}
             return client.auto_crop_assets(targets)
+
+        @tool("查看隐私部位检测模型状态：本地已缓存/已校验的 seg 与 bbox 模型、当前生效模型、"
+              "模型缓存目录与推理设备、依赖是否就绪。发起检测前先调用它确认模型可用。")
+        def studio_privacy_models() -> dict:
+            return client.privacy_models()
+
+        @tool("对素材/集合发起隐私部位检测任务（bbox 与 seg 模型批量推理）。"
+              "检测是异步的：本工具立刻返回 queued 的 job_id，之后必须反复调用 "
+              "studio_privacy_job_status 轮询，直到 status 为 completed / partial / "
+              "canceled / failed。asset_ids 与 collection_id 至少提供一个。"
+              "confidence 留空使用后端默认阈值；device 留空自动选择（cuda → mps → cpu）。")
+        def studio_privacy_detect(
+            asset_ids: list[str] | None = None,
+            collection_id: str = "",
+            confidence: float | None = None,
+            device: str = "",
+            include_subcollections: bool = True,
+        ) -> dict:
+            targets = [str(a).strip() for a in (asset_ids or []) if str(a).strip()]
+            if not targets and not str(collection_id or "").strip():
+                raise ValueError("必须提供 asset_ids 或 collection_id")
+            if confidence is not None:
+                if not 0.0 <= float(confidence) <= 1.0:
+                    raise ValueError("confidence 必须在 0 到 1 之间")
+            return client.create_privacy_job(
+                asset_ids=targets,
+                collection_ids=[str(collection_id).strip()]
+                if str(collection_id or "").strip() else [],
+                confidence=float(confidence) if confidence is not None else None,
+                device=str(device or "").strip(),
+                include_subcollections=bool(include_subcollections),
+            )
+
+        @tool("查询隐私检测任务状态与结果（status/stage/percent/completed/failed 与逐图 detections）。"
+              "status 为 queued / running / canceling 时任务还在跑，需要继续轮询；"
+              "completed / partial / canceled / failed 表示已结束。"
+              "include_items=False 可省略待检清单只保留结果，减小返回体积。")
+        def studio_privacy_job_status(
+            job_id: str, include_items: bool = True
+        ) -> dict:
+            job = client.privacy_job(str(job_id).strip())
+            if not include_items:
+                job.pop("items", None)
+            return {"job": job}
+
+        @tool("列出最近的隐私检测任务摘要（不含逐图结果，附带 resultCount 与 lastResult）。")
+        def studio_privacy_list_jobs(limit: int = 20) -> dict:
+            safe_limit = max(1, min(200, int(limit)))
+            return client.privacy_jobs(safe_limit)
+
+        @tool("保存审核后的隐私检测标注到标注数据集。annotations 每项为 "
+              "{assetId, label, geometry:{kind:'bbox',x,y,w,h} 或 {kind:'seg',points:[[x,y],...]}, "
+              "confidence?, reviewed?}，坐标归一化到 0~1，通常直接取自 "
+              "studio_privacy_job_status 的 detections。asset_id 与 collection_id 用于补充数据集成员；"
+              "name 新建标注数据集（同名冲突返回 409，不覆盖），dataset_id 追加到已有数据集。"
+              "job_id 用于记录来源批次。返回 addedAssets / addedAnnotations / totalAssets / "
+              "totalAnnotations / dataset / target。")
+        def studio_privacy_save_annotations(
+            annotations: list[dict],
+            asset_id: str = "",
+            collection_id: str = "",
+            name: str = "",
+            dataset_id: str = "",
+            job_id: str = "",
+            model: str = "",
+            reviewed: bool = True,
+        ) -> dict:
+            asset_ids = [str(asset_id).strip()] if str(asset_id).strip() else []
+            normalized: list[dict] = []
+            for item in annotations or []:
+                if not isinstance(item, dict):
+                    raise ValueError("annotations 每一项必须是对象")
+                entry = dict(item)
+                if not str(entry.get("assetId") or "").strip():
+                    entry["assetId"] = str(asset_id).strip()
+                if not str(entry.get("assetId") or "").strip():
+                    raise ValueError("每条标注都要有 assetId（或提供 asset_id 参数）")
+                entry.setdefault("reviewed", bool(reviewed))
+                geometry = entry.get("geometry")
+                if isinstance(geometry, dict):
+                    kind = str(geometry.get("kind") or "").strip().lower()
+                    if kind == "bbox" and not geometry.get("points"):
+                        for src, dst in (("width", "w"), ("height", "h")):
+                            if dst not in geometry and src in geometry:
+                                geometry[dst] = geometry.pop(src)
+                normalized.append(entry)
+            if not normalized and not asset_ids:
+                raise ValueError("至少提供一条标注或一个 asset_id")
+            body: dict[str, Any] = {
+                "assetIds": asset_ids,
+                "detections": normalized,
+            }
+            for key, value in (
+                ("name", str(name).strip()),
+                ("datasetId", str(dataset_id).strip()),
+                ("sourceCollectionId", str(collection_id).strip()),
+                ("jobId", str(job_id).strip()),
+                ("model", str(model).strip()),
+            ):
+                if value:
+                    body[key] = value
+            return client.privacy_save(body)
 
         @tool("列出全部 I2I 配对项目（含 startPoolCount / endPoolCount / pairCount）。")
         def studio_pairing_list() -> dict:

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### 隐私检测 MCP 工具
+
+- `ldp/mcp_server.py` 在 Studio 可达分支新增 5 个隐私检测工具：`studio_privacy_models`（模型缓存与生效模型状态）、
+  `studio_privacy_detect`（按 `asset_ids` / `collection_id` 发起异步检测，可选 `confidence` 与 `device`）、
+  `studio_privacy_job_status`（任务状态与逐图 `detections`，`include_items=False` 可裁剪待检清单）、
+  `studio_privacy_list_jobs`（最近任务摘要）与 `studio_privacy_save_annotations`（把审核后的 bbox/seg 标注
+  保存到新建或已有标注数据集，自动把 `width`/`height` 归一化为 `w`/`h`）。工具描述明确检测是异步的，
+  需要轮询 `studio_privacy_job_status` 到 `completed` / `partial` / `canceled` / `failed`。
+- `ldp/studio.py` 的 `StudioClient` 增加 `create_privacy_job` / `privacy_job` / `privacy_jobs` /
+  `privacy_save` / `privacy_models`，1:1 映射 `/api/privacy-detection/*`；空来源、越界 `confidence`
+  与缺少 `assetId` 在发请求前就返回可读错误。
+- `tests/test_mcp.py` 新增 `test_studio_privacy_detection_flow`：真实 stdio MCP 子进程 + 真实 FastAPI 后端，
+  用假权重与假推理后端覆盖模型状态、空来源报错、异步创建、轮询到完成、任务列表与标注保存；
+  同步更新 `docs/mcp.md`（工具数 38 → 44）与 `README.md`。
+
 ### 隐私检测模型管理
 
 - 在 `privacy_models_dir` 下新增原子写入的模型注册表 `models.json`（`0600`），记录 `id`、`name`、`kind`（`seg`/`bbox`）、`filename`、`sourceUrl`、`sha256`、`size`、`downloadedAt`、`verified`、`active` 等元数据；内置 bbox 模型作为可管理预置条目，删除后保留预置项并可按固定 URL 重新下载。

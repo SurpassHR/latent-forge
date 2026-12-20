@@ -273,6 +273,9 @@ export LDS_MODELS_DIR=~/Models/joycaption   # 或者 ln -s <已有模型目录> 
 推理依赖 `ultralytics` 为可选安装并懒加载（`pip install "ultralytics>=8.3"`）。
 任务在后台线程执行，支持素材 / 集合 / 文件列表来源、进度查询、取消与重启后标记中断；
 完整配置、设备选择、API 与输出格式见 [docs/privacy-detection.md](docs/privacy-detection.md)。
+agent 侧同样可以驱动这条链路（Studio 可达时注册）：`studio_privacy_models` 确认模型可用 →
+`studio_privacy_detect` 发起异步检测 → 轮询 `studio_privacy_job_status` 到结束 →
+审核后 `studio_privacy_save_annotations` 写入标注数据集，`studio_privacy_list_jobs` 查看历史任务。
 
 ### Studio 独立页面
 

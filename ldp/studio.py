@@ -256,6 +256,55 @@ class StudioClient:
             timeout=300.0,
         )
 
+    # -- privacy detection ----------------------------------------------
+    def create_privacy_job(
+        self,
+        *,
+        asset_ids: list[str] | None = None,
+        collection_ids: list[str] | None = None,
+        files: list[str] | None = None,
+        confidence: float | None = None,
+        device: str = "",
+        include_subcollections: bool = True,
+    ) -> dict[str, Any]:
+        """Start a background privacy-region detection job (returns as soon as it is queued)."""
+        body: dict[str, Any] = {
+            "assetIds": [str(a) for a in (asset_ids or [])],
+            "collectionIds": [str(c) for c in (collection_ids or [])],
+            "files": [str(f) for f in (files or [])],
+            "includeSubcollections": bool(include_subcollections),
+        }
+        if confidence is not None:
+            body["confidence"] = float(confidence)
+        if str(device or "").strip():
+            body["device"] = str(device).strip()
+        return self.request(
+            "POST", "/api/privacy-detection/jobs", json_body=body, timeout=300.0
+        )
+
+    def privacy_job(self, job_id: str) -> dict[str, Any]:
+        """One detection job in full (items + per-image results)."""
+        return self.request("GET", f"/api/privacy-detection/jobs/{job_id}")
+
+    def privacy_jobs(self, limit: int = 20) -> dict[str, Any]:
+        """Recent detection job summaries (no per-image results)."""
+        return self.request(
+            "GET", "/api/privacy-detection/jobs", params={"limit": int(limit)}
+        )
+
+    def privacy_save(
+        self,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Persist reviewed detections into a new or existing annotation dataset."""
+        return self.request(
+            "POST", "/api/privacy-detection/save", json_body=body, timeout=300.0
+        )
+
+    def privacy_models(self) -> dict[str, Any]:
+        """Local privacy-model inventory: what is cached, verified and active."""
+        return self.request("GET", "/api/privacy-detection/models")
+
     # -- i2i pairing -----------------------------------------------------
     def list_pairing_projects(self) -> list[dict[str, Any]]:
         return self.request("GET", "/api/pairing")

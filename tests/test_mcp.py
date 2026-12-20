@@ -7,6 +7,7 @@ functions behind the tools are covered where they are cheap to reach
 (workspace inventory, studio client, config/doc wiring).
 """
 
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import select
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -261,6 +263,61 @@ def server(tmp_path):
 @pytest.fixture
 def studio_server(studio):
     srv = StdioServer(studio.raw_data_dir, studio_url=studio.url)
+    try:
+        yield srv
+    finally:
+        srv.close()
+
+
+@pytest.fixture
+def privacy_studio(monkeypatch):
+    """A live Studio whose privacy weights are fake, so detection needs no GPU/network.
+
+    The fixture writes pinned-SHA bbox weights and a seg weight into a private
+    model cache and patches the inference factory; the MCP child process reads the
+    same cache through ``LATENT_FORGE_PRIVACY_MODEL_DIR``.
+    """
+    from backend.services import privacy_detection_service as service
+
+    root = Path(tempfile.mkdtemp(prefix="lf-privacy-"))
+    model_root = root / "privacy_models"
+    specs: list[dict] = []
+    for name, filename in (("vagina", "vagina-v2.6.pt"), ("penis", "penis.pt")):
+        content = f"fake-{name}-model".encode()
+        target = model_root / "bbox" / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        specs.append({
+            "name": name, "label": name, "repo_id": service.BBOX_REPO_ID,
+            "revision": service.BBOX_REVISION, "repo_path": f"bbox/{filename}",
+            "filename": filename,
+            "sha256": hashlib.sha256(content).hexdigest(), "size": len(content),
+        })
+    monkeypatch.setattr(service, "BBOX_MODEL_SPECS", tuple(specs))
+    (model_root / "seg").mkdir(parents=True, exist_ok=True)
+    (model_root / "seg" / "privacy-seg.pt").write_bytes(b"fake-seg-model")
+    monkeypatch.setenv("LATENT_FORGE_PRIVACY_MODEL_DIR", str(model_root))
+    monkeypatch.setenv("LATENT_FORGE_PRIVACY_AUTO_DOWNLOAD", "0")
+    monkeypatch.setenv("LATENT_FORGE_PRIVACY_DEVICE", "cpu")
+    monkeypatch.setattr(service, "create_backend", lambda: FakePrivacyBackend())
+    live = LiveStudio(root)
+    try:
+        yield live, model_root
+    finally:
+        live.close()
+
+
+@pytest.fixture
+def privacy_server(privacy_studio):
+    live, model_root = privacy_studio
+    srv = StdioServer(
+        live.raw_data_dir,
+        studio_url=live.url,
+        env={
+            "LATENT_FORGE_PRIVACY_MODEL_DIR": str(model_root),
+            "LATENT_FORGE_PRIVACY_DEVICE": "cpu",
+        },
+    )
     try:
         yield srv
     finally:
@@ -880,6 +937,98 @@ def test_studio_i2i_caption_pairs_writes_agent_instructions(studio_server, studi
         "instructions": {pair_ids[0]: "Remove the mosaic."}})
     assert wrong["result"]["isError"] is True
     assert "不是 i2i" in error_text(wrong)
+
+
+class FakePrivacyBackend:
+    """Deterministic stand-in for Ultralytics: one seg detection per image."""
+
+    def resolve_device(self, requested: str | None) -> str:
+        return "cpu"
+
+    def load(self, path: Path, *, kind: str, device: str, label: str = ""):
+        from backend.services import privacy_detection_service as service
+        return service.LoadedModel(
+            kind=kind, path=path, version=f"fake-{kind}:{path.name}",
+            device=device, label=label,
+        )
+
+    def predict(self, loaded, image, *, confidence: float):
+        from backend.services import privacy_detection_service as service
+        width, height = image.size
+        return [service.RawDetection(
+            label="face", confidence=0.91,
+            bbox=(0.1 * width, 0.2 * height, 0.4 * width, 0.6 * height),
+            mask=[(0.1 * width, 0.2 * height), (0.4 * width, 0.2 * height),
+                  (0.4 * width, 0.6 * height), (0.1 * width, 0.6 * height)],
+        )]
+
+
+def test_studio_privacy_detection_flow(privacy_server, tmp_path):
+    """MCP 隐私检测闭环：模型状态 → 异步检测 → 轮询到完成 → 保存标注数据集。"""
+    privacy_server.connect()
+    models = privacy_server.call_ok("studio_privacy_models")
+    assert models["models"], "没有列出任何隐私检测模型"
+
+    image = tmp_path / "privacy_source.png"
+    Image.new("RGB", (320, 180), (40, 80, 120)).save(image)
+    col = privacy_server.call_ok("studio_create_collection", {
+        "name": "mcp_privacy_set",
+        "dataset_type": "t2i",
+    })
+    asset = privacy_server.call_ok("studio_upload_assets", {
+        "files": [str(image)],
+        "collection_id": col["id"],
+    })["assets"][0]
+
+    # 没有指定任何来源时必须给出可读错误，而不是把空批次交给后端。
+    refused = privacy_server.call("studio_privacy_detect", {})
+    assert refused["result"]["isError"] is True
+    assert "asset_ids" in error_text(refused)
+
+    job = privacy_server.call_ok("studio_privacy_detect", {
+        "collection_id": col["id"],
+        "confidence": 0.4,
+    })
+    job_id = job["job"]["id"]
+    assert job["job"]["status"] in {"queued", "running"}
+
+    finished = None
+    for _ in range(200):
+        status = privacy_server.call_ok("studio_privacy_job_status", {
+            "job_id": job_id,
+        })["job"]["job"]
+        if status["status"] in {"completed", "partial", "failed", "canceled",
+                                "interrupted"}:
+            finished = status
+            break
+        time.sleep(0.05)
+    assert finished is not None, "检测任务没有在超时内结束"
+    assert finished["status"] == "completed", finished.get("error")
+    assert finished["processed"] == 1
+    assert len(finished["results"]) == 1
+    detection = finished["results"][0]["detections"][0]
+    assert detection["label"] == "face"
+
+    listed = privacy_server.call_ok("studio_privacy_list_jobs", {"limit": 5})
+    assert job_id in [row["id"] for row in listed["jobs"]]
+
+    saved = privacy_server.call_ok("studio_privacy_save_annotations", {
+        "asset_id": asset["id"],
+        "collection_id": col["id"],
+        "name": "mcp_privacy_annotations",
+        "job_id": job_id,
+        "annotations": [{
+            "label": "face",
+            "geometry": {"kind": "bbox", "x": 0.1, "y": 0.2,
+                         "width": 0.3, "height": 0.4},
+            "confidence": 0.9,
+        }],
+    })
+    assert saved["addedAnnotations"] == 1
+    assert saved["totalAnnotations"] == 1
+    assert saved["dataset"]["annotations"][0]["geometry"] == {
+        "kind": "bbox", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4,
+    }
 
 
 def test_studio_servers_and_modal_spend_gate(studio_server, tmp_path):

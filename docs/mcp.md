@@ -5,7 +5,7 @@
 | 层 | 工具前缀 | 需要什么 | 适合 |
 |---|---|---|---|
 | 离线引擎 | `ldp_fetch` 等 23 个 | 只需要本项目 venv；打标可选内置 JoyCaption，放大可选 ComfyUI | 全自动抓取、抽帧精筛、裁剪与离线组装，写入 `data/raw/` 与 `data/dataset/` |
-| Studio v2 工作区 | `studio_workspace_summary` 等 38 个 | 需要 `./start.sh` / `uvicorn backend.main:app` 在 `http://127.0.0.1:8000` 运行 | 操作 Web 工作区集合（T2I / I2I）、素材、批量放大/打标/裁切、I2I 配对、节点管理、训练队列与离线数据导入桥接 |
+| Studio v2 工作区 | `studio_workspace_summary` 等 44 个 | 需要 `./start.sh` / `uvicorn backend.main:app` 在 `http://127.0.0.1:8000` 运行 | 操作 Web 工作区集合（T2I / I2I）、素材、批量放大/打标/裁切、I2I 配对、隐私部位检测、节点管理、训练队列与离线数据导入桥接 |
 
 启动时通过 `GET /api/health` 探测一次 Studio：不可达时**只注册 23 个 `ldp_*` 工具**（并保留说明原因的 `studio_status`），不会把用不了的工具塞给 agent。
 
@@ -119,7 +119,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_contact_sheet` | 生成 12 张/屏联系表（JPG + HTML；`inline=True` 直接返回图像给视觉模型看图） |
 | `ldp_curate` | 按构图/角度/背景配额精选到 `target` 张，废图入 `_rejected/`、备选入 `_reserve/` |
 
-### Studio v2 工作区（后端运行时注册，38 个）
+### Studio v2 工作区（后端运行时注册，44 个）
 
 #### 连接与工作区总览
 
@@ -152,6 +152,20 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_ops_upscale` | 批量高清放大（优先 ComfyUI SeedVR2，支持 `allow_local_fallback=True`；可按 `asset_ids` 或 `collection_id` 指定） |
 | `studio_ops_caption` | 批量 AI 打标（支持 `long` / `short` / `tags`；可按 `asset_ids` 或 `collection_id` 指定） |
 | `studio_ops_auto_crop` | 按最接近的标准训练比例自动居中裁切一批图片 |
+
+#### 隐私部位检测
+
+检测是异步的：`studio_privacy_detect` 立刻返回 `job_id`，之后必须反复调用
+`studio_privacy_job_status` 轮询，直到 `status` 变成 `completed` / `partial` /
+`canceled` / `failed`；审核检测结果后再用 `studio_privacy_save_annotations` 写入标注数据集。
+
+| 工具 | 作用 |
+|---|---|
+| `studio_privacy_models` | 查看隐私检测模型缓存状态：已下载/已校验的 seg 与 bbox 模型、当前生效模型、缓存目录与推理设备 |
+| `studio_privacy_detect` | 按 `asset_ids` 或 `collection_id`（可含子集合）发起检测任务，可选 `confidence` 阈值与 `device`；异步返回 `job` |
+| `studio_privacy_job_status` | 查询任务状态与逐图 `detections`；`include_items=False` 省略待检清单以减小返回体积 |
+| `studio_privacy_list_jobs` | 列出最近的检测任务摘要（不含逐图结果） |
+| `studio_privacy_save_annotations` | 把审核后的标注（`bbox` 归一化 `x/y/w/h` 或 `seg` 归一化 `points`）保存到新建（`name`）或已有（`dataset_id`）标注数据集 |
 
 #### I2I 图像配对工作台
 

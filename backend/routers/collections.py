@@ -21,13 +21,16 @@ from ..db import (
 )
 from ..events import event_bus
 from ..schemas import (
+    AnnotationCreateIn,
+    AnnotationDatasetCreateIn,
+    AnnotationPatchIn,
     CollectionCreateIn,
     CollectionExportIn,
     CollectionFromSelectionIn,
     CollectionPatchIn,
     CollectionTransferIn,
 )
-from ..services import dataset_service, media_service
+from ..services import annotation_service, dataset_service, media_service
 
 router = APIRouter(prefix="/api", tags=["collections"])
 
@@ -55,6 +58,16 @@ def create_collection(body: CollectionCreateIn) -> dict[str, Any]:
                 """,
                 (col_id, body.name.strip() or "未命名的集合", body.parentId, now_ms, now_ms, body.datasetType),
             )
+            if body.datasetType == "annotation":
+                conn.execute(
+                    """
+                    INSERT INTO annotation_datasets (
+                        collection_id, source_collection_id, model, source_run,
+                        coordinate_space, created_at, updated_at
+                    ) VALUES (?, NULL, '', '', ?, ?, ?)
+                    """,
+                    (col_id, annotation_service.COORDINATE_SPACE_ID, now_ms, now_ms),
+                )
             source_ids: list[str] = []
             if body.sourceCollectionIds is not None:
                 source_ids = dataset_service.validate_and_set_collection_sources(
@@ -72,6 +85,11 @@ def create_collection(body: CollectionCreateIn) -> dict[str, Any]:
 
 @router.post("/collections/from-selection")
 def create_collection_from_selection(body: CollectionFromSelectionIn) -> dict[str, Any]:
+    if body.datasetType == "annotation":
+        raise HTTPException(
+            status_code=400,
+            detail="标注数据集不能直接移动既有素材，请通过标注数据集创建接口从检测结果创建",
+        )
     col_id = f"col-{uuid.uuid4().hex[:10]}"
     now_ms = int(time.time() * 1000)
     with get_conn() as conn:
@@ -133,6 +151,17 @@ def patch_collection(collection_id: str, body: CollectionPatchIn) -> dict[str, A
             effective_type = str(
                 payload.get("datasetType", row["dataset_type"] or "normal") or "normal"
             ).strip()
+            current_type = str(row["dataset_type"] or "normal").strip()
+            if effective_type == "annotation" and current_type != "annotation":
+                raise ValueError(
+                    "标注数据集只能由检测结果创建，不能将已有集合直接转换为标注数据集"
+                )
+            if current_type == "annotation" and effective_type != "annotation":
+                raise ValueError(
+                    "标注数据集不能直接切换为其他类型，请新建独立集合"
+                )
+            if effective_type == "annotation" and str(payload.get("triggerWord") or "").strip():
+                raise ValueError("标注数据集不支持触发词")
             if "sourceCollectionIds" in payload and payload["sourceCollectionIds"] is not None:
                 source_ids = dataset_service.validate_and_set_collection_sources(
                     conn, collection_id, effective_type, list(payload["sourceCollectionIds"])
@@ -272,19 +301,29 @@ def transfer_collection_assets(
 
     with get_conn() as conn:
         src_col = conn.execute(
-            "SELECT id FROM collections WHERE id = ? AND trashed = 0",
+            "SELECT id, dataset_type FROM collections WHERE id = ? AND trashed = 0",
             (collection_id,),
         ).fetchone()
         if not src_col:
             raise HTTPException(status_code=404, detail="Source collection not found")
+        if (src_col["dataset_type"] or "") == "annotation":
+            raise HTTPException(
+                status_code=400,
+                detail="标注数据集不支持直接移出或复制素材，请通过标注接口维护源图引用",
+            )
 
         if body.targetCollectionId is not None:
             dst_col = conn.execute(
-                "SELECT id FROM collections WHERE id = ? AND trashed = 0",
+                "SELECT id, dataset_type FROM collections WHERE id = ? AND trashed = 0",
                 (body.targetCollectionId,),
             ).fetchone()
             if not dst_col:
                 raise HTTPException(status_code=404, detail="Target collection not found")
+            if (dst_col["dataset_type"] or "") == "annotation":
+                raise HTTPException(
+                    status_code=400,
+                    detail="标注数据集不支持直接移入或复制素材，请通过标注接口维护源图引用",
+                )
             try:
                 assert_not_merged_collection(conn, body.targetCollectionId)
             except ValueError as exc:
@@ -332,6 +371,18 @@ def transfer_collection_assets(
 
 @router.post("/collections/{collection_id}/export")
 def export_collection(collection_id: str, body: CollectionExportIn) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT dataset_type FROM collections WHERE id = ? AND trashed = 0",
+            (collection_id,),
+        ).fetchone()
+    if row and (row["dataset_type"] or "") == "annotation":
+        try:
+            return annotation_service.export_annotation_collection_zip(collection_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         return dataset_service.export_collection_zip(
             collection_id, prepend_trigger=body.prependTrigger
@@ -350,3 +401,137 @@ def download_export(filename: str):
     if target.parent != root or not target.exists():
         raise HTTPException(status_code=404, detail="Export archive not found")
     return FileResponse(target, filename=target.name, media_type="application/zip")
+
+
+# ---------------------------------------------------------------------------
+# Annotation datasets (independent collections; never T2I/I2I training inputs)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/annotation-datasets")
+def list_annotation_datasets(includeTrashed: bool = False) -> list[dict[str, Any]]:
+    return annotation_service.list_annotation_datasets(include_trashed=includeTrashed)
+
+
+@router.post("/annotation-datasets")
+def create_annotation_dataset(body: AnnotationDatasetCreateIn) -> dict[str, Any]:
+    try:
+        return annotation_service.create_annotation_dataset(body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/annotation-datasets/{collection_id}")
+def get_annotation_dataset(collection_id: str) -> dict[str, Any]:
+    try:
+        return annotation_service.get_annotation_dataset(collection_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/annotation-datasets/{collection_id}/annotations")
+def list_annotations(
+    collection_id: str, assetId: str | None = None
+) -> list[dict[str, Any]]:
+    try:
+        return annotation_service.list_annotations(collection_id, asset_id=assetId)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/annotation-datasets/{collection_id}/annotations")
+def create_annotation(
+    collection_id: str, body: AnnotationCreateIn
+) -> dict[str, Any]:
+    try:
+        return annotation_service.create_annotation(collection_id, body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/annotation-datasets/{collection_id}/annotations/{annotation_id}")
+def update_annotation(
+    collection_id: str, annotation_id: str, body: AnnotationPatchIn
+) -> dict[str, Any]:
+    try:
+        return annotation_service.update_annotation(collection_id, annotation_id, body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/annotation-datasets/{collection_id}/annotations/{annotation_id}")
+def delete_annotation(collection_id: str, annotation_id: str) -> dict[str, Any]:
+    try:
+        return annotation_service.delete_annotation(collection_id, annotation_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/annotation-datasets/{collection_id}/export")
+def export_annotation_dataset(collection_id: str) -> dict[str, Any]:
+    try:
+        return annotation_service.export_annotation_collection_zip(collection_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/collections/{collection_id}/annotations")
+def list_collection_annotations(
+    collection_id: str, assetId: str | None = None
+) -> list[dict[str, Any]]:
+    try:
+        return annotation_service.list_annotations(collection_id, asset_id=assetId)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/collections/{collection_id}/annotations")
+def create_collection_annotation(
+    collection_id: str, body: AnnotationCreateIn
+) -> dict[str, Any]:
+    try:
+        return annotation_service.create_annotation(collection_id, body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/collections/{collection_id}/annotations/{annotation_id}")
+def update_collection_annotation(
+    collection_id: str, annotation_id: str, body: AnnotationPatchIn
+) -> dict[str, Any]:
+    try:
+        return annotation_service.update_annotation(collection_id, annotation_id, body)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/collections/{collection_id}/annotations/{annotation_id}")
+def delete_collection_annotation(
+    collection_id: str, annotation_id: str
+) -> dict[str, Any]:
+    try:
+        return annotation_service.delete_annotation(collection_id, annotation_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

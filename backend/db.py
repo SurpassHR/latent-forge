@@ -14,6 +14,24 @@ from .config import db_path, ensure_dirs
 _DB_LOCK = threading.RLock()
 _INITIALIZED_PATH: str | None = None
 
+DATASET_TYPES: tuple[str, ...] = (
+    "normal",
+    "t2i",
+    "t2i_val",
+    "i2i",
+    "i2i_val",
+    "annotation",
+)
+
+
+def normalize_dataset_type(value: Any, *, default: str = "normal") -> str:
+    text = str(value or "").strip() or default
+    if text not in DATASET_TYPES:
+        allowed = " / ".join(DATASET_TYPES)
+        raise ValueError(f"dataset_type 只能是 {allowed}")
+    return text
+
+
 DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "viewMode": "grid",
     "gridSize": "medium",
@@ -77,7 +95,8 @@ def init_db(*, force: bool = False) -> None:
                     updated_at INTEGER,
                     trashed INTEGER NOT NULL DEFAULT 0,
                     expanded INTEGER NOT NULL DEFAULT 1,
-                    dataset_type TEXT NOT NULL DEFAULT 'normal',
+                    dataset_type TEXT NOT NULL DEFAULT 'normal'
+                        CHECK (dataset_type IN ('normal', 't2i', 't2i_val', 'i2i', 'i2i_val', 'annotation')),
                     trigger_word TEXT NOT NULL DEFAULT '',
                     scheme TEXT NOT NULL DEFAULT 'style',
                     caption_mode TEXT NOT NULL DEFAULT 'long'
@@ -235,6 +254,69 @@ def init_db(*, force: bool = False) -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_collection_sources_source
                     ON collection_sources(source_collection_id);
+
+                CREATE TABLE IF NOT EXISTS annotation_datasets (
+                    collection_id TEXT PRIMARY KEY,
+                    source_collection_id TEXT,
+                    model TEXT NOT NULL DEFAULT '',
+                    source_run TEXT NOT NULL DEFAULT '',
+                    coordinate_space TEXT NOT NULL DEFAULT 'normalized',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER,
+                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS annotation_assets (
+                    collection_id TEXT NOT NULL,
+                    asset_id TEXT NOT NULL,
+                    source_asset_id TEXT NOT NULL,
+                    source_collection_id TEXT,
+                    source_sha256 TEXT NOT NULL DEFAULT '',
+                    image_path TEXT NOT NULL,
+                    width INTEGER,
+                    height INTEGER,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (collection_id, asset_id),
+                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+                    FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS annotations (
+                    id TEXT PRIMARY KEY,
+                    collection_id TEXT NOT NULL,
+                    asset_id TEXT NOT NULL,
+                    source_asset_id TEXT NOT NULL DEFAULT '',
+                    label TEXT NOT NULL,
+                    geometry_kind TEXT NOT NULL CHECK (geometry_kind IN ('seg', 'bbox')),
+                    geometry_json TEXT NOT NULL,
+                    confidence REAL,
+                    model TEXT NOT NULL DEFAULT '',
+                    source_run TEXT NOT NULL DEFAULT '',
+                    reviewed INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+                    FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_annotations_collection_asset
+                    ON annotations(collection_id, asset_id);
+                CREATE INDEX IF NOT EXISTS idx_annotation_assets_collection
+                    ON annotation_assets(collection_id);
+
+                CREATE TRIGGER IF NOT EXISTS trg_collections_dataset_type_insert
+                BEFORE INSERT ON collections
+                WHEN NEW.dataset_type NOT IN ('normal', 't2i', 't2i_val', 'i2i', 'i2i_val', 'annotation')
+                BEGIN
+                    SELECT RAISE(ABORT, 'invalid dataset_type');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_collections_dataset_type_update
+                BEFORE UPDATE OF dataset_type ON collections
+                WHEN NEW.dataset_type NOT IN ('normal', 't2i', 't2i_val', 'i2i', 'i2i_val', 'annotation')
+                BEGIN
+                    SELECT RAISE(ABORT, 'invalid dataset_type');
+                END;
                 """
             )
             _migrate_i2i_pairs_shared_end(conn)

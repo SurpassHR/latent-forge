@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 隐私检测标注数据集
+
+- 新增独立数据集类型 `dataset_type="annotation"`（显示「标注数据集」），同步前端类型/排序、SQLite 建表与旧库兼容迁移、MCP 类型校验；旧类型行为保持不变。
+- 新增 `annotation_datasets` / `annotation_assets` / `annotations` 表与 `/api/annotation-datasets` API：从检测结果创建独立集合，保存源图稳定引用（不重编码、不覆盖原数据集），支持一图多标注及标注读取、新增、编辑、删除和数据集列表。
+- 标注记录包含 `collection_id`、`asset_id`、`label`、归一化 `bbox`/`seg` 几何、`confidence`、`model`、`sourceRun`、`reviewed`、创建/更新时间；`bbox` 使用 `x,y,w,h`，`seg` 使用 `[[x,y],...]`，统一 `normalized-v1` 坐标约定。
+- 标注数据集被训练入队（含验证集）、T2I/I2I 合并来源、类型切换和素材移入路径拒绝；前端禁用推送训练入口并展示「标注数据集」不可训练提示。
+- 标注导出遵循归档规范：`data/exports/<slug>_annotation_<YYYYMMDD-HHMMSS>.zip`，先写 `.part` 并校验大小、SHA-256 与 ZIP 完整性后 rename，同名自动追加 `-02` 不覆盖；ZIP 内 `images/NNNN.*` 与 `annotations/NNNN.json` 成对并可重建，sidecar manifest 记录 schema、带时区时间、来源、模型信息、坐标约定、归档与逐文件哈希。
+- 新增 `tests/test_annotation_dataset.py`，覆盖类型兼容、CRUD、导出 manifest/哈希/不覆盖、训练与合并拒绝、旧 DB 迁移；同步更新 README 与 `docs/plugins.md`。
+
 ### I2I 配对复用 End 资产
 
 - Studio I2I 集合允许同一 End 资产被多个不同 Start 配对，Start 仍在集合内保持唯一；旧 SQLite 数据库会在启动时幂等重建 `i2i_pairs` 表移除 End 唯一约束，并保留 `pair_index`、`instruction`、`created_at` 与池数据。

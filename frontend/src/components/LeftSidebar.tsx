@@ -380,7 +380,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       </span>
                       <span
                         className={`sidebar-dataset-badge type-${col.datasetType || 't2i'}`}
-                        title={getDatasetTypeMeta(col.datasetType).label}
+                        title={
+                          col.datasetType === 'annotation'
+                            ? '标注数据集 · 不参与 T2I/I2I 训练'
+                            : getDatasetTypeMeta(col.datasetType).label
+                        }
                       >
                         {getDatasetTypeMeta(col.datasetType).shortLabel}
                       </span>
@@ -462,7 +466,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             </span>
                             <span
                               className={`sidebar-dataset-badge type-${child.datasetType || 't2i'}`}
-                              title={getDatasetTypeMeta(child.datasetType).label}
+                              title={
+                                child.datasetType === 'annotation'
+                                  ? '标注数据集 · 不参与 T2I/I2I 训练'
+                                  : getDatasetTypeMeta(child.datasetType).label
+                              }
                             >
                               {getDatasetTypeMeta(child.datasetType).shortLabel}
                             </span>

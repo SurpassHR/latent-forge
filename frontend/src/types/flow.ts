@@ -28,7 +28,7 @@ export type ImageModelId = 'flux-dev' | 'sdxl-base';
 export type VideoModelId = 'wan-2.1';
 export type ThinkingLevel = 'low' | 'medium' | 'high';
 
-export type DatasetType = 'normal' | 't2i' | 't2i_val' | 'i2i' | 'i2i_val';
+export type DatasetType = 'normal' | 't2i' | 't2i_val' | 'i2i' | 'i2i_val' | 'annotation';
 
 export interface DatasetTypeMeta {
   type: DatasetType;
@@ -86,10 +86,66 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     baseMode: 'i2i',
     description: '可为集合内每张参考图单独配置编辑提示词，推送 I2I 训练时作为采样验证集',
   },
+  {
+    type: 'annotation',
+    label: '标注数据集',
+    shortLabel: '标注',
+    isValidation: false,
+    isTrainable: false,
+    baseMode: 'normal',
+    description: '保存隐私检测与人工确认结果（bbox/seg 归一化坐标），不参与 T2I/I2I 训练，也不能作为合并来源',
+  },
 ];
 
 export function getDatasetTypeMeta(type?: string | null): DatasetTypeMeta {
   return DATASET_TYPE_OPTIONS.find((o) => o.type === type) || DATASET_TYPE_OPTIONS[0];
+}
+
+export interface AnnotationBBoxGeometry {
+  kind: 'bbox';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface AnnotationSegGeometry {
+  kind: 'seg';
+  points: [number, number][];
+}
+
+export type AnnotationGeometry = AnnotationBBoxGeometry | AnnotationSegGeometry;
+
+export interface AnnotationRecord {
+  id: string;
+  collectionId: string;
+  assetId: string;
+  sourceAssetId?: string;
+  label: string;
+  geometry: AnnotationGeometry;
+  confidence: number | null;
+  model: string;
+  sourceRun: string;
+  reviewed: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AnnotationDatasetSummary {
+  id: string;
+  collectionId: string;
+  name: string;
+  parentId: string | null;
+  datasetType: 'annotation';
+  sourceCollectionId: string;
+  model: string;
+  sourceRun: string;
+  createdAt: number;
+  updatedAt: number;
+  trashed: boolean;
+  assetCount: number;
+  annotationCount: number;
+  reviewedCount: number;
 }
 
 export type DatasetScheme = 'anime_character' | 'real_person' | 'style' | 'scenery';

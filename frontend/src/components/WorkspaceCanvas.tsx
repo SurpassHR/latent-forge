@@ -734,7 +734,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         )}
         {route === 'collection' && activeCollection && (
           <div className="section-header-actions">
-            {onOpenPullFromCollection && (activeCollection.sourceCollectionIds?.length ?? 0) === 0 && (
+            {onOpenPullFromCollection &&
+              activeCollection.datasetType !== 'annotation' &&
+              (activeCollection.sourceCollectionIds?.length ?? 0) === 0 && (
               <button
                 type="button"
                 className="pairing-btn"
@@ -748,7 +750,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 <span>从其他集合加入</span>
               </button>
             )}
-            {onOpenTransferCollection && (
+            {onOpenTransferCollection && activeCollection.datasetType !== 'annotation' && (
               <button
                 type="button"
                 className="pairing-btn"
@@ -795,7 +797,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 {activeColMeta.label}
               </span>
             )}
-            {onOpenPushTrain && !activeColMeta?.isValidation && (
+            {onOpenPushTrain &&
+              !activeColMeta?.isValidation &&
+              activeColMeta?.type !== 'annotation' && (
               <button
                 type="button"
                 className="editor-primary-pill"
@@ -813,6 +817,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           </div>
         )}
       </div>
+
+      {route === 'collection' && activeCollection?.datasetType === 'annotation' && (
+        <div
+          className="merged-sources-bar"
+          data-no-marquee
+          style={{ borderColor: 'rgba(251,191,36,0.22)' }}
+        >
+          <div className="merged-sources-lead">
+            <MaterialIcon name="label" size={15} style={{ color: '#fcd34d' }} />
+            <span>标注数据集</span>
+            <span className="merged-sources-hint">
+              仅用于保存隐私检测与人工确认结果，不参与 T2I/I2I 训练，也不能作为合并来源
+            </span>
+          </div>
+        </div>
+      )}
 
       {route === 'collection' &&
         activeCollection &&

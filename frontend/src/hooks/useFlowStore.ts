@@ -178,6 +178,7 @@ const DATASET_TYPE_SORT_RANK: Record<DatasetType, number> = {
   t2i_val: 2,
   i2i_val: 3,
   normal: 4,
+  annotation: 5,
 };
 
 function syncAssetsWithUpscaleJob(
@@ -1580,17 +1581,22 @@ export function useFlowStore() {
   const exportCollectionDataset = useCallback(
     async (collectionId: string, prependTrigger = true) => {
       try {
+        const col = collections.find((c) => c.id === collectionId);
         const res = await apiClient.exportCollectionZip(collectionId, prependTrigger);
         const link = document.createElement('a');
         link.href = res.downloadUrl;
         link.download = res.filename;
         link.click();
-        showToast(`已导出 ${res.filename}（${res.itemCount} 对图文 + manifest）`);
+        showToast(
+          col?.datasetType === 'annotation'
+            ? `已导出 ${res.filename}（${res.itemCount} 张图片 + 标注 + manifest）`
+            : `已导出 ${res.filename}（${res.itemCount} 对图文 + manifest）`
+        );
       } catch (err) {
         showToast(`导出失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [showToast]
+    [collections, showToast]
   );
 
   // ---- Upscale & Caption ----

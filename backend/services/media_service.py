@@ -84,6 +84,16 @@ def save_uploaded_file(
     *,
     collection_id: str | None = None,
 ) -> dict[str, Any]:
+    if collection_id:
+        with get_conn() as conn:
+            col_row = conn.execute(
+                "SELECT dataset_type FROM collections WHERE id = ?",
+                (collection_id,),
+            ).fetchone()
+        if col_row and (col_row["dataset_type"] or "") == "annotation":
+            raise ValueError(
+                "标注数据集不支持直接上传素材，请通过检测结果接口创建源图引用"
+            )
     raw_name = Path(filename or "upload.png").name
     ext = Path(raw_name).suffix.lower() or ".png"
     is_video = ext in VIDEO_EXTS

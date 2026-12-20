@@ -29,6 +29,7 @@ interface SourceDatasetsPickerProps {
 }
 
 function getAllowedSourceTypes(targetType: DatasetType): Set<DatasetType> {
+  if (targetType === 'annotation') return new Set<DatasetType>();
   if (targetType === 'i2i') return new Set<DatasetType>(['i2i']);
   if (targetType === 't2i' || targetType === 't2i_val') return new Set<DatasetType>(['normal', 't2i']);
   if (targetType === 'i2i_val') return new Set<DatasetType>(['normal', 'i2i_val']);
@@ -718,7 +719,8 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
             <input
               value={triggerWord}
               onChange={(e) => setTriggerWord(e.target.value)}
-              placeholder="例如：rm_style"
+              placeholder={datasetType === 'annotation' ? '标注数据集不需要触发词' : '例如：rm_style'}
+              disabled={datasetType === 'annotation'}
               style={{
                 width: '100%',
                 height: 38,
@@ -728,6 +730,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                 background: '#131314',
                 color: '#fff',
                 fontSize: 13,
+                opacity: datasetType === 'annotation' ? 0.5 : 1,
               }}
             />
           </div>
@@ -737,13 +740,25 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
           <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
             集合类型
           </div>
-          <div className="segmented-group" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
+          <div className="segmented-group" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
             {DATASET_TYPE_OPTIONS.map((opt) => (
               <button
                 key={opt.type}
                 type="button"
                 className={`segmented-btn ${datasetType === opt.type ? 'active' : ''}`}
                 onClick={() => setDatasetType(opt.type)}
+                disabled={
+                  collection.datasetType === 'annotation'
+                    ? opt.type !== 'annotation'
+                    : opt.type === 'annotation'
+                }
+                title={
+                  opt.type === 'annotation' && collection.datasetType !== 'annotation'
+                    ? '标注数据集只能由检测结果创建'
+                    : collection.datasetType === 'annotation' && opt.type !== 'annotation'
+                      ? '标注数据集不能直接切换为其他类型'
+                      : undefined
+                }
               >
                 {opt.label}
               </button>
@@ -752,6 +767,21 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
           <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.52)', marginTop: 6 }}>
             {selectedMeta.description}
           </div>
+          {datasetType === 'annotation' && (
+            <div
+              style={{
+                marginTop: 8,
+                padding: '8px 10px',
+                borderRadius: 10,
+                background: 'rgba(251,191,36,0.08)',
+                border: '1px solid rgba(251,191,36,0.22)',
+                fontSize: 11.5,
+                color: '#fcd34d',
+              }}
+            >
+              标注数据集仅保存检测/人工确认结果，不参与 T2I/I2I 训练，也不能作为合并来源。
+            </div>
+          )}
         </div>
 
         <div>
@@ -803,7 +833,8 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
           </div>
         </div>
 
-        {(datasetType === 't2i' || datasetType === 'i2i' || sourceIds.length > 0) &&
+        {datasetType !== 'annotation' &&
+          (datasetType === 't2i' || datasetType === 'i2i' || sourceIds.length > 0) &&
           getCollectionAssetCount && (
             <div className="merge-config-box">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
@@ -835,22 +866,28 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
             gap: 10,
           }}
         >
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 12.5,
-              cursor: 'pointer',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={prependTrigger}
-              onChange={(e) => setPrependTrigger(e.target.checked)}
-            />
-            <span>导出时临时前置触发词（不改原图描述）</span>
-          </label>
+          {datasetType === 'annotation' ? (
+            <span style={{ fontSize: 12.5, color: 'rgba(255,255,255,0.55)' }}>
+              导出图片 + 标注 JSON + manifest（保持原图像素不变）
+            </span>
+          ) : (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12.5,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={prependTrigger}
+                onChange={(e) => setPrependTrigger(e.target.checked)}
+              />
+              <span>导出时临时前置触发词（不改原图描述）</span>
+            </label>
+          )}
           <button
             type="button"
             style={{
@@ -866,7 +903,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
             onClick={() => onExportZip(collection.id, prependTrigger)}
           >
             <MaterialIcon name="archive" size={15} />
-            <span>导出数据集 ZIP</span>
+            <span>{datasetType === 'annotation' ? '导出标注 ZIP' : '导出数据集 ZIP'}</span>
           </button>
         </div>
 
@@ -896,7 +933,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
               <span>保存并进入配对台</span>
             </button>
           )}
-          {onOpenPushTrain && !selectedMeta.isValidation && (
+          {onOpenPushTrain && !selectedMeta.isValidation && selectedMeta.type !== 'annotation' && (
             <button
               type="button"
               className="pairing-btn"
@@ -908,7 +945,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                   triggerWord: triggerWord.trim(),
                   scheme,
                   captionMode,
-                  sourceCollectionIds: sourceIds,
+                  sourceCollectionIds: datasetType === 'annotation' ? [] : sourceIds,
                 });
                 onClose();
                 onOpenPushTrain({
@@ -918,7 +955,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                   triggerWord: triggerWord.trim(),
                   scheme,
                   captionMode,
-                  sourceCollectionIds: sourceIds,
+                  sourceCollectionIds: datasetType === 'annotation' ? [] : sourceIds,
                 });
               }}
             >

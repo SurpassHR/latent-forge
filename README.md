@@ -31,6 +31,11 @@
   设计说明与参考来源见 [docs/dataset-schemes.md](docs/dataset-schemes.md)。
   合并数据集时名字若与已有数据集相同，需要显式勾选「覆盖已有数据集」才会替换它的组装结果
   （参与合并的源数据集不会被覆盖，原始采集目录也保留）。
+- **标注数据集**：隐私检测结果可保存为独立 `datasetType: "annotation"` 集合（显示为「标注数据集」），
+  每张图可保存多条 `bbox`/`seg` 归一化坐标标注、置信度、模型与来源 run、人工确认状态。标注数据集
+  引用源图字节而不重编码，不参与 T2I/I2I 训练，也不能作为合并来源；UI 会禁用训练入口并明确提示。
+  导出为 `<dataset>_annotation_<YYYYMMDD-HHMMSS>.zip`，图片与 `annotations/NNNN.json` 成对，
+  附 `.manifest.json`（含坐标约定、模型信息、文件 SHA-256），详见 [docs/plugins.md](docs/plugins.md)。
 - **采集**：按“采集什么 / 质量与数量 / 产出方式”组织表单，支持多源独立关键词、跨源去重、
   本地打标模式、触发词和自动放大。开始后同页切换为实时工作台，显示阶段轨道、进度和日志；
   素材到位时只提示，不会未经点击强行换页。
@@ -448,6 +453,12 @@ latent-forge/
 
 ## API
 
+- **标注数据集**：`POST/GET /api/annotation-datasets` · `GET /api/annotation-datasets/{id}` ·
+  `GET/POST /api/annotation-datasets/{id}/annotations` ·
+  `PATCH/DELETE /api/annotation-datasets/{id}/annotations/{annotation_id}` ·
+  `POST /api/annotation-datasets/{id}/export`（`POST /api/collections/{id}/export` 同样支持）。
+  从检测结果创建独立集合，保存源图稳定引用与人工确认标注；拒绝加入训练队列或作为 T2I/I2I
+  合并来源。导出为 ASCII 时间戳 ZIP + sidecar manifest，先 `.part` 校验后 rename，不覆盖同名文件。
 - `GET /api/server` 打标服务状态 · `GET /api/version` 版本
 - `GET /api/thumb?path=dataset/<名>/<file>&w=360` 缓存 WebP 缩略图（也支持 `raw/<名>/<file>`；
   网格专用，原图仍走 `/data/...`）

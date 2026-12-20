@@ -925,13 +925,15 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             }
 
         @tool("列出工作区集合（含资产数、I2I 配对数、trigger/scheme/captionMode）；"
-              "可按 include_trashed 与 dataset_type (normal|t2i|t2i_val|i2i|i2i_val) 过滤。")
+              "可按 include_trashed 与 dataset_type (normal|t2i|t2i_val|i2i|i2i_val|annotation) 过滤。")
         def studio_list_collections(
             include_trashed: bool = False, dataset_type: str = ""
         ) -> dict:
-            valid_types = {"normal", "t2i", "t2i_val", "i2i", "i2i_val"}
+            valid_types = {"normal", "t2i", "t2i_val", "i2i", "i2i_val", "annotation"}
             if dataset_type and dataset_type not in valid_types:
-                raise ValueError("dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val")
+                raise ValueError(
+                    "dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val / annotation"
+                )
             ws = client.workspace()
             collections = ws.get("collections") or []
             assets = ws.get("assets") or []
@@ -950,17 +952,26 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 })
             return {"count": len(items), "collections": items}
 
-        @tool("创建集合（支持 dataset_type=normal|t2i|t2i_val|i2i|i2i_val 与 parent_id）；"
-              "非 i2i 训练集可同时传 asset_ids 直接从选中资产建集。")
+        @tool("创建集合（支持 dataset_type=normal|t2i|t2i_val|i2i|i2i_val|annotation 与 parent_id）；"
+              "非 i2i 训练集可同时传 asset_ids 直接从选中资产建集。"
+              "标注数据集不能通过 asset_ids 创建，需由标注数据集接口从检测结果创建。")
         def studio_create_collection(
             name: str,
             dataset_type: str = "normal",
             parent_id: str | None = None,
             asset_ids: list[str] | None = None,
         ) -> dict:
-            if dataset_type not in {"normal", "t2i", "t2i_val", "i2i", "i2i_val"}:
-                raise ValueError("dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val")
+            if dataset_type not in {
+                "normal", "t2i", "t2i_val", "i2i", "i2i_val", "annotation"
+            }:
+                raise ValueError(
+                    "dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val / annotation"
+                )
             if asset_ids:
+                if dataset_type == "annotation":
+                    raise ValueError(
+                        "标注数据集不能通过 asset_ids 直接建集，请通过标注数据集接口从检测结果创建"
+                    )
                 if dataset_type == "i2i":
                     raise ValueError(
                         "I2I 集合请先创建集合再用 studio_pairing_add_pool 装入 start/end 池"
@@ -977,7 +988,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 "datasetType": dataset_type,
             })
 
-        @tool("更新集合名称、父集合、dataset_type (t2i|t2i_val|i2i|i2i_val)、trigger_word、scheme、"
+        @tool("更新集合名称、父集合、dataset_type (t2i|t2i_val|i2i|i2i_val|annotation)、trigger_word、scheme、"
               "caption_mode (long|short|tags) 或 favorite。")
         def studio_update_collection(
             collection_id: str,
@@ -989,8 +1000,12 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             caption_mode: str | None = None,
             favorite: bool | None = None,
         ) -> dict:
-            if dataset_type is not None and dataset_type not in {"t2i", "t2i_val", "i2i", "i2i_val"}:
-                raise ValueError("dataset_type 只能是 t2i / t2i_val / i2i / i2i_val")
+            if dataset_type is not None and dataset_type not in {
+                "t2i", "t2i_val", "i2i", "i2i_val", "annotation"
+            }:
+                raise ValueError(
+                    "dataset_type 只能是 t2i / t2i_val / i2i / i2i_val / annotation"
+                )
             if scheme is not None and scheme not in {
                 "anime_character", "real_person", "style", "scenery"
             }:

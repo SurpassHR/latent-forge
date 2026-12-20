@@ -43,6 +43,8 @@ def get_descendant_collection_ids(conn: sqlite3.Connection, root_id: str) -> lis
 
 def compatible_source_types(target_dataset_type: str) -> set[str]:
     dtype = (target_dataset_type or "normal").strip()
+    if dtype == "annotation":
+        return set()
     if dtype == "i2i":
         return {"i2i"}
     if dtype in {"t2i", "t2i_val"}:
@@ -97,6 +99,8 @@ def validate_and_set_collection_sources(
 
     allowed_types = compatible_source_types(target_dataset_type)
     if not allowed_types:
+        if (target_dataset_type or "").strip() == "annotation":
+            raise ValueError("标注数据集不支持动态关联子数据集，也不能作为 T2I/I2I 合并来源")
         raise ValueError("请先将集合类型设置为 T2I 训练集或 I2I 训练集后再关联子数据集")
 
     if merged_id in clean_ids:
@@ -176,9 +180,10 @@ def get_effective_collection_ids(
 ) -> list[str]:
     """Return ordered unique non-trashed collection IDs including descendants and linked sources."""
     col_rows = conn.execute(
-        "SELECT id, parent_id, trashed FROM collections"
+        "SELECT id, parent_id, trashed, dataset_type FROM collections"
     ).fetchall()
     trashed_map = {str(r["id"]): bool(r["trashed"]) for r in col_rows}
+    type_map = {str(r["id"]): str(r["dataset_type"] or "normal") for r in col_rows}
     children_map: dict[str, list[str]] = {}
     for r in col_rows:
         if r["trashed"]:
@@ -198,6 +203,8 @@ def get_effective_collection_ids(
             continue
         if cur != root_id and trashed_map.get(cur, True):
             continue
+        if type_map.get(cur) == "annotation":
+            raise ValueError("标注数据集不参与 T2I/I2I 训练，也不能作为训练/合并数据源")
         seen.add(cur)
         result.append(cur)
         for child_id in children_map.get(cur, []):
@@ -430,6 +437,10 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
         if not col:
             raise KeyError(f"Collection not found: {collection_id}")
         dataset_type = (col["dataset_type"] or "t2i").strip()
+        if dataset_type == "annotation":
+            raise ValueError(
+                "标注数据集不能作为训练数据集导出或加入训练队列，请使用标注导出接口"
+            )
         direct_source_ids = fetch_collection_source_ids(conn, collection_id)
         source_meta: list[dict[str, str]] = []
         if direct_source_ids:

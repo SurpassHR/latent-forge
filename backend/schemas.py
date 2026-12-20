@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CropBoxIn(BaseModel):
@@ -41,7 +41,120 @@ class PromptGenerateIn(BaseModel):
     ingredientIds: list[str] = Field(default_factory=list)
 
 
-DatasetType = Literal["normal", "t2i", "t2i_val", "i2i", "i2i_val"]
+DatasetType = Literal["normal", "t2i", "t2i_val", "i2i", "i2i_val", "annotation"]
+
+
+class AnnotationGeometryIn(BaseModel):
+    kind: Literal["seg", "bbox"]
+    x: float | None = None
+    y: float | None = None
+    w: float | None = None
+    h: float | None = None
+    points: list[list[float]] | None = None
+
+    @model_validator(mode="after")
+    def _validate_normalized_geometry(self) -> "AnnotationGeometryIn":
+        eps = 1e-6
+        if self.kind == "bbox":
+            if self.points is not None:
+                raise ValueError("bbox 不能包含 points")
+            values = (self.x, self.y, self.w, self.h)
+            if any(value is None for value in values):
+                raise ValueError("bbox 需要 x, y, w, h（归一化 0..1）")
+            x, y, w, h = (float(value) for value in values)  # type: ignore[arg-type]
+            if x < -eps or y < -eps or w <= 0 or h <= 0:
+                raise ValueError("bbox 的 x/y/w/h 必须有效且 w/h > 0")
+            if x + w > 1 + eps or y + h > 1 + eps:
+                raise ValueError("bbox 必须位于归一化坐标 [0,1] 内")
+            return self
+
+        if any(value is not None for value in (self.x, self.y, self.w, self.h)):
+            raise ValueError("seg 不能包含 bbox 字段")
+        points = self.points or []
+        if len(points) < 3:
+            raise ValueError("seg 至少需要 3 个归一化坐标点")
+        for point in points:
+            if len(point) != 2:
+                raise ValueError("seg 每个点必须是 [x, y]")
+            if not all(-eps <= float(value) <= 1 + eps for value in point):
+                raise ValueError("seg 坐标必须在 [0,1] 内")
+        return self
+
+    def normalized(self) -> dict[str, Any]:
+        eps = 1e-6
+
+        def _clamp(value: float) -> float:
+            return 0.0 if value < 0 else 1.0 if value > 1 else value
+
+        if self.kind == "bbox":
+            return {
+                "kind": "bbox",
+                "x": _clamp(float(self.x or 0.0)),
+                "y": _clamp(float(self.y or 0.0)),
+                "w": _clamp(float(self.w or 0.0)),
+                "h": _clamp(float(self.h or 0.0)),
+            }
+        return {
+            "kind": "seg",
+            "points": [[_clamp(float(x)), _clamp(float(y))] for x, y in (self.points or [])],
+        }
+
+
+class DetectionAnnotationIn(BaseModel):
+    assetId: str
+    label: str
+    geometry: AnnotationGeometryIn
+    confidence: float | None = None
+    model: str = ""
+    sourceRun: str = ""
+    reviewed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_confidence(self) -> "DetectionAnnotationIn":
+        if self.confidence is not None and not 0 <= self.confidence <= 1:
+            raise ValueError("confidence 必须在 0..1 之间")
+        return self
+
+
+class AnnotationDatasetCreateIn(BaseModel):
+    name: str = "标注数据集"
+    parentId: str | None = None
+    sourceCollectionId: str | None = None
+    model: str = ""
+    sourceRun: str = ""
+    detections: list[DetectionAnnotationIn] = Field(default_factory=list)
+    assetIds: list[str] = Field(default_factory=list)
+
+
+class AnnotationCreateIn(BaseModel):
+    assetId: str
+    label: str
+    geometry: AnnotationGeometryIn
+    confidence: float | None = None
+    model: str = ""
+    sourceRun: str = ""
+    reviewed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_confidence(self) -> "AnnotationCreateIn":
+        if self.confidence is not None and not 0 <= self.confidence <= 1:
+            raise ValueError("confidence 必须在 0..1 之间")
+        return self
+
+
+class AnnotationPatchIn(BaseModel):
+    label: str | None = None
+    geometry: AnnotationGeometryIn | None = None
+    confidence: float | None = None
+    model: str | None = None
+    sourceRun: str | None = None
+    reviewed: bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_confidence(self) -> "AnnotationPatchIn":
+        if self.confidence is not None and not 0 <= self.confidence <= 1:
+            raise ValueError("confidence 必须在 0..1 之间")
+        return self
 
 
 class CollectionCreateIn(BaseModel):

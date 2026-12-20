@@ -660,19 +660,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       <div className="sidenav-spacer" />
 
-      {/* 回收站 */}
+      {/* 归档 */}
       <div
         role="button"
         tabIndex={0}
         className={`nav-pill-row ${route === 'trash' ? 'active' : ''}`}
         onClick={onOpenTrash}
         onKeyDown={(e) => e.key === 'Enter' && onOpenTrash()}
-        title={collapsed ? '回收站' : undefined}
+        title={collapsed ? '归档' : undefined}
       >
-        <MaterialIcon name="delete" size={20} filled={route === 'trash'} />
+        <MaterialIcon name="archive" size={20} filled={route === 'trash'} />
         {!collapsed && (
           <>
-            <span>回收站</span>
+            <span>归档</span>
             {trashCount > 0 && (
               <span
                 style={{

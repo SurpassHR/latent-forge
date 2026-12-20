@@ -19,7 +19,7 @@ import { PairingView } from './components/PairingView';
 import { PrivacyDetectionPage } from './components/PrivacyDetectionPage';
 import { PromptComposer } from './components/PromptComposer';
 import { ServersView } from './components/ServersView';
-import { TrashView } from './components/ToolsAndTrashViews';
+import { ArchiveView } from './components/ToolsAndTrashViews';
 import { TrainingQueueView } from './components/TrainingQueueView';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { useFlowStore } from './hooks/useFlowStore';
@@ -766,13 +766,15 @@ export function App() {
               onToast={store.showToast}
             />
           ) : store.route === 'trash' ? (
-            <TrashView
+            <ArchiveView
               trashedAssets={store.trashedAssets}
               trashedCollections={store.trashedCollections}
               onRestoreAll={store.restoreAllTrash}
               onEmptyTrash={store.emptyTrash}
-              onRestoreOne={(id) => store.restoreAssets([id])}
+              onRestoreAssets={(ids) => store.restoreAssets(ids)}
               onRestoreCollection={store.restoreCollection}
+              onRestoreSelected={store.restoreFromArchive}
+              onDeleteSelected={store.deleteFromArchive}
             />
           ) : (
             <>

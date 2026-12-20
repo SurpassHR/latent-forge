@@ -1348,6 +1348,105 @@ export function useFlowStore() {
     [showToast]
   );
 
+  const restoreFromArchive = useCallback(
+    (ids: { assets: string[]; collections: string[] }) => {
+      if (ids.assets.length === 0 && ids.collections.length === 0) return;
+      let pending = 0;
+      let failed = false;
+      const finish = () => {
+        pending -= 1;
+        if (pending > 0) return;
+        if (failed) {
+          showToast('部分恢复失败');
+          return;
+        }
+        const total = ids.assets.length + ids.collections.length;
+        showToast(`已恢复 ${total} 项内容`);
+      };
+      ids.collections.forEach((colId) => {
+        pending += 1;
+        apiClient
+          .restoreCollection(colId)
+          .then(({ restoredCollectionIds, restoredAssetIds }) => {
+            const colSet = new Set(restoredCollectionIds);
+            const assetSet = new Set(restoredAssetIds);
+            setCollections((prev) =>
+              prev.map((c) => (colSet.has(c.id) ? { ...c, trashed: false } : c))
+            );
+            if (assetSet.size > 0) {
+              setAssets((prev) =>
+                prev.map((a) =>
+                  assetSet.has(a.id) ? { ...a, trashed: false, trashedAt: undefined } : a
+                )
+              );
+            }
+          })
+          .catch(() => {
+            failed = true;
+          })
+          .finally(finish);
+      });
+      if (ids.assets.length > 0) {
+        pending += 1;
+        apiClient
+          .restoreAssets(ids.assets)
+          .then(({ assets: restored, restoredCollectionIds = [] }) => {
+            setAssets((prev) => {
+              let next = prev;
+              restored.forEach((u) => {
+                next = upsertById(next, u);
+              });
+              return next;
+            });
+            if (restoredCollectionIds.length > 0) {
+              const colSet = new Set(restoredCollectionIds);
+              setCollections((prev) =>
+                prev.map((c) => (colSet.has(c.id) ? { ...c, trashed: false } : c))
+              );
+            }
+          })
+          .catch(() => {
+            failed = true;
+          })
+          .finally(finish);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteFromArchive = useCallback(
+    (ids: { assets: string[]; collections: string[] }) => {
+      if (ids.assets.length === 0 && ids.collections.length === 0) return;
+      const assetSet = new Set(ids.assets);
+      const colSet = new Set(ids.collections);
+      const snapshotAssets = assets.filter((a) => assetSet.has(a.id));
+      const snapshotCollections = collections.filter((c) => colSet.has(c.id));
+      const extraAssets = assets.filter(
+        (a) => a.trashed && a.collectionId && colSet.has(a.collectionId)
+      );
+      setAssets((prev) => prev.filter((a) => !assetSet.has(a.id)));
+      setCollections((prev) => prev.filter((c) => !colSet.has(c.id)));
+      const total = ids.assets.length + ids.collections.length;
+      showToast(`已删除 ${total} 项归档内容`, () => {
+        setAssets((prev) => {
+          let next = prev;
+          [...snapshotAssets, ...extraAssets].forEach((u) => {
+            next = upsertById(next, u);
+          });
+          return next;
+        });
+        setCollections((prev) => {
+          let next = prev;
+          snapshotCollections.forEach((c) => {
+            next = upsertById(next, c);
+          });
+          return next;
+        });
+      });
+    },
+    [assets, collections, showToast]
+  );
+
   const restoreAllTrash = useCallback(() => {
     apiClient
       .restoreAllTrash()
@@ -2561,6 +2660,8 @@ export function useFlowStore() {
     trashCollection,
     restoreCollection,
     restoreAssets,
+    restoreFromArchive,
+    deleteFromArchive,
     restoreAllTrash,
     emptyTrash,
     createCollection,

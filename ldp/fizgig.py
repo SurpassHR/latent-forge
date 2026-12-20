@@ -1010,7 +1010,7 @@ def build_train_values(schema: dict, family_key: str, *, lora_name: str,
             values["FAMILY_EDIT_PICTURES"] = "The photo only"
     if megapixels:
         values["DATASET_MEGAPIXELS"] = str(megapixels)
-    prompts = normalise_prompts(sample_prompt)
+    prompts = normalise_prompts(sample_prompt, dedupe=(train_mode != "i2i"))
     if prompts:
         values["SAMPLE_PROMPT"] = "\n".join(prompts)
     applied, _ignored, _warnings = resolve_train_overrides(family, overrides)

@@ -491,6 +491,13 @@ def build_stop_command(config: dict[str, Any]) -> list[str]:
     return [*_cli_prefix(config), "stop", "-s", _session_name_or_raise(config)]
 
 
+def build_stop_session_command(config: dict[str, Any], endpoint: str) -> list[str]:
+    target = str(endpoint or "").strip()
+    if not target:
+        raise ColabRuntimeError("未指定要停止的 Colab 会话 ID")
+    return [*_cli_prefix(config), "stop", "-s", target]
+
+
 def build_status_command(config: dict[str, Any]) -> list[str]:
     return [*_cli_prefix(config), "status", "-s", _session_name_or_raise(config)]
 
@@ -683,6 +690,15 @@ def parse_sessions_output(output: str) -> list[str]:
             continue
         rows.append(_clean_line(line))
     return rows
+
+
+_SESSION_ENDPOINT_RE = re.compile(r"^\s*(?:\[[^\]]+\]\s*)?([^\s|]+)")
+
+
+def parse_session_endpoint(row: str) -> str:
+    """Extract session name or endpoint id from a `colab sessions` output row."""
+    m = _SESSION_ENDPOINT_RE.match(str(row or "").strip())
+    return m.group(1).strip() if m else ""
 
 
 def parse_usage_output(output: str) -> str:
@@ -1677,6 +1693,57 @@ class ColabRuntime:
             "active_sessions": active_sessions,
             "session_url": "",
         }
+
+    def refresh_sessions(self) -> dict[str, Any]:
+        """Query `colab sessions` and `colab usage` and update persisted runtime state."""
+        config = self._config()
+        s_code, s_out = self._list_sessions(config)
+        if looks_unauthenticated(s_out):
+            raise ColabRuntimeError(build_auth_hint(config))
+        if s_code != 0:
+            detail = _clean_line(s_out).strip()[-300:] or f"colab sessions 退出码 {s_code}"
+            raise ColabRuntimeError(detail)
+        active_sessions = parse_sessions_output(s_out)
+        usage, usage_info = self._refresh_usage(config)
+        with self._lock:
+            self._active_sessions = active_sessions
+            if usage:
+                self._usage = usage
+            if usage_info is not None:
+                self._usage_info = usage_info
+            self._save_state_locked()
+        return {
+            "active_sessions": active_sessions,
+            "usage": usage,
+            "usage_info": usage_info,
+        }
+
+    def stop_remote_session(self, endpoint: str) -> dict[str, Any]:
+        """Terminate a specific Colab session/endpoint via `colab stop -s <endpoint>`."""
+        config = self._config()
+        target = str(endpoint or "").strip()
+        if not target:
+            raise ColabRuntimeError("未指定要终止的 Colab 会话")
+        command = build_stop_session_command(config, target)
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ColabRuntimeError(f"终止 Colab 会话失败：{exc}") from exc
+        combined = "\n".join(part for part in (result.stdout, result.stderr) if part)
+        if looks_unauthenticated(combined):
+            raise ColabRuntimeError(build_auth_hint(config))
+        if result.returncode != 0:
+            detail = _clean_line(combined).strip()[-300:] or f"colab stop 退出码 {result.returncode}"
+            raise ColabRuntimeError(detail)
+        self._append_log(f"已终止远端 Colab 会话：{target}")
+        return self.refresh_sessions()
 
     # -- idle auto-stop -------------------------------------------------
     def ensure_monitor(self) -> None:

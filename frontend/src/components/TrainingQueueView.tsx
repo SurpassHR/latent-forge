@@ -14,6 +14,7 @@ import type {
 import { MaterialIcon } from './MaterialIcon';
 import { PairCompareModal } from './PairCompareModal';
 import {
+  formatEpochRemainingSteps,
   formatTrainingSpeed,
   ResourceStatsBar,
   TrainingJobDetailModal,
@@ -1489,6 +1490,12 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                     <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>训练速度</div>
                     <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
                       {formatTrainingSpeed(job.speedItPerSec)}
+                    </div>
+                  </div>
+                  <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>本轮剩余步数</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      {formatEpochRemainingSteps(job)}
                     </div>
                   </div>
                   <div className="train-metric-box">

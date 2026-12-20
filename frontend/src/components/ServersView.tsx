@@ -383,6 +383,8 @@ export const ServersView: React.FC<ServersViewProps> = ({
   const [colabCatalog, setColabCatalog] = useState<ColabAcceleratorOption[]>(FALLBACK_COLAB_CATALOG);
   const [selectedByKind, setSelectedByKind] = useState<Partial<Record<ServerKind, string>>>({});
   const [busyId, setBusyId] = useState('');
+  const [colabSessionBusy, setColabSessionBusy] = useState('');
+  const [colabSessionError, setColabSessionError] = useState('');
   const [logModalServerId, setLogModalServerId] = useState<string | null>(null);
   const [logCopied, setLogCopied] = useState(false);
   const logPreRef = useRef<HTMLPreElement | null>(null);
@@ -1007,7 +1009,11 @@ export const ServersView: React.FC<ServersViewProps> = ({
                             <div
                               style={{
                                 fontSize: 11.5,
-                                color: '#f28b82',
+                                color:
+                                  srv.status === 'offline' ||
+                                  srv.runtime!.activeSessions!.some((s) => s.startsWith('[?]'))
+                                    ? '#fdd663'
+                                    : 'rgba(167, 243, 208, 0.85)',
                                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                                 wordBreak: 'break-all',
                               }}
@@ -2599,9 +2605,115 @@ export const ServersView: React.FC<ServersViewProps> = ({
                           ) : selected.runtime?.usage ? (
                             <div>Compute Units：{selected.runtime.usage}</div>
                           ) : null}
-                          {selected.runtime?.activeSessions && selected.runtime.activeSessions.length > 0 && (
-                            <div>活跃会话：{selected.runtime.activeSessions.join(' | ')}</div>
-                          )}
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 6,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: 'rgba(255,255,255,0.03)',
+                              border: '1px solid rgba(255,255,255,0.08)',
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                              }}
+                            >
+                              <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.78)' }}>
+                                云端会话（colab sessions · {selected.runtime?.activeSessions?.length ?? 0}）
+                              </span>
+                              <button
+                                type="button"
+                                className="btn-ghost"
+                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                disabled={Boolean(colabSessionBusy)}
+                                onClick={async () => {
+                                  setColabSessionBusy('__refresh__');
+                                  setColabSessionError('');
+                                  try {
+                                    await apiClient.refreshColabSessions(selected.id);
+                                  } catch (err) {
+                                    setColabSessionError(err instanceof Error ? err.message : '刷新会话失败');
+                                  } finally {
+                                    setColabSessionBusy('');
+                                  }
+                                }}
+                              >
+                                {colabSessionBusy === '__refresh__' ? '刷新中…' : '刷新会话'}
+                              </button>
+                            </div>
+                            {colabSessionError && (
+                              <div style={{ fontSize: 11.5, color: '#f87171' }}>{colabSessionError}</div>
+                            )}
+                            {selected.runtime?.activeSessions && selected.runtime.activeSessions.length > 0 ? (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                {selected.runtime.activeSessions.map((row, idx) => {
+                                  const match = /^\s*(?:\[[^\]]+\]\s*)?([^\s|]+)/.exec(row);
+                                  const endpoint = match ? match[1].trim() : row.trim();
+                                  const stoppingThis = colabSessionBusy === endpoint;
+                                  return (
+                                    <div
+                                      key={`${endpoint}-${idx}`}
+                                      style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 8,
+                                        padding: '5px 8px',
+                                        borderRadius: 6,
+                                        background: 'rgba(0,0,0,0.22)',
+                                        border: '1px solid rgba(255,255,255,0.06)',
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          fontFamily: 'var(--font-mono, monospace)',
+                                          fontSize: 11.5,
+                                          color: row.startsWith('[?]') ? '#fdd663' : 'rgba(255,255,255,0.85)',
+                                          wordBreak: 'break-all',
+                                        }}
+                                      >
+                                        {row}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="btn-ghost"
+                                        style={{
+                                          padding: '2px 8px',
+                                          fontSize: 11.5,
+                                          color: '#f87171',
+                                          flexShrink: 0,
+                                        }}
+                                        disabled={Boolean(colabSessionBusy)}
+                                        onClick={async () => {
+                                          setColabSessionBusy(endpoint);
+                                          setColabSessionError('');
+                                          try {
+                                            await apiClient.stopColabSession(selected.id, endpoint);
+                                          } catch (err) {
+                                            setColabSessionError(err instanceof Error ? err.message : '终止会话失败');
+                                          } finally {
+                                            setColabSessionBusy('');
+                                          }
+                                        }}
+                                      >
+                                        {stoppingThis ? '终止中…' : '终止'}
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.48)' }}>
+                                当前未检测到活跃云端会话（如 CU 速率异常可点右上角「刷新会话」核对）
+                              </div>
+                            )}
+                          </div>
                           {!selected.runtime?.configured && selected.runtime?.configError && (
                             <div className="modal-runtime-detail error" style={{ whiteSpace: 'normal' }}>
                               {selected.runtime.configError}

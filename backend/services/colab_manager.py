@@ -20,6 +20,8 @@ _LOCK = threading.RLock()
 _RUNTIMES: dict[tuple[str, str], colab_runtime.ColabRuntime] = {}
 _WATCHERS: dict[tuple[str, str], threading.Thread] = {}
 _PROBE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_USAGE_REFRESH_AT: dict[tuple[str, str], float] = {}
+_USAGE_REFRESH_INTERVAL_SEC = 60.0
 _CLI_VERSION_CACHE: dict[str, tuple[float, str]] = {}
 
 # Test hooks (monkeypatched in unit tests; never set by production callers).
@@ -491,7 +493,27 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         "driveAuthWaiting": bool(drive_auth_waiting),
         "driveCacheDir": str(cfg["drive_cache_dir"]),
     }
+    if server_dict.get("status") == "online" and cfg["cli_resolved"]:
+        _maybe_refresh_usage_async(sid)
     return server_dict
+
+
+def _maybe_refresh_usage_async(server_id: str) -> None:
+    key = (_data_key(), server_id)
+    now = time.monotonic()
+    with _LOCK:
+        last = _USAGE_REFRESH_AT.get(key, 0.0)
+        if now - last < _USAGE_REFRESH_INTERVAL_SEC:
+            return
+        _USAGE_REFRESH_AT[key] = now
+
+    def _run() -> None:
+        try:
+            refresh_colab_sessions(server_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_run, name=f"lf-colab-usage-{server_id}", daemon=True).start()
 
 
 def _ensure_watcher(server_id: str, rt: colab_runtime.ColabRuntime) -> None:
@@ -805,6 +827,49 @@ def stop_colab(server_id: str) -> dict[str, Any]:
         "toast",
         {"message": f"正在停止 {serialized['name']} 并释放 Colab 算力…"},
     )
+    return serialized
+
+
+def _apply_session_snapshot(server_id: str, snap: dict[str, Any]) -> dict[str, Any]:
+    key = (_data_key(), server_id)
+    with _LOCK:
+        cached = _PROBE_CACHE.get(key)
+        if isinstance(cached, dict):
+            updated_probe = dict(cached)
+            updated_probe["active_sessions"] = list(snap.get("active_sessions") or [])
+            if snap.get("usage"):
+                updated_probe["usage"] = snap["usage"]
+            if snap.get("usage_info") is not None:
+                updated_probe["usage_info"] = snap["usage_info"]
+            _PROBE_CACHE[key] = updated_probe
+    srv = _load_colab_server(server_id)
+    serialized = attach_colab_runtime(serialize_server(srv))
+    event_bus.publish("server.updated", {"server": serialized})
+    return serialized
+
+
+def refresh_colab_sessions(server_id: str) -> dict[str, Any]:
+    """Query live `colab sessions` + `colab usage` and broadcast updated server state."""
+    srv = _load_colab_server(server_id)
+    cfg = resolve_colab_config(srv)
+    if not cfg["cli_resolved"]:
+        raise colab_runtime.ColabRuntimeError("未找到可执行的 Colab CLI")
+    rt = get_runtime(server_id)
+    snap = rt.refresh_sessions()
+    return _apply_session_snapshot(server_id, snap)
+
+
+def stop_colab_session(server_id: str, endpoint: str) -> dict[str, Any]:
+    """Terminate any Colab session/endpoint via `colab stop -s <endpoint>` and refresh."""
+    srv = _load_colab_server(server_id)
+    cfg = resolve_colab_config(srv)
+    if not cfg["cli_resolved"]:
+        raise colab_runtime.ColabRuntimeError("未找到可执行的 Colab CLI")
+    rt = get_runtime(server_id)
+    target = colab_runtime.parse_session_endpoint(endpoint) or str(endpoint or "").strip()
+    snap = rt.stop_remote_session(target)
+    serialized = _apply_session_snapshot(server_id, snap)
+    event_bus.publish("toast", {"message": f"已终止 Colab 会话：{target}"})
     return serialized
 
 

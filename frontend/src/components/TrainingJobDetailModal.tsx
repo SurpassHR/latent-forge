@@ -50,6 +50,21 @@ export function formatTrainingSpeed(
   return `${Number(num.toFixed(2))} it/s`;
 }
 
+export function formatEpochRemainingSteps(
+  job: Pick<TrainingJob, 'currentEpoch' | 'epochs' | 'step' | 'totalSteps'>
+): string {
+  const stepsPerEpoch =
+    job.epochs > 0 && job.totalSteps > 0 ? Math.max(1, Math.round(job.totalSteps / job.epochs)) : 0;
+  if (stepsPerEpoch <= 0) return '—';
+  let epochStep = 0;
+  if (job.step > 0) {
+    const offset = job.currentEpoch >= 1 ? job.step - (job.currentEpoch - 1) * stepsPerEpoch : -1;
+    epochStep = offset >= 1 && offset <= stepsPerEpoch ? offset : ((job.step - 1) % stepsPerEpoch) + 1;
+  }
+  const remaining = Math.max(0, stepsPerEpoch - epochStep);
+  return `${remaining} / ${stepsPerEpoch}`;
+}
+
 const GIB = 1024 ** 3;
 
 function fmtGb(bytes: number): string {
@@ -260,8 +275,8 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
   const plotW = w - padLeft - padRight;
   const plotH = h - padTop - padBottom;
 
-  const minStep = points[0].step;
-  const maxStep = Math.max(minStep + 1, points[points.length - 1].step);
+  const minStep = 0;
+  const maxStep = Math.max(1, points[points.length - 1].step);
   const stepSpan = Math.max(1, maxStep - minStep);
 
   const losses = points.map((p) => p.loss);
@@ -647,6 +662,12 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>训练速度</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
                   {formatTrainingSpeed(job.speedItPerSec, telemetry?.speedText)}
+                </div>
+              </div>
+              <div className="train-metric-box">
+                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>本轮剩余步数</div>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                  {formatEpochRemainingSteps(job)}
                 </div>
               </div>
               <div className="train-metric-box">

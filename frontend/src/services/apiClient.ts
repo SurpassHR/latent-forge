@@ -286,6 +286,15 @@ export const apiClient = {
     req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/drive-auth-confirm`, {
       method: 'POST',
     }),
+  refreshColabSessions: (id: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/colab-sessions/refresh`, {
+      method: 'POST',
+    }),
+  stopColabSession: (id: string, endpoint: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/colab-sessions/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint }),
+    }),
   selectServer: (id: string) =>
     req<ServerInstance[]>(`/api/servers/${encodeURIComponent(id)}/select`, { method: 'POST' }),
   addServer: (input: {

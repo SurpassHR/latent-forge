@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from ldp import colab_runtime, gpu_catalog
 from ldp.colab_runtime import ColabRuntimeError
@@ -88,6 +88,29 @@ def release_server(server_id: str) -> dict:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ModalRuntimeError, ColabRuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{server_id}/colab-sessions/refresh")
+def refresh_colab_sessions(server_id: str) -> dict:
+    try:
+        return colab_manager.refresh_colab_sessions(server_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ColabRuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{server_id}/colab-sessions/stop")
+def stop_colab_session(server_id: str, payload: dict = Body(...)) -> dict:
+    endpoint = str((payload or {}).get("endpoint") or "").strip()
+    if not endpoint:
+        raise HTTPException(status_code=400, detail="endpoint is required")
+    try:
+        return colab_manager.stop_colab_session(server_id, endpoint)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ColabRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

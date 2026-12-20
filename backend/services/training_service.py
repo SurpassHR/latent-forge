@@ -237,6 +237,8 @@ def _maybe_shutdown_linux_host_after_train(job_id: str, server_id: str | None) -
         cfg = json.loads(srv_row["config_json"] or "{}")
     except (TypeError, ValueError):
         cfg = {}
+    if isinstance(cfg, dict) and str(cfg.get("launcher_mode") or "").lower() == "colab":
+        return False
     launcher = cfg.get("launcher") if isinstance(cfg, dict) and isinstance(cfg.get("launcher"), dict) else {}
     host = str(launcher.get("host") or "").strip() or str(srv_row["name"] or "").strip()
     if not host or host.startswith("-") or not _SAFE_SSH_HOST_RE.match(host):
@@ -1419,6 +1421,30 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
         return st
 
 
+_LOG_SAVE_RE = re.compile(r"\[save\]\s+(/[^\s]+\.safetensors)\s*$")
+_COLAB_CKPT_UPLOAD_INFLIGHT: set[tuple[str, str]] = set()
+_COLAB_CKPT_UPLOAD_DONE: set[tuple[str, str]] = set()
+
+
+def _reset_job_log_state(job_id: str) -> None:
+    empty: dict[str, Any] = {
+        "cursor": 0,
+        "next": 0,
+        "lines": [],
+        "lossHistory": [],
+        "stage": "",
+        "speedText": "",
+        "etaText": "",
+        "percent": 0.0,
+        "lastEpoch": 0,
+        "systemStats": None,
+        "updatedAt": int(time.time() * 1000),
+    }
+    with _DISPATCH_LOCK:
+        _JOB_LOG_CACHE[job_id] = empty
+    _persist_job_log_state(job_id, empty)
+
+
 def _upsert_loss_point(st: dict[str, Any], step: int, epoch: int, loss: float) -> bool:
     if step <= 0 or loss <= 0:
         return False
@@ -1447,6 +1473,17 @@ def _upsert_loss_point(st: dict[str, Any], step: int, epoch: int, loss: float) -
 
 
 def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
+    if text.strip().startswith("=== Fizgig run,"):
+        st["lossHistory"] = []
+        st["lastEpoch"] = 0
+        st["savedCheckpoints"] = []
+        return True
+    save_match = _LOG_SAVE_RE.search(text)
+    if save_match:
+        ckpt_path = save_match.group(1).strip()
+        saved = st.setdefault("savedCheckpoints", [])
+        if ckpt_path and ckpt_path not in saved:
+            saved.append(ckpt_path)
     ep_match = _LOG_EPOCH_RE.search(text)
     if ep_match:
         try:
@@ -1653,9 +1690,24 @@ def _sync_job_loss_from_fizgig(
 
     st = _ensure_job_log_state(job_id)
     with _DISPATCH_LOCK:
-        if st.get("lossHistory") == parsed:
+        run_id_changed = False
+        if run_id:
+            prev_run_id = str(st.get("runId") or "")
+            if prev_run_id != run_id:
+                st["runId"] = run_id
+                if prev_run_id:
+                    run_id_changed = True
+                    st["lines"] = []
+                    st["next"] = 0
+                    st["cursor"] = 0
+                    st["lossHistory"] = []
+        existing_hist: list[dict[str, Any]] = [] if run_id_changed else list(st.get("lossHistory") or [])
+        last_parsed_step = int(parsed[-1]["step"])
+        trailing = [pt for pt in existing_hist if int(pt.get("step") or 0) > last_parsed_step]
+        merged = (parsed + trailing)[-_MAX_LOSS_POINTS:]
+        if not run_id_changed and existing_hist == merged:
             return False
-        st["lossHistory"] = parsed
+        st["lossHistory"] = merged
         st["updatedAt"] = int(time.time() * 1000)
     _persist_job_log_state(job_id, st)
     return True
@@ -1734,6 +1786,140 @@ def get_job_logs(
         "totalBuffered": len(all_lines),
         "telemetry": telemetry,
     }
+
+
+def _maybe_upload_colab_checkpoints_to_hf(
+    job_id: str,
+    server_id: str,
+    client: FizgigClient,
+    *,
+    lora_name: str,
+    cur_epoch: int,
+    run: dict[str, Any],
+) -> None:
+    """Auto-upload newly saved `.safetensors` checkpoints to HF on Colab runs."""
+    import tempfile
+
+    with get_conn() as conn:
+        srv_row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+        job_row = conn.execute(
+            "SELECT dataset_name, target_lora FROM training_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    if not srv_row or not job_row:
+        return
+    try:
+        srv_cfg = json.loads(srv_row["config_json"] or "{}")
+    except (TypeError, ValueError):
+        srv_cfg = {}
+    is_colab = str(srv_row["kind"] or "").lower() == "colab" or (
+        isinstance(srv_cfg, dict) and str(srv_cfg.get("launcher_mode") or "").lower() == "colab"
+    )
+    if not is_colab:
+        return
+
+    data_dir = get_data_dir()
+    hf_cfg = _hf_backup.load(data_dir)
+    hf_tok = _hf_backup.token(data_dir)
+    if not hf_cfg.get("enabled") or not str(hf_cfg.get("repo") or "").strip() or not hf_tok:
+        return
+
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        candidates = list(st.get("savedCheckpoints") or [])
+    output_dir = str(run.get("output_dir") or "/content/fizgig/output_loras").strip().rstrip("/")
+    if output_dir and lora_name and cur_epoch > 1:
+        for ep in range(1, cur_epoch):
+            ep_path = f"{output_dir}/{lora_name}-{ep:06d}.safetensors"
+            if ep_path not in candidates:
+                candidates.append(ep_path)
+
+    pending: list[str] = []
+    with _DISPATCH_LOCK:
+        for p in candidates:
+            key = (job_id, p)
+            if key not in _COLAB_CKPT_UPLOAD_DONE and key not in _COLAB_CKPT_UPLOAD_INFLIGHT:
+                _COLAB_CKPT_UPLOAD_INFLIGHT.add(key)
+                pending.append(p)
+    if not pending:
+        return
+
+    dataset = _ascii_slug(str(job_row["dataset_name"] or lora_name))
+    stored_target = str(job_row["target_lora"] or "").strip()
+    target, version = _hf_backup.split_target_and_version(lora_name, stored_target)
+    resolved_repo, resolved_prefix = _hf_backup.repo_and_prefix(
+        hf_cfg, dataset=dataset, lora=lora_name, target=target, version=version
+    )
+    private = bool(hf_cfg.get("private", True))
+
+    def _worker() -> None:
+        try:
+            from huggingface_hub import HfApi
+
+            api = HfApi(token=hf_tok)
+            api.create_repo(resolved_repo, repo_type="model", private=private, exist_ok=True)
+            for remote_path in pending:
+                key = (job_id, remote_path)
+                filename = Path(remote_path).name
+                repo_path = f"{resolved_prefix}/loras/{filename}"
+                try:
+                    with client.open_download(remote_path) as resp:
+                        if resp.status_code == 404:
+                            with _DISPATCH_LOCK:
+                                _COLAB_CKPT_UPLOAD_DONE.add(key)
+                            continue
+                        resp.raise_for_status()
+                        with tempfile.TemporaryDirectory(prefix="lf-ckpt-") as tmpdir:
+                            part_path = Path(tmpdir) / f"{filename}.part"
+                            final_path = Path(tmpdir) / filename
+                            size = 0
+                            with part_path.open("wb") as fh:
+                                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                                    if chunk:
+                                        fh.write(chunk)
+                                        size += len(chunk)
+                            if size <= 0:
+                                continue
+                            part_path.rename(final_path)
+                            try:
+                                existing = api.get_paths_info(
+                                    resolved_repo, [repo_path], repo_type="model"
+                                )
+                                if existing and int(getattr(existing[0], "size", -1) or -1) == size:
+                                    with _DISPATCH_LOCK:
+                                        _COLAB_CKPT_UPLOAD_DONE.add(key)
+                                    continue
+                            except Exception:  # noqa: BLE001
+                                pass
+                            api.upload_file(
+                                path_or_fileobj=str(final_path),
+                                path_in_repo=repo_path,
+                                repo_id=resolved_repo,
+                                repo_type="model",
+                            )
+                    with _DISPATCH_LOCK:
+                        _COLAB_CKPT_UPLOAD_DONE.add(key)
+                    event_bus.publish(
+                        "toast",
+                        {"message": f"已自动备份检查点至 HF：{filename} → {resolved_repo}/{repo_path}"},
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    event_bus.publish(
+                        "toast",
+                        {"message": f"检查点 {filename} 自动备份 HF 失败：{exc}"},
+                    )
+                finally:
+                    with _DISPATCH_LOCK:
+                        _COLAB_CKPT_UPLOAD_INFLIGHT.discard(key)
+        except Exception:  # noqa: BLE001
+            with _DISPATCH_LOCK:
+                for remote_path in pending:
+                    _COLAB_CKPT_UPLOAD_INFLIGHT.discard((job_id, remote_path))
+
+    threading.Thread(
+        target=_worker,
+        name=f"lf-colab-ckpt-hf-{job_id}",
+        daemon=True,
+    ).start()
 
 
 def _poll_fizgig_run(
@@ -1820,6 +2006,15 @@ def _poll_fizgig_run(
             patch["speed_it_per_sec"] = float(metrics["speed_it_per_sec"])
         if metrics.get("eta_sec") is not None:
             patch["eta_sec"] = max(0, int(metrics["eta_sec"]))
+
+        _maybe_upload_colab_checkpoints_to_hf(
+            job_id,
+            server_id,
+            client,
+            lora_name=lora_name,
+            cur_epoch=int(patch.get("current_epoch") or 0),
+            run=run,
+        )
 
         formatted_samples = _fetch_fizgig_samples(
             client,
@@ -2328,7 +2523,7 @@ def enqueue_job(
             raise ValueError("验证集不能作为训练集推送，请选择 T2I/I2I 训练集")
         srv = _pick_training_server(conn, server_id)
 
-        trigger = (col["trigger_word"] or col["name"] or "custom_style").strip()
+        trigger = str(col["trigger_word"] or "").strip()
         effective_train_mode = (
             ("i2i" if col_type == "i2i" else "t2i")
             if train_mode == "auto"
@@ -2986,6 +3181,7 @@ def retry_job(job_id: str) -> dict[str, Any]:
         )
         upd = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
         names = fetch_collection_names(conn)
+    _reset_job_log_state(job_id)
     serialized = serialize_training_job(upd, collection_names=names)
     event_bus.publish("training.updated", {"job": serialized})
     event_bus.publish("toast", {"message": f"已重新入队任务 {job_id}"})

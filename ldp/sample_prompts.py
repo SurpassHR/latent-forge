@@ -32,7 +32,8 @@ class SamplePromptError(RuntimeError):
 
 
 def normalise_prompts(value: str | Iterable[str] | None, *,
-                      limit: int = MAX_PROMPTS) -> list[str]:
+                      limit: int = MAX_PROMPTS,
+                      dedupe: bool = True) -> list[str]:
     """Trim, de-duplicate and cap prompts while preserving their order.
 
     Strings are split on newlines, so the old single ``sample_prompt`` field
@@ -59,10 +60,11 @@ def normalise_prompts(value: str | Iterable[str] | None, *,
         if len(line) < 3:
             continue
         line = line[:MAX_PROMPT_CHARS].rstrip()
-        key = line.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
+        if dedupe:
+            key = line.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
         prompts.append(line)
         if len(prompts) >= max(1, limit):
             break

@@ -30,6 +30,7 @@
 - 新增 Studio 独立「隐私检测」页面（左侧栏独立入口，与主导航视觉分离且不参与 `sidebarOrder` 拖拽排序，不属于插件系统）：支持从集合/本地图像批量检测、实时进度与取消、seg 优先/bbox 回退叠加、逐条复核与 `Delete`/`Backspace` 删除、保存到新建或已有标注数据集，并恢复刷新前的任务与已保存标注。
 - 结果画布按图片 URL 跟踪加载状态，修复缓存缩略图先触发 `onLoad` 后叠加层不显示的问题；来源选择排除标注数据集中的引用副本，避免待处理数量虚高与重复检测。
 - 隐私检测 API 新增 `POST /api/privacy-detection/save` 与 `POST /api/privacy-detection/jobs/{job_id}/save`：校验并保存人工确认标注（bbox `width/height` 归一化为 `w/h`），新建数据集名称冲突返回 409 不覆盖，追加已有数据集时复用源图引用并发布 `collection.updated`。
+- 修复零检测/全部删除误检后无法保存图片：保存接口显式接收 `assetIds`，新建与追加均支持无标注源图、校验存在/未回收/图片类型、已有链接幂等跳过，并返回 `totalAssets`；隐私检测页收集所有成功处理图片的源 `assetId`，允许 `0 条标注 / N 张图` 保存，详情与编辑器可显示零标注图片并手动补标。新增 `tests/test_privacy_detection_empty_save.py` 回归测试。
 - 新增 `tests/test_privacy_detection_page.py`，覆盖保存/冲突/追加契约、独立路由与侧栏入口、overlay、键盘保护、任务恢复/取消/错误态与日志脱敏；同步更新 README 使用步骤与限制。
 
 ### 隐私部位检测后端

@@ -972,10 +972,15 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
 
   const keptCount = keptDetections.items.length;
   const reviewedCount = keptDetections.items.filter((item) => item.reviewed).length;
-  const saveableAssetIds = useMemo(
-    () => Array.from(new Set(keptDetections.items.map((item) => item.assetId))),
-    [keptDetections.items]
-  );
+  const saveableAssetIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const result of allResults) {
+      if (result.status !== 'ok' && result.status !== 'empty') continue;
+      const assetId = sourceAssetId(result);
+      if (assetId) ids.add(assetId);
+    }
+    return Array.from(ids);
+  }, [allResults]);
 
   const existingDatasetNames = useMemo(() => {
     const names = new Set<string>();
@@ -1003,7 +1008,11 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
       ? '请选择目标标注数据集'
       : nameConflict;
   const canSave =
-    keptCount > 0 && !saving && !activeJob && !targetError && !jobLoading;
+    saveableAssetIds.length > 0 &&
+    !saving &&
+    !activeJob &&
+    !targetError &&
+    !jobLoading;
   const canStart =
     !starting && !activeJob && pendingCount > 0 && !modelMissing;
 
@@ -1379,6 +1388,7 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
           '',
         sourceRun: job?.id || '',
         jobId: job?.id || '',
+        assetIds: saveableAssetIds,
         detections,
       });
       setSaveResult(response);
@@ -1392,7 +1402,7 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
       await loadAnnotationDatasets(response.dataset.collectionId);
       await onRefreshWorkspace();
       onToast(
-        `已保存 ${response.addedAnnotations} 条标注到“${response.target.name}”`
+        `已保存：新增 ${response.addedAnnotations} 条标注 / ${response.addedAssets} 张图到“${response.target.name}”`
       );
     } catch (err) {
       setSaveError(errorMessage(err));
@@ -1402,6 +1412,7 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   }, [
     canSave,
     keptDetections.items,
+    saveableAssetIds,
     job,
     saveTargetMode,
     newNameTrimmed,
@@ -2250,7 +2261,9 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                   </div>
                   <div>
                     <span>将保存标注</span>
-                    <strong>{keptCount} 条</strong>
+                    <strong>
+                      {keptCount} 条标注 / {saveableAssetIds.length} 张图
+                    </strong>
                   </div>
                   <div>
                     <span>复核状态</span>
@@ -2317,8 +2330,9 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                   <div className="privacy-alert success" role="status">
                     <strong>已保存到“{saveResult.target.name}”</strong>
                     <span>
-                      新增 {saveResult.addedAnnotations} 条标注、
-                      {saveResult.addedAssets} 张图片；当前共{' '}
+                      新增 {saveResult.addedAnnotations} 条标注 /{' '}
+                      {saveResult.addedAssets} 张图；当前共{' '}
+                      {saveResult.totalAssets} 张图 /{' '}
                       {saveResult.totalAnnotations} 条标注。标注数据集不参与训练。
                     </span>
                   </div>

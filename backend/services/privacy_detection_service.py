@@ -1894,6 +1894,18 @@ def _normalize_save_detections(detections: Iterable[Any]) -> list[dict[str, Any]
     return normalized
 
 
+def _normalize_save_asset_ids(asset_ids: Iterable[Any]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in asset_ids or []:
+        asset_id = str(raw or "").strip()
+        if not asset_id or asset_id in seen:
+            continue
+        seen.add(asset_id)
+        normalized.append(asset_id)
+    return normalized
+
+
 def _annotation_name_exists(conn: Any, name: str) -> bool:
     row = conn.execute(
         """
@@ -1910,6 +1922,7 @@ def _append_to_annotation_dataset(
     *,
     dataset_id: str,
     detections: list[dict[str, Any]],
+    asset_ids: list[str],
     model: str,
     source_run: str,
 ) -> dict[str, Any]:
@@ -1926,6 +1939,13 @@ def _append_to_annotation_dataset(
             if source_id not in seen_sources:
                 seen_sources.add(source_id)
                 source_ids.append(source_id)
+        for asset_id in asset_ids:
+            source_id = str(asset_id)
+            if source_id not in seen_sources:
+                seen_sources.add(source_id)
+                source_ids.append(source_id)
+        if not source_ids:
+            raise ValueError("没有可保存的标注或源图")
 
         placeholders = ",".join("?" for _ in source_ids)
         rows = conn.execute(
@@ -2078,6 +2098,7 @@ def _append_to_annotation_dataset(
         },
         "addedAssets": added_assets,
         "addedAnnotations": added_annotations,
+        "totalAssets": int(dataset.get("assetCount") or 0),
         "totalAnnotations": int(dataset.get("annotationCount") or 0),
     }
 
@@ -2085,6 +2106,7 @@ def _append_to_annotation_dataset(
 def save_detections(
     *,
     detections: Iterable[Any],
+    asset_ids: Iterable[Any] = (),
     name: str = "",
     dataset_id: str | None = None,
     parent_id: str | None = None,
@@ -2095,8 +2117,9 @@ def save_detections(
 ) -> dict[str, Any]:
     """Save reviewed detections into a new or existing annotation dataset."""
     normalized = _normalize_save_detections(detections)
-    if not normalized:
-        raise ValueError("没有可保存的标注")
+    normalized_asset_ids = _normalize_save_asset_ids(asset_ids)
+    if not normalized and not normalized_asset_ids:
+        raise ValueError("没有可保存的标注或源图")
     effective_run = (source_run or job_id or "").strip()
     effective_model = (model or "").strip()
     target_dataset_id = (dataset_id or "").strip()
@@ -2105,6 +2128,7 @@ def save_detections(
         return _append_to_annotation_dataset(
             dataset_id=target_dataset_id,
             detections=normalized,
+            asset_ids=normalized_asset_ids,
             model=effective_model,
             source_run=effective_run,
         )
@@ -2136,15 +2160,18 @@ def save_detections(
             )
             for item in normalized
         ],
+        assetIds=normalized_asset_ids,
     )
     dataset = annotation_service.create_annotation_dataset(payload)
+    total_assets = int(dataset.get("assetCount") or 0)
     return {
         "dataset": dataset,
         "target": {
             "collectionId": dataset["collectionId"],
             "name": dataset["name"],
         },
-        "addedAssets": int(dataset.get("assetCount") or 0),
+        "addedAssets": total_assets,
         "addedAnnotations": len(normalized),
+        "totalAssets": total_assets,
         "totalAnnotations": int(dataset.get("annotationCount") or len(normalized)),
     }

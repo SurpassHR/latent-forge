@@ -636,6 +636,7 @@ export const apiClient = {
     model?: string;
     sourceRun?: string;
     jobId?: string;
+    assetIds?: string[];
     detections: Array<{
       assetId: string;
       label: string;

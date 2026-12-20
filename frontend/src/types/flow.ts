@@ -342,6 +342,7 @@ export interface PrivacyDetectionSaveResult {
   };
   addedAssets: number;
   addedAnnotations: number;
+  totalAssets: number;
   totalAnnotations: number;
 }
 

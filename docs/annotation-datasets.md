@@ -70,6 +70,8 @@
 - **添加与删除**：工具栏可添加矩形（在图像上拖拽或单击放置）与多边形（逐点点击后按 Enter /
   双击完成）。选中标注后按 `Delete` / `Backspace` 或点击删除按钮删除；焦点位于
   `input` / `textarea` / `contenteditable` 时不拦截按键。
+- **零标注图片**：没有检测结果、检测结果为空或用户删除全部误检的源图仍可作为数据集成员；
+  详情、网格与编辑器都会显示该图片，打开后可直接新增 `bbox` / `seg` 标注。
 - **保存与刷新**：保存时新建走 `POST`、修改走 `PATCH`（携带 `expectedUpdatedAt`）、删除走
   `DELETE`（写 tombstone）。成功后重新拉取数据集并派发 `lf:annotation-updated` 刷新集合计数与
   卡片；刷新页面或重新打开仍显示新位置。保存只新增标注 revision 文件，不修改图像、`assets`

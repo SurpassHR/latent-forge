@@ -29,6 +29,7 @@ class PrivacyDetectionSaveIn(BaseModel):
     model: str = ""
     sourceRun: str = ""
     jobId: str = ""
+    assetIds: list[str] = Field(default_factory=list)
     detections: list[dict[str, Any]] = Field(default_factory=list)
     annotations: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -40,6 +41,7 @@ def _save_detections(
     try:
         return service.save_detections(
             detections=detections,
+            asset_ids=body.assetIds,
             name=body.name,
             dataset_id=body.datasetId,
             parent_id=body.parentId,

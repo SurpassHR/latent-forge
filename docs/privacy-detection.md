@@ -129,6 +129,35 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 - `GET /api/privacy-detection/jobs?limit=50`：返回最近任务摘要（不含 `results`，附带 `resultCount` 与 `lastResult`）。
 - `POST /api/privacy-detection/jobs/{job_id}/cancel`：请求协作式取消；立即返回 `canceling` 或已结束状态。任务在下一张图片/下载块边界停止并进入 `canceled`。
 
+### 保存到标注数据集
+
+`POST /api/privacy-detection/save` 与 `POST /api/privacy-detection/jobs/{job_id}/save` 将人工复核结果保存为新建或已有标注数据集：
+
+```json
+{
+  "name": "privacy_review_20261220",
+  "sourceCollectionId": "col-id-1",
+  "model": "privacy-detector-v1",
+  "jobId": "pd_...",
+  "assetIds": ["asset-id-1", "asset-id-2"],
+  "detections": [
+    {
+      "assetId": "asset-id-2",
+      "label": "face",
+      "geometry": {"kind": "bbox", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4},
+      "confidence": 0.93,
+      "reviewed": true
+    }
+  ]
+}
+```
+
+- `assetIds` 显式列出要加入数据集的源图片；即使 `detections` 为空，只要 `assetIds` 非空也可以保存。这样无检测、检测结果为空或用户删除全部误检的图片仍可保留为数据集成员。
+- 每张源图必须存在、未回收、类型为 `image`，且源文件可读；非法或缺失项返回 `400`，不会复制或改写源图。
+- 新建（提供 `name`）与追加（提供 `datasetId`）都按 `assetIds` 与 `detections` 中的 `assetId` 去重；已有源图链接幂等跳过，不重复创建链接，名称冲突返回 `409` 且不覆盖。
+- 响应包含 `addedAssets`、`addedAnnotations`、`totalAssets`、`totalAnnotations`、`dataset` 与 `target`。零标注图片会出现在数据集详情与编辑器中，可打开后手动新增标注。
+- 带标注保存继续接受 `detections`（以及兼容字段 `annotations`），`bbox` 的 `width/height` 会归一化为 `w/h`。
+
 ### 模型状态与下载
 
 - `GET /api/privacy-detection/models`：返回 `seg`、`bbox`、`cacheDir`、`device`、`autoDownload`、`dependencies`。
@@ -208,7 +237,7 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest tests/test_privacy_detection.py -q
+.venv/bin/python -m pytest tests/test_privacy_detection.py tests/test_privacy_detection_empty_save.py -q
 ```
 
 测试使用 fake backend 与临时模型目录，覆盖：
@@ -221,13 +250,14 @@ curl -X POST http://127.0.0.1:8000/api/privacy-detection/jobs \
 - 取消任务、进度与 SSE 事件；
 - 重启后活动任务标记为 `interrupted`；
 - 模型下载的固定 commit、SHA-256 校验、`.part` 清理、幂等与损坏缓存恢复。
+- 零标注图片新建/追加、已有链接幂等、源图回收/缺失/非图片校验、手动补标与空检测批量保存。
 
 真实权重推理不依赖测试环境，也不会在测试中联网下载。
 
 ## 已知限制
 
 - 不实现插件框架或插件注册系统；模型选择固定为「分割优先 + 两个 bbox 回退」。
-- 不实现前端页面与标注数据集持久化。
+- 标注数据集只保存源图链接与标注文件，不复制源图。
 - 分割权重由用户自行提供；仓库只固定 bbox 回退权重的下载版本。
 - 每个 mask 实例只输出最大的外轮廓 polygon；不处理孔洞或多个分离区域。
 - 当前只支持图片文件，不处理视频、PDF 或压缩包。

@@ -35,6 +35,8 @@
   （参与合并的源数据集不会被覆盖，原始采集目录也保留）。
 - **标注数据集**：隐私检测结果可保存为独立 `datasetType: "annotation"` 集合（显示为「标注数据集」），
   每张图可保存多条 `bbox`/`seg` 归一化坐标标注、置信度、模型与来源 run、人工确认状态。
+  没有检测、检测结果为空或用户删除全部误检的图片也可以通过 `assetIds` 保存为零标注成员，
+  在详情与编辑器中显示并随时手动补标。
   Studio 内置标注编辑器：打开图片可查看全部 overlay，拖动 `seg` 顶点或 `bbox` 四角/边控制点、
   精确输入坐标、选择/添加/删除标注（`Delete`/`Backspace`，输入框聚焦时不拦截），保存时以
   归一化坐标写入标注文件并刷新；未保存切换会确认，冲突/网络错误保留草稿，源图不可用时只读并
@@ -284,8 +286,9 @@ export LDS_MODELS_DIR=~/Models/joycaption   # 或者 ln -s <已有模型目录> 
    每条叠加显示 label 与 confidence，可点选检测框/多边形。
 4. 人工复核：选中后可点击删除，或按 `Delete` / `Backspace` 删除所选标注（焦点在输入框、
    textarea、select 或 contenteditable 时不会拦截按键）；可逐条切换「已复核」或整图标记。
-5. 在保存面板确认目标数据集（新建或追加到已有标注数据集）与标注数量后保存。名称冲突会明确提示
-   且不会覆盖现有内容；保存成功后左侧栏出现新的「标注数据集」，其训练入口保持禁用。
+5. 在保存面板确认目标数据集（新建或追加到已有标注数据集）与图片/标注数量后保存；摘要会显示
+   「N 条标注 / M 张图」，即使当前是 `0 条标注`，只要有成功处理的图片即可保存。名称冲突会明确
+   提示且不会覆盖现有内容；保存成功后左侧栏出现新的「标注数据集」，其训练入口保持禁用。
 
 刷新页面后会通过本地存储恢复最近任务与已保存标注数据集。页面不会把图片内容、检测结果或
 绝对路径写入日志/遥测。限制：实例分割模型能力取决于本地是否提供 seg 权重（未提供时仅能使用
@@ -607,7 +610,9 @@ latent-forge/
   `GET /api/privacy-detection/jobs` 列表 · `GET /api/privacy-detection/jobs/{id}` 状态、进度与逐图结果 ·
   `POST /api/privacy-detection/jobs/{id}/cancel` 取消 ·
   `POST /api/privacy-detection/save` 与 `POST /api/privacy-detection/jobs/{id}/save` 将人工确认后的
-  `detections` 保存为新建（`name`）或已有（`datasetId`）标注数据集，名称冲突返回 409 且不覆盖 ·
+  `detections` 与显式 `assetIds`（支持零标注图片）保存为新建（`name`）或已有（`datasetId`）
+  标注数据集，已有链接幂等跳过，响应返回 `addedAssets` / `addedAnnotations` / `totalAssets` /
+  `totalAnnotations`，名称冲突返回 409 且不覆盖 ·
   `GET /api/privacy-detection/models` 模型缓存状态 · `POST /api/privacy-detection/models/download`
   幂等下载并校验固定 commit 的 bbox 回退权重（详见 [docs/privacy-detection.md](docs/privacy-detection.md)）
 - **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`

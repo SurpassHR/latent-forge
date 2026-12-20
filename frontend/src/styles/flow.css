@@ -1832,6 +1832,17 @@ button:disabled {
   flex-direction: column;
 }
 
+/* Scrollable body region for tall modals: keeps the modal header pinned
+   while long form content scrolls inside the card's max-height. */
+.flow-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .flow-modal-card {
     animation: mat-menu-enter 160ms cubic-bezier(0, 0, 0.2, 1);

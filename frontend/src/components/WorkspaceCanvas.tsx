@@ -9,10 +9,10 @@ import {
   type CollectionSortField,
   type DragState,
   type FilterTab,
-  type MarqueeState,
   type MediaAsset,
   type ResolvedI2IPair,
 } from '../types/flow';
+import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
 
 const COLLECTION_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }> = [
   { field: 'updated', label: '修改日期' },
@@ -298,21 +298,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [batchValPrompt, setBatchValPrompt] = useState('');
-  const [marquee, setMarquee] = useState<MarqueeState>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    currentX: 0,
-    currentY: 0,
-    additive: false,
-  });
   const [detailAssetId, setDetailAssetId] = useState<string | null>(null);
   const [annotationEditorAsset, setAnnotationEditorAsset] = useState<MediaAsset | null>(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const sortMenuRef = useRef<HTMLDivElement>(null);
-  const initialSelectedBeforeMarquee = useRef<string[]>([]);
   const lastClickedIdRef = useRef<string | null>(null);
-  const suppressNextClickRef = useRef(false);
+  const { marquee, onPointerDown: handleMarqueePointerDown, suppressNextClickRef } =
+    useMarqueeSelection({
+      containerRef: scrollRef,
+      selectedIds,
+      onSelect: onSelectIds,
+      ignoreSelectors: [
+        'button',
+        'input',
+        'textarea',
+        '[data-no-marquee]',
+        '[data-detail-popover]',
+      ],
+      moveThreshold: 4,
+      autoScroll: true,
+      suppressClickAfterMarquee: true,
+    });
 
   const rowHeight = GRID_HEIGHTS[appSettings.gridSize];
   const isAnnotationView =
@@ -369,186 +375,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return () => window.removeEventListener('pointerdown', onDown);
   }, [detailAssetId]);
 
-  const computeMarqueeIntersections = (
-    cLeft: number,
-    cTop: number,
-    cRight: number,
-    cBottom: number,
-    additive: boolean
-  ) => {
-    const container = scrollRef.current;
-    if (!container) return;
-
-    const cRect = container.getBoundingClientRect();
-    const left = Math.min(cLeft, cRight);
-    const right = Math.max(cLeft, cRight);
-    const top = Math.min(cTop, cBottom);
-    const bottom = Math.max(cTop, cBottom);
-
-    const tiles = container.querySelectorAll<HTMLElement>('[data-selectable-id]');
-    const hitIds: string[] = [];
-    tiles.forEach((el) => {
-      const id = el.dataset.selectableId;
-      if (!id) return;
-      const r = el.getBoundingClientRect();
-      const elLeft = r.left - cRect.left + container.scrollLeft;
-      const elRight = r.right - cRect.left + container.scrollLeft;
-      const elTop = r.top - cRect.top + container.scrollTop;
-      const elBottom = r.bottom - cRect.top + container.scrollTop;
-      const intersects = !(
-        elRight < left ||
-        elLeft > right ||
-        elBottom < top ||
-        elTop > bottom
-      );
-      if (intersects) hitIds.push(id);
-    });
-
-    const uniqueHitIds = Array.from(new Set(hitIds));
-
-    if (additive) {
-      const merged = Array.from(
-        new Set([...initialSelectedBeforeMarquee.current, ...uniqueHitIds])
-      );
-      onSelectIds(merged);
-    } else {
-      onSelectIds(uniqueHitIds);
-    }
-  };
-
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (
-      target.closest('[data-tile-root]') ||
-      target.closest('button') ||
-      target.closest('input') ||
-      target.closest('textarea') ||
-      target.closest('[data-no-marquee]') ||
-      target.closest('[data-detail-popover]')
-    ) {
-      return;
-    }
-
-    const container = scrollRef.current;
-    if (!container) return;
-
-    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
-    initialSelectedBeforeMarquee.current = additive ? [...selectedIds] : [];
-    const initRect = container.getBoundingClientRect();
-    const startContentX = e.clientX - initRect.left + container.scrollLeft;
-    const startContentY = e.clientY - initRect.top + container.scrollTop;
-    let lastClientX = e.clientX;
-    let lastClientY = e.clientY;
-    let moved = false;
-    let dragging = true;
-    let rafId: number | null = null;
-
-    setMarquee({
-      active: false,
-      startX: e.clientX,
-      startY: e.clientY,
-      currentX: e.clientX,
-      currentY: e.clientY,
-      additive,
-    });
-
-    const updateMarquee = () => {
-      const cRect = container.getBoundingClientRect();
-      const curContentX = lastClientX - cRect.left + container.scrollLeft;
-      const curContentY = lastClientY - cRect.top + container.scrollTop;
-      if (!moved && Math.hypot(curContentX - startContentX, curContentY - startContentY) > 4) {
-        moved = true;
-      }
-
-      const anchorViewX = startContentX - container.scrollLeft + cRect.left;
-      const anchorViewY = startContentY - container.scrollTop + cRect.top;
-      const visLeft = Math.max(cRect.left, Math.min(anchorViewX, lastClientX));
-      const visRight = Math.min(cRect.right, Math.max(anchorViewX, lastClientX));
-      const visTop = Math.max(cRect.top, Math.min(anchorViewY, lastClientY));
-      const visBottom = Math.min(cRect.bottom, Math.max(anchorViewY, lastClientY));
-
-      setMarquee({
-        active: moved,
-        startX: visLeft,
-        startY: visTop,
-        currentX: visRight,
-        currentY: visBottom,
-        additive,
-      });
-
-      if (moved) {
-        computeMarqueeIntersections(
-          startContentX,
-          startContentY,
-          curContentX,
-          curContentY,
-          additive
-        );
-      }
-    };
-
-    const stepAutoScroll = () => {
-      if (!dragging) return;
-      if (moved) {
-        const cRect = container.getBoundingClientRect();
-        let delta = 0;
-        if (lastClientY < cRect.top + 56) {
-          delta = -Math.ceil(((cRect.top + 56 - lastClientY) / 56) * 18) - 4;
-        } else if (lastClientY > cRect.bottom - 100) {
-          delta = Math.ceil(((lastClientY - (cRect.bottom - 100)) / 100) * 18) + 4;
-        }
-        if (delta !== 0) {
-          const prevTop = container.scrollTop;
-          container.scrollTop += delta;
-          if (container.scrollTop !== prevTop) {
-            updateMarquee();
-          }
-        }
-      }
-      rafId = window.requestAnimationFrame(stepAutoScroll);
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      lastClientX = ev.clientX;
-      lastClientY = ev.clientY;
-      updateMarquee();
-    };
-
-    const onScroll = () => {
-      if (dragging && moved) {
-        updateMarquee();
-      }
-    };
-
-    const onUp = () => {
-      dragging = false;
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      setMarquee((prev) => ({ ...prev, active: false }));
-      if (moved) {
-        suppressNextClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-        }, 0);
-      } else if (!additive) {
-        onSelectIds([]);
-      }
-      window.removeEventListener('pointermove', onMove);
-      container.removeEventListener('scroll', onScroll);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    container.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
-    rafId = window.requestAnimationFrame(stepAutoScroll);
+    handleMarqueePointerDown(e);
   };
 
   const handleAssetPointerDown = (e: React.PointerEvent, assetId: string) => {

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CollectionItem, MarqueeState, MediaAsset } from '../types/flow';
+import type { CollectionItem, MediaAsset } from '../types/flow';
 import { DATASET_TYPE_OPTIONS, getDatasetTypeMeta } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
 
 interface ArchiveViewProps {
   trashedAssets: MediaAsset[];
@@ -44,17 +45,17 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       return new Set();
     }
   });
-  const [marquee, setMarquee] = useState<MarqueeState>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    currentX: 0,
-    currentY: 0,
-    additive: false,
-  });
   const scrollRef = useRef<HTMLDivElement>(null);
-  const initialSelectedBeforeMarquee = useRef<string[]>([]);
-  const suppressNextClickRef = useRef(false);
+  const { marquee, onPointerDown: handleMarqueePointerDown, suppressNextClickRef } =
+    useMarqueeSelection({
+      containerRef: scrollRef,
+      selectedIds: Array.from(selectedIds),
+      onSelect: (ids) => setSelectedIds(new Set(ids)),
+      ignoreSelectors: ['button', 'input', 'label', '[data-no-marquee]'],
+      moveThreshold: 5,
+      autoScroll: false,
+      suppressClickAfterMarquee: true,
+    });
   const totalCount = trashedAssets.length + trashedCollections.length;
 
   const groups = useMemo<ArchiveGroup[]>(() => {
@@ -141,131 +142,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     });
   };
 
-  const computeMarqueeIntersections = (
-    cLeft: number,
-    cTop: number,
-    cRight: number,
-    cBottom: number,
-    additive: boolean
-  ) => {
-    const container = scrollRef.current;
-    if (!container) return;
-
-    const cRect = container.getBoundingClientRect();
-    const left = Math.min(cLeft, cRight);
-    const right = Math.max(cLeft, cRight);
-    const top = Math.min(cTop, cBottom);
-    const bottom = Math.max(cTop, cBottom);
-
-    const tiles = container.querySelectorAll<HTMLElement>('[data-selectable-id]');
-    const hitIds: string[] = [];
-    tiles.forEach((el) => {
-      const id = el.dataset.selectableId;
-      if (!id) return;
-      const r = el.getBoundingClientRect();
-      const elLeft = r.left - cRect.left + container.scrollLeft;
-      const elRight = r.right - cRect.left + container.scrollLeft;
-      const elTop = r.top - cRect.top + container.scrollTop;
-      const elBottom = r.bottom - cRect.top + container.scrollTop;
-      const intersects = !(elRight < left || elLeft > right || elBottom < top || elTop > bottom);
-      if (intersects) hitIds.push(id);
-    });
-
-    const uniqueHitIds = Array.from(new Set(hitIds));
-    setSelectedIds((prev) => {
-      if (additive) {
-        return new Set([...initialSelectedBeforeMarquee.current, ...uniqueHitIds]);
-      }
-      return new Set(uniqueHitIds);
-    });
-  };
-
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (
-      target.closest('[data-tile-root]') ||
-      target.closest('button') ||
-      target.closest('input') ||
-      target.closest('label') ||
-      target.closest('[data-no-marquee]')
-    ) {
-      return;
-    }
-
-    const container = scrollRef.current;
-    if (!container) return;
-
-    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
-    initialSelectedBeforeMarquee.current = additive ? [...selectedIds] : [];
-    const initRect = container.getBoundingClientRect();
-    const startContentX = e.clientX - initRect.left + container.scrollLeft;
-    const startContentY = e.clientY - initRect.top + container.scrollTop;
-    let lastClientX = e.clientX;
-    let lastClientY = e.clientY;
-    let moved = false;
-
-    const updateMarquee = () => {
-      const cRect = container.getBoundingClientRect();
-      const curContentX = lastClientX - cRect.left + container.scrollLeft;
-      const curContentY = lastClientY - cRect.top + container.scrollTop;
-      if (!moved && Math.hypot(curContentX - startContentX, curContentY - startContentY) > 5) {
-        moved = true;
-      }
-
-      const anchorViewX = startContentX - container.scrollLeft + cRect.left;
-      const anchorViewY = startContentY - container.scrollTop + cRect.top;
-      const visLeft = Math.max(cRect.left, Math.min(anchorViewX, lastClientX));
-      const visRight = Math.min(cRect.right, Math.max(anchorViewX, lastClientX));
-      const visTop = Math.max(cRect.top, Math.min(anchorViewY, lastClientY));
-      const visBottom = Math.min(cRect.bottom, Math.max(anchorViewY, lastClientY));
-
-      setMarquee({
-        active: moved,
-        startX: visLeft,
-        startY: visTop,
-        currentX: visRight,
-        currentY: visBottom,
-        additive,
-      });
-
-      if (moved) {
-        computeMarqueeIntersections(startContentX, startContentY, curContentX, curContentY, additive);
-      }
-    };
-
-    const onMove = (ev: PointerEvent) => {
-      lastClientX = ev.clientX;
-      lastClientY = ev.clientY;
-      updateMarquee();
-    };
-
-    const onScroll = () => {
-      if (moved) updateMarquee();
-    };
-
-    const onUp = () => {
-      setMarquee((prev) => ({ ...prev, active: false }));
-      if (moved) {
-        suppressNextClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-        }, 0);
-      } else if (!additive) {
-        setSelectedIds(new Set());
-      }
-      window.removeEventListener('pointermove', onMove);
-      container.removeEventListener('scroll', onScroll);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    container.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
+    handleMarqueePointerDown(e);
   };
 
   const selectedSplit = () => ({

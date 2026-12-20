@@ -175,10 +175,9 @@ const DEFAULT_COLLECTION_SORT: CollectionSortConfig = {
 const DATASET_TYPE_SORT_RANK: Record<DatasetType, number> = {
   t2i: 0,
   i2i: 1,
-  t2i_val: 2,
-  i2i_val: 3,
-  normal: 4,
-  annotation: 5,
+  i2i_val: 2,
+  normal: 3,
+  annotation: 4,
 };
 
 function syncAssetsWithUpscaleJob(
@@ -2307,22 +2306,39 @@ export function useFlowStore() {
 
   const resolvedTrainingJobs = useMemo(() => {
     if (trainingJobs.length === 0 || collections.length === 0) return trainingJobs;
-    const nameById = new Map(collections.map((c) => [c.id, c.name]));
+    const colById = new Map(collections.map((c) => [c.id, c]));
     return trainingJobs.map((job) => {
-      const liveDsName = job.datasetId ? nameById.get(job.datasetId) : undefined;
+      const liveDsName = job.datasetId ? colById.get(job.datasetId)?.name : undefined;
       const cfg = job.sampleConfig;
-      const valId = cfg?.valCollectionId || cfg?.refCollectionId || '';
-      const liveValName = valId ? nameById.get(valId) : undefined;
+      const valId = cfg?.valCollectionId || '';
+      const valCol = valId ? colById.get(valId) : undefined;
+      const liveValName =
+        valCol && valCol.datasetType === 'i2i_val' ? valCol.name : undefined;
       const dsChanged = Boolean(liveDsName && liveDsName !== job.datasetName);
       const valChanged = Boolean(liveValName && cfg && liveValName !== cfg.valCollectionName);
-      if (!dsChanged && !valChanged) return job;
+      const clearInvalidVal = Boolean(cfg && valId && !liveValName);
+      if (!dsChanged && !valChanged && !clearInvalidVal) return job;
+      const nextSampleConfig =
+        cfg && (valChanged || clearInvalidVal)
+          ? {
+              ...cfg,
+              ...(clearInvalidVal
+                ? {
+                    valCollectionId: null,
+                    valCollectionName: '',
+                    valCollectionType: '',
+                    refCollectionId: '',
+                    refAssetIds: [],
+                    refs: [],
+                  }
+                : {}),
+              ...(valChanged ? { valCollectionName: liveValName } : {}),
+            }
+          : cfg;
       return {
         ...job,
         datasetName: liveDsName || job.datasetName,
-        sampleConfig:
-          valChanged && cfg
-            ? { ...cfg, valCollectionName: liveValName }
-            : cfg,
+        sampleConfig: nextSampleConfig,
       };
     });
   }, [trainingJobs, collections]);

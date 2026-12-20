@@ -82,7 +82,6 @@ const GRID_HEIGHTS = {
 interface ValAssetCardProps {
   index: number;
   asset: MediaAsset;
-  datasetType: 't2i_val' | 'i2i_val';
   selected: boolean;
   onPointerDownAsset: (e: React.PointerEvent, id: string) => void;
   onClickAsset: (e: React.MouseEvent, id: string) => void;
@@ -97,7 +96,6 @@ interface ValAssetCardProps {
 const ValAssetCard: React.FC<ValAssetCardProps> = ({
   index,
   asset,
-  datasetType,
   selected,
   onPointerDownAsset,
   onClickAsset,
@@ -219,11 +217,7 @@ const ValAssetCard: React.FC<ValAssetCardProps> = ({
               (e.currentTarget as HTMLTextAreaElement).blur();
             }
           }}
-          placeholder={
-            datasetType === 'i2i_val'
-              ? '输入此验证参考图的编辑指令（训练采样时与此图一一对应）…'
-              : '输入此验证项对应的 T2I 采样提示词…'
-          }
+          placeholder="输入此参考图的编辑指令（训练采样时与此图一一对应）…"
         />
         <div className="val-asset-prompt-foot">
           <span className="val-asset-filename" title={asset.title}>
@@ -898,12 +892,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           <div className="val-dataset-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span className="library-i2i-title">
-                {activeCollection.datasetType === 'i2i_val'
-                  ? 'I2I 验证集 · 单图提示词配置'
-                  : 'T2I 验证集 · 采样提示词配置'}
+                I2I 验证集 · 单图编辑指令配置
               </span>
               <span className="forge-micro-badge captioned">
-                已配提示词 {validationImages.filter((a) => Boolean((a.caption || '').trim())).length}/
+                已配指令 {validationImages.filter((a) => Boolean((a.caption || '').trim())).length}/
                 {validationImages.length}
               </span>
             </div>
@@ -917,7 +909,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   type="text"
                   value={batchValPrompt}
                   onChange={(e) => setBatchValPrompt(e.target.value)}
-                  placeholder="批量提示词（填入空白项或覆盖全部）…"
+                  placeholder="批量编辑指令（填入空白项或覆盖全部）…"
                 />
                 <button
                   type="button"
@@ -957,7 +949,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
           {validationImages.length === 0 ? (
             <div className="val-empty-box">
-              验证集内暂无图像，可点击右上角「从其他集合加入」、直接拖拽图片到此区域，或按 Ctrl/⌘+V 粘贴剪贴板图片，然后为每张图像单独配置提示词。
+              I2I 验证集内暂无参考图，可点击右上角「从其他集合加入」、直接拖拽图片到此区域，或按 Ctrl/⌘+V 粘贴剪贴板图片，然后为每张参考图单独配置编辑指令。
             </div>
           ) : (
             <div className="val-asset-grid">
@@ -966,9 +958,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   key={img.id}
                   index={idx}
                   asset={img}
-                  datasetType={
-                    activeCollection.datasetType === 'i2i_val' ? 'i2i_val' : 't2i_val'
-                  }
                   selected={selectedIds.includes(img.id)}
                   onPointerDownAsset={handleAssetPointerDown}
                   onClickAsset={handleAssetClick}

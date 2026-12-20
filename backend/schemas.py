@@ -41,7 +41,7 @@ class PromptGenerateIn(BaseModel):
     ingredientIds: list[str] = Field(default_factory=list)
 
 
-DatasetType = Literal["normal", "t2i", "t2i_val", "i2i", "i2i_val", "annotation"]
+DatasetType = Literal["normal", "t2i", "i2i", "i2i_val", "annotation"]
 
 
 class AnnotationGeometryIn(BaseModel):

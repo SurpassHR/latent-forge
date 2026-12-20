@@ -31,7 +31,7 @@ interface SourceDatasetsPickerProps {
 function getAllowedSourceTypes(targetType: DatasetType): Set<DatasetType> {
   if (targetType === 'annotation') return new Set<DatasetType>();
   if (targetType === 'i2i') return new Set<DatasetType>(['i2i']);
-  if (targetType === 't2i' || targetType === 't2i_val') return new Set<DatasetType>(['normal', 't2i']);
+  if (targetType === 't2i') return new Set<DatasetType>(['normal', 't2i']);
   if (targetType === 'i2i_val') return new Set<DatasetType>(['normal', 'i2i_val']);
   return new Set<DatasetType>();
 }
@@ -1090,6 +1090,7 @@ interface PushTrainDatasetPrefs {
   loraName?: string;
   loraVersion?: string;
   valCollectionId?: string;
+  samplePrompts?: string[];
   trainMode?: 'auto' | 't2i' | 'i2i';
   family?: string;
   fizgigPreset?: string;
@@ -1127,6 +1128,13 @@ function savePushTrainPrefs(next: PushTrainPrefs): void {
   }
 }
 
+function parseSamplePromptsText(value: string): string[] {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 interface PushTrainModalProps {
   open: boolean;
   collection: CollectionItem | null;
@@ -1140,7 +1148,7 @@ interface PushTrainModalProps {
   onOpenCollection?: (colId: string) => void;
   onCreateValidationCollection?: (
     name: string,
-    datasetType: 't2i_val' | 'i2i_val'
+    datasetType: 'i2i_val'
   ) => Promise<CollectionItem | null>;
   onClose: () => void;
   onSubmit: (input: TrainingEnqueueInput) => void;
@@ -1196,6 +1204,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
   const [shutdownAfterTrain, setShutdownAfterTrain] = useState(false);
 
   const [valCollectionId, setValCollectionId] = useState<string>('');
+  const [samplePromptsText, setSamplePromptsText] = useState('');
   const [creatingVal, setCreatingVal] = useState(false);
   const [sampleMaxOutputs, setSampleMaxOutputs] = useState(6);
   const [sampleEveryNEpochs, setSampleEveryNEpochs] = useState(2);
@@ -1241,12 +1250,10 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
         ? 'i2i'
         : 't2i'
       : trainMode;
-  const expectedValType: 't2i_val' | 'i2i_val' =
-    effectiveMode === 'i2i' ? 'i2i_val' : 't2i_val';
 
-  const matchingValCollections = useMemo(
-    () => activeCollections.filter((c) => c.datasetType === expectedValType),
-    [activeCollections, expectedValType]
+  const i2iValCollections = useMemo(
+    () => activeCollections.filter((c) => c.datasetType === 'i2i_val'),
+    [activeCollections]
   );
 
   const getValImages = (colId: string) => {
@@ -1257,13 +1264,18 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
   };
 
   const selectedValCol = useMemo(
-    () => matchingValCollections.find((c) => c.id === valCollectionId) || null,
-    [matchingValCollections, valCollectionId]
+    () => i2iValCollections.find((c) => c.id === valCollectionId) || null,
+    [i2iValCollections, valCollectionId]
   );
 
   const selectedValImages = useMemo(
     () => (selectedValCol ? getValImages(selectedValCol.id) : []),
     [selectedValCol, allActiveAssets, getDescendantCollectionIds]
+  );
+
+  const t2iPrompts = useMemo(
+    () => parseSamplePromptsText(samplePromptsText),
+    [samplePromptsText]
   );
 
   useEffect(() => {
@@ -1337,10 +1349,15 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     setLoraVersion(typeof dsPrefs.loraVersion === 'string' && dsPrefs.loraVersion.trim() ? dsPrefs.loraVersion : defaultVer);
     if (
       dsPrefs.valCollectionId &&
-      matchingValCollections.some((c) => c.id === dsPrefs.valCollectionId)
+      i2iValCollections.some((c) => c.id === dsPrefs.valCollectionId)
     ) {
       setValCollectionId(dsPrefs.valCollectionId);
+    } else {
+      setValCollectionId('');
     }
+    setSamplePromptsText(
+      Array.isArray(dsPrefs.samplePrompts) ? dsPrefs.samplePrompts.join('\n') : ''
+    );
     if (typeof dsPrefs.fizgigPreset === 'string') {
       setFizgigPreset(dsPrefs.fizgigPreset);
     }
@@ -1373,6 +1390,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
           loraName: loraName.trim(),
           loraVersion: loraVersion.trim(),
           valCollectionId,
+          samplePrompts: parseSamplePromptsText(samplePromptsText),
           trainMode,
           family,
           fizgigPreset,
@@ -1394,18 +1412,23 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     loraName,
     loraVersion,
     valCollectionId,
+    samplePromptsText,
     trainMode,
     family,
   ]);
 
-  // Auto-select first matching validation collection when mode changes if previous choice doesn't match
+  // I2I keeps an optional per-image validation collection; T2I uses plain text prompts only.
   useEffect(() => {
     if (!open) return;
-    if (valCollectionId && matchingValCollections.some((c) => c.id === valCollectionId)) {
+    if (effectiveMode !== 'i2i') {
+      if (valCollectionId) setValCollectionId('');
       return;
     }
-    setValCollectionId(matchingValCollections[0]?.id || '');
-  }, [open, expectedValType, matchingValCollections]);
+    if (valCollectionId && i2iValCollections.some((c) => c.id === valCollectionId)) {
+      return;
+    }
+    setValCollectionId(i2iValCollections[0]?.id || '');
+  }, [open, effectiveMode, valCollectionId, i2iValCollections]);
 
   // Fetch schema families from backend for selected server
   useEffect(() => {
@@ -1949,143 +1972,171 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
           </div>
         </div>
 
-        {/* Validation Collection Selector (Replaces Manual Ref Picker & Prompt Textarea) */}
         <div className="sample-test-panel">
           <div className="sample-test-head">
             <div>
               <div style={{ fontSize: 13, fontWeight: 600 }}>
-                训练采样验证集 ({effectiveMode === 'i2i' ? 'I2I 验证集' : 'T2I 验证集'})
+                {effectiveMode === 'i2i'
+                  ? 'I2I 图像验证集（每图编辑指令）'
+                  : 'T2I 纯文本验证提示词'}
               </div>
               <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.58)' }}>
                 {effectiveMode === 'i2i'
-                  ? '直接选用已配好每图编辑提示词的 I2I 验证集，不再在此手动挑图或填词'
-                  : '直接选用 T2I 验证集内的提示词执行采样测试，留空则按训练集打标自动采样'}
+                  ? '可选 i2i_val 集合：每张参考图对应一条编辑指令，训练采样时一一对应'
+                  : '每行一条纯文本提示词，无需创建或选择图像验证集；留空则按训练集打标自动采样'}
               </div>
             </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <select
-              className="flow-select form-field"
-              style={{ flex: 1, minWidth: 200 }}
-              aria-label="选择训练采样验证集"
-              value={valCollectionId}
-              onChange={(e) => setValCollectionId(e.target.value)}
-            >
-              <option value="">不使用验证集（按数据集打标自动采样）</option>
-              {matchingValCollections.map((vc) => {
-                const imgs = getValImages(vc.id);
-                const capCnt = imgs.filter((a) => Boolean((a.caption || '').trim())).length;
-                return (
-                  <option key={vc.id} value={vc.id}>
-                    {vc.name}（{imgs.length} 图 · 已配词 {capCnt}/{imgs.length}）
-                  </option>
-                );
-              })}
-            </select>
-
-            {selectedValCol && onOpenCollection && (
-              <button
-                type="button"
-                className="pairing-btn"
-                style={{ height: 36 }}
-                onClick={() => onOpenCollection(selectedValCol.id)}
-              >
-                <MaterialIcon name="edit" size={14} style={{ color: '#a8c7fa' }} />
-                <span>去编辑验证集</span>
-              </button>
-            )}
-
-            {onCreateValidationCollection && (
-              <button
-                type="button"
-                className="pairing-btn"
-                style={{ height: 36 }}
-                disabled={creatingVal}
-                onClick={async () => {
-                  setCreatingVal(true);
-                  try {
-                    await onCreateValidationCollection(
-                      `${activeCol.name}_val`,
-                      expectedValType
-                    );
-                  } finally {
-                    setCreatingVal(false);
-                  }
-                }}
-              >
-                <MaterialIcon name="create_new_folder" size={14} style={{ color: '#fbbf24' }} />
-                <span>+ 新建{effectiveMode === 'i2i' ? 'I2I' : 'T2I'}验证集</span>
-              </button>
+            {effectiveMode === 't2i' && (
+              <span className="forge-micro-badge captioned">
+                已填写 {t2iPrompts.length} 条
+              </span>
             )}
           </div>
 
-          {selectedValCol && (
-            <div
-              style={{
-                padding: '9px 11px',
-                borderRadius: 10,
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid rgba(255,255,255,0.08)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, flexWrap: 'wrap', gap: 6 }}>
-                <span>
-                  已关联：{selectedValCol.name} ·{' '}
-                  {effectiveMode === 'i2i'
-                    ? `${selectedValImages.length} 张参考图（一一对应提示词）`
-                    : `${valConfiguredPrompts.length} 条验证提示词`}
-                </span>
-                <span style={{ color: '#34d399', fontSize: 11.5 }}>
-                  预计单轮出图 {Math.min(
-                    effectiveMode === 'i2i' ? selectedValImages.length || 1 : valConfiguredPrompts.length || 1,
-                    sampleMaxOutputs
-                  )} 张
-                </span>
+          {effectiveMode === 't2i' ? (
+            <>
+              <textarea
+                rows={4}
+                className="sample-prompts-textarea"
+                aria-label="T2I 采样提示词（每行一条）"
+                value={samplePromptsText}
+                onChange={(e) => setSamplePromptsText(e.target.value)}
+                placeholder={
+                  '每行填写一条纯文本提示词，例如：\nstudio portrait, soft light\nwide street scene, rainy night'
+                }
+              />
+              <div className="sample-test-hint">
+                {t2iPrompts.length === 0
+                  ? '留空时将按训练集图片打标自动生成采样提示词，不读取任何验证集图片。'
+                  : `已填写 ${t2iPrompts.length} 条；每行一条，最多采用前 12 条。`}
               </div>
-
-              {selectedValImages.length > 0 && (
-                <div className="val-preview-strip">
-                  {selectedValImages.slice(0, 10).map((img) => {
-                    const hasPrompt = Boolean((img.caption || '').trim());
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <select
+                  className="flow-select form-field"
+                  style={{ flex: 1, minWidth: 200 }}
+                  aria-label="选择 I2I 图像验证集"
+                  value={valCollectionId}
+                  onChange={(e) => setValCollectionId(e.target.value)}
+                >
+                  <option value="">不使用 I2I 验证集（按训练对指令自动采样）</option>
+                  {i2iValCollections.map((vc) => {
+                    const imgs = getValImages(vc.id);
+                    const capCnt = imgs.filter((a) => Boolean((a.caption || '').trim())).length;
                     return (
-                      <div
-                        key={img.id}
-                        className="val-preview-thumb"
-                        title={
-                          hasPrompt
-                            ? `${img.title}：${img.caption}`
-                            : `${img.title}（未配置提示词）`
-                        }
-                      >
-                        <img src={img.thumbnailUrl} alt={img.title} />
-                        <span className={`val-preview-dot ${hasPrompt ? '' : 'missing'}`} />
-                      </div>
+                      <option key={vc.id} value={vc.id}>
+                        {vc.name}（{imgs.length} 图 · 已配指令 {capCnt}/{imgs.length}）
+                      </option>
                     );
                   })}
-                  {selectedValImages.length > 10 && (
-                    <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.55)' }}>
-                      +{selectedValImages.length - 10}
+                </select>
+
+                {selectedValCol && onOpenCollection && (
+                  <button
+                    type="button"
+                    className="pairing-btn"
+                    style={{ height: 36 }}
+                    onClick={() => onOpenCollection(selectedValCol.id)}
+                  >
+                    <MaterialIcon name="edit" size={14} style={{ color: '#a8c7fa' }} />
+                    <span>去编辑 I2I 验证集</span>
+                  </button>
+                )}
+
+                {onCreateValidationCollection && (
+                  <button
+                    type="button"
+                    className="pairing-btn"
+                    style={{ height: 36 }}
+                    disabled={creatingVal}
+                    onClick={async () => {
+                      setCreatingVal(true);
+                      try {
+                        await onCreateValidationCollection(
+                          `${activeCol.name}_val`,
+                          'i2i_val'
+                        );
+                      } finally {
+                        setCreatingVal(false);
+                      }
+                    }}
+                  >
+                    <MaterialIcon name="create_new_folder" size={14} style={{ color: '#fbbf24' }} />
+                    <span>+ 新建 I2I 验证集</span>
+                  </button>
+                )}
+              </div>
+
+              {i2iValCollections.length === 0 && (
+                <div className="sample-test-hint">
+                  暂无 I2I 验证集。可新建 I2I 验证集，或留空按训练对编辑指令自动采样。
+                </div>
+              )}
+
+              {selectedValCol && (
+                <div
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: 10,
+                    background: 'rgba(255,255,255,0.03)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, flexWrap: 'wrap', gap: 6 }}>
+                    <span>
+                      已关联：{selectedValCol.name} · {selectedValImages.length} 张参考图（一一对应编辑指令）
                     </span>
+                    <span style={{ color: '#34d399', fontSize: 11.5 }}>
+                      预计单轮出图 {Math.min(selectedValImages.length || 1, sampleMaxOutputs)} 张
+                    </span>
+                  </div>
+
+                  {selectedValImages.length > 0 && (
+                    <div className="val-preview-strip">
+                      {selectedValImages.slice(0, 10).map((img) => {
+                        const hasPrompt = Boolean((img.caption || '').trim());
+                        return (
+                          <div
+                            key={img.id}
+                            className="val-preview-thumb"
+                            title={
+                              hasPrompt
+                                ? `${img.title}：${img.caption}`
+                                : `${img.title}（未配置编辑指令）`
+                            }
+                          >
+                            <img src={img.thumbnailUrl} alt={img.title} />
+                            <span className={`val-preview-dot ${hasPrompt ? '' : 'missing'}`} />
+                          </div>
+                        );
+                      })}
+                      {selectedValImages.length > 10 && (
+                        <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.55)' }}>
+                          +{selectedValImages.length - 10}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {(selectedValImages.length === 0 ||
+                    valConfiguredPrompts.length < selectedValImages.length) && (
+                    <div style={{ fontSize: 11.5, color: '#fdd663' }}>
+                      ⚠{' '}
+                      {selectedValImages.length === 0
+                        ? '该 I2I 验证集暂无参考图，可点击「去编辑 I2I 验证集」添加图片并填写每图编辑指令。'
+                        : `还有 ${
+                            selectedValImages.length - valConfiguredPrompts.length
+                          } 张 I2I 验证图尚未填写编辑指令，未配置项将回退使用默认提示词。`}
+                    </div>
                   )}
                 </div>
               )}
-
-              {(selectedValImages.length === 0 ||
-                valConfiguredPrompts.length < selectedValImages.length) && (
-                <div style={{ fontSize: 11.5, color: '#fdd663' }}>
-                  ⚠{' '}
-                  {selectedValImages.length === 0
-                    ? '该验证集暂无图像，可点击「去编辑验证集」添加图像并填写每图提示词。'
-                    : `还有 ${
-                        selectedValImages.length - valConfiguredPrompts.length
-                      } 张验证图尚未填写提示词，未配置项将回退使用默认提示词。`}
-                </div>
-              )}
-            </div>
+            </>
           )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.15fr', gap: 10, alignItems: 'end' }}>
@@ -2484,6 +2535,10 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
               const cleanBase = (loraName.trim() || activeCol.name).replace(/_+$/, '');
               const cleanVer = loraVersion.trim().replace(/^_+/, '');
               const finalLoraName = cleanVer ? `${cleanBase}_${cleanVer}` : cleanBase;
+              const selectedI2IValId =
+                effectiveMode === 'i2i' && selectedValCol ? selectedValCol.id : null;
+              const samplePrompts =
+                effectiveMode === 't2i' ? parseSamplePromptsText(samplePromptsText) : [];
               onSubmit({
                 datasetId: activeCol.id,
                 trainMode,
@@ -2496,8 +2551,8 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                 megapixels,
                 lowResTestFirst: false,
                 sampleAtFirst,
-                valCollectionId: valCollectionId || null,
-                samplePrompts: [],
+                valCollectionId: selectedI2IValId,
+                samplePrompts,
                 sampleMaxOutputs,
                 sampleEveryNEpochs,
                 preset: fizgigPreset || undefined,

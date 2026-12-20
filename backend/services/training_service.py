@@ -613,7 +613,7 @@ def _resolve_sample_config(
         "valCollectionType": val_collection_type,
         "megapixels": str(megapixels or "1.0").strip() or "1.0",
         "sampleAtFirst": bool(sample_at_first),
-        "refCollectionId": sample_ref_collection_id or val_collection_id or collection_id,
+        "refCollectionId": val_collection_id or sample_ref_collection_id or "",
         "refAssetIds": [r["id"] for r in refs],
         "refs": refs,
         "pairing": pairing,
@@ -2519,8 +2519,12 @@ def enqueue_job(
         if not col:
             raise KeyError(f"Dataset collection not found: {dataset_id}")
         col_type = (col["dataset_type"] or "t2i").strip()
-        if col_type in {"t2i_val", "i2i_val"}:
-            raise ValueError("验证集不能作为训练集推送，请选择 T2I/I2I 训练集")
+        if col_type == "i2i_val":
+            raise ValueError("I2I 验证集不能作为训练集推送，请选择 I2I 训练集")
+        if col_type == "t2i_val":
+            raise ValueError(
+                "t2i_val 是只读遗留类型，不能作为训练集推送；T2I 采样提示词请在训练配置中直接填写"
+            )
         srv = _pick_training_server(conn, server_id)
 
         trigger = str(col["trigger_word"] or "").strip()
@@ -2535,22 +2539,13 @@ def enqueue_job(
         effective_lora = (lora_name or "").strip() or _ascii_slug(col["name"])
         effective_target_lora = (target_lora or "").strip()
 
-        resolved_val_id = (val_collection_id or "").strip() or None
-        explicit_ref_ids = [str(x).strip() for x in (sample_ref_asset_ids or []) if str(x).strip()]
-        if not resolved_val_id and sample_ref_collection_id and not explicit_ref_ids:
-            cand_val = conn.execute(
-                "SELECT id, dataset_type FROM collections WHERE id = ? AND trashed = 0",
-                (sample_ref_collection_id,),
-            ).fetchone()
-            if cand_val and (cand_val["dataset_type"] or "") in {"t2i_val", "i2i_val"}:
-                resolved_val_id = cand_val["id"]
-
+        resolved_val_id: str | None = None
         val_name = ""
         val_type = ""
         extra_warnings: list[str] = []
-        resolved_ref_ids = list(explicit_ref_ids)
+        resolved_ref_ids: list[str] = []
         resolved_pairing = sample_pairing
-        resolved_ref_col_id = sample_ref_collection_id
+        resolved_ref_col_id: str | None = None
 
         fallback_prompt = (
             f"{trigger}, transform this image in {trigger} style"
@@ -2567,74 +2562,123 @@ def enqueue_job(
                 fallback_prompt = first_inst
 
         clean_prompts: list[str] = []
-        if resolved_val_id:
-            val_col = conn.execute(
-                "SELECT * FROM collections WHERE id = ? AND trashed = 0",
-                (resolved_val_id,),
-            ).fetchone()
-            if not val_col:
-                raise KeyError(f"Validation collection not found: {resolved_val_id}")
-            val_name = str(val_col["name"] or "")
-            val_type = str(val_col["dataset_type"] or "t2i_val")
-            resolved_ref_col_id = resolved_val_id
+        if effective_train_mode == "i2i":
+            resolved_val_id = (val_collection_id or "").strip() or None
+            explicit_ref_ids = [
+                str(x).strip()
+                for x in (sample_ref_asset_ids or [])
+                if str(x).strip()
+            ]
+            resolved_ref_ids = list(explicit_ref_ids)
+            resolved_ref_col_id = (sample_ref_collection_id or "").strip() or None
+            if not resolved_val_id and resolved_ref_col_id and not explicit_ref_ids:
+                cand_val = conn.execute(
+                    "SELECT id, dataset_type FROM collections WHERE id = ? AND trashed = 0",
+                    (resolved_ref_col_id,),
+                ).fetchone()
+                if cand_val and (cand_val["dataset_type"] or "") == "i2i_val":
+                    resolved_val_id = str(cand_val["id"])
+                elif cand_val:
+                    resolved_ref_col_id = None
 
-            val_col_ids = get_effective_collection_ids(conn, resolved_val_id, include_sources=True)
-            placeholders = ",".join("?" for _ in val_col_ids)
-            val_assets = conn.execute(
-                f"""
-                SELECT id, title, caption, current_path
-                FROM assets
-                WHERE trashed = 0 AND kind = 'image' AND collection_id IN ({placeholders})
-                ORDER BY created_at ASC, id ASC
-                """,
-                val_col_ids,
-            ).fetchall()
-
-            if val_type == "i2i_val":
-                if not resolved_ref_ids:
-                    resolved_ref_ids = [str(r["id"]) for r in val_assets]
-                resolved_pairing = "one_to_one"
-                if val_assets:
-                    for r in val_assets:
-                        raw_cap = str(r["caption"] or "").strip()
-                        if raw_cap:
-                            clean_prompts.append(ensure_trigger(raw_cap, trigger))
-                        else:
-                            extra_warnings.append(
-                                f"验证图“{r['title']}”未配置提示词，已回退默认提示词"
-                            )
-                            clean_prompts.append(ensure_trigger(fallback_prompt, trigger))
+            if resolved_val_id:
+                val_col = conn.execute(
+                    "SELECT * FROM collections WHERE id = ? AND trashed = 0",
+                    (resolved_val_id,),
+                ).fetchone()
+                if not val_col:
+                    raise KeyError(f"Validation collection not found: {resolved_val_id}")
+                candidate_type = str(val_col["dataset_type"] or "").strip()
+                if candidate_type == "annotation":
+                    raise ValueError("标注数据集不能作为训练验证集")
+                if candidate_type == "i2i_val":
+                    val_name = str(val_col["name"] or "")
+                    val_type = "i2i_val"
+                    resolved_ref_col_id = resolved_val_id
+                    val_col_ids = get_effective_collection_ids(
+                        conn, resolved_val_id, include_sources=True
+                    )
+                    placeholders = ",".join("?" for _ in val_col_ids)
+                    val_assets = conn.execute(
+                        f"""
+                        SELECT id, title, caption, current_path
+                        FROM assets
+                        WHERE trashed = 0 AND kind = 'image' AND collection_id IN ({placeholders})
+                        ORDER BY created_at ASC, id ASC
+                        """,
+                        val_col_ids,
+                    ).fetchall()
+                    if not resolved_ref_ids:
+                        resolved_ref_ids = [str(r["id"]) for r in val_assets]
+                    resolved_pairing = "one_to_one"
+                    if val_assets:
+                        for r in val_assets:
+                            raw_cap = str(r["caption"] or "").strip()
+                            if raw_cap:
+                                clean_prompts.append(ensure_trigger(raw_cap, trigger))
+                            else:
+                                extra_warnings.append(
+                                    f"验证图“{r['title']}”未配置提示词，已回退默认提示词"
+                                )
+                                clean_prompts.append(
+                                    ensure_trigger(fallback_prompt, trigger)
+                                )
+                    else:
+                        extra_warnings.append(
+                            f"I2I 验证集“{val_name}”暂无图片，将使用默认采样"
+                        )
+                        clean_prompts = [ensure_trigger(fallback_prompt, trigger)]
                 else:
-                    extra_warnings.append(f"验证集“{val_name}”暂无图片，将使用默认采样")
-                    clean_prompts = [ensure_trigger(fallback_prompt, trigger)]
-            else:
-                resolved_ref_ids = []
-                for r in val_assets:
-                    raw_cap = str(r["caption"] or "").strip()
-                    if raw_cap:
-                        clean_prompts.append(ensure_trigger(raw_cap, trigger))
-                if not clean_prompts:
-                    extra_warnings.append(f"验证集“{val_name}”暂无可用提示词，将使用默认采样")
-                    clean_prompts = [ensure_trigger(fallback_prompt, trigger)]
-        else:
-            raw_prompts = normalise_prompts(sample_prompts)
-            if not raw_prompts:
-                if effective_train_mode == "i2i":
+                    extra_warnings.append(
+                        f"已忽略非 I2I 验证集“{val_col['name']}”（{candidate_type or '未知类型'}）"
+                    )
+                    resolved_val_id = None
+
+            if not clean_prompts:
+                raw_prompts = normalise_prompts(sample_prompts)
+                if not raw_prompts:
                     resolved_pairs = resolve_i2i_pair_rows(conn, dataset_id)
                     raw_prompts = [
                         str(p["instruction"]).strip()
                         for p in resolved_pairs
                         if str(p["instruction"] or "").strip()
                     ][:4]
-                else:
-                    resolved_assets = resolve_dataset_asset_rows(
-                        conn, dataset_id, kind="image"
-                    )
-                    raw_prompts = [
-                        str(r["caption"]).strip()
-                        for r in resolved_assets
-                        if str(r["caption"] or "").strip()
-                    ][:4]
+                clean_prompts = [
+                    ensure_trigger(p, trigger) for p in raw_prompts if p.strip()
+                ]
+                if not clean_prompts:
+                    clean_prompts = [ensure_trigger(fallback_prompt, trigger)]
+        else:
+            for candidate_id in {
+                (val_collection_id or "").strip(),
+                (sample_ref_collection_id or "").strip(),
+            }:
+                if not candidate_id:
+                    continue
+                candidate = conn.execute(
+                    "SELECT dataset_type FROM collections WHERE id = ? AND trashed = 0",
+                    (candidate_id,),
+                ).fetchone()
+                if candidate and (candidate["dataset_type"] or "") == "annotation":
+                    raise ValueError("标注数据集不能作为训练验证集或采样参考集")
+            if (
+                (val_collection_id or "").strip()
+                or (sample_ref_collection_id or "").strip()
+                or (sample_ref_asset_ids or [])
+            ):
+                extra_warnings.append(
+                    "T2I 采样只使用纯文本提示词，已忽略图像验证集/参考图配置"
+                )
+            raw_prompts = normalise_prompts(sample_prompts)
+            if not raw_prompts:
+                resolved_assets = resolve_dataset_asset_rows(
+                    conn, dataset_id, kind="image"
+                )
+                raw_prompts = [
+                    str(r["caption"]).strip()
+                    for r in resolved_assets
+                    if str(r["caption"] or "").strip()
+                ][:4]
             clean_prompts = [ensure_trigger(p, trigger) for p in raw_prompts if p.strip()]
             if not clean_prompts:
                 clean_prompts = [ensure_trigger(fallback_prompt, trigger)]

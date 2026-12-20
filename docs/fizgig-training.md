@@ -157,6 +157,18 @@ Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，�
   `dataset_uploaded: {files, bytes, dataset_files, dataset_bytes, control_files, control_bytes}`；
   `files`/`bytes` 是本次实际打包的图片数与 zip 字节数。内容未变时 `dataset_uploaded` 为 `null`。
 
+## T2I 与 I2I 验证采样
+
+- **T2I**：Studio 训练配置直接填写多行纯文本提示词，每行一条，写入 `samplePrompts`；
+  不需要创建或选择图像验证集。留空时沿用训练集图片打标自动生成采样提示词。
+  T2I 后端只解析 `samplePrompts` 或自动采样，不读取验证集图片，也不因 `valCollectionId` 缺失报错；
+  即使旧调用方仍传入 `valCollectionId`，T2I 也会忽略它。
+- **I2I**：继续使用 `i2i_val` 集合；每张参考图的 caption/编辑指令与参考图一一对应，
+  通过 `valCollectionId` 关联后进入训练采样。
+- `dataset_type="t2i_val"` 已从可创建/可编辑类型中移除；旧记录保留只读，仍可读取和导出，
+  但不会出现在新建入口，也不会被 UI 或训练流程当作 T2I 验证集。若旧调用方把旧 `t2i_val`
+  记录传给 I2I 的 `valCollectionId`，也会被忽略并回退到训练对指令/默认采样。
+
 ## 多参考图采样
 
 `studio_train_enqueue` 可以把多张参考图各自配一条 prompt 送入 Fizgig：

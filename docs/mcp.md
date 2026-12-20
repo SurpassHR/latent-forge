@@ -132,9 +132,9 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 
 | 工具 | 作用 |
 |---|---|
-| `studio_list_collections` | 列出工作区集合（含资产数、I2I 配对数、`triggerWord`、`scheme`、`captionMode`），支持过滤回收站与类型 |
-| `studio_create_collection` | 创建 T2I 或 I2I 集合；T2I 可传 `asset_ids` 直接从选中素材建集 |
-| `studio_update_collection` | 更新集合名称、父集合、`dataset_type` (`t2i`/`i2i`)、`trigger_word`、`scheme`、`caption_mode` 或收藏状态 |
+| `studio_list_collections` | 列出工作区集合（含资产数、I2I 配对数、`triggerWord`、`scheme`、`captionMode`），支持过滤回收站与 `normal`/`t2i`/`i2i`/`i2i_val`/`annotation` 类型 |
+| `studio_create_collection` | 创建 `normal` / `t2i` / `i2i` / `i2i_val` / `annotation` 集合；T2I 可传 `asset_ids` 直接从选中素材建集；拒绝已移除的 `t2i_val` |
+| `studio_update_collection` | 更新集合名称、父集合、`dataset_type` (`t2i`/`i2i`/`i2i_val`/`annotation`)、`trigger_word`、`scheme`、`caption_mode` 或收藏状态；拒绝更新为 `t2i_val` |
 | `studio_delete_collection` | 软删除集合及其子集合（`trashed=1`，资产回到未归类库） |
 | `studio_transfer_collection` | 跨集合批量复制（带 SHA-256 去重）或移动全部素材，可选包含子集合 |
 | `studio_export_collection` | 按 [AGENTS.md](../AGENTS.md) 规范导出集合 ZIP + sidecar `.manifest.json`（T2I 扁平导出；I2I 导出 `start/` + `end/`） |
@@ -181,6 +181,11 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_train_approve_test` | 用户查看 0.25 MP 测试样例并明确确认后（必须传 `confirm_user_approval=true`）推进正式训练 |
 | `studio_train_continue` | 为已有训练任务追加 `extra_epochs` 继续训练 |
 | `studio_train_control` | 控制队列任务：`action="stop"`（停止）/ `"retry"`（重新入队）/ `"delete"`（删除） |
+
+`dataset_type="t2i_val"` 已移除：创建、更新和按该类型过滤都会被拒绝；未过滤的
+`studio_list_collections` 仍会返回旧记录，但训练流程不会把它当作 T2I 验证集。
+T2I 采样直接使用 `sample_prompts`（每行一条，留空按训练集打标自动采样），无需图像验证集；
+I2I 才通过 `val_collection_id` 关联 `i2i_val` 集合及其逐图编辑指令。
 
 #### 离线资产导入工作区桥接
 

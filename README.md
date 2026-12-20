@@ -25,6 +25,8 @@
   导入 kohya 成对目录或 `.zip`、继续审核、恢复组装与删除。
   每个项目和数据集卡片都有「数据集配置」，可修改名称与触发词；重命名会同步移动原始/组装目录，
   修改触发词会重写训练 caption，并更新训练队列与工作流里的采样 prompt。
+  T2I 采样验证已改为训练配置里的纯文本提示词，不再提供 `t2i_val` 数据集类型或入口；
+  旧 `t2i_val` 记录保留只读，不会被当作 T2I 验证集。
   每个数据集还可选 **scheme**：动漫角色 / 真人 / 画风 / 景色。它不改变分辨率，
   而是决定 caption 省略什么、触发词是否有效、建议张数、步数公式与起始 rank；
   preflight.md 会检查角色 caption 的外貌泄露与风格 caption 的媒介泄露。
@@ -71,6 +73,9 @@
   Fizgig 会为每条 prompt 生成预览图。入队只给采样 prompt 加显式声明的 trigger
   （`dataset_info.json` / `job.json` / `t2i.json` / `i2i.json`），没有显式 trigger 时
   保留调用方给的 prompt，不会把数据集第一条 caption 或 `.txt` 追加进去。
+  T2I 训练配置直接填写多行纯文本采样提示词（`samplePrompts`，每行一条），不需要创建或选择
+  图像验证集；留空时按训练集图片打标自动采样。I2I 继续使用 `i2i_val` 图像验证集，
+  每张参考图配置编辑指令，训练采样时一一对应。
   入队可用 `train_mode=auto|t2i|i2i` 与 `control_dataset` 明确训练类型；`auto` 会读取
   `dataset_info.json` 的 `type: i2i` / `control_dir`，i2i 控制集优先用已记录的
   `control_dataset`，其次才用 `<name>_start`。

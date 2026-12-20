@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### T2I 纯文本采样验证与 `t2i_val` 移除
+
+- 从数据集类型选项、前端类型/排序/徽章/合并兼容、HTTP API schema、SQLite 新写入校验和 MCP 工具中移除 `t2i_val`；`i2i_val` 与 `annotation` 保持不变。
+- T2I 训练配置新增多行纯文本采样提示词输入，直接绑定 `samplePrompts`（每行一条），无需创建或选择图像验证集；留空继续按训练集打标自动采样。I2I 继续使用 `i2i_val` 集合与逐图编辑指令。
+- 旧 `dataset_type='t2i_val'` 记录保留只读兼容：仍可读取/导出，数据库触发器与 API/MCP 拒绝新建或更新为 `t2i_val`；T2I 训练忽略其作为验证集且不读取其图片，旧队列任务也不会再显示为 T2I 验证集。
+- 新增 `tests/test_t2i_validation_prompts.py`，覆盖创建/更新拒绝、T2I 纯文本入队、I2I 验证集、旧 `t2i_val` 兼容和 annotation 回归；同步更新 README、`docs/fizgig-training.md` 与 `docs/mcp.md`。
+
 ### 隐私检测标注数据集
 
 - 新增独立数据集类型 `dataset_type="annotation"`（显示「标注数据集」），同步前端类型/排序、SQLite 建表与旧库兼容迁移、MCP 类型校验；旧类型行为保持不变。

@@ -28,7 +28,7 @@ export type ImageModelId = 'flux-dev' | 'sdxl-base';
 export type VideoModelId = 'wan-2.1';
 export type ThinkingLevel = 'low' | 'medium' | 'high';
 
-export type DatasetType = 'normal' | 't2i' | 't2i_val' | 'i2i' | 'i2i_val' | 'annotation';
+export type DatasetType = 'normal' | 't2i' | 'i2i' | 'i2i_val' | 'annotation';
 
 export interface DatasetTypeMeta {
   type: DatasetType;
@@ -58,15 +58,6 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     isTrainable: true,
     baseMode: 't2i',
     description: '用于文生图 LoRA 训练的图片与打标文本集合',
-  },
-  {
-    type: 't2i_val',
-    label: 'T2I 验证集',
-    shortLabel: 'T2I 验证',
-    isValidation: true,
-    isTrainable: false,
-    baseMode: 't2i',
-    description: '配置 T2I 采样测试提示词，推送文生图训练时作为验证集选用',
   },
   {
     type: 'i2i',

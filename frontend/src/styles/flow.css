@@ -721,11 +721,6 @@ button:disabled {
   color: #a8c7fa;
 }
 
-.collection-type-badge.type-t2i_val {
-  border-color: rgba(192, 132, 252, 0.42);
-  color: #d8b4fe;
-}
-
 .collection-type-badge.type-i2i {
   border-color: rgba(52, 211, 153, 0.42);
   color: #34d399;
@@ -754,11 +749,6 @@ button:disabled {
 .sidebar-dataset-badge.type-t2i {
   background: rgba(168, 199, 250, 0.14);
   color: #a8c7fa;
-}
-
-.sidebar-dataset-badge.type-t2i_val {
-  background: rgba(192, 132, 252, 0.16);
-  color: #d8b4fe;
 }
 
 .sidebar-dataset-badge.type-i2i {
@@ -3815,11 +3805,6 @@ button:disabled {
   color: #a8c7fa;
 }
 
-.transfer-badge.type-t2i_val {
-  background: rgba(192, 132, 252, 0.16);
-  color: #d8b4fe;
-}
-
 .transfer-badge.type-i2i_val {
   background: rgba(251, 191, 36, 0.18);
   color: #fbbf24;
@@ -4173,6 +4158,35 @@ button:disabled {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.sample-prompts-textarea {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #131314;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.sample-prompts-textarea:focus {
+  border-color: var(--mat-sys-primary);
+}
+
+.sample-prompts-textarea::placeholder {
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.sample-test-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.55);
 }
 
 .train-preset-panel {

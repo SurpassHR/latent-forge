@@ -925,14 +925,16 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             }
 
         @tool("列出工作区集合（含资产数、I2I 配对数、trigger/scheme/captionMode）；"
-              "可按 include_trashed 与 dataset_type (normal|t2i|t2i_val|i2i|i2i_val|annotation) 过滤。")
+              "可按 include_trashed 与 dataset_type (normal|t2i|i2i|i2i_val|annotation) 过滤；"
+              "只读遗留 t2i_val 记录会在未过滤列表中返回，但不能按 t2i_val 过滤或新建。")
         def studio_list_collections(
             include_trashed: bool = False, dataset_type: str = ""
         ) -> dict:
-            valid_types = {"normal", "t2i", "t2i_val", "i2i", "i2i_val", "annotation"}
+            valid_types = {"normal", "t2i", "i2i", "i2i_val", "annotation"}
             if dataset_type and dataset_type not in valid_types:
                 raise ValueError(
-                    "dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val / annotation"
+                    "dataset_type 只能是 normal / t2i / i2i / i2i_val / annotation；"
+                    "t2i_val 已移除，不能再过滤或新建"
                 )
             ws = client.workspace()
             collections = ws.get("collections") or []
@@ -952,8 +954,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 })
             return {"count": len(items), "collections": items}
 
-        @tool("创建集合（支持 dataset_type=normal|t2i|t2i_val|i2i|i2i_val|annotation 与 parent_id）；"
+        @tool("创建集合（支持 dataset_type=normal|t2i|i2i|i2i_val|annotation 与 parent_id）；"
               "非 i2i 训练集可同时传 asset_ids 直接从选中资产建集。"
+              "t2i_val 已移除；T2I 采样验证使用训练配置里的纯文本 sample_prompts。"
               "标注数据集不能通过 asset_ids 创建，需由标注数据集接口从检测结果创建。")
         def studio_create_collection(
             name: str,
@@ -962,10 +965,11 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             asset_ids: list[str] | None = None,
         ) -> dict:
             if dataset_type not in {
-                "normal", "t2i", "t2i_val", "i2i", "i2i_val", "annotation"
+                "normal", "t2i", "i2i", "i2i_val", "annotation"
             }:
                 raise ValueError(
-                    "dataset_type 只能是 normal / t2i / t2i_val / i2i / i2i_val / annotation"
+                    "dataset_type 只能是 normal / t2i / i2i / i2i_val / annotation；"
+                    "t2i_val 已移除，T2I 采样请使用 sample_prompts 纯文本提示词"
                 )
             if asset_ids:
                 if dataset_type == "annotation":
@@ -988,7 +992,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 "datasetType": dataset_type,
             })
 
-        @tool("更新集合名称、父集合、dataset_type (t2i|t2i_val|i2i|i2i_val|annotation)、trigger_word、scheme、"
+        @tool("更新集合名称、父集合、dataset_type (t2i|i2i|i2i_val|annotation)、trigger_word、scheme、"
               "caption_mode (long|short|tags) 或 favorite。")
         def studio_update_collection(
             collection_id: str,
@@ -1001,10 +1005,11 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             favorite: bool | None = None,
         ) -> dict:
             if dataset_type is not None and dataset_type not in {
-                "t2i", "t2i_val", "i2i", "i2i_val", "annotation"
+                "t2i", "i2i", "i2i_val", "annotation"
             }:
                 raise ValueError(
-                    "dataset_type 只能是 t2i / t2i_val / i2i / i2i_val / annotation"
+                    "dataset_type 只能是 t2i / i2i / i2i_val / annotation；"
+                    "t2i_val 已移除，不能再更新为该类型"
                 )
             if scheme is not None and scheme not in {
                 "anime_character", "real_person", "style", "scenery"
@@ -1413,7 +1418,9 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             return {"count": len(jobs), "jobs": jobs}
 
         @tool("打包集合（含 I2I start/end 自动校验）并推入训练队列。"
-              "支持传 val_collection_id 关联 T2I/I2I 验证集；server_id 留空时自动选择当前激活的 Fizgig/Modal 节点。")
+              "T2I 使用 sample_prompts 纯文本提示词（每行一条，留空按训练集打标自动采样）；"
+              "I2I 可传 val_collection_id 关联 i2i_val 图像验证集。"
+              "server_id 留空时自动选择当前激活的 Fizgig/Modal 节点。")
         def studio_train_enqueue(
             dataset_id: str,
             server_id: str = "",

@@ -47,7 +47,7 @@ def compatible_source_types(target_dataset_type: str) -> set[str]:
         return set()
     if dtype == "i2i":
         return {"i2i"}
-    if dtype in {"t2i", "t2i_val"}:
+    if dtype == "t2i":
         return {"normal", "t2i"}
     if dtype == "i2i_val":
         return {"normal", "i2i_val"}

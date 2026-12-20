@@ -17,7 +17,6 @@ _INITIALIZED_PATH: str | None = None
 DATASET_TYPES: tuple[str, ...] = (
     "normal",
     "t2i",
-    "t2i_val",
     "i2i",
     "i2i_val",
     "annotation",
@@ -26,6 +25,10 @@ DATASET_TYPES: tuple[str, ...] = (
 
 def normalize_dataset_type(value: Any, *, default: str = "normal") -> str:
     text = str(value or "").strip() or default
+    if text == "t2i_val":
+        raise ValueError(
+            "t2i_val 已移除，不能再新建或更新；T2I 采样请直接使用 samplePrompts 纯文本提示词"
+        )
     if text not in DATASET_TYPES:
         allowed = " / ".join(DATASET_TYPES)
         raise ValueError(f"dataset_type 只能是 {allowed}")
@@ -316,6 +319,23 @@ def init_db(*, force: bool = False) -> None:
                 WHEN NEW.dataset_type NOT IN ('normal', 't2i', 't2i_val', 'i2i', 'i2i_val', 'annotation')
                 BEGIN
                     SELECT RAISE(ABORT, 'invalid dataset_type');
+                END;
+
+                DROP TRIGGER IF EXISTS trg_collections_reject_legacy_t2i_val_insert;
+                DROP TRIGGER IF EXISTS trg_collections_reject_legacy_t2i_val_update;
+
+                CREATE TRIGGER trg_collections_reject_legacy_t2i_val_insert
+                BEFORE INSERT ON collections
+                WHEN NEW.dataset_type = 't2i_val'
+                BEGIN
+                    SELECT RAISE(ABORT, 'dataset_type t2i_val is read-only legacy');
+                END;
+
+                CREATE TRIGGER trg_collections_reject_legacy_t2i_val_update
+                BEFORE UPDATE OF dataset_type ON collections
+                WHEN NEW.dataset_type = 't2i_val'
+                BEGIN
+                    SELECT RAISE(ABORT, 'dataset_type t2i_val is read-only legacy');
                 END;
                 """
             )
@@ -1050,9 +1070,29 @@ def serialize_training_job(
         collection_names.get(dataset_id) if collection_names else None
     ) or snapshot_name
     if collection_names:
-        val_id = str(
-            sample_cfg.get("valCollectionId") or sample_cfg.get("refCollectionId") or ""
-        ).strip()
+        if str(sample_cfg.get("valCollectionType") or "").strip() == "t2i_val":
+            sample_cfg = {
+                **{
+                    key: value
+                    for key, value in sample_cfg.items()
+                    if key
+                    not in {
+                        "valCollectionId",
+                        "valCollectionName",
+                        "valCollectionType",
+                        "refCollectionId",
+                        "refAssetIds",
+                        "refs",
+                    }
+                },
+                "valCollectionId": None,
+                "valCollectionName": "",
+                "valCollectionType": "",
+                "refCollectionId": "",
+                "refAssetIds": [],
+                "refs": [],
+            }
+        val_id = str(sample_cfg.get("valCollectionId") or "").strip()
         if val_id and val_id in collection_names:
             sample_cfg = {**sample_cfg, "valCollectionName": collection_names[val_id]}
     system_stats = (

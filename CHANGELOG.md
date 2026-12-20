@@ -12,11 +12,13 @@
 ### 隐私检测标注数据集
 
 - 新增独立数据集类型 `dataset_type="annotation"`（显示「标注数据集」），同步前端类型/排序、SQLite 建表与旧库兼容迁移、MCP 类型校验；旧类型行为保持不变。
-- 新增 `annotation_datasets` / `annotation_assets` / `annotations` 表与 `/api/annotation-datasets` API：从检测结果创建独立集合，保存源图稳定引用（不重编码、不覆盖原数据集），支持一图多标注及标注读取、新增、编辑、删除和数据集列表。
-- 标注记录包含 `collection_id`、`asset_id`、`label`、归一化 `bbox`/`seg` 几何、`confidence`、`model`、`sourceRun`、`reviewed`、创建/更新时间；`bbox` 使用 `x,y,w,h`，`seg` 使用 `[[x,y],...]`，统一 `normalized-v1` 坐标约定。
+- 新增 `annotation_datasets` / `annotation_assets` / `annotations` 表与 `/api/annotation-datasets` API：从检测结果创建独立集合；`annotation_assets` 只保存 `collection_id -> source_asset_id` 链接与源图哈希/尺寸，不再为源图新建 `assets` 记录，也不复制或硬链接图片。
+- 标注文件成为持久化来源：写入 `<data_dir>/annotations/<collection_id>/dataset.json` 与 `annotations/<annotation_id>.json`，更新写新 revision、删除写 tombstone；使用 ASCII 路径、`.part` 原子发布、校验大小/SHA-256、拒绝覆盖已有文件，并可从文件重建数据库索引。标注文件包含 `sourceAssetId`、`sourceCollectionId`、`imageSha256`、`coordinateSpace`、`label`、归一化 `bbox`/`seg` 几何、`confidence`、`model`/`sourceRun`、`reviewed`。
+- API 解析链接的源资产（图片路径、尺寸、缩略图等）并补充 `storageMode`/`legacy`/`writable`/`linked`/`availability` 等字段；源图被回收、缺失或删除时返回明确 unavailable 状态且保留标注；回收或删除标注数据集不影响源图与源资产。
 - 标注数据集被训练入队（含验证集）、T2I/I2I 合并来源、类型切换和素材移入路径拒绝；前端禁用推送训练入口并展示「标注数据集」不可训练提示。
-- 标注导出遵循归档规范：`data/exports/<slug>_annotation_<YYYYMMDD-HHMMSS>.zip`，先写 `.part` 并校验大小、SHA-256 与 ZIP 完整性后 rename，同名自动追加 `-02` 不覆盖；ZIP 内 `images/NNNN.*` 与 `annotations/NNNN.json` 成对并可重建，sidecar manifest 记录 schema、带时区时间、来源、模型信息、坐标约定、归档与逐文件哈希。
-- 新增 `tests/test_annotation_dataset.py`，覆盖类型兼容、CRUD、导出 manifest/哈希/不覆盖、训练与合并拒绝、旧 DB 迁移；同步更新 README 与 `docs/plugins.md`。
+- 标注导出默认只导出标注文件与源图引用/哈希，不复制图像；显式 `includeImages: true` 才携带源图并在 manifest 中标记 `includeImages`/`layout`/`embeddedImageCount`。导出遵循归档规范：`data/exports/<slug>_annotation_<YYYYMMDD-HHMMSS>.zip`，先写 `.part` 并校验大小、SHA-256 与 ZIP 完整性后 rename，同名自动追加 `-02` 不覆盖；sidecar manifest 记录 schema、带时区时间、来源、模型信息、坐标约定、归档与逐文件哈希。
+- 旧版克隆资产的标注数据集保留 `annotation_assets_legacy` 并以 `legacy-cloned` 只读兼容；提供 `POST /api/annotation-datasets/migrate?dryRun=true|false` 迁移，保留源图与克隆资产、不覆盖已有文件。
+- 新增/更新 `tests/test_annotation_dataset.py`，覆盖无新增 assets、无图片复制、标注文件重建与不可覆盖、源图回收/缺失/删除行为、导出 manifest/哈希、显式携带图像、旧数据只读兼容与 dry-run 迁移；同步更新 README 与 `docs/annotation-datasets.md`。
 
 ### 隐私部位检测后端
 

@@ -263,7 +263,8 @@ def init_db(*, force: bool = False) -> None:
                     source_collection_id TEXT,
                     model TEXT NOT NULL DEFAULT '',
                     source_run TEXT NOT NULL DEFAULT '',
-                    coordinate_space TEXT NOT NULL DEFAULT 'normalized',
+                    coordinate_space TEXT NOT NULL DEFAULT 'normalized-v1',
+                    storage_mode TEXT NOT NULL DEFAULT 'linked',
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER,
                     FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
@@ -271,23 +272,20 @@ def init_db(*, force: bool = False) -> None:
 
                 CREATE TABLE IF NOT EXISTS annotation_assets (
                     collection_id TEXT NOT NULL,
-                    asset_id TEXT NOT NULL,
                     source_asset_id TEXT NOT NULL,
                     source_collection_id TEXT,
                     source_sha256 TEXT NOT NULL DEFAULT '',
-                    image_path TEXT NOT NULL,
                     width INTEGER,
                     height INTEGER,
                     created_at INTEGER NOT NULL,
-                    PRIMARY KEY (collection_id, asset_id),
-                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
-                    FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+                    PRIMARY KEY (collection_id, source_asset_id),
+                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS annotations (
                     id TEXT PRIMARY KEY,
                     collection_id TEXT NOT NULL,
-                    asset_id TEXT NOT NULL,
+                    asset_id TEXT NOT NULL DEFAULT '',
                     source_asset_id TEXT NOT NULL DEFAULT '',
                     label TEXT NOT NULL,
                     geometry_kind TEXT NOT NULL CHECK (geometry_kind IN ('seg', 'bbox')),
@@ -298,14 +296,8 @@ def init_db(*, force: bool = False) -> None:
                     reviewed INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
-                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
-                    FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
                 );
-
-                CREATE INDEX IF NOT EXISTS idx_annotations_collection_asset
-                    ON annotations(collection_id, asset_id);
-                CREATE INDEX IF NOT EXISTS idx_annotation_assets_collection
-                    ON annotation_assets(collection_id);
 
                 CREATE TRIGGER IF NOT EXISTS trg_collections_dataset_type_insert
                 BEFORE INSERT ON collections
@@ -340,6 +332,7 @@ def init_db(*, force: bool = False) -> None:
                 """
             )
             _migrate_i2i_pairs_shared_end(conn)
+            _migrate_annotation_schema(conn)
             col_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(collections)").fetchall()
@@ -562,6 +555,206 @@ def _migrate_i2i_pairs_shared_end(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys=ON")
 
 
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, name: str) -> list[str]:
+    if not _table_exists(conn, name):
+        return []
+    return [str(row["name"]) for row in conn.execute(f"PRAGMA table_info({name})").fetchall()]
+
+
+def _migrate_annotation_schema(conn: sqlite3.Connection) -> None:
+    """Move annotation links off cloned assets while preserving legacy data.
+
+    Legacy annotation datasets cloned rows into ``assets`` and kept the clone id
+    in ``annotation_assets.asset_id``. New datasets only store a link to the
+    source asset. Existing rows are copied to the new link table and the old
+    table is retained as ``annotation_assets_legacy`` so the old datasets stay
+    readable; they are marked ``legacy-cloned`` and remain read-only until the
+    explicit dry-run migration is executed.
+    """
+    ds_cols = _table_columns(conn, "annotation_datasets")
+    if ds_cols and "storage_mode" not in ds_cols:
+        conn.execute(
+            "ALTER TABLE annotation_datasets "
+            "ADD COLUMN storage_mode TEXT NOT NULL DEFAULT 'linked'"
+        )
+
+    aa_cols = _table_columns(conn, "annotation_assets")
+    legacy_assets = bool(aa_cols and "asset_id" in aa_cols)
+    an_cols = _table_columns(conn, "annotations")
+    annotation_fks = (
+        conn.execute("PRAGMA foreign_key_list(annotations)").fetchall()
+        if an_cols
+        else []
+    )
+    annotations_need_rebuild = bool(
+        an_cols
+        and (
+            "source_asset_id" not in an_cols
+            or any(str(fk["table"]) == "assets" for fk in annotation_fks)
+        )
+    )
+
+    if not legacy_assets and not annotations_need_rebuild:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_annotations_collection_asset "
+            "ON annotations(collection_id, asset_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_annotations_collection_source "
+            "ON annotations(collection_id, source_asset_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_annotation_assets_collection "
+            "ON annotation_assets(collection_id)"
+        )
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if legacy_assets:
+                had_legacy_table = _table_exists(conn, "annotation_assets_legacy")
+                if had_legacy_table:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO annotation_assets_legacy (
+                            collection_id, asset_id, source_asset_id,
+                            source_collection_id, source_sha256, image_path,
+                            width, height, created_at
+                        )
+                        SELECT collection_id, asset_id, source_asset_id,
+                               source_collection_id, source_sha256, image_path,
+                               width, height, created_at
+                        FROM annotation_assets
+                        """
+                    )
+                    conn.execute("DROP TABLE annotation_assets")
+                else:
+                    conn.execute(
+                        "ALTER TABLE annotation_assets RENAME TO annotation_assets_legacy"
+                    )
+                conn.execute(
+                    """
+                    CREATE TABLE annotation_assets (
+                        collection_id TEXT NOT NULL,
+                        source_asset_id TEXT NOT NULL,
+                        source_collection_id TEXT,
+                        source_sha256 TEXT NOT NULL DEFAULT '',
+                        width INTEGER,
+                        height INTEGER,
+                        created_at INTEGER NOT NULL,
+                        PRIMARY KEY (collection_id, source_asset_id),
+                        FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO annotation_assets (
+                        collection_id, source_asset_id, source_collection_id,
+                        source_sha256, width, height, created_at
+                    )
+                    SELECT collection_id, source_asset_id, source_collection_id,
+                           source_sha256, width, height, created_at
+                    FROM annotation_assets_legacy
+                    """
+                )
+                conn.execute(
+                    "UPDATE annotation_datasets SET storage_mode = 'legacy-cloned'"
+                )
+
+            if annotations_need_rebuild:
+                conn.execute(
+                    """
+                    CREATE TABLE annotations_migrated (
+                        id TEXT PRIMARY KEY,
+                        collection_id TEXT NOT NULL,
+                        asset_id TEXT NOT NULL DEFAULT '',
+                        source_asset_id TEXT NOT NULL DEFAULT '',
+                        label TEXT NOT NULL,
+                        geometry_kind TEXT NOT NULL CHECK (geometry_kind IN ('seg', 'bbox')),
+                        geometry_json TEXT NOT NULL,
+                        confidence REAL,
+                        model TEXT NOT NULL DEFAULT '',
+                        source_run TEXT NOT NULL DEFAULT '',
+                        reviewed INTEGER NOT NULL DEFAULT 0,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                if _table_exists(conn, "annotation_assets_legacy"):
+                    conn.execute(
+                        """
+                        INSERT INTO annotations_migrated (
+                            id, collection_id, asset_id, source_asset_id, label,
+                            geometry_kind, geometry_json, confidence, model,
+                            source_run, reviewed, created_at, updated_at
+                        )
+                        SELECT n.id, n.collection_id, n.asset_id,
+                               COALESCE(
+                                   NULLIF(n.source_asset_id, ''),
+                                   COALESCE(aa.source_asset_id, '')
+                               ),
+                               n.label, n.geometry_kind, n.geometry_json,
+                               n.confidence, n.model, n.source_run, n.reviewed,
+                               n.created_at, n.updated_at
+                        FROM annotations n
+                        LEFT JOIN annotation_assets_legacy aa
+                          ON aa.collection_id = n.collection_id
+                         AND aa.asset_id = n.asset_id
+                        """
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO annotations_migrated (
+                            id, collection_id, asset_id, source_asset_id, label,
+                            geometry_kind, geometry_json, confidence, model,
+                            source_run, reviewed, created_at, updated_at
+                        )
+                        SELECT id, collection_id, asset_id,
+                               COALESCE(NULLIF(source_asset_id, ''), asset_id),
+                               label, geometry_kind, geometry_json, confidence,
+                               model, source_run, reviewed, created_at, updated_at
+                        FROM annotations
+                        """
+                    )
+                conn.execute("DROP TABLE annotations")
+                conn.execute("ALTER TABLE annotations_migrated RENAME TO annotations")
+
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_annotations_collection_asset "
+                "ON annotations(collection_id, asset_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_annotations_collection_source "
+                "ON annotations(collection_id, source_asset_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_annotation_assets_collection "
+                "ON annotation_assets(collection_id)"
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
 def _seed_defaults_if_empty(conn: sqlite3.Connection) -> None:
     now_ms = int(time.time() * 1000)
 
@@ -679,6 +872,9 @@ def reset_db() -> None:
         init_db()
         with _connect() as conn:
             for tbl in (
+                "annotations",
+                "annotation_assets",
+                "annotation_datasets",
                 "i2i_pairs",
                 "i2i_pool_items",
                 "agent_messages",

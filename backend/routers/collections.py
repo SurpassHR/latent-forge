@@ -23,6 +23,8 @@ from ..events import event_bus
 from ..schemas import (
     AnnotationCreateIn,
     AnnotationDatasetCreateIn,
+    AnnotationExportIn,
+    AnnotationMigrationIn,
     AnnotationPatchIn,
     CollectionCreateIn,
     CollectionExportIn,
@@ -63,8 +65,8 @@ def create_collection(body: CollectionCreateIn) -> dict[str, Any]:
                     """
                     INSERT INTO annotation_datasets (
                         collection_id, source_collection_id, model, source_run,
-                        coordinate_space, created_at, updated_at
-                    ) VALUES (?, NULL, '', '', ?, ?, ?)
+                        coordinate_space, storage_mode, created_at, updated_at
+                    ) VALUES (?, NULL, '', '', ?, 'linked', ?, ?)
                     """,
                     (col_id, annotation_service.COORDINATE_SPACE_ID, now_ms, now_ms),
                 )
@@ -370,7 +372,11 @@ def transfer_collection_assets(
 
 
 @router.post("/collections/{collection_id}/export")
-def export_collection(collection_id: str, body: CollectionExportIn) -> dict[str, Any]:
+def export_collection(
+    collection_id: str,
+    body: CollectionExportIn,
+    includeImages: bool = False,
+) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT dataset_type FROM collections WHERE id = ? AND trashed = 0",
@@ -378,7 +384,10 @@ def export_collection(collection_id: str, body: CollectionExportIn) -> dict[str,
         ).fetchone()
     if row and (row["dataset_type"] or "") == "annotation":
         try:
-            return annotation_service.export_annotation_collection_zip(collection_id)
+            return annotation_service.export_annotation_collection_zip(
+                collection_id,
+                include_images=bool(body.includeImages or includeImages),
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -480,11 +489,34 @@ def delete_annotation(collection_id: str, annotation_id: str) -> dict[str, Any]:
 
 
 @router.post("/annotation-datasets/{collection_id}/export")
-def export_annotation_dataset(collection_id: str) -> dict[str, Any]:
+def export_annotation_dataset(
+    collection_id: str,
+    includeImages: bool = False,
+    body: AnnotationExportIn | None = None,
+) -> dict[str, Any]:
     try:
-        return annotation_service.export_annotation_collection_zip(collection_id)
+        return annotation_service.export_annotation_collection_zip(
+            collection_id,
+            include_images=bool(includeImages or (body and body.includeImages)),
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/annotation-datasets/migrate")
+def migrate_annotation_datasets(
+    dryRun: bool | None = None,
+    body: AnnotationMigrationIn | None = None,
+) -> dict[str, Any]:
+    effective_dry_run = (
+        body.dryRun if body is not None else (True if dryRun is None else dryRun)
+    )
+    try:
+        return annotation_service.migrate_legacy_annotation_datasets(
+            dry_run=effective_dry_run
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

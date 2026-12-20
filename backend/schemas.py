@@ -185,6 +185,15 @@ class CollectionPatchIn(BaseModel):
 
 class CollectionExportIn(BaseModel):
     prependTrigger: bool = True
+    includeImages: bool = False
+
+
+class AnnotationExportIn(BaseModel):
+    includeImages: bool = False
+
+
+class AnnotationMigrationIn(BaseModel):
+    dryRun: bool = True
 
 
 class CollectionTransferIn(BaseModel):

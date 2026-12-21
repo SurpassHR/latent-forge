@@ -1026,6 +1026,12 @@ export function useFlowStore() {
       try {
         const res = await apiClient.patchWorkspace(id, { name: trimmed });
         setWorkspacesState((prev) => prev.map((w) => (w.id === id ? res.workspace : w)));
+        // The registry is the source of truth for workspace summaries, so the
+        // home page card must show the new name too.
+        setWorkspaceSummariesState((prev) =>
+          prev.map((s) => (s.id === id ? { ...s, name: trimmed } : s))
+        );
+        showToast(`工作区已重命名为“${trimmed}”`);
       } catch (err) {
         showToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`);
       }

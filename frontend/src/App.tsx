@@ -619,12 +619,21 @@ export function App() {
           ? activeCollection.name
           : activeWorkspaceName || store.projectTitle;
 
+  // The editable header title shows whatever the current view represents, so
+  // editing it must write back to THAT object: a collection rename, the active
+  // workspace rename, or the project title. It used to always call
+  // setProjectTitle, which only writes the project-title preference — the
+  // workspace registry kept the old name, so the header snapped right back.
   const handleHeaderTitleChange = (val: string) => {
     if (store.route === 'privacy') return;
+    const trimmed = val.trim();
+    if (!trimmed) return;
     if (store.route === 'collection' && activeCollection) {
-      store.renameCollection(activeCollection.id, val);
+      store.renameCollection(activeCollection.id, trimmed);
+    } else if (store.activeWorkspaceId) {
+      void store.renameWorkspace(store.activeWorkspaceId, trimmed);
     } else {
-      store.setProjectTitle(val);
+      store.setProjectTitle(trimmed);
     }
   };
 

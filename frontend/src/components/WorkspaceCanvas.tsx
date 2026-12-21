@@ -8,7 +8,6 @@ import {
   type CollectionSortConfig,
   type CollectionSortField,
   type DragState,
-  type FilterTab,
   type MediaAsset,
   type ResolvedI2IPair,
 } from '../types/flow';
@@ -39,7 +38,6 @@ function annotationAvailabilityLabel(asset: MediaAsset): string {
 
 interface WorkspaceCanvasProps {
   route: 'library' | 'collection';
-  filterTab: FilterTab;
   assets: MediaAsset[];
   allActiveAssets: MediaAsset[];
   collections: CollectionItem[];
@@ -255,7 +253,6 @@ const ValAssetCard: React.FC<ValAssetCardProps> = ({
 
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   route,
-  filterTab,
   assets,
   allActiveAssets,
   collections,

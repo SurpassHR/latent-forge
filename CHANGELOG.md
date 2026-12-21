@@ -13,6 +13,16 @@
   选出代表素材（优先 i2i 配对目标图，其次最新有集合的素材）并返回 `coverAssetId`，只读连接不误写；
   首页对非活动工作区改用 `/media/<id>/thumb?workspaceId=<id>` 取自己的图，活动工作区仍走本地状态解析。
 
+### 移除媒体过滤器胶囊
+
+- 删除顶栏中部的「媒体过滤器」胶囊及其全部功能：搜索框、「所有媒体/图片/上传的内容」分段切换、
+  「高级过滤器」弹层（类型/宽高比/来源与收藏/分辨率/处理状态/排序方式）。
+- 一并清掉失去入口的死状态：`filterTab`/`advancedFilters`（`types`/`orientations`/`origins`/
+  `durations`/`resolutions`/`forgeStates`/`sortBy`）与 `searchOpen`/`searchQuery`；素材固定按
+  `createdAt` 倒序，不再做类型/比例/来源/分辨率/处理状态过滤。
+- 同步删除 `FilterTab`/`SortMode`/`ForgeFilterState`/`AdvancedFilters` 类型与
+  `.filter-capsule*`/`.capsule-search*` 样式（`.filter-divider`、`.segmented-*` 仍在用，保留）。
+
 ### decensor 数据集恢复与补全
 
 - 浏览器验证误删真实数据后，从 `data/raw`、备份与 Hugging Face（`poke7887/decensor_anything_dedup`）

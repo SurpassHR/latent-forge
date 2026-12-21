@@ -10,7 +10,6 @@ import { apiClient, setActiveWorkspaceId, subscribeWorkspaceEvents } from '../se
 import {
   getDatasetTypeMeta,
   type ActiveRoute,
-  type AdvancedFilters,
   type AgentConfig,
   type AgentMessage,
   type AgentSession,
@@ -24,7 +23,6 @@ import {
   type DatasetScheme,
   type DatasetType,
   type EditorSubMode,
-  type FilterTab,
   type I2IPairRef,
   type ImportExecutePayload,
   type MediaAsset,
@@ -176,16 +174,6 @@ export interface ToastItem {
   undo?: () => void;
 }
 
-const DEFAULT_FILTERS: AdvancedFilters = {
-  types: [],
-  orientations: [],
-  origins: [],
-  durations: [],
-  resolutions: [],
-  forgeStates: [],
-  sortBy: 'newest',
-};
-
 const DEFAULT_COLLECTION_SORT: CollectionSortConfig = {
   field: 'updated',
   direction: 'desc',
@@ -315,10 +303,6 @@ interface FlowStoreState {
   libraryTreeExpanded: boolean;
   libraryTreeHeight: number;
   sidebarOrder: SidebarNavItemId[];
-  filterTab: FilterTab;
-  searchOpen: boolean;
-  searchQuery: string;
-  advancedFilters: AdvancedFilters;
   selectedIds: string[];
   promptText: string;
   promptAttachments: string[];
@@ -370,10 +354,6 @@ function createStoreState(): FlowStoreState {
     libraryTreeExpanded: true,
     libraryTreeHeight: 250,
     sidebarOrder: DEFAULT_SIDEBAR_ORDER,
-    filterTab: 'all',
-    searchOpen: false,
-    searchQuery: '',
-    advancedFilters: DEFAULT_FILTERS,
     selectedIds: [],
     promptText: '',
     promptAttachments: [],
@@ -462,10 +442,6 @@ export function useFlowStore() {
     libraryTreeExpanded,
     libraryTreeHeight,
     sidebarOrder,
-    filterTab,
-    searchOpen,
-    searchQuery,
-    advancedFilters,
     selectedIds,
     promptText,
     promptAttachments,
@@ -645,23 +621,6 @@ export function useFlowStore() {
   const setSidebarOrderState = useCallback(
     (v: SidebarNavItemId[] | ((prev: SidebarNavItemId[]) => SidebarNavItemId[])) =>
       setField('sidebarOrder', v),
-    [S]
-  );
-  const setFilterTab = useCallback(
-    (v: FilterTab | ((prev: FilterTab) => FilterTab)) => setField('filterTab', v),
-    [S]
-  );
-  const setSearchOpen = useCallback(
-    (v: boolean | ((prev: boolean) => boolean)) => setField('searchOpen', v),
-    [S]
-  );
-  const setSearchQuery = useCallback(
-    (v: string | ((prev: string) => string)) => setField('searchQuery', v),
-    [S]
-  );
-  const setAdvancedFilters = useCallback(
-    (v: AdvancedFilters | ((prev: AdvancedFilters) => AdvancedFilters)) =>
-      setField('advancedFilters', v),
     [S]
   );
   const setSelectedIds = useCallback(
@@ -2897,20 +2856,10 @@ export function useFlowStore() {
     const filtered = collections.filter((c) => {
       if (c.trashed) return false;
       if (c.parentId !== targetParent) return false;
-      if (filterTab === 'image' || filterTab === 'uploaded') {
-        return false;
-      }
-      if (advancedFilters.types.length > 0 && !advancedFilters.types.includes('collection')) {
-        return false;
-      }
-      if (advancedFilters.origins.includes('favorite') && !c.favorite) return false;
-      if (searchQuery.trim() && !c.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) {
-        return false;
-      }
       return true;
     });
     return sortCollections(filtered);
-  }, [route, activeCollectionId, collections, filterTab, advancedFilters, searchQuery, sortCollections]);
+  }, [route, activeCollectionId, collections, sortCollections]);
 
   const visibleAssets = useMemo(() => {
     const activeCol =
@@ -2940,65 +2889,11 @@ export function useFlowStore() {
         return false;
       }
 
-      if (filterTab === 'image' && a.kind !== 'image') return false;
-      if (filterTab === 'uploaded' && a.origin !== 'uploaded') return false;
-
-      if (advancedFilters.types.length > 0) {
-        const matchType =
-          (a.kind === 'image' && advancedFilters.types.includes('image')) ||
-          (a.kind === 'video' && advancedFilters.types.includes('video'));
-        if (!matchType) return false;
-      }
-      if (advancedFilters.orientations.length > 0) {
-        const isLandscape = a.numericRatio > 1.05;
-        const isPortrait = a.numericRatio < 0.95;
-        const matchOrient =
-          (isLandscape && advancedFilters.orientations.includes('landscape')) ||
-          (isPortrait && advancedFilters.orientations.includes('portrait')) ||
-          (!isLandscape && !isPortrait && advancedFilters.orientations.includes('free'));
-        if (!matchOrient) return false;
-      }
-      if (advancedFilters.origins.length > 0) {
-        const matchOrigin =
-          (a.origin === 'generated' && advancedFilters.origins.includes('generated')) ||
-          (a.origin === 'uploaded' && advancedFilters.origins.includes('uploaded')) ||
-          (a.favorite && advancedFilters.origins.includes('favorite'));
-        if (!matchOrigin) return false;
-      }
-      if (advancedFilters.resolutions.length > 0) {
-        if (
-          !a.resolution ||
-          !advancedFilters.resolutions.includes(a.resolution as '720p' | '360p' | '2K' | '1K')
-        ) {
-          return false;
-        }
-      }
-      if (advancedFilters.forgeStates && advancedFilters.forgeStates.length > 0) {
-        const matchesForge = advancedFilters.forgeStates.some((st) => {
-          if (st === 'upscaled') return !!a.upscaled;
-          if (st === 'cropped') return !!a.cropBox;
-          if (st === 'captioned') return a.captionStatus === 'done';
-          if (st === 'uncaptioned') return a.captionStatus !== 'done';
-          return false;
-        });
-        if (!matchesForge) return false;
-      }
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const annotationLabels = (a.annotations || []).map((ann) => ann.label).join(' ');
-        const hay = `${a.title} ${a.prompt || ''} ${a.caption || ''} ${a.model || ''} ${annotationLabels}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
 
     const sorted = [...filtered];
-    if (advancedFilters.sortBy === 'newest') sorted.sort((a, b) => b.createdAt - a.createdAt);
-    else if (advancedFilters.sortBy === 'oldest') sorted.sort((a, b) => a.createdAt - b.createdAt);
-    else if (advancedFilters.sortBy === 'title-asc')
-      sorted.sort((a, b) => a.title.localeCompare(b.title));
-    else if (advancedFilters.sortBy === 'title-desc')
-      sorted.sort((a, b) => b.title.localeCompare(a.title));
+    sorted.sort((a, b) => b.createdAt - a.createdAt);
     return sorted;
   }, [
     annotationDatasets,
@@ -3007,9 +2902,6 @@ export function useFlowStore() {
     route,
     activeCollectionId,
     getResolvedCollectionAssets,
-    filterTab,
-    advancedFilters,
-    searchQuery,
   ]);
 
   const allActiveAssets = useMemo(() => assets.filter((a) => !a.trashed), [assets]);
@@ -3021,13 +2913,8 @@ export function useFlowStore() {
     const col = collections.find((c) => c.id === activeCollectionId);
     if (col?.datasetType !== 'i2i') return [];
     const resolved = getResolvedCollectionPairs(activeCollectionId);
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return resolved;
-    return resolved.filter((p) => {
-      const hay = `${p.pairNumber} ${p.instruction} ${p.startAsset.title} ${p.endAsset.title}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [route, activeCollectionId, collections, getResolvedCollectionPairs, searchQuery]);
+    return resolved;
+  }, [route, activeCollectionId, collections, getResolvedCollectionPairs]);
 
   const resolvedTrainingJobs = useMemo(() => {
     if (trainingJobs.length === 0 || collections.length === 0) return trainingJobs;
@@ -3127,14 +3014,6 @@ export function useFlowStore() {
     setLibraryTreeHeight,
     sidebarOrder,
     setSidebarOrder,
-    filterTab,
-    setFilterTab,
-    searchOpen,
-    setSearchOpen,
-    searchQuery,
-    setSearchQuery,
-    advancedFilters,
-    setAdvancedFilters,
     selectedIds,
     syncSelectionAndAttachments,
     clearSelection,

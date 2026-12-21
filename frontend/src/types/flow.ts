@@ -2,7 +2,6 @@ export type MediaKind = 'image' | 'video';
 export type OriginType = 'generated' | 'uploaded';
 export type ViewMode = 'grid' | 'batch';
 export type GridSize = 'small' | 'medium' | 'large';
-export type FilterTab = 'all' | 'image' | 'uploaded';
 export type ActiveRoute =
   | 'home'
   | 'library'
@@ -17,7 +16,6 @@ export type ActiveRoute =
 export type SidebarNavItemId = 'library' | 'pairing' | 'training' | 'servers';
 export type EditorSubMode = 'view' | 'edit' | 'crop';
 export type CropPreset = '16:9' | '9:16' | '1:1' | '2:3' | '3:4' | 'free';
-export type SortMode = 'newest' | 'oldest' | 'title-asc' | 'title-desc';
 export type CollectionSortField = 'updated' | 'created' | 'name' | 'type' | 'count';
 export type SortDirection = 'asc' | 'desc';
 
@@ -410,7 +408,6 @@ export interface PrivacyDetectionSaveResult {
 
 export type DatasetScheme = 'anime_character' | 'real_person' | 'style' | 'scenery';
 export type CaptionMode = 'long' | 'short' | 'tags';
-export type ForgeFilterState = 'upscaled' | 'cropped' | 'captioned' | 'uncaptioned';
 
 export interface CropBox {
   x: number; // 0..100 percentage
@@ -532,16 +529,6 @@ export interface AppSettings {
   showTileDetails: boolean;
   clearPromptOnSubmit: boolean;
   collectionSort?: CollectionSortConfig;
-}
-
-export interface AdvancedFilters {
-  types: Array<'image' | 'video' | 'collection'>;
-  orientations: Array<'landscape' | 'portrait' | 'free'>;
-  origins: Array<'generated' | 'uploaded' | 'favorite'>;
-  durations: number[]; // seconds e.g. 5, 8, 15
-  resolutions: Array<'720p' | '360p' | '2K' | '1K'>;
-  forgeStates?: ForgeFilterState[];
-  sortBy: SortMode;
 }
 
 export interface PromptSettings {

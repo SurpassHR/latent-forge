@@ -2,29 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import type {
   ActiveRoute,
-  AdvancedFilters,
   AppSettings,
-  FilterTab,
-  ForgeFilterState,
-  SortMode,
 } from '../types/flow';
 
 interface HeaderBarProps {
   route: ActiveRoute;
   title: string;
   isCollectionView: boolean;
-  filterTab: FilterTab;
-  searchOpen: boolean;
-  searchQuery: string;
-  advancedFilters: AdvancedFilters;
-  resultCount: number;
   appSettings: AppSettings;
   onBackOrHome: () => void;
   onTitleChange: (title: string) => void;
-  onFilterTabChange: (tab: FilterTab) => void;
-  onSearchToggle: (open: boolean) => void;
-  onSearchQueryChange: (q: string) => void;
-  onAdvancedFiltersChange: (f: AdvancedFilters) => void;
   onAppSettingsChange: (s: AppSettings) => void;
   onOpenTrash: () => void;
   onOpenServers: () => void;
@@ -37,24 +24,15 @@ interface HeaderBarProps {
   onResetDemo: () => void;
 }
 
-type OpenPopover = null | 'project' | 'filters' | 'add' | 'settings' | 'more';
+type OpenPopover = null | 'project' | 'add' | 'settings' | 'more';
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   route,
   title,
   isCollectionView,
-  filterTab,
-  searchOpen,
-  searchQuery,
-  advancedFilters,
-  resultCount,
   appSettings,
   onBackOrHome,
   onTitleChange,
-  onFilterTabChange,
-  onSearchToggle,
-  onSearchQueryChange,
-  onAdvancedFiltersChange,
   onAppSettingsChange,
   onOpenTrash,
   onOpenServers,
@@ -69,19 +47,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [localTitle, setLocalTitle] = useState(title);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const popoverRootRef = useRef<HTMLDivElement>(null);
   const cancelingTitleRef = useRef(false);
 
   useEffect(() => {
     setLocalTitle(title);
   }, [title]);
-
-  useEffect(() => {
-    if (searchOpen) {
-      setTimeout(() => searchInputRef.current?.focus(), 20);
-    }
-  }, [searchOpen]);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -110,15 +81,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     setOpenPopover((prev) => (prev === name ? null : name));
   };
 
-  const hasActiveAdvanced =
-    advancedFilters.types.length > 0 ||
-    advancedFilters.orientations.length > 0 ||
-    advancedFilters.origins.length > 0 ||
-    advancedFilters.durations.length > 0 ||
-    advancedFilters.resolutions.length > 0 ||
-    (advancedFilters.forgeStates?.length ?? 0) > 0 ||
-    advancedFilters.sortBy !== 'newest';
-
   const isSubPage =
     route === 'trash' ||
     route === 'pairing' ||
@@ -135,9 +97,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   // hide the workspace sidebar and offer a way back to home instead of back
   // into the library.
   const isTopLevel = route === 'home' || route === 'training' || route === 'servers';
-
-  const toggleArrayFilter = <T,>(arr: T[], item: T): T[] =>
-    arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item];
 
   return (
     <header className="flow-header" ref={popoverRootRef}>
@@ -295,378 +254,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         )}
       </div>
 
-      {/* Center: Media Filter Capsule (library-scoped; hidden on top-level pages) */}
-      {!isTopLevel && (
-      <div className="filter-capsule" role="group" aria-label="媒体过滤器">
-          {searchOpen ? (
-            <div className="capsule-search-wrap">
-              <MaterialIcon name="search" size={18} style={{ color: 'rgba(255,255,255,0.6)' }} />
-              <input
-                ref={searchInputRef}
-                className="capsule-search-input"
-                placeholder="搜索提示词、打标或文件名…"
-                value={searchQuery}
-                onChange={(e) => onSearchQueryChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onSearchQueryChange('');
-                    onSearchToggle(false);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="mini-icon-btn"
-                title="关闭搜索"
-                onClick={() => {
-                  onSearchQueryChange('');
-                  onSearchToggle(false);
-                }}
-              >
-                <MaterialIcon name="close" size={16} />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="filter-capsule-btn"
-              title="搜索"
-              aria-label="搜索"
-              onClick={() => onSearchToggle(true)}
-            >
-              <MaterialIcon name="search" size={18} />
-            </button>
-          )}
-
-          {route !== 'trash' && (
-            <>
-              <div className="filter-divider" />
-              {(
-                [
-                  { id: 'all', icon: 'dashboard', label: '所有媒体' },
-                  { id: 'image', icon: 'image', label: '图片' },
-                  { id: 'uploaded', icon: 'drive_folder_upload', label: '上传的内容' },
-                ] as const
-              ).map((seg) => (
-                <button
-                  key={seg.id}
-                  type="button"
-                  title={seg.label}
-                  aria-label={seg.label}
-                  aria-pressed={filterTab === seg.id}
-                  className={`filter-capsule-btn ${filterTab === seg.id ? 'active' : ''}`}
-                  onClick={() => onFilterTabChange(seg.id)}
-                >
-                  <MaterialIcon name={seg.icon} size={18} filled={filterTab === seg.id} />
-                </button>
-              ))}
-            </>
-          )}
-
-          <div className="filter-divider" />
-
-          <div style={{ position: 'relative' }}>
-            <button
-              type="button"
-              data-header-trigger
-              title="高级过滤器"
-              aria-label="高级过滤器"
-              className={`filter-capsule-btn ${openPopover === 'filters' || hasActiveAdvanced ? 'active' : ''}`}
-              onClick={() => togglePopover('filters')}
-            >
-              <MaterialIcon name="filter_list" size={18} />
-              {hasActiveAdvanced && (
-                <span
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 999,
-                    background: '#a8c7fa',
-                    position: 'absolute',
-                    top: 6,
-                    right: 7,
-                  }}
-                />
-              )}
-            </button>
-
-            {openPopover === 'filters' && (
-              <div
-                data-header-popover
-                className="flow-popover-panel"
-                role="dialog"
-                aria-label="过滤条件"
-                style={{
-                  position: 'fixed',
-                  top: 68,
-                  left: '50%',
-                  transform: 'translateX(-50%)',
-                  width: 396,
-                  maxWidth: 'calc(100vw - 32px)',
-                  padding: '16px 18px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 14,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 500 }}>
-                    过滤条件
-                  </span>
-                  <button
-                    type="button"
-                    className="mini-icon-btn"
-                    onClick={() => setOpenPopover(null)}
-                  >
-                    <MaterialIcon name="close" size={18} />
-                  </button>
-                </div>
-
-                {/* 类型 */}
-                <div>
-                  <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>类型</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {(
-                      [
-                        { id: 'image', label: '图片' },
-                        { id: 'video', label: '视频' },
-                        { id: 'collection', label: '集合' },
-                      ] as const
-                    ).map((t) => {
-                      const active = advancedFilters.types.includes(t.id);
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() =>
-                            onAdvancedFiltersChange({
-                              ...advancedFilters,
-                              types: toggleArrayFilter(advancedFilters.types, t.id),
-                            })
-                          }
-                          style={{
-                            padding: '5px 11px',
-                            borderRadius: 999,
-                            fontSize: 12,
-                            background: active ? '#fff' : 'rgba(255,255,255,0.08)',
-                            color: active ? '#000' : 'rgba(255,255,255,0.85)',
-                            fontWeight: active ? 600 : 400,
-                          }}
-                        >
-                          {t.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 宽高比 & 状态 */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>宽高比</div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                      {(
-                        [
-                          { id: 'landscape', label: '横向' },
-                          { id: 'portrait', label: '纵向' },
-                          { id: 'free', label: '自由格式' },
-                        ] as const
-                      ).map((o) => {
-                        const active = advancedFilters.orientations.includes(o.id);
-                        return (
-                          <button
-                            key={o.id}
-                            type="button"
-                            onClick={() =>
-                              onAdvancedFiltersChange({
-                                ...advancedFilters,
-                                orientations: toggleArrayFilter(advancedFilters.orientations, o.id),
-                              })
-                            }
-                            style={{
-                              padding: '4px 10px',
-                              borderRadius: 999,
-                              fontSize: 12,
-                              background: active ? '#fff' : 'rgba(255,255,255,0.08)',
-                              color: active ? '#000' : 'rgba(255,255,255,0.85)',
-                            }}
-                          >
-                            {o.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>来源与收藏</div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                      {(
-                        [
-                          { id: 'generated', label: '已生成' },
-                          { id: 'uploaded', label: '已上传' },
-                          { id: 'favorite', label: '收藏' },
-                        ] as const
-                      ).map((o) => {
-                        const active = advancedFilters.origins.includes(o.id);
-                        return (
-                          <button
-                            key={o.id}
-                            type="button"
-                            onClick={() =>
-                              onAdvancedFiltersChange({
-                                ...advancedFilters,
-                                origins: toggleArrayFilter(advancedFilters.origins, o.id),
-                              })
-                            }
-                            style={{
-                              padding: '4px 10px',
-                              borderRadius: 999,
-                              fontSize: 12,
-                              background: active ? '#fff' : 'rgba(255,255,255,0.08)',
-                              color: active ? '#000' : 'rgba(255,255,255,0.85)',
-                            }}
-                          >
-                            {o.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 分辨率 */}
-                <div>
-                  <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>分辨率</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {(['720p', '360p', '2K', '1K'] as const).map((res) => {
-                      const active = advancedFilters.resolutions.includes(res);
-                      return (
-                        <button
-                          key={res}
-                          type="button"
-                          onClick={() =>
-                            onAdvancedFiltersChange({
-                              ...advancedFilters,
-                              resolutions: toggleArrayFilter(advancedFilters.resolutions, res),
-                            })
-                          }
-                          style={{
-                            padding: '4px 10px',
-                            borderRadius: 999,
-                            fontSize: 12,
-                            background: active ? '#fff' : 'rgba(255,255,255,0.08)',
-                            color: active ? '#000' : 'rgba(255,255,255,0.85)',
-                          }}
-                        >
-                          {res}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 处理状态 (Latent Forge) */}
-                <div>
-                  <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>
-                    处理状态
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {(
-                      [
-                        { id: 'upscaled', label: '已放大 HR' },
-                        { id: 'cropped', label: '已裁切' },
-                        { id: 'captioned', label: '已打标' },
-                        { id: 'uncaptioned', label: '未打标' },
-                      ] as const
-                    ).map((fs) => {
-                      const current = advancedFilters.forgeStates || [];
-                      const active = current.includes(fs.id);
-                      return (
-                        <button
-                          key={fs.id}
-                          type="button"
-                          onClick={() =>
-                            onAdvancedFiltersChange({
-                              ...advancedFilters,
-                              forgeStates: toggleArrayFilter(current, fs.id as ForgeFilterState),
-                            })
-                          }
-                          style={{
-                            padding: '4px 10px',
-                            borderRadius: 999,
-                            fontSize: 12,
-                            background: active ? '#fff' : 'rgba(255,255,255,0.08)',
-                            color: active ? '#000' : 'rgba(255,255,255,0.85)',
-                          }}
-                        >
-                          {fs.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 排序方式 */}
-                <div>
-                  <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 6 }}>排序方式</div>
-                  <div
-                    className="segmented-group"
-                    role="radiogroup"
-                    style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}
-                  >
-                    {(
-                      [
-                        { id: 'newest', label: '最新' },
-                        { id: 'oldest', label: '最早' },
-                        { id: 'title-asc', label: 'A-Z' },
-                        { id: 'title-desc', label: 'Z-A' },
-                      ] as const
-                    ).map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={advancedFilters.sortBy === s.id}
-                        className={`segmented-btn ${advancedFilters.sortBy === s.id ? 'active' : ''}`}
-                        onClick={() =>
-                          onAdvancedFiltersChange({ ...advancedFilters, sortBy: s.id as SortMode })
-                        }
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    paddingTop: 6,
-                    borderTop: '1px solid rgba(255,255,255,0.1)',
-                  }}
-                >
-                  <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.65)' }}>
-                    {resultCount} 条结果
-                  </span>
-                  <button
-                    type="button"
-                    className="editor-primary-pill"
-                    style={{ height: 28, padding: '0 14px', fontSize: 12 }}
-                    onClick={() => onAdvancedFiltersChange(DEFAULT_FILTERS)}
-                  >
-                    清除
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Right: + / Settings / More (library-scoped; hidden on top-level pages) */}
       {!isTopLevel && (
@@ -923,14 +510,4 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       )}
     </header>
   );
-};
-
-const DEFAULT_FILTERS: AdvancedFilters = {
-  types: [],
-  orientations: [],
-  origins: [],
-  durations: [],
-  resolutions: [],
-  forgeStates: [],
-  sortBy: 'newest',
 };

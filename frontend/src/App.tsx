@@ -367,12 +367,6 @@ export function App() {
           (document.activeElement as HTMLElement | null)?.blur?.();
           return;
         }
-        if (store.searchOpen) {
-          e.preventDefault();
-          store.setSearchQuery('');
-          store.setSearchOpen(false);
-          return;
-        }
         if (store.route === 'edit') {
           e.preventDefault();
           store.navigateBack();
@@ -748,11 +742,6 @@ export function App() {
         route={store.route}
         title={headerTitle}
         isCollectionView={store.route === 'collection'}
-        filterTab={store.filterTab}
-        searchOpen={store.searchOpen}
-        searchQuery={store.searchQuery}
-        advancedFilters={store.advancedFilters}
-        resultCount={store.visibleAssets.length + store.visibleCollections.length}
         appSettings={store.appSettings}
         onBackOrHome={() => {
           // Home is the top of the hierarchy. Top-level pages that sit above
@@ -769,22 +758,6 @@ export function App() {
           }
         }}
         onTitleChange={handleHeaderTitleChange}
-        onFilterTabChange={(tab) => {
-          store.setFilterTab(tab);
-          if (
-            store.route === 'trash' ||
-            store.route === 'pairing' ||
-            store.route === 'training' ||
-            store.route === 'servers' ||
-            store.route === 'import' ||
-            store.route === 'privacy'
-          ) {
-            store.setRoute('library');
-          }
-        }}
-        onSearchToggle={store.setSearchOpen}
-        onSearchQueryChange={store.setSearchQuery}
-        onAdvancedFiltersChange={store.setAdvancedFilters}
         onAppSettingsChange={store.setAppSettings}
         onOpenTrash={() => store.setRoute('trash')}
         onOpenServers={() => store.setRoute('servers')}
@@ -1019,7 +992,6 @@ export function App() {
             <>
               <WorkspaceCanvas
                 route={store.route === 'collection' ? 'collection' : 'library'}
-                filterTab={store.filterTab}
                 assets={store.visibleAssets}
                 allActiveAssets={store.allActiveAssets}
                 collections={store.visibleCollections}

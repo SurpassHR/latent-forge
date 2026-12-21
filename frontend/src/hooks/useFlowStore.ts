@@ -6,7 +6,7 @@ import {
   INITIAL_AGENT_SESSIONS,
   INITIAL_SERVERS,
 } from '../data/initialData';
-import { apiClient, subscribeWorkspaceEvents } from '../services/apiClient';
+import { apiClient, setActiveWorkspaceId, subscribeWorkspaceEvents } from '../services/apiClient';
 import {
   getDatasetTypeMeta,
   type ActiveRoute,
@@ -40,12 +40,15 @@ import {
   type TrainingEnqueueInput,
   type TrainingJob,
   type UpscaleJobState,
+  type WorkspaceItem,
+  type WorkspaceSummary,
 } from '../types/flow';
 
 const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
 
 const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
 const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
+  'home',
   'library',
   'collection',
   'pairing',
@@ -64,14 +67,19 @@ interface StoredNavState {
   activePairingCollectionId: string | null;
   editingAssetId: string | null;
   editorSubMode: EditorSubMode;
+  /** Workspace the user was in; null = on the home page (no workspace). */
+  activeWorkspaceId: string | null;
 }
 
 const DEFAULT_NAV_STATE: StoredNavState = {
-  route: 'library',
+  // A fresh load lands on the workspace home, not inside a workspace: the home
+  // page is the top of the hierarchy and the user picks a workspace from there.
+  route: 'home',
   activeCollectionId: null,
   activePairingCollectionId: null,
   editingAssetId: null,
   editorSubMode: 'view',
+  activeWorkspaceId: null,
 };
 
 function readStoredNavState(): StoredNavState {
@@ -83,7 +91,7 @@ function readStoredNavState(): StoredNavState {
     const route =
       typeof parsed.route === 'string' && VALID_ACTIVE_ROUTES.has(parsed.route as ActiveRoute)
         ? (parsed.route as ActiveRoute)
-        : 'library';
+        : 'home';
     const editorSubMode =
       typeof parsed.editorSubMode === 'string' &&
       VALID_EDITOR_SUB_MODES.has(parsed.editorSubMode as EditorSubMode)
@@ -102,8 +110,14 @@ function readStoredNavState(): StoredNavState {
       typeof parsed.editingAssetId === 'string' && parsed.editingAssetId.trim()
         ? parsed.editingAssetId
         : null;
+    // Restoring the workspace is what keeps a refresh inside the workspace the
+    // user was working in, instead of dropping back to the primary domain.
+    const activeWorkspaceId =
+      typeof parsed.activeWorkspaceId === 'string' && parsed.activeWorkspaceId.trim()
+        ? parsed.activeWorkspaceId
+        : null;
     if (route === 'collection' && !activeCollectionId) {
-      return { ...DEFAULT_NAV_STATE, activePairingCollectionId };
+      return { ...DEFAULT_NAV_STATE, activePairingCollectionId, activeWorkspaceId };
     }
     if (route === 'edit' && !editingAssetId) {
       return {
@@ -111,6 +125,7 @@ function readStoredNavState(): StoredNavState {
         route: activeCollectionId ? 'collection' : 'library',
         activeCollectionId,
         activePairingCollectionId,
+        activeWorkspaceId,
       };
     }
     return {
@@ -119,6 +134,7 @@ function readStoredNavState(): StoredNavState {
       activePairingCollectionId,
       editingAssetId,
       editorSubMode,
+      activeWorkspaceId,
     };
   } catch {
     return DEFAULT_NAV_STATE;
@@ -270,6 +286,9 @@ interface FlowStoreState {
   subs: Set<() => void>;
   projectTitle: string;
   projectCoverId: string | null;
+  workspaces: WorkspaceItem[];
+  activeWorkspaceId: string | null;
+  workspaceSummaries: WorkspaceSummary[];
   assets: MediaAsset[];
   collections: CollectionItem[];
   i2iPairs: I2IPairRef[];
@@ -306,6 +325,7 @@ interface FlowStoreState {
   startFrameId: string | null;
   endFrameId: string | null;
   toasts: ToastItem[];
+  hydrated: boolean;
   hydratedRef: { current: boolean };
   navStateRef: { current: StoredNavState };
   lastRemoteFetchAtRef: { current: number };
@@ -321,6 +341,9 @@ function createStoreState(): FlowStoreState {
     subs: new Set(),
     projectTitle: 'Latent Forge 工作区',
     projectCoverId: null,
+    workspaces: [],
+    activeWorkspaceId: initialNav.activeWorkspaceId,
+    workspaceSummaries: [],
     assets: [],
     collections: [],
     i2iPairs: [],
@@ -357,6 +380,7 @@ function createStoreState(): FlowStoreState {
     startFrameId: null,
     endFrameId: null,
     toasts: [],
+    hydrated: false,
     hydratedRef: { current: false },
     navStateRef: { current: initialNav },
     lastRemoteFetchAtRef: { current: 0 },
@@ -409,6 +433,9 @@ export function useFlowStore() {
   const {
     projectTitle,
     projectCoverId,
+    workspaces,
+    activeWorkspaceId,
+    workspaceSummaries,
     assets,
     collections,
     i2iPairs,
@@ -445,6 +472,7 @@ export function useFlowStore() {
     startFrameId,
     endFrameId,
     toasts,
+    hydrated,
     hydratedRef,
     navStateRef,
     lastRemoteFetchAtRef,
@@ -460,6 +488,19 @@ export function useFlowStore() {
   );
   const setProjectCoverIdState = useCallback(
     (v: string | null | ((prev: string | null) => string | null)) => setField('projectCoverId', v),
+    [S]
+  );
+  const setWorkspacesState = useCallback(
+    (v: WorkspaceItem[] | ((prev: WorkspaceItem[]) => WorkspaceItem[])) => setField('workspaces', v),
+    [S]
+  );
+  const setActiveWorkspaceIdState = useCallback(
+    (v: string | null) => setField('activeWorkspaceId', v),
+    [S]
+  );
+  const setWorkspaceSummariesState = useCallback(
+    (v: WorkspaceSummary[] | ((prev: WorkspaceSummary[]) => WorkspaceSummary[])) =>
+      setField('workspaceSummaries', v),
     [S]
   );
   const setAssets = useCallback(
@@ -533,9 +574,41 @@ export function useFlowStore() {
     [S]
   );
   const setRoute = useCallback(
-    (v: ActiveRoute | ((prev: ActiveRoute) => ActiveRoute)) => setField('route', v),
+    (v: ActiveRoute | ((prev: ActiveRoute) => ActiveRoute)) => {
+      // Navigating to the workspace home always clears the open collection and
+      // selection so the homepage never inherits a stale sub-view context.
+      setField('route', (prev) => {
+        const next = typeof v === 'function' ? v(prev) : v;
+        if (next === 'home' && prev !== 'home') {
+          setField('activeCollectionId', null);
+          setField('selectedIds', []);
+        }
+        return next;
+      });
+    },
     [S]
   );
+  // Persist the navigation position so a refresh lands where the user was.
+  // The home page is the default; an explicit visit is what moves us elsewhere.
+  useEffect(() => {
+    if (!hydrated) return;
+    writeStoredNavState({
+      route: S.route,
+      activeCollectionId: S.activeCollectionId,
+      activePairingCollectionId: S.activePairingCollectionId,
+      editingAssetId: S.editingAssetId,
+      editorSubMode: S.editorSubMode,
+      activeWorkspaceId: S.activeWorkspaceId,
+    });
+  }, [
+    S.route,
+    S.activeCollectionId,
+    S.activePairingCollectionId,
+    S.editingAssetId,
+    S.editorSubMode,
+    S.activeWorkspaceId,
+  ]);
+
   const setActiveCollectionId = useCallback(
     (v: string | null | ((prev: string | null) => string | null)) => setField('activeCollectionId', v),
     [S]
@@ -636,6 +709,19 @@ export function useFlowStore() {
   const applySnapshot = useCallback((snap: Awaited<ReturnType<typeof apiClient.getWorkspace>>) => {
     setProjectTitleState(snap.projectTitle || 'Latent Forge 工作区');
     setProjectCoverIdState(snap.projectCoverId ?? null);
+    setWorkspacesState(Array.isArray(snap.workspaces) ? snap.workspaces : []);
+    // Keep the apiClient workspace scope in sync with the snapshot's workspace
+    // list. The snapshot always carries the registry, so adopt the workspace the
+    // backend reports as active (null = none selected) rather than defaulting to
+    // the primary: a refresh must not silently drop us into the primary domain.
+    const listed = snap.workspaces || [];
+    const nextId =
+      typeof snap.activeWorkspaceId === 'string' &&
+      listed.some((w) => w.id === snap.activeWorkspaceId)
+        ? snap.activeWorkspaceId
+        : null;
+    setActiveWorkspaceId(nextId);
+    setActiveWorkspaceIdState(nextId);
     setSidebarOrderState(normalizeSidebarOrder(snap.sidebarOrder));
     setAppSettingsState({ ...DEFAULT_APP_SETTINGS, ...snap.appSettings });
     setPromptSettingsState({ ...DEFAULT_PROMPT_SETTINGS, ...snap.promptSettings });
@@ -743,14 +829,28 @@ export function useFlowStore() {
     );
   }, [trainingJobs]);
 
+  const refreshWorkspaceSummaries = useCallback(async () => {
+    try {
+      const res = await apiClient.listWorkspaceSummaries();
+      setWorkspaceSummariesState(res.summaries || []);
+    } catch {
+      // Keep the current summaries when unreachable.
+    }
+  }, []);
+
   // Hydrate from FastAPI + subscribe to SSE
   useEffect(() => {
     let active = true;
+    // Scope the very first request to the workspace restored from the previous
+    // session; without this the backend would resolve the primary workspace and
+    // a refresh would silently drop the user out of the workspace they were in.
+    apiClient.setActiveWorkspaceId(S.activeWorkspaceId);
     apiClient
       .getWorkspace()
       .then((snap) => {
         if (!active) return;
         hydratedRef.current = true;
+        setField('hydrated', true);
         applySnapshot(snap);
         const nav = navStateRef.current;
         const liveCollections = new Set(
@@ -793,6 +893,8 @@ export function useFlowStore() {
         if (hasActiveJob) {
           void refreshRemoteTrainingRuns(true, true, true, false);
         }
+        // Load per-workspace summaries for the home page card grid.
+        void refreshWorkspaceSummaries();
       })
       .catch((err) => {
         showToast(`无法连接后端服务：${err instanceof Error ? err.message : String(err)}`);
@@ -875,6 +977,7 @@ export function useFlowStore() {
     loadAnnotationDataset,
     loadAnnotationSummaries,
     refreshRemoteTrainingRuns,
+    refreshWorkspaceSummaries,
     showToast,
   ]);
 
@@ -895,6 +998,114 @@ export function useFlowStore() {
     setProjectCoverIdState(val);
     apiClient.patchWorkspacePrefs({ projectCoverId: val }).catch(() => {});
   }, []);
+
+  // ---- Workspaces (top-level data domains, backed by the registry) -------
+  // The workspace list and the active workspace live in the backend registry;
+  // switching a workspace re-scopes every request via X-Workspace-Id and
+  // re-fetches the snapshot so the UI shows that domain's data.
+  const refreshWorkspaces = useCallback(async () => {
+    try {
+      const res = await apiClient.listWorkspaces();
+      setWorkspacesState(res.workspaces || []);
+      setActiveWorkspaceIdState(res.activeWorkspaceId ?? null);
+      apiClient.setActiveWorkspaceId(res.activeWorkspaceId ?? null);
+    } catch {
+      // Keep the current list when the registry is unreachable.
+    }
+  }, []);
+
+  const switchWorkspace = useCallback(
+    async (workspaceId: string | null) => {
+      apiClient.setActiveWorkspaceId(workspaceId);
+      setActiveWorkspaceIdState(workspaceId);
+      // Reset transient navigation/selection so the new domain starts clean.
+      setActiveCollectionId(null);
+      setActivePairingCollectionId(null);
+      setSelectedIds([]);
+      setPromptAttachments([]);
+      try {
+        const snap = await apiClient.getWorkspace();
+        applySnapshot(snap);
+      } catch (err) {
+        showToast(`切换工作区失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [applySnapshot, showToast]
+  );
+
+  const createWorkspace = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim() || '未命名工作区';
+      try {
+        const res = await apiClient.createWorkspace(trimmed);
+        setWorkspacesState((prev) => [...prev, res.workspace]);
+        showToast(`已创建工作区“${trimmed}”`);
+        return res.workspace;
+      } catch (err) {
+        showToast(`创建工作区失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const renameWorkspace = useCallback(
+    async (id: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      try {
+        const res = await apiClient.patchWorkspace(id, { name: trimmed });
+        setWorkspacesState((prev) => prev.map((w) => (w.id === id ? res.workspace : w)));
+      } catch (err) {
+        showToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteWorkspace = useCallback(
+    async (ids: string | string[]) => {
+      const targets = (Array.isArray(ids) ? ids : [ids]).filter(Boolean);
+      if (targets.length === 0) return;
+      try {
+        for (const id of targets) {
+          await apiClient.deleteWorkspace(id);
+        }
+        const removed = new Set(targets);
+        setWorkspacesState((prev) => prev.filter((w) => !removed.has(w.id)));
+        // The home page card counts come from the per-workspace summaries, so a
+        // deleted workspace must be dropped there too or its card lingers.
+        setWorkspaceSummariesState((prev) =>
+          prev.filter((s) => !removed.has(s.id))
+        );
+        showToast(
+          targets.length === 1 ? '已删除工作区' : `已删除 ${targets.length} 个工作区`
+        );
+        if (targets.includes(apiClient.getActiveWorkspaceId() ?? '')) {
+          // Deleting the workspace we are in returns to the home page rather
+          // than silently switching into some other workspace.
+          await switchWorkspace(null);
+        }
+      } catch (err) {
+        showToast(`删除工作区失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast, switchWorkspace]
+  );
+
+  const toggleWorkspacePin = useCallback(
+    async (id: string) => {
+      const current = singletonStore?.workspaces.find((w) => w.id === id);
+      if (!current) return;
+      try {
+        const res = await apiClient.patchWorkspace(id, { pinned: !current.pinned });
+        setWorkspacesState((prev) => prev.map((w) => (w.id === id ? res.workspace : w)));
+      } catch (err) {
+        showToast(`置顶失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
 
   const setSidebarOrder = useCallback(
     (next: SidebarNavItemId[] | ((prev: SidebarNavItemId[]) => SidebarNavItemId[])) => {
@@ -1204,6 +1415,16 @@ export function useFlowStore() {
   }, [clearSelection]);
 
   const navigateBack = useCallback(() => {
+    if (route === 'home') {
+      // Home is the top of the hierarchy: refresh the workspace data shown there.
+      void refreshWorkspace();
+      return;
+    }
+    if (route === 'training' || route === 'servers') {
+      // Top-level pages above the workspace layer: back goes to home.
+      setRoute('home');
+      return;
+    }
     if (route === 'edit') {
       setEditingAssetId(null);
       setEditorSubMode('view');
@@ -2852,6 +3073,16 @@ export function useFlowStore() {
     setProjectTitle,
     projectCoverId,
     setProjectCoverId,
+    workspaces,
+    activeWorkspaceId,
+    workspaceSummaries,
+    refreshWorkspaces,
+    refreshWorkspaceSummaries,
+    switchWorkspace,
+    createWorkspace,
+    renameWorkspace,
+    deleteWorkspace,
+    toggleWorkspacePin,
     assets,
     setAssets,
     allActiveAssets,

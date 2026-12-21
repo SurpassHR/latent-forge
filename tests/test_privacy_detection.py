@@ -581,7 +581,7 @@ def test_cancel_job_and_progress_events(
 def test_job_state_marked_interrupted_after_restart(
     client: TestClient, tmp_path: Path
 ):
-    jobs_dir = tmp_path / "workspace_data" / "privacy_detection" / "jobs"
+    jobs_dir = tmp_path / "workspace_data" / "ws-default" / "privacy_detection" / "jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
     job_path = jobs_dir / "pd_restart0001.json"
     job_path.write_text(

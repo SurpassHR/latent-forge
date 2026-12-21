@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageOps
 from ldp.crop import fraction_box, max_centered_aspect_fractions, nearest_aspect
 from ldp.media import IMAGE_EXTS, ImageValidationError, probe_image
 
-from ..config import blobs_dir, thumbs_dir
+from ..config import _workspace_root, blobs_dir, thumbs_dir
 from ..db import get_conn, serialize_asset, touch_collections_updated_at
 from ..events import event_bus
 
@@ -553,6 +553,38 @@ def copy_assets_to_collection(
     return {"assets": created, "skipped": skipped}
 
 
+def _relocate_stored_path(value: str | None, workspace_root: Path) -> Path | None:
+    """Re-anchor a stored absolute path inside the active workspace.
+
+    Asset rows store absolute paths, but a workspace move (legacy flat layout ->
+    ``data/workspace/<id>/``, or splitting a dataset into its own workspace)
+    leaves those paths pointing at a folder that no longer exists. Re-derive the
+    path from the workspace-relative tail (``blobs/<asset_id>/x`` or
+    ``.thumbs/<name>``) so the file resolves in whatever workspace is active.
+    """
+    if not value:
+        return None
+    raw = str(value)
+    for sub in ("blobs", ".thumbs"):
+        marker = f"/{sub}/"
+        idx = raw.find(marker)
+        if idx == -1:
+            continue
+        return workspace_root / sub / raw[idx + len(marker) :]
+    path = Path(raw)
+    return path if path.is_absolute() else None
+
+
+def resolve_asset_file(value: str | None) -> Path | None:
+    """Resolve a stored asset path against the active workspace.
+
+    Asset rows keep absolute paths, so any code reading ``current_path`` /
+    ``orig_path`` must re-anchor them before touching the filesystem; otherwise a
+    workspace move leaves the row pointing at a folder that no longer exists.
+    """
+    return _relocate_stored_path(value, _workspace_root())
+
+
 def resolve_media_path(asset_id: str, variant: str = "current") -> Path:
     with get_conn() as conn:
         row = conn.execute(
@@ -561,16 +593,17 @@ def resolve_media_path(asset_id: str, variant: str = "current") -> Path:
         ).fetchone()
         if not row:
             raise KeyError(f"Asset not found: {asset_id}")
+        root = _workspace_root()
         if variant == "orig":
-            candidate = Path(row["orig_path"])
+            candidate = _relocate_stored_path(row["orig_path"], root)
         elif variant == "thumb":
-            candidate = Path(row["thumb_path"] or row["current_path"])
-            if not candidate.exists():
-                candidate = Path(row["current_path"])
+            candidate = _relocate_stored_path(row["thumb_path"], root)
+            if candidate is None or not candidate.exists():
+                candidate = _relocate_stored_path(row["current_path"], root)
         elif variant == "hr":
-            candidate = Path(row["hr_path"] or row["current_path"])
+            candidate = _relocate_stored_path(row["hr_path"], root)
         else:
-            candidate = Path(row["current_path"])
-        if not candidate.exists():
+            candidate = _relocate_stored_path(row["current_path"], root)
+        if candidate is None or not candidate.exists():
             raise FileNotFoundError(f"Media file missing: {candidate}")
         return candidate

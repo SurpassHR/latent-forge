@@ -33,6 +33,7 @@ from ldp.sample_prompts import ensure_trigger, normalise_prompts
 
 from ..config import get_data_dir, train_samples_dir
 from ..db import (
+    _media_scope_query,
     fetch_collection_names,
     fetch_job_system_stats,
     get_conn,
@@ -574,7 +575,7 @@ def _resolve_sample_config(
             "id": row["id"],
             "title": row["title"],
             "dimensions": row["dimensions"] or "",
-            "thumbnailUrl": f"/media/{row['id']}/thumb",
+            "thumbnailUrl": f"/media/{row['id']}/thumb{_media_scope_query()}",
         })
 
     pairs: list[dict[str, Any]] = []

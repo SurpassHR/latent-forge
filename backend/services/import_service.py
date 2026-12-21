@@ -50,6 +50,27 @@ def _list_top_images(folder: Path) -> list[Path]:
     )
 
 
+def _list_reserve_images(folder: Path) -> list[Path]:
+    """Curated spare source images kept in ``_reserve``.
+
+    These are real assets that the curation step set aside rather than rejected,
+    so they must be imported alongside the folder's main images.
+    """
+    reserve = folder / "_reserve"
+    return _list_top_images(reserve)
+
+
+def _list_original_images(folder: Path) -> list[Path]:
+    """Pre-crop originals kept in ``_original``.
+
+    Cropping overwrites the working copy, so the untrimmed source survives only
+    here. They are real assets too; importing them keeps the pre-crop versions
+    browsable instead of losing them with the crop.
+    """
+    original = folder / "_original"
+    return _list_top_images(original)
+
+
 def _load_captions_map(folder: Path, images: list[Path]) -> dict[str, str]:
     captions: dict[str, str] = {}
     cap_json = _read_json_safe(folder / "captions.json")
@@ -133,6 +154,10 @@ def _inspect_folder_images(folder: Path) -> dict[str, Any]:
     control_dir = folder / "_control"
     start_dir = folder / "start"
     end_dir = folder / "end"
+    # _reserve holds curated spare source images. They are real assets, so they
+    # count towards the folder's contents instead of being silently ignored.
+    reserve_images = _list_reserve_images(folder)
+    original_images = _list_original_images(folder)
 
     if control_dir.is_dir():
         control_images = _list_top_images(control_dir)
@@ -159,10 +184,32 @@ def _inspect_folder_images(folder: Path) -> dict[str, Any]:
                 "previewRelPaths": previews,
             }
 
+    # Patch packs keep their pairs under _i2i/inbox/{start,end} instead of a
+    # top-level start/end folder. Without this branch such a folder looks empty
+    # and the scanner skips the whole pack.
+    inbox = folder / "_i2i" / "inbox"
+    if inbox.is_dir():
+        start_images = _list_top_images(inbox / "start")
+        end_images = _list_top_images(inbox / "end")
+        if start_images or end_images:
+            previews = (
+                [f"_i2i/inbox/end/{p.name}" for p in end_images[:3]]
+                if end_images
+                else [f"_i2i/inbox/start/{p.name}" for p in start_images[:3]]
+            )
+            return {
+                "layout": "start_end",
+                "startImages": start_images,
+                "endImages": end_images,
+                "previewRelPaths": previews,
+            }
+
     return {
         "layout": "flat",
-        "images": top_images,
-        "previewRelPaths": [p.name for p in top_images[:3]],
+        "images": top_images + reserve_images + original_images,
+        "previewRelPaths": [
+            p.name for p in (top_images or reserve_images or original_images)[:3]
+        ],
     }
 
 

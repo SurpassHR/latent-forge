@@ -325,6 +325,16 @@ class WorkspacePrefsPatchIn(BaseModel):
     appSettings: dict[str, Any] | None = None
     promptSettings: dict[str, Any] | None = None
     agentConfig: dict[str, Any] | None = None
+    workspaces: list[dict[str, Any]] | None = None
+
+
+class WorkspaceCreateIn(BaseModel):
+    name: str
+
+
+class WorkspacePatchIn(BaseModel):
+    name: str | None = None
+    pinned: bool | None = None
 
 
 class PairingPoolAssetsIn(BaseModel):

@@ -69,6 +69,15 @@ DEFAULT_AGENT_CONFIG: dict[str, Any] = {
 
 DEFAULT_SIDEBAR_ORDER: list[str] = ["library", "pairing", "training", "servers"]
 
+DEFAULT_WORKSPACES: list[dict[str, Any]] = [
+    {
+        "id": "ws-default",
+        "name": "Latent Forge 工作区",
+        "coverAssetId": None,
+        "pinned": True,
+    }
+]
+
 
 def _connect() -> sqlite3.Connection:
     ensure_dirs()
@@ -857,6 +866,7 @@ def _seed_defaults_if_empty(conn: sqlite3.Connection) -> None:
         "appSettings": DEFAULT_APP_SETTINGS,
         "promptSettings": DEFAULT_PROMPT_SETTINGS,
         "agentConfig": DEFAULT_AGENT_CONFIG,
+        "workspaces": DEFAULT_WORKSPACES,
     }
     for k, v in defaults_kv.items():
         exists = conn.execute("SELECT 1 FROM kv_store WHERE key = ?", (k,)).fetchone()
@@ -902,6 +912,22 @@ def get_conn() -> Iterator[sqlite3.Connection]:
             conn.close()
 
 
+def _media_scope_query() -> str:
+    """Query suffix that scopes ``/media/...`` URLs to the active workspace.
+
+    ``<img src>`` and ``<a href>`` cannot carry the ``X-Workspace-Id`` header, so
+    the workspace must travel in the URL. The middleware reads ``workspaceId``
+    from the query string for exactly this reason (EventSource, image tags).
+    """
+    try:
+        from . import workspaces as ws_registry
+
+        ws_id = ws_registry.resolve_active_workspace_id()
+    except Exception:
+        return ""
+    return f"&workspaceId={ws_id}" if ws_id else ""
+
+
 def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     r = dict(row)
     crop_box = None
@@ -917,6 +943,7 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         except ValueError:
             ingredient_ids = None
     ver = f"{r.get('created_at', 0)}_{len(r.get('current_path', '') or '')}_{1 if crop_box else 0}_{1 if r.get('upscaled') else 0}"
+    scope = _media_scope_query()
     return {
         "id": r["id"],
         "title": r["title"],
@@ -931,8 +958,12 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "thinkingLevel": r.get("thinking_level"),
         "prompt": r.get("prompt"),
         "ingredientIds": ingredient_ids,
-        "thumbnailUrl": f"/media/{r['id']}/thumb?v={ver}",
-        "originalThumbnailUrl": f"/media/{r['id']}/orig" if r.get("crop_box_json") or r.get("hr_path") else None,
+        "thumbnailUrl": f"/media/{r['id']}/thumb?v={ver}{scope}",
+        "originalThumbnailUrl": (
+            f"/media/{r['id']}/orig{scope}"
+            if r.get("crop_box_json") or r.get("hr_path")
+            else None
+        ),
         "sha256": r.get("sha256"),
         "favorite": bool(r["favorite"]),
         "collectionId": r.get("collection_id"),

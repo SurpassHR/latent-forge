@@ -90,7 +90,9 @@ def test_upload_crop_restore_upscale_and_media_serving(client: TestClient):
     assert cropped.status_code == 200
     c_body = cropped.json()
     assert c_body["dimensions"] == "80x120"
-    assert c_body["originalThumbnailUrl"] == f"/media/{aid}/orig"
+    # The URL carries the workspace scope so <img>/<a> tags (which cannot send
+    # the X-Workspace-Id header) still resolve inside the right domain.
+    assert c_body["originalThumbnailUrl"].startswith(f"/media/{aid}/orig")
     assert client.get(f"/media/{aid}/orig").status_code == 200
 
     # Restore uncropped original

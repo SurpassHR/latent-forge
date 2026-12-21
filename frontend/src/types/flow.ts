@@ -4,6 +4,7 @@ export type ViewMode = 'grid' | 'batch';
 export type GridSize = 'small' | 'medium' | 'large';
 export type FilterTab = 'all' | 'image' | 'uploaded';
 export type ActiveRoute =
+  | 'home'
   | 'library'
   | 'collection'
   | 'pairing'
@@ -499,6 +500,28 @@ export interface CollectionItem {
   scheme?: DatasetScheme;
   captionMode?: CaptionMode;
   sourceCollectionIds?: string[];
+}
+
+/**
+ * A workspace is the top-level data domain: its own collections, assets and
+ * training queue, each in an isolated database. All workspaces are peers —
+ * there is no primary/secondary distinction.
+ */
+export interface WorkspaceItem {
+  id: string;
+  name: string;
+  coverAssetId?: string | null;
+  pinned?: boolean;
+}
+
+/** Per-workspace storage summary used by the home page card grid. */
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  pinned: boolean;
+  assetCount: number;
+  collectionCount: number;
+  updatedAt: number;
 }
 
 export interface AppSettings {

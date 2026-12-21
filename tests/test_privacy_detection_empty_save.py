@@ -65,7 +65,8 @@ def _create_collection_with_images(
 
 
 def _source_path(tmp_path: Path, asset_id: str) -> Path:
-    return tmp_path / "workspace_data" / "blobs" / asset_id / "orig.png"
+    # Data lives inside the primary workspace folder (multi-workspace layout).
+    return tmp_path / "workspace_data" / "ws-default" / "blobs" / asset_id / "orig.png"
 
 
 def _install_fake_bbox_models(

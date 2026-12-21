@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from ldp import __version__
 
@@ -28,8 +28,13 @@ from ..db import (
     set_kv,
 )
 from ..events import event_bus
-from ..schemas import WorkspacePrefsPatchIn
+from ..schemas import (
+    WorkspaceCreateIn,
+    WorkspacePatchIn,
+    WorkspacePrefsPatchIn,
+)
 from ..services import colab_manager, modal_manager, ops_service, pairing_service, server_service
+from .. import workspaces as ws_registry
 
 router = APIRouter(prefix="/api", tags=["workspace"])
 
@@ -48,6 +53,41 @@ def _normalize_sidebar_order(raw: Any) -> list[str]:
             else:
                 order.append(item)
     return order
+
+
+def _normalize_workspaces(raw: Any) -> list[dict[str, Any]]:
+    """Coerce the stored workspace list into a well-formed list of dicts."""
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        ws_id = item.get("id")
+        name = item.get("name")
+        if not isinstance(ws_id, str) or not ws_id.strip():
+            continue
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if ws_id in seen_ids:
+            continue
+        seen_ids.add(ws_id)
+        cover = item.get("coverAssetId")
+        result.append(
+            {
+                "id": ws_id,
+                "name": name,
+                "coverAssetId": cover if isinstance(cover, str) else None,
+                "pinned": bool(item.get("pinned", False)),
+            }
+        )
+    return result
+
+
+def _list_workspaces_for_snapshot() -> list[dict[str, Any]]:
+    """Workspace list straight from the registry (source of truth)."""
+    return ws_registry.list_workspaces()
 
 
 def build_workspace_snapshot() -> dict:
@@ -80,6 +120,13 @@ def build_workspace_snapshot() -> dict:
             "appSettings": get_kv(conn, "appSettings", DEFAULT_APP_SETTINGS),
             "promptSettings": get_kv(conn, "promptSettings", DEFAULT_PROMPT_SETTINGS),
             "agentConfig": get_kv(conn, "agentConfig", DEFAULT_AGENT_CONFIG),
+            "workspaces": _list_workspaces_for_snapshot(),
+            # The workspace the client is scoped to. null means "none selected",
+            # which is what a fresh load should report so the home page stays on
+            # top instead of dropping into some other workspace.
+            "activeWorkspaceId": ws_registry.resolve_active_workspace_id(
+                allow_fallback=False
+            ),
         }
 
     return {
@@ -124,3 +171,105 @@ def reset_workspace() -> dict:
     snapshot = build_workspace_snapshot()
     event_bus.publish("toast", {"message": "已重置工作区数据库与默认配置"})
     return snapshot
+
+
+# ---------------------------------------------------------------------------
+# Workspace registry endpoints (multi-workspace data isolation)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/workspaces")
+def list_workspaces() -> dict:
+    # No primary fallback: the home page must be able to report "no workspace
+    # selected" instead of silently inheriting the primary domain.
+    active = ws_registry.resolve_active_workspace_id(allow_fallback=False)
+    return {
+        "workspaces": ws_registry.list_workspaces(),
+        "activeWorkspaceId": active,
+    }
+
+
+@router.get("/workspaces/summaries")
+def list_workspace_summaries() -> dict:
+    """Per-workspace storage summaries for the home page.
+
+    Each workspace's counts come from its OWN database, so the home page can
+    show real numbers even when a different (possibly empty) workspace is
+    currently active.
+    """
+    from ..config import get_data_dir
+
+    entries = ws_registry.list_workspaces()
+    summaries: list[dict[str, Any]] = []
+    for entry in entries:
+        asset_count = 0
+        collection_count = 0
+        latest_at = 0
+        db_file = ws_registry.workspace_dir(entry["id"]) / "workspace.sqlite3"
+        if db_file.exists():
+            try:
+                import sqlite3
+
+                conn = sqlite3.connect(str(db_file))
+                conn.row_factory = sqlite3.Row
+                try:
+                    asset_count = conn.execute(
+                        "SELECT COUNT(*) FROM assets WHERE trashed = 0"
+                    ).fetchone()[0]
+                    collection_count = conn.execute(
+                        "SELECT COUNT(*) FROM collections WHERE trashed = 0"
+                    ).fetchone()[0]
+                    latest_at = conn.execute(
+                        "SELECT COALESCE(MAX(created_at), 0) FROM assets"
+                    ).fetchone()[0]
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                pass
+        summaries.append(
+            {
+                "id": entry["id"],
+                "name": entry["name"],
+                "pinned": entry["pinned"],
+                "assetCount": asset_count,
+                "collectionCount": collection_count,
+                "updatedAt": latest_at,
+            }
+        )
+    return {"summaries": summaries}
+
+
+@router.post("/workspaces")
+def create_workspace(body: WorkspaceCreateIn) -> dict:
+    entry = ws_registry.add_workspace(body.name)
+    return {"workspace": entry}
+
+
+@router.patch("/workspaces/{workspace_id}")
+def patch_workspace(workspace_id: str, body: WorkspacePatchIn) -> dict:
+    entry = ws_registry.get_workspace(workspace_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail=f"工作区不存在：{workspace_id}")
+    if body.name is not None:
+        updated = ws_registry.rename_workspace(workspace_id, body.name)
+        entry = updated or entry
+    if body.pinned is not None and entry.get("pinned") != body.pinned:
+        # Toggle pin through the registry by rewriting the entry.
+        entries = ws_registry.list_workspaces()
+        for existing in entries:
+            if existing["id"] == workspace_id:
+                existing["pinned"] = body.pinned
+        ws_registry._write_registry_raw({"workspaces": entries})
+        entry = ws_registry.get_workspace(workspace_id) or entry
+    return {"workspace": entry}
+
+
+@router.delete("/workspaces/{workspace_id}")
+def delete_workspace(workspace_id: str) -> dict:
+    entry = ws_registry.get_workspace(workspace_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail=f"工作区不存在：{workspace_id}")
+    # Every workspace is a peer: any of them can be deleted, including the one
+    # that happened to be created first.
+    ws_registry.remove_workspace(workspace_id)
+    return {"ok": True, "deleted": workspace_id}

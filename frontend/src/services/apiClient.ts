@@ -41,6 +41,8 @@ import type {
   TrainingJob,
   RemoteTrainingSnapshot,
   UpscaleJobState,
+  WorkspaceItem,
+  WorkspaceSummary,
 } from '../types/flow';
 
 export interface WorkspaceSnapshot {
@@ -50,6 +52,9 @@ export interface WorkspaceSnapshot {
   appSettings: AppSettings;
   promptSettings: PromptSettings;
   agentConfig: AgentConfig;
+  workspaces: WorkspaceItem[];
+  /** Workspace the backend scoped this snapshot to; null = none selected. */
+  activeWorkspaceId?: string | null;
   assets: MediaAsset[];
   collections: CollectionItem[];
   i2iPairs?: I2IPairRef[];
@@ -75,18 +80,68 @@ export class ApiError extends Error {
   }
 }
 
+// The workspace the frontend is currently scoped to. The backend reads the
+// X-Workspace-Id header (or ?workspaceId= for the SSE stream) to resolve the
+// data domain. null means "use the backend's primary workspace".
+let activeWorkspaceId: string | null = null;
+
+export function getActiveWorkspaceId(): string | null {
+  return activeWorkspaceId;
+}
+
+export function setActiveWorkspaceId(id: string | null): void {
+  activeWorkspaceId = id && id.trim() ? id : null;
+}
+
+// Render an API error ``detail`` as a readable string. FastAPI returns either a
+// plain string or an array of validation-error objects ({loc,msg,...}); the
+// latter collapses to "[object Object]" under String(), so flatten it.
+function formatDetail(detail: unknown): string | null {
+  if (detail == null) return null;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map((item) => {
+      if (item && typeof item === 'object') {
+        const loc = Array.isArray((item as { loc?: unknown }).loc)
+          ? (item as { loc: unknown[] }).loc.filter((s) => s !== 'body').join('.')
+          : '';
+        const msg = (item as { msg?: unknown }).msg;
+        const text = typeof msg === 'string' ? msg : JSON.stringify(item);
+        return loc ? `${loc}: ${text}` : text;
+      }
+      return String(item);
+    });
+    return parts.length ? parts.join('；') : null;
+  }
+  if (typeof detail === 'object') {
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return String(detail);
+    }
+  }
+  return String(detail);
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {});
   if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  // Every request is scoped to the active workspace so the backend resolves
+  // the right data domain. The id is kept in a module-level variable that the
+  // store updates when the user switches workspaces.
+  const wsId = getActiveWorkspaceId();
+  if (wsId) headers.set('X-Workspace-Id', wsId);
   const resp = await fetch(path, { ...init, headers });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     try {
       const data = await resp.json();
-      if (data?.detail) msg = String(data.detail);
-      else if (data?.error) msg = String(data.error);
+      // FastAPI validation errors put an array of {loc,msg,...} objects in
+      // ``detail``; collapsing them with String() yields "[object Object]".
+      // Flatten those into readable "field: message" lines instead.
+      msg = formatDetail(data?.detail) ?? formatDetail(data?.error) ?? msg;
     } catch {
       // ignore non-json error
     }
@@ -106,6 +161,7 @@ export const apiClient = {
       appSettings: AppSettings;
       promptSettings: PromptSettings;
       agentConfig: AgentConfig;
+      workspaces: WorkspaceItem[];
     }>
   ) =>
     req<{ ok: boolean }>('/api/workspace/prefs', {
@@ -114,6 +170,30 @@ export const apiClient = {
     }),
   resetWorkspace: () =>
     req<WorkspaceSnapshot>('/api/workspace/reset', { method: 'POST' }),
+
+  // ---- Multi-workspace registry (data isolation) ------------------------
+  listWorkspaces: () =>
+    req<{ workspaces: WorkspaceItem[]; activeWorkspaceId: string | null }>('/api/workspaces'),
+  listWorkspaceSummaries: () =>
+    req<{ summaries: WorkspaceSummary[] }>('/api/workspaces/summaries'),
+  createWorkspace: (name: string) =>
+    req<{ workspace: WorkspaceItem }>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  patchWorkspace: (workspaceId: string, patch: { name?: string; pinned?: boolean }) =>
+    req<{ workspace: WorkspaceItem }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteWorkspace: (workspaceId: string) =>
+    req<{ ok: boolean; deleted: string }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Workspace scope helpers (used by the store when switching workspaces).
+  getActiveWorkspaceId,
+  setActiveWorkspaceId,
 
   uploadAssets: (files: FileList | File[], collectionId: string | null) => {
     const fd = new FormData();
@@ -707,7 +787,10 @@ export function subscribeWorkspaceEvents(
   onEvent: (ev: WorkspaceEvent) => void,
   onReconnect?: () => void
 ): () => void {
-  const es = new EventSource('/api/events');
+  // EventSource cannot send custom headers, so the active workspace travels as
+  // a query param that the backend middleware also reads.
+  const wsId = getActiveWorkspaceId();
+  const es = new EventSource(wsId ? `/api/events?workspaceId=${encodeURIComponent(wsId)}` : '/api/events');
   const types = [
     'asset.created',
     'asset.updated',

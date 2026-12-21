@@ -11,6 +11,7 @@ import {
   PushTrainModal,
 } from './components/ForgeModals';
 import { HeaderBar } from './components/HeaderBar';
+import { HomePage, type WorkspaceCardData } from './components/HomePage';
 import { ImportView } from './components/ImportView';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MaterialIcon } from './components/MaterialIcon';
@@ -114,6 +115,7 @@ export function App() {
     | null
     | { kind: 'asset'; id: string; value: string }
     | { kind: 'collection'; id: string; value: string }
+    | { kind: 'workspace'; id: string; value: string }
   >(null);
   const [pendingCreateCollection, setPendingCreateCollection] = useState<
     | null
@@ -376,6 +378,10 @@ export function App() {
           store.navigateBack();
           return;
         }
+        if (store.route === 'home') {
+          // Home is the top of the hierarchy; Escape simply clears any focus.
+          return;
+        }
         if (
           (store.route === 'library' || store.route === 'collection') &&
           (store.selectedIds.length > 0 || store.promptAttachments.length > 0)
@@ -397,6 +403,13 @@ export function App() {
       // is not the active element, and always work outside text fields.
       const mod = e.metaKey || e.ctrlKey;
       if (isEditingText && !mod) return;
+
+      // Cmd/Ctrl+H opens the workspace home from anywhere.
+      if (mod && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        store.setRoute('home');
+        return;
+      }
 
       // Modal cards stop pointer/click propagation; if focus is still inside
       // one (its input auto-focus failed), skip global shortcuts so the modal
@@ -599,12 +612,18 @@ export function App() {
   };
 
   const activeCollection = store.collections.find((c) => c.id === store.activeCollectionId) || null;
+  // When a non-primary workspace is open, the header shows that workspace's
+  // name instead of the primary project title.
+  const activeWorkspaceName =
+    store.workspaces.find((w) => w.id === store.activeWorkspaceId)?.name || null;
   const headerTitle =
     store.route === 'privacy'
       ? '隐私检测'
-      : store.route === 'collection' && activeCollection
-        ? activeCollection.name
-        : store.projectTitle;
+      : store.route === 'home'
+        ? '潜像工坊'
+        : store.route === 'collection' && activeCollection
+          ? activeCollection.name
+          : activeWorkspaceName || store.projectTitle;
 
   const handleHeaderTitleChange = (val: string) => {
     if (store.route === 'privacy') return;
@@ -690,7 +709,8 @@ export function App() {
         if (
           e.defaultPrevented ||
           store.route === 'pairing' ||
-          store.route === 'privacy'
+          store.route === 'privacy' ||
+          store.route === 'home'
         ) {
           return;
         }
@@ -734,7 +754,20 @@ export function App() {
         advancedFilters={store.advancedFilters}
         resultCount={store.visibleAssets.length + store.visibleCollections.length}
         appSettings={store.appSettings}
-        onBackOrHome={store.navigateBack}
+        onBackOrHome={() => {
+          // Home is the top of the hierarchy. Top-level pages that sit above
+          // the workspace layer (training/servers) go back to home; the library
+          // root also goes home; everything else uses the normal back stack.
+          if (store.route === 'home') {
+            void store.refreshWorkspace();
+          } else if (store.route === 'library') {
+            store.setRoute('home');
+          } else if (store.route === 'training' || store.route === 'servers') {
+            store.setRoute('home');
+          } else {
+            store.navigateBack();
+          }
+        }}
         onTitleChange={handleHeaderTitleChange}
         onFilterTabChange={(tab) => {
           store.setFilterTab(tab);
@@ -778,6 +811,7 @@ export function App() {
 
       {/* Main Split Workspace */}
       <div className="flow-body">
+        {store.route !== 'home' && store.route !== 'training' && store.route !== 'servers' && (
         <LeftSidebar
           route={store.route}
           activeCollectionId={store.activeCollectionId}
@@ -831,9 +865,40 @@ export function App() {
           onCollectionSortChange={store.setCollectionSort}
           sortCollections={store.sortCollections}
         />
+        )}
 
         <main className="workspace-main">
-          {store.route === 'privacy' ? (
+          {store.route === 'home' ? (
+            <HomePage
+              workspaces={store.workspaces}
+              workspaceSummaries={store.workspaceSummaries}
+              projectTitle={store.projectTitle}
+              collections={store.collections}
+              allActiveAssets={store.allActiveAssets}
+              getCollectionAssetCount={store.getCollectionAssetCount}
+              getCollectionCoverUrl={store.getCollectionCoverUrl}
+              onOpenWorkspace={(workspace: WorkspaceCardData) => {
+                // Opening a workspace scopes every request to that data domain
+                // and re-fetches the snapshot, then opens the library. The id is
+                // always explicit (including the primary) so "no workspace
+                // selected" is never confused with "the primary workspace".
+                void store.switchWorkspace(workspace.id);
+                store.openLibraryRoot();
+              }}
+              onCreateWorkspace={(name) => {
+                void store.createWorkspace(name);
+              }}
+              onRenameWorkspace={(ws) =>
+                setRenameTarget({ kind: 'workspace', id: ws.id, value: ws.name })
+              }
+              onDeleteWorkspace={(workspaceIds) =>
+                void store.deleteWorkspace(workspaceIds)
+              }
+              onTogglePin={(workspaceId) => void store.toggleWorkspacePin(workspaceId)}
+              onOpenTraining={() => store.setRoute('training')}
+              onOpenServers={() => store.setRoute('servers')}
+            />
+          ) : store.route === 'privacy' ? (
             <PrivacyDetectionPage
               collections={store.collections}
               assets={store.allActiveAssets}
@@ -1680,12 +1745,19 @@ export function App() {
 
       <RenameModal
         open={!!renameTarget}
-        label={renameTarget?.kind === 'collection' ? '重命名集合' : '重命名媒体'}
+        label={
+          renameTarget?.kind === 'collection'
+            ? '重命名集合'
+            : renameTarget?.kind === 'workspace'
+              ? '重命名工作区'
+              : '重命名媒体'
+        }
         initialValue={renameTarget?.value || ''}
         onClose={() => setRenameTarget(null)}
         onConfirm={(val) => {
           if (!renameTarget) return;
           if (renameTarget.kind === 'asset') store.renameAsset(renameTarget.id, val);
+          else if (renameTarget.kind === 'workspace') store.renameWorkspace(renameTarget.id, val);
           else store.renameCollection(renameTarget.id, val);
         }}
       />

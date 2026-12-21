@@ -122,10 +122,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const isSubPage =
     route === 'trash' ||
     route === 'pairing' ||
-    route === 'training' ||
-    route === 'servers' ||
     route === 'import' ||
     isCollectionView;
+
+  // The workspace home sits above any single workspace: the library-scoped
+  // title editor, media filter capsule, and +/settings/more menus must not
+  // leak onto it. Only the back/home button remains.
+  const isHome = route === 'home';
+
+  // 训练队列 and 服务在线 are top-level pages that sit ABOVE the workspace
+  // layer (like the home page). They are not inside any workspace, so they
+  // hide the workspace sidebar and offer a way back to home instead of back
+  // into the library.
+  const isTopLevel = route === 'home' || route === 'training' || route === 'servers';
 
   const toggleArrayFilter = <T,>(arr: T[], item: T): T[] =>
     arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item];
@@ -134,18 +143,35 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     <header className="flow-header" ref={popoverRootRef}>
       {/* Left: Home/Back + Editable Title + Project Options */}
       <div className="header-left">
-        <button
-          type="button"
-          className="icon-btn"
-          title={isSubPage ? '返回上一页' : '首页'}
-          aria-label={isSubPage ? '返回上一页' : '首页'}
-          onClick={onBackOrHome}
-        >
-          <MaterialIcon
-            name={isSubPage ? 'arrow_back' : 'home'}
-            size={20}
-          />
-        </button>
+        {/* Home is the top of the hierarchy: there is nothing above it to go
+            back to, so the back/home button only appears on lower levels.
+            Top-level pages above a workspace (training/servers) get a
+            dedicated back-to-home button below. */}
+        {!isHome && !isTopLevel && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={isSubPage ? '返回上一页' : '首页'}
+            aria-label={isSubPage ? '返回上一页' : '首页'}
+            onClick={onBackOrHome}
+          >
+            <MaterialIcon
+              name={isSubPage ? 'arrow_back' : 'home'}
+              size={20}
+            />
+          </button>
+        )}
+        {isTopLevel && !isHome && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="返回主页"
+            aria-label="返回主页"
+            onClick={onBackOrHome}
+          >
+            <MaterialIcon name="arrow_back" size={20} />
+          </button>
+        )}
 
         {route === 'pairing' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
@@ -166,6 +192,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         ) : route === 'trash' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
             归档
+          </span>
+        ) : isHome ? (
+          <span
+            style={{
+              fontFamily: 'var(--font-display)',
+              fontSize: 16,
+              fontWeight: 500,
+              letterSpacing: '0.01em',
+            }}
+          >
+            潜像工坊
           </span>
         ) : (
           <>
@@ -258,7 +295,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         )}
       </div>
 
-      {/* Center: Media Filter Capsule */}
+      {/* Center: Media Filter Capsule (library-scoped; hidden on top-level pages) */}
+      {!isTopLevel && (
       <div className="filter-capsule" role="group" aria-label="媒体过滤器">
           {searchOpen ? (
             <div className="capsule-search-wrap">
@@ -628,13 +666,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             )}
           </div>
         </div>
+      )}
 
-      {/* Right: + / Settings / More */}
+      {/* Right: + / Settings / More (library-scoped; hidden on top-level pages) */}
+      {!isTopLevel && (
       <div className="header-right">
         {route !== 'trash' &&
           route !== 'pairing' &&
-          route !== 'training' &&
-          route !== 'servers' &&
           route !== 'import' && (
           <div style={{ position: 'relative' }}>
             <button
@@ -882,6 +920,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           )}
         </div>
       </div>
+      )}
     </header>
   );
 };

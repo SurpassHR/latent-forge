@@ -16,6 +16,7 @@ import zipfile
 
 from ..config import exports_dir
 from ..db import fetch_collection_source_ids, fetch_collection_sources_map, get_conn
+from .media_service import resolve_asset_file
 
 
 def get_descendant_collection_ids(conn: sqlite3.Connection, root_id: str) -> list[str]:
@@ -480,8 +481,10 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
         with zipfile.ZipFile(part_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             if dataset_type == "i2i":
                 for pair in pairs:
-                    start_src = Path(pair["start_path"])
-                    end_src = Path(pair["end_path"])
+                    start_src = resolve_asset_file(pair["start_path"])
+                    end_src = resolve_asset_file(pair["end_path"])
+                    if start_src is None or end_src is None:
+                        continue
                     if not start_src.exists() or not end_src.exists():
                         continue
                     stem = f"{exported_count:04d}"
@@ -508,8 +511,8 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
                     raise ValueError("该 I2I 数据集的配对源文件缺失，无法导出")
             else:
                 for idx, asset in enumerate(assets):
-                    src = Path(asset["current_path"])
-                    if not src.exists():
+                    src = resolve_asset_file(asset["current_path"])
+                    if src is None or not src.exists():
                         continue
                     ext = src.suffix.lower() or ".png"
                     stem = f"{idx:04d}"

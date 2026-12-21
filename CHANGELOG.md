@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### 工作区隔离与首页
+
+- 顶层数据域拆分为互相隔离的**工作区**（每个工作区独立 SQLite + blobs），移除“主工作区”层级；
+  首页列出全部工作区卡片，右键菜单、框选（marquee）与持久化导航沿用桌面交互习惯。
+- 后端 `backend/workspaces.py` 管理工作区注册表与活动工作区切换；`X-Workspace-Id` 请求头/查询参数
+  把每次请求 scoped 到对应数据域；媒体路径解析（`media_service`/`db._media_scope_query`）按活动工作区重锚定。
+- 前端新增 `HomePage.tsx`，`HeaderBar`/`App`/`useFlowStore`/`apiClient`/`flow.css` 适配工作区切换与首页导航。
+
+### decensor 数据集恢复与补全
+
+- 浏览器验证误删真实数据后，从 `data/raw`、备份与 Hugging Face（`poke7887/decensor_anything_dedup`）
+  重建 decensor 工作区：恢复 33 个集合树、合并去重、重挂孤儿配对、导入 HF dedup 数据集。
+- 新增一系列 `scripts/`（`rebuild_workspaces`/`rebuild_collection_tree`/`recover_collection_tree`/
+  `import_hf_dedup_dataset`/`merge_imported_collections`/`dedupe_workspaces`/`repair_pairings`/
+  `restore_i2i_variants`/`rebuild_variant_pairs`/`complete_patch_packs`/`rebuild_doujin_from_*`/
+  `rebuild_style_collections`/`fill_censored_collections`/`rehome_then_archive_dedup`/
+  `sync_patch_collections`/`split_workspace_datasets`）完成采集、配对、去重与归档。
+- 按感知哈希把各风格（illustration/doujin/3d/real）的 censored/i2i 集合归位，修正此前按编号区间
+  猜风格导致的 illustration 混入 doujin 问题。
+
+### 合并数据集为纯引用视图
+
+- 合并数据集**不拥有自己的数据**：资产/池子/配对全部来自关联的同类型源集合（纯引用）。
+  `decensor_anything_moss_edit_merged` 关联 8 个 i2i 源；归档的 `dedup` 清掉自持的 94 对/188 池子。
+- 6 个 bar/mosaic i2i 集合从“引用 dedup 资产”改为**自包含**（复制所需资产并重指向池子/配对），
+  归档 dedup 后不产生孤儿。配对台继承自源的配对正确显示“关联”标签（`isInherited`）。
+
+### 数据集配置保存修复
+
+- 修复“保存数据集配置失败：[object Object]”：重建脚本曾把 `caption_mode` 写成非法值 `auto`
+  （合法为 `long`/`short`/`tags`），导致保存关联时 Pydantic 校验 422。迁移 DB 中 33 个集合的
+  `auto`→`long`，并修正 `rebuild_collection_tree.py` 不再写 `auto`。
+- `apiClient` 新增 `formatDetail()`：把 FastAPI 422 的对象数组 `detail` 拼成可读的“字段: 消息”，
+  不再显示 `[object Object]`。
+
 ### 归档视图按集合聚合与右键菜单
 
 - 归档一个集合时，其内容不再与空集合卡片拆成两组：集合卡片用自己的内容做封面并显示「N 项内容」角标，

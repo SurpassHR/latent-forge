@@ -1,0 +1,826 @@
+from __future__ import annotations
+
+"""Training queue orchestration: schema helpers, job enqueueing/approval,
+continue/stop/retry actions, remote-run adoption and the dispatch/continue/
+reattach worker threads. Extracted from ``training_service.py`` without
+behavior changes.
+"""
+
+import json
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from ldp import hf_backup as _hf_backup
+from ldp.fizgig import (
+    FizgigClient,
+    FizgigError,
+    build_train_values,
+    edit_kind_label,
+    form_row,
+    normalize_known_override,
+)
+from ldp.sample_prompts import ensure_trigger, normalise_prompts
+
+from ..config import get_data_dir
+from ..db import (
+    _media_scope_query,
+    fetch_collection_names,
+    fetch_job_system_stats,
+    get_conn,
+    get_server_conn,
+    is_merged_collection,
+    serialize_training_job,
+)
+from ..events import event_bus
+from . import colab_manager, modal_manager
+from .dataset_service import (
+    _ascii_slug,
+    _compose_caption,
+    export_collection_zip,
+    get_descendant_collection_ids,
+    get_effective_collection_ids,
+    resolve_dataset_asset_rows,
+    resolve_i2i_pair_rows,
+)
+from .training_common import (
+    _ACTIVE_STOP_EVENTS,
+    _DISPATCH_LOCK,
+    _ENABLE_LIVE_DISPATCH,
+    _POLL_INTERVAL,
+    _ensure_job_log_state,
+    _epoch_sec_to_ms,
+    _fetch_fizgig_samples,
+    _maybe_shutdown_linux_host_after_train,
+    _parse_fizgig_run_metrics,
+    _parse_int,
+    _persist_job_log_state,
+    _pick_training_server,
+    _release_colab_if_idle,
+    _release_modal_if_idle,
+    _resolve_fizgig_client,
+)
+from .training_schema import (
+    _resolve_sample_config,
+    _sanitize_training_overrides,
+)
+from .training_telemetry import (
+    _normalize_system_stats,
+    _pull_job_logs_incremental,
+    _record_job_telemetry,
+    _reset_job_log_state,
+    _sync_job_loss_from_fizgig,
+)
+from .training_dataset_zip import (
+    _build_fizgig_dataset_zips,
+    _build_sample_refs_zip,
+    _extract_uploaded_path,
+    _pick_family_key,
+    _pick_hf_resume_assets,
+    _update_job,
+    _upload_zip_if_changed,
+)
+from .training_hf_backup import get_hf_backup_config, upload_job_to_hf
+from .training_jobs import _resolve_fizgig_run_id
+from .training_telemetry import _maybe_upload_colab_checkpoints_to_hf
+
+def _poll_fizgig_run(
+    *,
+    job_id: str,
+    client: FizgigClient,
+    server_id: str = "",
+    output_dir: str = "",
+    remote_dataset_path: str,
+    lora_name: str,
+    rank: int,
+    target_epochs: int,
+    is_test_stage: bool,
+    stop_ev: threading.Event,
+) -> None:
+    last_output_dir = output_dir.strip()
+    last_values: dict[str, Any] = {}
+    while not stop_ev.is_set():
+        try:
+            run = client.run()
+        except FizgigError:
+            stop_ev.wait(_POLL_INTERVAL)
+            continue
+
+        state = str(run.get("state") or "").lower()
+        cur_out = str(run.get("output_dir") or "").strip()
+        if cur_out:
+            last_output_dir = cur_out
+        if isinstance(run.get("values"), dict) and run.get("values"):
+            last_values = dict(run["values"])
+        effective_values = (
+            run["values"] if isinstance(run.get("values"), dict) and run.get("values") else last_values
+        )
+
+        metrics = _parse_fizgig_run_metrics(run)
+        _record_job_telemetry(job_id, run, metrics)
+        patch: dict[str, Any] = {}
+        if state not in {"idle"}:
+            _pull_job_logs_incremental(job_id, client, wait=0.8)
+            _sync_job_loss_from_fizgig(
+                job_id,
+                client,
+                run_id=str(run.get("history_id") or ""),
+                is_running=True,
+            )
+            stats_fn = getattr(client, "stats", None)
+            if callable(stats_fn):
+                try:
+                    norm_stats = _normalize_system_stats(stats_fn())
+                    if norm_stats:
+                        st = _ensure_job_log_state(job_id)
+                        with _DISPATCH_LOCK:
+                            st["systemStats"] = norm_stats
+                        _persist_job_log_state(job_id, st)
+                        dev_name = str(norm_stats.get("deviceName") or "").strip()
+                        if dev_name:
+                            patch["gpu"] = dev_name
+                            try:
+                                with get_server_conn() as sconn:
+                                    sconn.execute(
+                                        "UPDATE servers SET gpu = ? WHERE id = ? AND kind = 'fizgig' AND (gpu IS NULL OR gpu = '' OR gpu != ?)",
+                                        (dev_name, server_id, dev_name),
+                                    )
+                            except Exception:  # noqa: BLE001
+                                pass
+                except FizgigError:
+                    pass
+        if run.get("history_id"):
+            patch["fizgig_run_id"] = str(run["history_id"])
+        run_started_ms = _epoch_sec_to_ms(run.get("started_at"))
+        if run_started_ms:
+            patch["started_at"] = run_started_ms
+        if metrics.get("epoch") is not None:
+            patch["current_epoch"] = int(metrics["epoch"])
+        if metrics.get("step") is not None:
+            patch["step"] = int(metrics["step"])
+        if metrics.get("total_steps") and metrics["total_steps"] > 0:
+            patch["total_steps"] = int(metrics["total_steps"])
+        if metrics.get("loss") is not None:
+            patch["loss"] = float(metrics["loss"])
+        if metrics.get("lr"):
+            patch["lr"] = str(metrics["lr"])
+        if metrics.get("speed_it_per_sec") is not None:
+            patch["speed_it_per_sec"] = float(metrics["speed_it_per_sec"])
+        if metrics.get("eta_sec") is not None:
+            patch["eta_sec"] = max(0, int(metrics["eta_sec"]))
+
+        _maybe_upload_colab_checkpoints_to_hf(
+            job_id,
+            server_id,
+            client,
+            lora_name=lora_name,
+            cur_epoch=int(patch.get("current_epoch") or 0),
+            run=run,
+        )
+
+        formatted_samples = _fetch_fizgig_samples(
+            client,
+            server_id=server_id,
+            output_dir=cur_out or last_output_dir,
+            lora_name=str(run.get("lora") or lora_name),
+            fallback_folder=remote_dataset_path,
+            run_id=str(run.get("history_id") or ""),
+            current_epoch=int(patch.get("current_epoch") or 0),
+            sample_ref_dir=str(effective_values.get("SAMPLE_REFERENCE_DIR") or ""),
+            sample_ref_file=str(effective_values.get("SAMPLE_REFERENCE") or ""),
+            sample_pairing=str(effective_values.get("SAMPLE_PAIRING") or "one_to_one"),
+        )
+        if formatted_samples:
+            patch["samples_json"] = json.dumps(formatted_samples, ensure_ascii=False)
+
+        if state in {"completed", "done", "finished", "idle"}:
+            ended_ms = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
+            hist_result = ""
+            if state == "idle":
+                hist_result = str(run.get("result") or "").strip().lower()
+                rid_chk = str(patch.get("fizgig_run_id") or run.get("history_id") or "").strip()
+                if not hist_result and rid_chk and callable(getattr(client, "runs", None)):
+                    try:
+                        rec_list = (client.runs() or {}).get("runs") or []
+                        matched_rec = next(
+                            (item for item in rec_list if isinstance(item, dict) and str(item.get("id") or "") == rid_chk),
+                            None,
+                        )
+                        if matched_rec is not None:
+                            hist_result = str(matched_rec.get("result") or "").strip().lower()
+                    except FizgigError:
+                        pass
+
+                cur_ep = int(patch.get("current_epoch") or 0)
+                cur_step = int(patch.get("step") or 0)
+                cur_total = int(patch.get("total_steps") or 0)
+                reached_goal = (
+                    (target_epochs > 0 and cur_ep >= target_epochs)
+                    or (cur_total > 0 and cur_step >= cur_total)
+                )
+                truly_finished = (
+                    hist_result in {"finished", "completed", "done", "ok"}
+                    or (hist_result == "" and reached_goal)
+                )
+                if not truly_finished:
+                    if hist_result in {"stopped", "paused", "cancelled", "canceled", "aborted"}:
+                        patch["phase"] = "stopped"
+                        patch["error"] = f"训练已停止（Fizgig result={hist_result}，进度 {cur_step}/{cur_total}）"
+                    else:
+                        patch["phase"] = "failed"
+                        patch["error"] = (
+                            f"训练进程意外中断（Fizgig 返回 idle"
+                            f"{f'，result={hist_result}' if hist_result else ''}，"
+                            f"进度 {cur_step}/{cur_total}），未标记完成且已跳过自动归档 HF"
+                        )
+                    patch["eta_sec"] = 0
+                    patch["ended_at"] = ended_ms
+                    _update_job(job_id, patch)
+                    event_bus.publish("toast", {"message": f"训练任务中断 ({job_id})：{patch['error']}"})
+                    break
+
+            if is_test_stage:
+                patch["phase"] = "awaiting_approval"
+                patch["eta_sec"] = 0
+                patch["ended_at"] = ended_ms
+                _update_job(job_id, patch)
+                event_bus.publish(
+                    "toast",
+                    {"message": f"0.25 MP 测试采样完成，请确认后启动正式训练 ({job_id})"},
+                )
+            else:
+                patch["phase"] = "completed"
+                patch["eta_sec"] = 0
+                patch["ended_at"] = ended_ms
+                if patch.get("total_steps"):
+                    patch["step"] = patch["total_steps"]
+                patch["current_epoch"] = target_epochs
+                patch["lora_filename"] = f"{lora_name}_r{rank}_e{target_epochs}.safetensors"
+                _update_job(job_id, patch)
+                event_bus.publish("toast", {"message": f"训练任务已完成 ({job_id})"})
+                hf_started = False
+                try:
+                    hf_cfg = get_hf_backup_config()
+                    if hf_cfg.get("enabled") and str(hf_cfg.get("repo") or "").strip():
+                        upload_job_to_hf(job_id)
+                        hf_started = True
+                except Exception:  # noqa: BLE001
+                    pass
+                if not hf_started:
+                    _release_modal_if_idle(server_id)
+                    _release_colab_if_idle(server_id)
+                    _maybe_shutdown_linux_host_after_train(job_id, server_id)
+            break
+        if state in {"stopped", "canceled"}:
+            patch["phase"] = "stopped"
+            patch["eta_sec"] = 0
+            patch["ended_at"] = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
+            _update_job(job_id, patch)
+            _release_modal_if_idle(server_id)
+            _release_colab_if_idle(server_id)
+            break
+        if state in {"error", "failed"}:
+            patch["phase"] = "failed"
+            patch["error"] = str(run.get("error") or "Fizgig 训练异常终止")
+            patch["eta_sec"] = 0
+            patch["ended_at"] = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
+            _update_job(job_id, patch)
+            _release_modal_if_idle(server_id)
+            _release_colab_if_idle(server_id)
+            break
+        if patch:
+            _update_job(job_id, patch)
+
+        stop_ev.wait(_POLL_INTERVAL)
+
+def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
+    if not _ENABLE_LIVE_DISPATCH:
+        return
+    with _DISPATCH_LOCK:
+        prev = _ACTIVE_STOP_EVENTS.get(job_id)
+        if prev is not None:
+            prev.set()
+        stop_ev = threading.Event()
+        _ACTIVE_STOP_EVENTS[job_id] = stop_ev
+
+    def _worker() -> None:
+        try:
+            with get_conn() as conn:
+                job_row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
+                if not job_row:
+                    return
+                srv = _pick_training_server(conn, job_row["server_id"])
+            if not srv:
+                raise FizgigError("未找到目标训练服务器")
+
+            client = _resolve_fizgig_client(srv, timeout=30.0, reason="dispatch")
+            client._bootstrap()
+
+            try:
+                current = client.run()
+            except FizgigError:
+                current = {}
+            if str(current.get("state") or "").lower() in {"starting", "running"}:
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "Fizgig 当前有任务占用 GPU，请等待其完成后再续训",
+                    "eta_sec": 0,
+                })
+                return
+
+            run_id = _resolve_fizgig_run_id(job_row, client, current)
+            if not run_id:
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "找不到原训练的 Fizgig run ID，无法从 checkpoint 续训",
+                    "eta_sec": 0,
+                })
+                return
+
+            try:
+                records = client.runs().get("runs") or []
+            except FizgigError:
+                records = []
+            matched_rec = next(
+                (item for item in records if isinstance(item, dict) and str(item.get("id") or "") == run_id),
+                None,
+            )
+            if matched_rec is not None and not matched_rec.get("continue"):
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "Fizgig 未找到可续训的 checkpoint（可能原训练未保存 -state）",
+                    "eta_sec": 0,
+                })
+                return
+
+            result = client.continue_run(run_id, more_epochs=target_epochs)
+            if result.get("error") or result.get("problems"):
+                err_items = result.get("problems") or [result.get("error")]
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "; ".join(str(x) for x in err_items),
+                    "eta_sec": 0,
+                })
+                return
+
+            active_run_id = run_id
+            try:
+                post_run = client.run()
+                if post_run.get("history_id"):
+                    active_run_id = str(post_run["history_id"])
+            except FizgigError:
+                pass
+
+            _update_job(job_id, {
+                "phase": "training",
+                "fizgig_run_id": active_run_id,
+                "error": "",
+                "started_at": int(time.time() * 1000),
+                "ended_at": None,
+            })
+
+            slug = _ascii_slug(str(job_row["dataset_name"] or "dataset"))
+            remote_dataset_path = _extract_uploaded_path({}, slug, client)
+            sample_prompts = json.loads(job_row["sample_prompts_json"] or "[]")
+            if isinstance(sample_prompts, list) and sample_prompts:
+                try:
+                    client.set_sample_override([str(p) for p in sample_prompts if str(p).strip()])
+                except FizgigError:
+                    pass
+
+            lora_name = str(job_row["lora_name"] or job_row["dataset_name"] or "lora")
+            _poll_fizgig_run(
+                job_id=job_id,
+                client=client,
+                server_id=str(srv["id"]),
+                remote_dataset_path=remote_dataset_path,
+                lora_name=lora_name,
+                rank=int(job_row["rank"] or 16),
+                target_epochs=target_epochs,
+                is_test_stage=False,
+                stop_ev=stop_ev,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _update_job(job_id, {
+                "phase": "failed",
+                "error": str(exc),
+                "eta_sec": 0,
+                "ended_at": int(time.time() * 1000),
+            })
+            event_bus.publish("toast", {"message": f"续训调度失败：{exc}"})
+        finally:
+            with _DISPATCH_LOCK:
+                if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
+                    _ACTIVE_STOP_EVENTS.pop(job_id, None)
+
+    thread = threading.Thread(target=_worker, name=f"train-continue-{job_id}", daemon=True)
+    thread.start()
+
+
+def _start_dispatch_worker(job_id: str, *, is_test_stage: bool) -> None:
+    if not _ENABLE_LIVE_DISPATCH:
+        return
+    with _DISPATCH_LOCK:
+        prev = _ACTIVE_STOP_EVENTS.get(job_id)
+        if prev is not None:
+            prev.set()
+        stop_ev = threading.Event()
+        _ACTIVE_STOP_EVENTS[job_id] = stop_ev
+
+    def _worker() -> None:
+        try:
+            with get_conn() as conn:
+                job_row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
+                if not job_row:
+                    return
+                srv = _pick_training_server(conn, job_row["server_id"])
+            if not srv:
+                raise FizgigError("未找到目标训练服务器")
+
+            client = _resolve_fizgig_client(srv, timeout=30.0, reason="dispatch")
+            client._bootstrap()
+
+            sample_cfg = json.loads(job_row["sample_config_json"] or "{}")
+            sample_prompts = json.loads(job_row["sample_prompts_json"] or "[]")
+            train_mode = str(job_row["train_mode"] or "t2i")
+            lora_name = str(job_row["lora_name"] or job_row["dataset_name"] or "lora")
+
+            _update_job(job_id, {"phase": "uploading", "error": ""})
+            srv_url = str(srv["url"] or "")
+            uploaded_count = 0
+            reused_count = 0
+            with tempfile.TemporaryDirectory(prefix="lf-train-") as td:
+                tmp_dir = Path(td)
+                target_zip, control_zip, slug, control_slug, sample_inst = _build_fizgig_dataset_zips(
+                    job_row["dataset_id"], train_mode, True, tmp_dir
+                )
+                remote_dataset_path, reused_target = _upload_zip_if_changed(
+                    client, srv_url, target_zip, slug
+                )
+                if reused_target:
+                    reused_count += 1
+                else:
+                    uploaded_count += 1
+
+                remote_control_path = ""
+                if control_zip is not None and control_slug:
+                    remote_control_path, reused_ctrl = _upload_zip_if_changed(
+                        client, srv_url, control_zip, control_slug
+                    )
+                    if reused_ctrl:
+                        reused_count += 1
+                    else:
+                        uploaded_count += 1
+
+                ref_ids = list(sample_cfg.get("refAssetIds") or [])
+                refs_zip, ref_names = _build_sample_refs_zip(ref_ids, tmp_dir)
+                remote_refs_dir = ""
+                if refs_zip is not None and ref_names:
+                    remote_refs_dir, reused_refs = _upload_zip_if_changed(
+                        client,
+                        srv_url,
+                        refs_zip,
+                        f"sample_refs/{slug}",
+                        nested=True,
+                        fallback_remote_path=f"/mnt/fizgig/datasets/sample_refs/{slug}",
+                    )
+                    if reused_refs:
+                        reused_count += 1
+                    else:
+                        uploaded_count += 1
+            if reused_count > 0:
+                msg = (
+                    f"复用远端已有数据集（{reused_count} 包未变化，跳过重传）"
+                    if uploaded_count == 0
+                    else f"数据集已上传 {uploaded_count} 包，复用未变化 {reused_count} 包"
+                )
+                event_bus.publish("toast", {"message": msg})
+
+            schema = client.schema()
+            family_key = _pick_family_key(schema, str(job_row["family"] or ""), train_mode)
+            target_epochs = 2 if is_test_stage else max(1, int(job_row["epochs"] or 20))
+            formal_mp = str(sample_cfg.get("megapixels") or "1.0").strip() or "1.0"
+            megapixels = "0.25" if is_test_stage else formal_mp
+            sample_at_first = bool(sample_cfg.get("sampleAtFirst", True))
+
+            saved_preset = str(sample_cfg.get("preset") or "").strip()
+            saved_overrides = (
+                sample_cfg.get("overrides")
+                if isinstance(sample_cfg.get("overrides"), dict)
+                else {}
+            )
+            effective_overrides: dict[str, Any] = dict(saved_overrides)
+            effective_overrides["NETWORK_DIM"] = int(job_row["rank"] or 16)
+            effective_overrides["SAMPLE_AT_FIRST"] = sample_at_first
+            if is_test_stage:
+                effective_overrides["SAVE_STATE_ON_TRAIN_END"] = False
+                effective_overrides["SAVE_STATE"] = False
+            else:
+                save_end_default = bool(saved_overrides.get("SAVE_STATE_ON_TRAIN_END", True))
+                effective_overrides["SAVE_STATE_ON_TRAIN_END"] = save_end_default
+                effective_overrides["SAVE_STATE"] = bool(
+                    saved_overrides.get("SAVE_STATE", save_end_default)
+                )
+
+            _fam, values = build_train_values(
+                schema,
+                family_key,
+                lora_name=lora_name,
+                epochs=target_epochs,
+                megapixels=megapixels,
+                preset=saved_preset,
+                sample_prompt=sample_prompts,
+                train_mode=train_mode,
+                edit_instruction=sample_inst,
+                edit_dir=remote_control_path,
+                overrides=effective_overrides,
+            )
+            if remote_refs_dir:
+                values["SAMPLE_REFERENCE_DIR"] = remote_refs_dir
+                values["SAMPLE_PAIRING"] = str(sample_cfg.get("pairing") or "one_to_one")
+                values["SAMPLE_MAX_OUTPUTS"] = str(int(sample_cfg.get("maxOutputs") or 6))
+                values["SAMPLE_REFERENCE"] = f"{remote_refs_dir}/{ref_names[0]}"
+                if train_mode == "i2i":
+                    values["FAMILY_EDIT_REF"] = f"{remote_refs_dir}/{ref_names[0]}"
+            every_n = int(sample_cfg.get("everyNEpochs") or 0)
+            if every_n > 0:
+                values["SAMPLE_EVERY_N_EPOCHS"] = every_n
+
+            plan = client.plan(family_key, values, remote_dataset_path)
+            problems = plan.get("problems") or []
+            if problems:
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "; ".join(str(p) for p in problems),
+                })
+                return
+
+            started = client.start(family_key, values, remote_dataset_path, anyway=True)
+            if started.get("error") or started.get("problems"):
+                err_items = started.get("problems") or [started.get("error")]
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "; ".join(str(x) for x in err_items),
+                })
+                return
+
+            if remote_dataset_path or remote_control_path or remote_refs_dir:
+                sample_cfg["remoteDatasetPath"] = remote_dataset_path
+                if remote_control_path:
+                    sample_cfg["remoteControlPath"] = remote_control_path
+                if remote_refs_dir:
+                    sample_cfg["remoteRefsDir"] = remote_refs_dir
+            _update_job(job_id, {
+                "phase": "testing" if is_test_stage else "training",
+                "family": family_key,
+                "sample_config_json": json.dumps(sample_cfg, ensure_ascii=False),
+                "error": "",
+                "started_at": int(time.time() * 1000),
+                "ended_at": None,
+            })
+
+            _poll_fizgig_run(
+                job_id=job_id,
+                client=client,
+                server_id=str(srv["id"]),
+                remote_dataset_path=remote_dataset_path,
+                lora_name=lora_name,
+                rank=int(job_row["rank"] or 16),
+                target_epochs=int(job_row["epochs"] or target_epochs),
+                is_test_stage=is_test_stage,
+                stop_ev=stop_ev,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _update_job(job_id, {
+                "phase": "failed",
+                "error": str(exc),
+                "eta_sec": 0,
+                "ended_at": int(time.time() * 1000),
+            })
+            event_bus.publish("toast", {"message": f"训练调度失败：{exc}"})
+        finally:
+            with _DISPATCH_LOCK:
+                if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
+                    _ACTIVE_STOP_EVENTS.pop(job_id, None)
+
+    thread = threading.Thread(target=_worker, name=f"train-dispatch-{job_id}", daemon=True)
+    thread.start()
+
+def _start_cross_machine_continue_worker(
+    job_id: str,
+    *,
+    target_server_id: str,
+    target_epochs: int,
+    prev_epochs: int,
+    hf_repo: str,
+    state_repo_path: str,
+    dataset_repo_paths: list[str],
+) -> None:
+    if not _ENABLE_LIVE_DISPATCH:
+        return
+    with _DISPATCH_LOCK:
+        prev = _ACTIVE_STOP_EVENTS.get(job_id)
+        if prev is not None:
+            prev.set()
+        stop_ev = threading.Event()
+        _ACTIVE_STOP_EVENTS[job_id] = stop_ev
+
+    def _worker() -> None:
+        try:
+            with get_conn() as conn:
+                job_row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
+                if not job_row:
+                    return
+                srv = _pick_training_server(conn, target_server_id)
+            if not srv:
+                raise FizgigError("未找到目标训练服务器")
+
+            lora_name = str(job_row["lora_name"] or job_row["dataset_name"] or "lora").strip()
+            family_key = str(job_row["family"] or "").strip()
+            rank = int(job_row["rank"] or 16)
+            run_id = str(job_row["fizgig_run_id"] or "").strip() or f"hf_{_ascii_slug(lora_name)}_{uuid.uuid4().hex[:6]}"
+            try:
+                sample_cfg = json.loads(job_row["sample_config_json"] or "{}")
+            except (TypeError, ValueError):
+                sample_cfg = {}
+            if not isinstance(sample_cfg, dict):
+                sample_cfg = {}
+
+            restore_values: dict[str, Any] = dict(sample_cfg.get("overrides") or {}) if isinstance(sample_cfg.get("overrides"), dict) else {}
+            restore_values["NETWORK_DIM"] = rank
+            restore_values["MAX_TRAIN_EPOCHS"] = str(target_epochs)
+            if sample_cfg.get("megapixels"):
+                restore_values["DATASET_MEGAPIXELS"] = str(sample_cfg["megapixels"])
+
+            client = _resolve_fizgig_client(srv, timeout=30.0, reason="dispatch")
+            client._bootstrap()
+            try:
+                current = client.run()
+            except FizgigError:
+                current = {}
+            if str(current.get("state") or "").lower() in {"starting", "running"}:
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "目标训练机当前有任务占用 GPU，请等待其完成后再跨机续训",
+                    "eta_sec": 0,
+                })
+                return
+
+            # Step 1: When target is Modal, download state & dataset on cheap CPU container first
+            modal_srv = modal_manager.find_modal_server_for_training(target_server_id)
+            did_modal_cpu_restore = False
+            if modal_srv is not None:
+                data_dir = get_data_dir()
+                hf_cfg = _hf_backup.load(data_dir)
+                hf_tok = _hf_backup.token(data_dir)
+                modal_secret_name = str(hf_cfg.get("modal_secret_name") or "").strip()
+                event_bus.publish(
+                    "toast",
+                    {"message": f"正在通过 Modal CPU 从 HF 恢复续训 State 与数据集 ({lora_name})…"},
+                )
+                cpu_res = modal_manager.run_modal_hf_restore(
+                    modal_srv,
+                    lora=lora_name,
+                    repo=hf_repo,
+                    state_repo_path=state_repo_path,
+                    dataset_repo_paths=dataset_repo_paths,
+                    run_id=run_id,
+                    family=family_key,
+                    values=restore_values,
+                    image_folder=str(sample_cfg.get("remoteDatasetPath") or ""),
+                    epochs=prev_epochs,
+                    hf_token=hf_tok,
+                    modal_secret_name=modal_secret_name,
+                )
+                if not cpu_res.get("ok"):
+                    raise FizgigError(f"Modal CPU 恢复 HF 失败：{cpu_res.get('error') or '未知错误'}")
+                did_modal_cpu_restore = True
+
+            # Step 2: Register (or download directly on self-hosted host) via /api/runs/restore_hf
+            try:
+                start_res = client.restore_hf({
+                    "lora": lora_name,
+                    "run_id": run_id,
+                    "repo": hf_repo,
+                    "state_repo_path": state_repo_path,
+                    "dataset_repo_paths": dataset_repo_paths,
+                    "family": family_key,
+                    "values": restore_values,
+                    "image_folder": str(sample_cfg.get("remoteDatasetPath") or ""),
+                    "epochs": prev_epochs,
+                    "register_only": did_modal_cpu_restore,
+                    "executor": "modal-cpu" if did_modal_cpu_restore else "fizgig-host",
+                })
+            except FizgigError as exc:
+                msg = str(exc)
+                if "404" in msg or "Not Found" in msg:
+                    raise FizgigError(
+                        "目标训练机 Fizgig 尚未安装跨机续训接口（缺少 /api/runs/restore_hf），请应用 patches/fizgig-hf-restore.patch 并重启"
+                    ) from exc
+                raise
+
+            if start_res.get("error"):
+                raise FizgigError(str(start_res["error"]))
+
+            restored_state = str(start_res.get("state") or "").lower()
+            restored_run_id = str(start_res.get("runId") or run_id).strip()
+            if restored_state not in {"done", "error"}:
+                deadline = time.time() + 1800
+                while time.time() < deadline and not stop_ev.is_set():
+                    time.sleep(3.0)
+                    st_res = client.hf_restore_status(lora=lora_name, run_id=run_id)
+                    restored_state = str(st_res.get("state") or "").lower()
+                    if st_res.get("runId"):
+                        restored_run_id = str(st_res["runId"]).strip()
+                    if restored_state == "done":
+                        start_res = st_res
+                        break
+                    if restored_state == "error":
+                        raise FizgigError(str(st_res.get("error") or "目标训练机恢复 HF 失败"))
+                else:
+                    if stop_ev.is_set():
+                        return
+                    raise FizgigError("等待目标训练机从 HF 恢复续训包超时")
+            elif restored_state == "error":
+                raise FizgigError(str(start_res.get("error") or "目标训练机恢复 HF 失败"))
+
+            if start_res.get("datasetDir"):
+                sample_cfg["remoteDatasetPath"] = str(start_res["datasetDir"])
+            if start_res.get("editDir"):
+                sample_cfg["remoteControlPath"] = str(start_res["editDir"])
+            if start_res.get("sampleRefDir"):
+                sample_cfg["remoteRefsDir"] = str(start_res["sampleRefDir"])
+
+            result = client.continue_run(restored_run_id, more_epochs=target_epochs)
+            if result.get("error") or result.get("problems"):
+                err_items = result.get("problems") or [result.get("error")]
+                _update_job(job_id, {
+                    "phase": "blocked",
+                    "error": "; ".join(str(x) for x in err_items),
+                    "eta_sec": 0,
+                })
+                return
+
+            _update_job(job_id, {
+                "phase": "training",
+                "fizgig_run_id": restored_run_id,
+                "sample_config_json": json.dumps(sample_cfg, ensure_ascii=False),
+                "error": "",
+                "started_at": int(time.time() * 1000),
+                "ended_at": None,
+            })
+            _poll_fizgig_run(
+                job_id=job_id,
+                client=client,
+                server_id=target_server_id,
+                lora_name=lora_name,
+                rank=rank,
+                target_epochs=target_epochs,
+                is_test_stage=False,
+                remote_dataset_path=str(sample_cfg.get("remoteDatasetPath") or ""),
+                stop_ev=stop_ev,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _update_job(job_id, {
+                "phase": "blocked",
+                "error": f"跨机续训失败：{exc}",
+                "eta_sec": 0,
+            })
+        finally:
+            with _DISPATCH_LOCK:
+                if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
+                    _ACTIVE_STOP_EVENTS.pop(job_id, None)
+
+    t = threading.Thread(target=_worker, name=f"fizgig-xcontinue-{job_id}", daemon=True)
+    t.start()
+
+def _list_unique_online_training_servers(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    # Servers live in the global registry; ``conn`` is kept for call-site compat.
+    del conn
+    with get_server_conn() as sconn:
+        rows = sconn.execute(
+            """
+            SELECT * FROM servers
+            WHERE kind IN ('fizgig', 'modal', 'colab') AND status = 'online'
+            ORDER BY CASE WHEN kind = 'fizgig' THEN 0 WHEN kind = 'colab' THEN 1 ELSE 2 END, active DESC, created_at ASC
+            """
+        ).fetchall()
+    seen_urls: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        if str(item.get("kind") or "") == "colab":
+            if not colab_manager.resolve_colab_config(item).get("fizgig_enabled"):
+                continue
+        norm_url = str(item.get("url") or "").strip().rstrip("/").lower()
+        if not norm_url or norm_url in seen_urls:
+            continue
+        seen_urls.add(norm_url)
+        unique.append(item)
+    return unique

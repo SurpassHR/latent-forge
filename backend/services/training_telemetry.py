@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+"""Incremental log pulling, loss-curve parsing, run telemetry, epoch helpers
+and the Colab checkpoint auto-backup to HF.
+
+Extracted from ``training_service.py`` without behavior changes.
+"""
+
+import json
+import re
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from ldp import hf_backup as _hf_backup
+from ldp.fizgig import FizgigClient, FizgigError
+
+from ..config import get_data_dir
+from ..db import get_conn, get_server_conn
+from ..events import event_bus
+from .dataset_service import _ascii_slug
+from .training_common import (
+    _ACTIVE_LOG_PHASES,
+    _COLAB_CKPT_UPLOAD_DONE,
+    _COLAB_CKPT_UPLOAD_INFLIGHT,
+    _DISPATCH_LOCK,
+    _JOB_LOG_CACHE,
+    _LOG_SAVE_RE,
+    _LOG_STEP_RE,
+    _LOG_STEP_SIMPLE_RE,
+    _LOG_EPOCH_RE,
+    _MAX_LOG_LINES,
+    _MAX_LOSS_POINTS,
+    _persist_job_log_state,
+    _ensure_job_log_state,
+    _pick_training_server,
+    _resolve_fizgig_client,
+)
+
+
+
+def _reset_job_log_state(job_id: str) -> None:
+    empty: dict[str, Any] = {
+        "cursor": 0,
+        "next": 0,
+        "lines": [],
+        "lossHistory": [],
+        "stage": "",
+        "speedText": "",
+        "etaText": "",
+        "percent": 0.0,
+        "lastEpoch": 0,
+        "systemStats": None,
+        "updatedAt": int(time.time() * 1000),
+    }
+    with _DISPATCH_LOCK:
+        _JOB_LOG_CACHE[job_id] = empty
+    _persist_job_log_state(job_id, empty)
+
+
+def _upsert_loss_point(st: dict[str, Any], step: int, epoch: int, loss: float) -> bool:
+    if step <= 0 or loss <= 0:
+        return False
+    rounded = round(float(loss), 5)
+    hist: list[dict[str, Any]] = st["lossHistory"]
+    for idx in range(len(hist) - 1, -1, -1):
+        cur_step = int(hist[idx].get("step") or 0)
+        if cur_step == step:
+            changed = hist[idx].get("loss") != rounded or (epoch > 0 and hist[idx].get("epoch") != epoch)
+            if changed:
+                hist[idx] = {
+                    "step": step,
+                    "epoch": epoch or int(hist[idx].get("epoch") or 0),
+                    "loss": rounded,
+                }
+            return changed
+        if cur_step < step:
+            hist.insert(idx + 1, {"step": step, "epoch": epoch, "loss": rounded})
+            if len(hist) > _MAX_LOSS_POINTS:
+                del hist[:-_MAX_LOSS_POINTS]
+            return True
+    hist.insert(0, {"step": step, "epoch": epoch, "loss": rounded})
+    if len(hist) > _MAX_LOSS_POINTS:
+        del hist[:-_MAX_LOSS_POINTS]
+    return True
+
+
+def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
+    if text.strip().startswith("=== Fizgig run,"):
+        st["lossHistory"] = []
+        st["lastEpoch"] = 0
+        st["savedCheckpoints"] = []
+        return True
+    save_match = _LOG_SAVE_RE.search(text)
+    if save_match:
+        ckpt_path = save_match.group(1).strip()
+        saved = st.setdefault("savedCheckpoints", [])
+        if ckpt_path and ckpt_path not in saved:
+            saved.append(ckpt_path)
+    ep_match = _LOG_EPOCH_RE.search(text)
+    if ep_match:
+        try:
+            st["lastEpoch"] = max(int(st.get("lastEpoch") or 0), int(ep_match.group("epoch")))
+        except ValueError:
+            pass
+    m = _LOG_STEP_RE.search(text)
+    if m:
+        step = int(m.group("step"))
+        total = int(m.group("total"))
+        loss = float(m.group("loss"))
+        speed = str(m.group("speed") or "").strip()
+        eta = str(m.group("eta") or "").strip()
+        if speed:
+            st["speedText"] = speed
+        if eta:
+            st["etaText"] = eta
+        if total > 0:
+            st["percent"] = round((step / total) * 100.0, 2)
+        return _upsert_loss_point(st, step, int(st.get("lastEpoch") or 0), loss)
+    m2 = _LOG_STEP_SIMPLE_RE.search(text)
+    if m2:
+        step = int(m2.group("step"))
+        loss = float(m2.group("loss"))
+        return _upsert_loss_point(st, step, int(st.get("lastEpoch") or 0), loss)
+    return False
+
+
+def _record_job_telemetry(job_id: str, run: dict[str, Any], metrics: dict[str, Any]) -> None:
+    st = _ensure_job_log_state(job_id)
+    should_persist = False
+    with _DISPATCH_LOCK:
+        stage = str(run.get("stage") or "").strip()
+        if stage:
+            st["stage"] = stage
+        if metrics.get("speed_text"):
+            st["speedText"] = str(metrics["speed_text"])
+        if metrics.get("eta_text"):
+            st["etaText"] = str(metrics["eta_text"])
+        if metrics.get("percent") is not None:
+            st["percent"] = float(metrics["percent"])
+        step_val = metrics.get("step")
+        loss_val = metrics.get("loss")
+        epoch_val = int(metrics.get("epoch") or 0)
+        if (
+            isinstance(step_val, (int, float))
+            and isinstance(loss_val, (int, float))
+        ):
+            should_persist = _upsert_loss_point(st, int(step_val), epoch_val, float(loss_val))
+        st["updatedAt"] = int(time.time() * 1000)
+    if should_persist:
+        _persist_job_log_state(job_id, st)
+
+
+def _normalize_system_stats(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    vram = raw.get("vram") if isinstance(raw.get("vram"), (list, tuple)) else []
+    ram = raw.get("ram") if isinstance(raw.get("ram"), (list, tuple)) else []
+    disk = raw.get("disk") if isinstance(raw.get("disk"), dict) else {}
+
+    def _safe_int(val: Any) -> int:
+        try:
+            return max(0, int(val or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    vram_used = _safe_int(vram[0] if len(vram) >= 1 else 0)
+    vram_total = _safe_int(vram[1] if len(vram) >= 2 else 0)
+    ram_used = _safe_int(ram[0] if len(ram) >= 1 else 0)
+    ram_total = _safe_int(ram[1] if len(ram) >= 2 else 0)
+    disk_used = _safe_int(disk.get("used"))
+    disk_total = _safe_int(disk.get("total"))
+    disk_free = _safe_int(disk.get("free"))
+    device_name = str(raw.get("device_name") or "").strip()
+    if not (vram_total or ram_total or disk_total or disk_free or device_name):
+        return None
+    return {
+        "deviceName": device_name,
+        "vramUsed": vram_used,
+        "vramTotal": vram_total,
+        "vramPeak": _safe_int(raw.get("vram_peak")),
+        "ramUsed": ram_used,
+        "ramTotal": ram_total,
+        "ramPeak": _safe_int(raw.get("ram_peak")),
+        "diskUsed": disk_used,
+        "diskTotal": disk_total,
+        "diskFree": disk_free,
+        "updatedAt": int(time.time() * 1000),
+    }
+
+def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float = 1.0) -> str:
+    """Pull new Fizgig log lines incrementally from cursor and persist locally.
+
+    Returns an error string on failure, or empty string on success.
+    """
+    log_fn = getattr(client, "log_lines", None)
+    if not callable(log_fn):
+        return ""
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        fetch_since = int(st.get("next") or 0)
+    try:
+        res = log_fn(since=fetch_since, wait=min(2.0, max(0.3, wait)))
+    except FizgigError as exc:
+        return str(exc)
+
+    raw_lines = res.get("lines") or []
+    next_cursor = int(res.get("next") or fetch_since)
+    changed = False
+    with _DISPATCH_LOCK:
+        buf: list[dict[str, Any]] = st["lines"]
+        seen = {int(item.get("line") or 0) for item in buf}
+        for item in raw_lines:
+            if not isinstance(item, dict):
+                continue
+            ln = int(item.get("line") or 0)
+            if ln > 0 and ln in seen:
+                continue
+            raw_text = item.get("text")
+            text = raw_text if isinstance(raw_text, str) else str(raw_text)
+            if "\x00clear" in text:
+                if ln > 0:
+                    seen.add(ln)
+                continue
+            text = text.rstrip("\r\n")
+            if text.startswith("\n"):
+                text = text.lstrip("\r\n")
+            _parse_loss_from_log_line(st, text)
+            buf.append({"line": ln, "text": text})
+            if ln > 0:
+                seen.add(ln)
+            changed = True
+        if len(buf) > _MAX_LOG_LINES:
+            del buf[:-_MAX_LOG_LINES]
+        if next_cursor > int(st.get("next") or 0):
+            st["next"] = next_cursor
+            changed = True
+        st["updatedAt"] = int(time.time() * 1000)
+    if changed:
+        _persist_job_log_state(job_id, st)
+    return ""
+
+def _sync_job_loss_from_fizgig(
+    job_id: str,
+    client: FizgigClient,
+    *,
+    run_id: str = "",
+    is_running: bool = False,
+) -> bool:
+    """Fetch per-run loss curve from Fizgig /api/runs/loss (isolated from other runs)."""
+    if not run_id and not is_running:
+        return False
+    run_loss_fn = getattr(client, "run_loss", None)
+    if not callable(run_loss_fn):
+        return False
+    try:
+        data = run_loss_fn(run_id=run_id, live=is_running and not run_id)
+    except FizgigError:
+        return False
+    if not isinstance(data, dict):
+        return False
+
+    raw_points = data.get("points") or []
+    raw_avg = data.get("running_avg") or []
+    epoch_by_step: dict[int, int] = {}
+    fallback_pts: list[dict[str, Any]] = []
+    for item in raw_points:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        try:
+            s = int(item[0])
+            ep = int(item[1])
+            lv = float(item[2])
+        except (TypeError, ValueError):
+            continue
+        if s > 0 and lv > 0:
+            epoch_by_step[s] = ep
+            fallback_pts.append({"step": s, "epoch": ep, "loss": round(lv, 5)})
+
+    parsed: list[dict[str, Any]] = []
+    for item in raw_avg:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        try:
+            s = int(item[0])
+            lv = float(item[1])
+        except (TypeError, ValueError):
+            continue
+        if s > 0 and lv > 0:
+            parsed.append({"step": s, "epoch": epoch_by_step.get(s, 0), "loss": round(lv, 5)})
+
+    if not parsed:
+        parsed = fallback_pts
+    if not parsed:
+        return False
+
+    if len(parsed) > _MAX_LOSS_POINTS:
+        stride = (len(parsed) - 1) / (_MAX_LOSS_POINTS - 1)
+        sampled = [parsed[int(round(i * stride))] for i in range(_MAX_LOSS_POINTS - 1)]
+        sampled.append(parsed[-1])
+        parsed = sampled
+
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        run_id_changed = False
+        if run_id:
+            prev_run_id = str(st.get("runId") or "")
+            if prev_run_id != run_id:
+                st["runId"] = run_id
+                if prev_run_id:
+                    run_id_changed = True
+                    st["lines"] = []
+                    st["next"] = 0
+                    st["cursor"] = 0
+                    st["lossHistory"] = []
+        existing_hist: list[dict[str, Any]] = [] if run_id_changed else list(st.get("lossHistory") or [])
+        last_parsed_step = int(parsed[-1]["step"])
+        trailing = [pt for pt in existing_hist if int(pt.get("step") or 0) > last_parsed_step]
+        merged = (parsed + trailing)[-_MAX_LOSS_POINTS:]
+        if not run_id_changed and existing_hist == merged:
+            return False
+        st["lossHistory"] = merged
+        st["updatedAt"] = int(time.time() * 1000)
+    _persist_job_log_state(job_id, st)
+    return True
+
+def _maybe_upload_colab_checkpoints_to_hf(
+    job_id: str,
+    server_id: str,
+    client: FizgigClient,
+    *,
+    lora_name: str,
+    cur_epoch: int,
+    run: dict[str, Any],
+) -> None:
+    """Auto-upload newly saved `.safetensors` checkpoints to HF on Colab runs."""
+    import tempfile
+
+    with get_server_conn() as sconn:
+        srv_row = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+    with get_conn() as conn:
+        job_row = conn.execute(
+            "SELECT dataset_name, target_lora FROM training_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    if not srv_row or not job_row:
+        return
+    try:
+        srv_cfg = json.loads(srv_row["config_json"] or "{}")
+    except (TypeError, ValueError):
+        srv_cfg = {}
+    is_colab = str(srv_row["kind"] or "").lower() == "colab" or (
+        isinstance(srv_cfg, dict) and str(srv_cfg.get("launcher_mode") or "").lower() == "colab"
+    )
+    if not is_colab:
+        return
+
+    data_dir = get_data_dir()
+    hf_cfg = _hf_backup.load(data_dir)
+    hf_tok = _hf_backup.token(data_dir)
+    if not hf_cfg.get("enabled") or not str(hf_cfg.get("repo") or "").strip() or not hf_tok:
+        return
+
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        candidates = list(st.get("savedCheckpoints") or [])
+    output_dir = str(run.get("output_dir") or "/content/fizgig/output_loras").strip().rstrip("/")
+    if output_dir and lora_name and cur_epoch > 1:
+        for ep in range(1, cur_epoch):
+            ep_path = f"{output_dir}/{lora_name}-{ep:06d}.safetensors"
+            if ep_path not in candidates:
+                candidates.append(ep_path)
+
+    pending: list[str] = []
+    with _DISPATCH_LOCK:
+        for p in candidates:
+            key = (job_id, p)
+            if key not in _COLAB_CKPT_UPLOAD_DONE and key not in _COLAB_CKPT_UPLOAD_INFLIGHT:
+                _COLAB_CKPT_UPLOAD_INFLIGHT.add(key)
+                pending.append(p)
+    if not pending:
+        return
+
+    dataset = _ascii_slug(str(job_row["dataset_name"] or lora_name))
+    stored_target = str(job_row["target_lora"] or "").strip()
+    target, version = _hf_backup.split_target_and_version(lora_name, stored_target)
+    resolved_repo, resolved_prefix = _hf_backup.repo_and_prefix(
+        hf_cfg, dataset=dataset, lora=lora_name, target=target, version=version
+    )
+    private = bool(hf_cfg.get("private", True))
+
+    def _worker() -> None:
+        try:
+            from huggingface_hub import HfApi
+
+            api = HfApi(token=hf_tok)
+            api.create_repo(resolved_repo, repo_type="model", private=private, exist_ok=True)
+            for remote_path in pending:
+                key = (job_id, remote_path)
+                filename = Path(remote_path).name
+                repo_path = f"{resolved_prefix}/loras/{filename}"
+                try:
+                    with client.open_download(remote_path) as resp:
+                        if resp.status_code == 404:
+                            with _DISPATCH_LOCK:
+                                _COLAB_CKPT_UPLOAD_DONE.add(key)
+                            continue
+                        resp.raise_for_status()
+                        with tempfile.TemporaryDirectory(prefix="lf-ckpt-") as tmpdir:
+                            part_path = Path(tmpdir) / f"{filename}.part"
+                            final_path = Path(tmpdir) / filename
+                            size = 0
+                            with part_path.open("wb") as fh:
+                                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                                    if chunk:
+                                        fh.write(chunk)
+                                        size += len(chunk)
+                            if size <= 0:
+                                continue
+                            part_path.rename(final_path)
+                            try:
+                                existing = api.get_paths_info(
+                                    resolved_repo, [repo_path], repo_type="model"
+                                )
+                                if existing and int(getattr(existing[0], "size", -1) or -1) == size:
+                                    with _DISPATCH_LOCK:
+                                        _COLAB_CKPT_UPLOAD_DONE.add(key)
+                                    continue
+                            except Exception:  # noqa: BLE001
+                                pass
+                            api.upload_file(
+                                path_or_fileobj=str(final_path),
+                                path_in_repo=repo_path,
+                                repo_id=resolved_repo,
+                                repo_type="model",
+                            )
+                    with _DISPATCH_LOCK:
+                        _COLAB_CKPT_UPLOAD_DONE.add(key)
+                    event_bus.publish(
+                        "toast",
+                        {"message": f"已自动备份检查点至 HF：{filename} → {resolved_repo}/{repo_path}"},
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    event_bus.publish(
+                        "toast",
+                        {"message": f"检查点 {filename} 自动备份 HF 失败：{exc}"},
+                    )
+                finally:
+                    with _DISPATCH_LOCK:
+                        _COLAB_CKPT_UPLOAD_INFLIGHT.discard(key)
+        except Exception:  # noqa: BLE001
+            with _DISPATCH_LOCK:
+                for remote_path in pending:
+                    _COLAB_CKPT_UPLOAD_INFLIGHT.discard((job_id, remote_path))
+
+    threading.Thread(
+        target=_worker,
+        name=f"lf-colab-ckpt-hf-{job_id}",
+        daemon=True,
+    ).start()

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "latent-forge": {
+      "command": "${PLUGIN_ROOT}/../../../.venv/bin/python",
+      "args": ["-m", "ldp.mcp_server"],
+      "env": {
+        "PYTHONPATH": "${PLUGIN_ROOT}/../../..",
+        "LDP_DATA_DIR": "${PLUGIN_ROOT}/../../../data",
+        "LATENT_FORGE_DATA_DIR": "${PLUGIN_ROOT}/../../../data/workspace",
+        "LDP_STUDIO_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}

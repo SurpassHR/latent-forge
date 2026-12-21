@@ -1,0 +1,16 @@
+{
+  "name": "latent-forge",
+  "displayName": "Latent Forge",
+  "version": "0.1.0",
+  "description": "Latent Forge 数据集流水线 MCP 工具：采集、打标、几何整理、放大、组装、生成 kohya 训练包，以及 Studio v2 工作区的审核门流水线。",
+  "author": {
+    "name": "latent-forge"
+  },
+  "keywords": [
+    "mcp",
+    "lora",
+    "dataset",
+    "kohya",
+    "training"
+  ]
+}

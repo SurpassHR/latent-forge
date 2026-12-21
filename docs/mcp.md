@@ -36,6 +36,44 @@ Web 后端同时提供 `GET /api/agent/mcp`，供前端与调试查看当前已�
 
 ## 客户端配置
 
+### Antigravity（项目内本地插件 `.agents/plugins/latent-forge/`，已随仓库提供）
+
+Antigravity 不读 `.mcp.json`，只读 `~/.gemini/config/mcp_config.json`（全局）与
+`plugins/<name>/mcp_config.json`（插件）。要在本项目内启用，用随仓库提供的本地插件
+`.agents/plugins/latent-forge/`，它把 server 配置和路径一起收进项目：
+
+```text
+.agents/plugins/latent-forge/
+├── plugin.json       # 清单
+└── mcp_config.json   # server 配置，路径用 ${PLUGIN_ROOT} 相对定位
+```
+
+`mcp_config.json` 用 `${PLUGIN_ROOT}` 相对路径指向仓库根，因此绝对路径不进版本控制，
+换机器或换 checkout 位置都不需要改：
+
+```json
+{
+  "mcpServers": {
+    "latent-forge": {
+      "command": "${PLUGIN_ROOT}/../../../.venv/bin/python",
+      "args": ["-m", "ldp.mcp_server"],
+      "env": {
+        "PYTHONPATH": "${PLUGIN_ROOT}/../../..",
+        "LDP_DATA_DIR": "${PLUGIN_ROOT}/../../../data",
+        "LATENT_FORGE_DATA_DIR": "${PLUGIN_ROOT}/../../../data/workspace",
+        "LDP_STUDIO_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}
+```
+
+启用后在 **Additional Options (...) > MCP Servers** 里能看到 `latent-forge`，
+工具名为 `ldp_*`（23 个，离线）与 `studio_*`（44 个，需 8000 后端）。
+
+> [!NOTE] 首次加载需要重载窗口让 Antigravity 重新扫描自定义目录。插件默认启用；
+> 想临时关掉用 `config.json` 的 `plugins` 映射（键是目录名 `latent-forge`）。
+
 ### Claude Code（项目内 `.mcp.json`，已随仓库提供）
 
 ```json

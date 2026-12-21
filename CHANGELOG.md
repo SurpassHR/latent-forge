@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Antigravity 项目内 MCP 插件
+
+- 新增 `.agents/plugins/latent-forge/`（`plugin.json` + `mcp_config.json`）：Antigravity 只读
+  `~/.gemini/config/mcp_config.json`（全局）与 `plugins/<name>/mcp_config.json`（插件），
+  不读项目根的 `.mcp.json`（那是 Claude Code 的项目级文件名），导致 `ldp_*` / `studio_*`
+  工具在 Antigravity 会话里始终不可见。
+- 插件的 `mcp_config.json` 用 `${PLUGIN_ROOT}` 相对路径指向仓库根的 `.venv/bin/python`、
+  `data/` 与 `data/workspace/`，并设置 `PYTHONPATH`，因此绝对路径不进版本控制，
+  换机器或换 checkout 位置无需修改；`.agents/` 未被 `.gitignore` 覆盖，随仓库分发。
+- `.mcp.json` 保持不变，Claude Code / Cursor 的既有接线不受影响；
+  `docs/mcp.md` 新增「Antigravity（项目内本地插件）」小节并说明两种文件名的差别。
+
 ### 侧边栏入口重排：工作区可拖拽，全局入口固定底部
 
 - 归档（`trash`）与隐私检测（`privacy`）纳入 `sidebarOrder` 拖拽体系，默认顺序 =

@@ -785,7 +785,7 @@ export function App() {
           collapsed={store.sidebarCollapsed}
           libraryTreeExpanded={store.libraryTreeExpanded}
           libraryTreeHeight={store.libraryTreeHeight}
-          trashCount={store.trashedAssets.length + store.trashedCollections.length}
+          trashCount={store.trashedAssets.length}
           i2iProjectCount={
             store.collections.filter((c) => !c.trashed && c.datasetType === 'i2i').length
           }

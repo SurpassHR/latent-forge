@@ -131,10 +131,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return picked;
   };
 
-  // Every trashed item counts as one archived item, so the sidebar badge, the group
-  // counts and the bottom bar all report the same number.
-  const totalCount = trashedAssets.length + trashedCollections.length;
-  const unitCount = (entry: ArchiveGroupEntry) => (entry.members?.length ?? 0) + 1;
+  // 「项内容」只数素材；集合只是容器，不单独计为一项。分组标题、底部栏与侧栏角标
+  // 都只统计实际归档的素材数量。`hasArchivedContent` 控制空状态与「全部恢复/删除」
+  // 是否可用：只要归档里还有任何集合或素材，就不算空。
+  const totalCount = trashedAssets.length;
+  const hasArchivedContent = trashedAssets.length + trashedCollections.length > 0;
+  const unitCount = (entry: ArchiveGroupEntry) => entry.members?.length ?? 0;
+  const groupUnitCount = (group: ArchiveGroup) =>
+    group.entries.reduce((sum, entry) => sum + unitCount(entry), 0);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -214,24 +218,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const groupPicked = (group: ArchiveGroup) =>
     group.entries.length > 0 && group.entries.every((entry) => pickedUnit(entry));
 
-  // Group headings count archived items (a collection plus each item inside it) so the
-  // heading, the bottom bar and the sidebar badge all report the same number.
-  const groupSelectedCount = (group: ArchiveGroup) =>
-    group.entries.reduce((sum, entry) => sum + (pickedUnit(entry) ? unitCount(entry) : 0), 0);
-
-  // The heading always reports how much is archived in the group, selected or not.
-  const groupUnitCount = (group: ArchiveGroup) =>
-    group.entries.reduce((sum, entry) => sum + unitCount(entry), 0);
-
   const selectedCount = useMemo(() => {
     const picked = expandSelection(selectedIds);
     let count = 0;
-    for (const c of trashedCollections) if (picked.has(c.id)) count += 1;
     for (const a of trashedAssets) if (picked.has(a.id)) count += 1;
     return count;
-  }, [selectedIds, trashedCollections, trashedAssets, assetOwner]);
+  }, [selectedIds, trashedAssets, assetOwner]);
 
-  const allSelected = totalCount > 0 && selectedCount === totalCount;
+  const allSelected = hasArchivedContent && selectedCount === totalCount;
 
   const toggleAll = () => {
     setSelectedIds(allSelected ? new Set() : new Set(allIds));
@@ -312,22 +306,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         e.preventDefault();
       }}
     >
-      {totalCount === 0 ? (
-        <div
-          style={{
-            height: 'calc(100vh - 240px)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            color: 'rgba(255,255,255,0.52)',
-          }}
-        >
-          <MaterialIcon name="archive" size={40} />
-          <span style={{ fontSize: 15 }}>归档为空</span>
-        </div>
-      ) : (
+      {hasArchivedContent ? (
         <>
           <div className="archive-toolbar" data-no-marquee>
             <label className="archive-select-all">
@@ -473,15 +452,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             </button>
                           </div>
                         </div>
-                        {collection && memberCount > 0 && (
-                          <span
-                            className="archive-type-badge type-normal"
-                            style={{ position: 'absolute', top: 8, left: 8, zIndex: 5 }}
-                            title={`该集合连同归档内的 ${memberCount} 项内容一起归档`}
-                          >
-                            {memberCount} 项内容
-                          </span>
-                        )}
                         <div className="tile-bottom-bar">
                           {collection && (
                             <span
@@ -493,6 +463,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           <span className="tile-title-btn">
                             {collection ? collection.name : asset!.title}
                           </span>
+                          {collection && memberCount > 0 && (
+                            <span
+                              className="archive-content-count"
+                              title={`该集合连同归档内的 ${memberCount} 项内容一起归档`}
+                            >
+                              {memberCount} 项内容
+                            </span>
+                          )}
                         </div>
                         {isSelected && (
                           <div className="archive-tile-check">
@@ -508,6 +486,21 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             </section>
           ))}
         </>
+      ) : (
+        <div
+          style={{
+            height: 'calc(100vh - 240px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            color: 'rgba(255,255,255,0.52)',
+          }}
+        >
+          <MaterialIcon name="archive" size={40} />
+          <span style={{ fontSize: 15 }}>归档为空</span>
+        </div>
       )}
 
       {/* Marquee Box Selection Overlay */}
@@ -562,11 +555,11 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             <>
               <button
                 type="button"
-                disabled={totalCount === 0}
+                disabled={!hasArchivedContent}
                 style={{
                   fontSize: 13,
                   fontWeight: 500,
-                  opacity: totalCount === 0 ? 0.4 : 1,
+                  opacity: hasArchivedContent ? 1 : 0.4,
                 }}
                 onClick={onRestoreAll}
               >
@@ -574,12 +567,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={totalCount === 0}
+                disabled={!hasArchivedContent}
                 style={{
                   fontSize: 13,
                   fontWeight: 500,
                   color: 'var(--foreground-danger)',
-                  opacity: totalCount === 0 ? 0.4 : 1,
+                  opacity: hasArchivedContent ? 1 : 0.4,
                 }}
                 onClick={onEmptyTrash}
               >

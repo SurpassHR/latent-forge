@@ -8189,6 +8189,35 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* Inline content-count chip inside the tile bottom bar. The bottom bar stacks
+   vertically when a type badge is present, so align the chip to the right edge
+   on its own row; the name row above keeps its full width and ellipsis. */
+.archive-content-count {
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(16, 18, 20, 0.72);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(168, 199, 250, 0.4);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #a8c7fa;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-end;
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-top: auto;
+}
+
+/* The name row keeps its full width so the count chip never overlaps it. */
+.tile-bottom-bar .tile-title-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
+}
+
 .archive-type-badge.type-t2i {
   border-color: rgba(168, 199, 250, 0.45);
   color: #a8c7fa;

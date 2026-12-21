@@ -522,6 +522,8 @@ export interface WorkspaceSummary {
   assetCount: number;
   collectionCount: number;
   updatedAt: number;
+  /** Representative asset of that workspace, resolved inside its own DB. */
+  coverAssetId?: string | null;
 }
 
 export interface AppSettings {

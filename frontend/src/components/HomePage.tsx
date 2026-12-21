@@ -26,6 +26,9 @@ export interface WorkspaceCardData {
 
 interface HomePageProps {
   workspaces: WorkspaceItem[];
+  /** Workspace currently loaded in the client; the only one whose covers can be
+   * resolved from local state. */
+  activeWorkspaceId: string | null;
   /** Per-workspace storage summaries (counts come from each workspace's own DB). */
   workspaceSummaries: WorkspaceSummary[];
   projectTitle: string;
@@ -96,6 +99,7 @@ function formatStorage(bytes: number): string {
 
 export const HomePage: React.FC<HomePageProps> = ({
   workspaces,
+  activeWorkspaceId,
   workspaceSummaries,
   projectTitle,
   collections,
@@ -190,20 +194,27 @@ export const HomePage: React.FC<HomePageProps> = ({
         pinned: Boolean(ws?.pinned ?? summary?.pinned),
         assetCount: summary?.assetCount ?? 0,
         collectionCount: summary?.collectionCount ?? 0,
-        // Cover art can only come from the workspace currently loaded in the
-        // client; other workspaces fall back to the placeholder icon.
+        // Only the workspace currently loaded in the client can be resolved from
+        // local state; every other workspace takes its cover from the summary's
+        // own database, so the cards stop showing one identical image.
         coverUrl:
           summary && summary.assetCount > 0
-            ? collections
-                .filter((c) => !c.trashed)
-                .map((c) => getCollectionCoverUrl(c.id))
-                .find(Boolean) ?? allActiveAssets[0]?.thumbnailUrl
+            ? summary.id === activeWorkspaceId
+              ? collections
+                  .filter((c) => !c.trashed)
+                  .map((c) => getCollectionCoverUrl(c.id))
+                  .find(Boolean) ?? allActiveAssets[0]?.thumbnailUrl
+              : summary.coverAssetId
+                ? `/media/${summary.coverAssetId}/thumb?workspaceId=${encodeURIComponent(
+                    summary.id
+                  )}`
+                : undefined
             : undefined,
         updatedAt: summary?.updatedAt ?? 0,
       });
     }
     return cards;
-  }, [workspaces, workspaceSummaries, collections, allActiveAssets, getCollectionCoverUrl]);
+  }, [workspaces, workspaceSummaries, collections, allActiveAssets, getCollectionCoverUrl, activeWorkspaceId]);
 
   const visibleCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

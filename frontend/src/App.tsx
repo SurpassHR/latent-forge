@@ -871,6 +871,7 @@ export function App() {
           {store.route === 'home' ? (
             <HomePage
               workspaces={store.workspaces}
+              activeWorkspaceId={store.activeWorkspaceId}
               workspaceSummaries={store.workspaceSummaries}
               projectTitle={store.projectTitle}
               collections={store.collections}

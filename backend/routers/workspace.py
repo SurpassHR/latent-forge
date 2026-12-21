@@ -189,6 +189,47 @@ def list_workspaces() -> dict:
     }
 
 
+def _pick_cover_asset_id(conn: Any) -> str | None:
+    """Pick a representative asset id inside ONE workspace database.
+
+    Mirrors the client's ``getCollectionCoverUrl`` preference order: i2i pair
+    target first, then any live asset, so every workspace card shows its own
+    artwork instead of the active workspace's first image.
+    """
+    try:
+        row = conn.execute(
+            """
+            SELECT a.id
+            FROM i2i_pairs p
+            JOIN assets a ON a.id = p.end_asset_id
+            JOIN collections c ON c.id = p.collection_id AND c.trashed = 0
+            WHERE a.trashed = 0
+            ORDER BY p.created_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row:
+            return str(row["id"])
+        row = conn.execute(
+            """
+            SELECT a.id
+            FROM assets a
+            JOIN collections c ON c.id = a.collection_id AND c.trashed = 0
+            WHERE a.trashed = 0 AND a.collection_id IS NOT NULL
+            ORDER BY a.created_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row:
+            return str(row["id"])
+        row = conn.execute(
+            "SELECT id FROM assets WHERE trashed = 0 ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        return str(row["id"]) if row else None
+    except Exception:
+        return None
+
+
 @router.get("/workspaces/summaries")
 def list_workspace_summaries() -> dict:
     """Per-workspace storage summaries for the home page.
@@ -205,12 +246,13 @@ def list_workspace_summaries() -> dict:
         asset_count = 0
         collection_count = 0
         latest_at = 0
+        cover_asset_id: str | None = None
         db_file = ws_registry.workspace_dir(entry["id"]) / "workspace.sqlite3"
         if db_file.exists():
             try:
                 import sqlite3
 
-                conn = sqlite3.connect(str(db_file))
+                conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
                 conn.row_factory = sqlite3.Row
                 try:
                     asset_count = conn.execute(
@@ -222,6 +264,7 @@ def list_workspace_summaries() -> dict:
                     latest_at = conn.execute(
                         "SELECT COALESCE(MAX(created_at), 0) FROM assets"
                     ).fetchone()[0]
+                    cover_asset_id = _pick_cover_asset_id(conn)
                 finally:
                     conn.close()
             except sqlite3.Error:
@@ -234,6 +277,10 @@ def list_workspace_summaries() -> dict:
                 "assetCount": asset_count,
                 "collectionCount": collection_count,
                 "updatedAt": latest_at,
+                # The card grid covers every workspace at once, so the cover must
+                # be resolved inside each workspace's OWN database; the client can
+                # only resolve thumbnails for the workspace it has loaded.
+                "coverAssetId": cover_asset_id,
             }
         )
     return {"summaries": summaries}

@@ -9,6 +9,9 @@
 - 后端 `backend/workspaces.py` 管理工作区注册表与活动工作区切换；`X-Workspace-Id` 请求头/查询参数
   把每次请求 scoped 到对应数据域；媒体路径解析（`media_service`/`db._media_scope_query`）按活动工作区重锚定。
 - 前端新增 `HomePage.tsx`，`HeaderBar`/`App`/`useFlowStore`/`apiClient`/`flow.css` 适配工作区切换与首页导航。
+- 修复首页所有工作区卡片显示同一张封面：`/api/workspaces/summaries` 现在在**每个工作区自己的库**里
+  选出代表素材（优先 i2i 配对目标图，其次最新有集合的素材）并返回 `coverAssetId`，只读连接不误写；
+  首页对非活动工作区改用 `/media/<id>/thumb?workspaceId=<id>` 取自己的图，活动工作区仍走本地状态解析。
 
 ### decensor 数据集恢复与补全
 

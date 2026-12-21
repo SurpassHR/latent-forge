@@ -9065,15 +9065,19 @@ button:disabled {
 
 /* Drop the native system widget: the home toolbar uses the app's own select
    styling, including a drawn chevron instead of the OS one. */
+/* One chevron, not two. `appearance: none` removes the OS widget, but the two
+   gradient halves below only draw a proper triangle when they overlap: side by
+   side they read as two separate arrows. A single background triangle is what a
+   select affordance should look like. */
 .home-sort-select select.home-sort-control {
   appearance: none;
   -webkit-appearance: none;
   width: 132px;
   padding: 0 26px 0 10px;
-  background-image: linear-gradient(45deg, transparent 50%, rgba(255, 255, 255, 0.6) 50%),
-    linear-gradient(135deg, rgba(255, 255, 255, 0.6) 50%, transparent 50%);
-  background-position: calc(100% - 16px) 13px, calc(100% - 11px) 13px;
-  background-size: 5px 5px, 5px 5px;
+  background-image: linear-gradient(45deg, transparent 50%, rgba(255, 255, 255, 0.62) 50%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.62) 50%, transparent 50%);
+  background-position: calc(100% - 16px) calc(50% - 2px), calc(100% - 13px) calc(50% - 2px);
+  background-size: 3px 3px, 3px 3px;
   background-repeat: no-repeat;
   cursor: pointer;
 }

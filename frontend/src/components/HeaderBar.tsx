@@ -90,7 +90,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
     if (inside(homeBtnRef.current?.getBoundingClientRect())) return true;
     if (openPopoverRef.current !== 'workspaces') return false;
-    return inside(homeMenuRef.current?.getBoundingClientRect());
+    // The union of the icon box and the menu box, including the gap between
+    // them: the pointer crosses that gap on its way down, and counting it as
+    // "outside" closed the menu before it could be reached.
+    const icon = homeBtnRef.current?.getBoundingClientRect();
+    const menu = homeMenuRef.current?.getBoundingClientRect();
+    if (!icon || !menu) return false;
+    const left = Math.min(icon.left, menu.left);
+    const right = Math.max(icon.right, menu.right);
+    const top = Math.min(icon.top, menu.top);
+    const bottom = Math.max(icon.bottom, menu.bottom);
+    return x >= left && x <= right && y >= top && y <= bottom;
   }, []);
 
   const closeWorkspaceMenuIfAway = useCallback(

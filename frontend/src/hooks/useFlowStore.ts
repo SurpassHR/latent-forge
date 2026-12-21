@@ -50,6 +50,8 @@ const DEFAULT_SIDEBAR_WIDTH = 231;
 const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
 /** Cap the back stack; deep histories add nothing but memory. */
 const MAX_NAV_HISTORY = 40;
+/** Window in which an identical toast message is treated as a duplicate. */
+const TOAST_DEDUPE_MS = 1500;
 const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'home',
   'library',
@@ -210,6 +212,8 @@ export interface ToastItem {
   id: string;
   message: string;
   undo?: () => void;
+  /** Emission time, used to collapse duplicate messages. */
+  createdAt: number;
 }
 
 const DEFAULT_COLLECTION_SORT: CollectionSortConfig = {
@@ -733,9 +737,26 @@ export function useFlowStore() {
     [S]
   );
 
+  // Identical messages inside a short window collapse into ONE toast: the same
+  // action can report through both the local call and an SSE echo, and two
+  // stacked copies of “工作区已重命名为…” read as a bug.
   const showToast = useCallback((message: string, undo?: () => void) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, message, undo }]);
+    let collapsed = false;
+    setToasts((prev) => {
+      const recent = prev[prev.length - 1];
+      if (
+        recent &&
+        recent.message === message &&
+        !recent.undo &&
+        Date.now() - recent.createdAt < TOAST_DEDUPE_MS
+      ) {
+        collapsed = true;
+        return prev;
+      }
+      return [...prev, { id, message, undo, createdAt: Date.now() }];
+    });
+    if (collapsed) return;
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);

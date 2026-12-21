@@ -213,6 +213,41 @@ button:disabled {
   padding: 4px 8px 14px 10px;
 }
 
+/* Drag-to-resize edge: an invisible grab strip on the sidebar's right border.
+   It sits over the padding so it never covers a nav label. */
+.sidenav-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 3;
+  touch-action: none;
+}
+
+.sidenav-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 4px;
+  width: 2px;
+  height: 100%;
+  background-color: transparent;
+  transition: background-color 140ms ease;
+}
+
+.sidenav-resize-handle:hover::after,
+.sidenav-resize-handle:focus-visible::after {
+  background-color: var(--outline-subtle);
+}
+
+/* While dragging, the width follows the pointer: no easing, no text selection. */
+.project-sidenav.resizing {
+  transition: none;
+  user-select: none;
+}
+
 .project-sidenav.dragging-mode .nav-pill-row:hover {
   background-color: transparent;
 }

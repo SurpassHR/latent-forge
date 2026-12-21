@@ -18,6 +18,11 @@ const SIDEBAR_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }>
   { field: 'count', label: '素材数量' },
 ];
 
+/** Resizable sidebar bounds; the default lives in `useFlowStore`. */
+export const SIDEBAR_MIN_WIDTH = 168;
+export const SIDEBAR_MAX_WIDTH = 520;
+export const SIDEBAR_DEFAULT_WIDTH = 231;
+
 interface LeftSidebarProps {
   route: ActiveRoute;
   activeCollectionId: string | null;
@@ -25,6 +30,8 @@ interface LeftSidebarProps {
   collapsed: boolean;
   libraryTreeExpanded: boolean;
   libraryTreeHeight: number;
+  /** Resolved width of the sidebar column in px; resizable by dragging its edge. */
+  sidebarWidth: number;
   trashCount: number;
   i2iProjectCount: number;
   activeTrainingCount: number;
@@ -35,6 +42,7 @@ interface LeftSidebarProps {
   onToggleCollapse: () => void;
   onToggleLibraryTree: () => void;
   onResizeLibraryTree: (h: number) => void;
+  onResizeSidebar: (width: number) => void;
   onOpenLibraryRoot: () => void;
   onOpenCollection: (id: string) => void;
   onToggleCollectionExpanded: (id: string) => void;
@@ -59,6 +67,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   collapsed,
   libraryTreeExpanded,
   libraryTreeHeight,
+  sidebarWidth,
   trashCount,
   i2iProjectCount,
   activeTrainingCount,
@@ -69,6 +78,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onToggleCollapse,
   onToggleLibraryTree,
   onResizeLibraryTree,
+  onResizeSidebar,
   onOpenLibraryRoot,
   onOpenCollection,
   onToggleCollectionExpanded,
@@ -88,6 +98,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const asideRef = useRef<HTMLElement>(null);
   const sortPopoverRef = useRef<HTMLDivElement>(null);
   const resizeStartRef = useRef<{ y: number; h: number } | null>(null);
+  const widthResizeStartRef = useRef<{ x: number; w: number } | null>(null);
+  const [resizing, setResizing] = useState(false);
   const suppressClickRef = useRef(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [dragNavId, setDragNavId] = useState<SidebarNavItemId | null>(null);
@@ -122,6 +134,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const onlineServers = servers.filter((s) => s.status === 'online').length;
   const anyServerStarting = servers.some((s) => s.status === 'starting' || s.status === 'stopping');
   const serverStatusTone = anyServerStarting ? 'starting' : onlineServers > 0 ? 'online' : 'offline';
+
+  const handleSidebarResizePointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    widthResizeStartRef.current = { x: e.clientX, w: sidebarWidth };
+    setResizing(true);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    const onMove = (ev: PointerEvent) => {
+      if (!widthResizeStartRef.current) return;
+      const next = Math.max(
+        SIDEBAR_MIN_WIDTH,
+        Math.min(SIDEBAR_MAX_WIDTH, widthResizeStartRef.current.w + (ev.clientX - widthResizeStartRef.current.x))
+      );
+      onResizeSidebar(next);
+    };
+    const onUp = () => {
+      widthResizeStartRef.current = null;
+      setResizing(false);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const handleResizePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -633,9 +671,26 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   return (
     <aside
       ref={asideRef}
-      className={`project-sidenav ${collapsed ? 'collapsed' : ''} ${draggingActive ? 'dragging-mode' : ''}`}
+      className={`project-sidenav ${collapsed ? 'collapsed' : ''} ${
+        draggingActive ? 'dragging-mode' : ''
+      } ${resizing ? 'resizing' : ''}`}
       aria-label="项目导航"
+      style={collapsed ? undefined : { width: `${sidebarWidth}px` }}
     >
+      {!collapsed && (
+        <div
+          className="sidenav-resize-handle"
+          role="separator"
+          aria-label="调整侧边栏宽度"
+          aria-orientation="vertical"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={Math.round(sidebarWidth)}
+          onPointerDown={handleSidebarResizePointerDown}
+          onDoubleClick={() => onResizeSidebar(SIDEBAR_DEFAULT_WIDTH)}
+        />
+      )}
+
       {sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
 
       {/* 独立功能入口：不参与 sidebarOrder 拖拽排序 */}

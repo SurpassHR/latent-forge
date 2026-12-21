@@ -792,6 +792,7 @@ export function App() {
           collapsed={store.sidebarCollapsed}
           libraryTreeExpanded={store.libraryTreeExpanded}
           libraryTreeHeight={store.libraryTreeHeight}
+          sidebarWidth={store.sidebarWidth}
           trashCount={store.trashedAssets.length}
           i2iProjectCount={
             store.collections.filter((c) => !c.trashed && c.datasetType === 'i2i').length
@@ -812,6 +813,7 @@ export function App() {
           onToggleCollapse={() => store.setSidebarCollapsed((v) => !v)}
           onToggleLibraryTree={() => store.setLibraryTreeExpanded((v) => !v)}
           onResizeLibraryTree={store.setLibraryTreeHeight}
+          onResizeSidebar={store.setSidebarWidth}
           onOpenLibraryRoot={store.openLibraryRoot}
           onOpenCollection={store.openCollection}
           onToggleCollectionExpanded={store.toggleCollectionExpanded}

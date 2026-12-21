@@ -44,6 +44,9 @@ import {
 
 const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
 
+/** Default sidebar width in px; must match the `.project-sidenav` CSS width. */
+const DEFAULT_SIDEBAR_WIDTH = 231;
+
 const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
 const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'home',
@@ -302,6 +305,8 @@ interface FlowStoreState {
   sidebarCollapsed: boolean;
   libraryTreeExpanded: boolean;
   libraryTreeHeight: number;
+  /** User-resized width of the sidebar column; must match the sidebar's CSS width. */
+  sidebarWidth: number;
   sidebarOrder: SidebarNavItemId[];
   selectedIds: string[];
   promptText: string;
@@ -353,6 +358,7 @@ function createStoreState(): FlowStoreState {
     sidebarCollapsed: false,
     libraryTreeExpanded: true,
     libraryTreeHeight: 250,
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     sidebarOrder: DEFAULT_SIDEBAR_ORDER,
     selectedIds: [],
     promptText: '',
@@ -441,6 +447,7 @@ export function useFlowStore() {
     sidebarCollapsed,
     libraryTreeExpanded,
     libraryTreeHeight,
+    sidebarWidth,
     sidebarOrder,
     selectedIds,
     promptText,
@@ -616,6 +623,10 @@ export function useFlowStore() {
   );
   const setLibraryTreeHeight = useCallback(
     (v: number | ((prev: number) => number)) => setField('libraryTreeHeight', v),
+    [S]
+  );
+  const setSidebarWidth = useCallback(
+    (v: number | ((prev: number) => number)) => setField('sidebarWidth', v),
     [S]
   );
   const setSidebarOrderState = useCallback(
@@ -3012,6 +3023,8 @@ export function useFlowStore() {
     setLibraryTreeExpanded,
     libraryTreeHeight,
     setLibraryTreeHeight,
+    sidebarWidth,
+    setSidebarWidth,
     sidebarOrder,
     setSidebarOrder,
     selectedIds,

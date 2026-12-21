@@ -196,12 +196,9 @@ button:disabled {
   height: 10px;
 }
 
-/* Every row is left-aligned. `.menu-item-btn` sets `text-align: left`, but a
-   <button> centres its own anonymous flex content unless `justify-content` is
-   also explicit, and the name span is `flex: 1 1 auto`, so the leftover space
-   used to push the label towards the middle — rows appeared ragged. Pinning the
-   row to flex-start and letting the label own the remaining width keeps every
-   icon and every name on the same left edge. */
+/* Every row is hard left-aligned: icon and label both start at the same x, and
+   the 当前 chip sits directly after the label instead of being flung to the far
+   right by an auto margin. */
 .header-workspace-menu .menu-item-btn {
   justify-content: flex-start;
   text-align: left;
@@ -211,15 +208,18 @@ button:disabled {
   flex: 0 0 auto;
 }
 
-/* The name is the only part allowed to grow and to yield: `min-width: 0` lets
-   it shrink below its content width (long names get an ellipsis) instead of
-   pushing the row or the 当前 chip past the menu edge. */
+/* The name is a shrinkable-but-not-growable flex item that is left-aligned by
+   itself. `flex: 1 1 auto` made it swallow the whole leftover row width and then
+   centre its text inside that box, which is what pushed every label towards the
+   middle; `min-width: 0` still lets long names ellipsis inside the box. */
 .header-workspace-menu .menu-item-btn > span:not(.ws-menu-current) {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 
 .header-workspace-menu .menu-item-btn.active {
@@ -231,7 +231,6 @@ button:disabled {
    dot: a leading dot read as "this row is a selectable option I must pick",
    while the row is really a link that enters the workspace on click. */
 .header-workspace-menu .ws-menu-current {
-  margin-left: auto;
   padding: 1px 6px;
   border-radius: 999px;
   background-color: var(--interactive-tint-10);

@@ -321,10 +321,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       onSwitchWorkspace(ws.id);
                     }}
                   >
-                    {/* Material Symbols Rounded has no plain `folder` glyph that
-                        matches the filled home icon; `workspaces` is the
-                        workspace-shaped icon and stays legible at 18px. */}
-                    <MaterialIcon name="workspaces" size={18} filled={active} />
+                    <MaterialIcon name={active ? "folder" : "folder_open"} size={18} />
                     <span>{ws.name}</span>
                     {active ? <span className="ws-menu-current">当前</span> : null}
                   </button>

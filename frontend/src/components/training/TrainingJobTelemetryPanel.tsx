@@ -1,0 +1,136 @@
+import React from 'react';
+import type { TrainingJob } from '../../types/flow';
+import { MaterialIcon } from '../MaterialIcon';
+import {
+  formatEpochRemainingSteps,
+  formatTrainingSpeed,
+  ResourceStatsBar,
+} from '../TrainingJobDetailModal';
+import { formatFullTimestamp, formatJobEta, formatTimestamp } from './trainingFormatters';
+
+interface TrainingJobTelemetryPanelProps {
+  job: TrainingJob;
+  pct: number;
+  isRunning: boolean;
+  startMs: number | null;
+  durationText: string;
+}
+
+export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps> = ({
+  job,
+  pct,
+  isRunning,
+  startMs,
+  durationText,
+}) => (
+  <>
+                {/* Progress Bar */}
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      color: 'rgba(255,255,255,0.68)',
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span>
+                      节点：{job.serverName} · {job.systemStats?.deviceName || job.gpu}
+                    </span>
+                    <span>
+                      Epoch {job.currentEpoch}/{job.epochs} · Step {job.step}/{job.totalSteps} ({pct}%)
+                    </span>
+                  </div>
+                  <div className="train-progress-track">
+                    <div className="train-progress-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+
+                {/* Telemetry Grid */}
+                <div className="train-metric-grid">
+                  <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Loss</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{job.loss}</div>
+                  </div>
+                  <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>学习率 LR</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{job.lr}</div>
+                  </div>
+                  <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>训练速度</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      {formatTrainingSpeed(job.speedItPerSec)}
+                    </div>
+                  </div>
+                  <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>本轮剩余步数</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      {formatEpochRemainingSteps(job)}
+                    </div>
+                  </div>
+                  <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>预计剩余 ETA</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      {formatJobEta(job)}
+                    </div>
+                  </div>
+                  {job.loraFilename && (
+                    <div className="train-metric-box" style={{ gridColumn: 'span 2' }}>
+                      <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>
+                        {job.hfBackup?.state === 'done'
+                          ? 'HF 已归档产物'
+                          : '产物名（仅在训练端，尚未归档 HF）'}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          marginTop: 2,
+                          color: job.hfBackup?.state === 'done' ? '#34d399' : '#fdd663',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {job.hfBackup?.state === 'done' && job.loraName
+                          ? `${job.loraName}.safetensors`
+                          : job.loraName
+                            ? `${job.loraName}.safetensors`
+                            : job.loraFilename}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Timestamps & Elapsed Duration */}
+                <div className="train-time-meta">
+                  <span title={formatFullTimestamp(startMs)}>
+                    开始：<strong>{formatTimestamp(startMs)}</strong>
+                  </span>
+                  <span title={isRunning ? undefined : formatFullTimestamp(job.endedAt)}>
+                    结束：<strong>{isRunning ? '进行中' : formatTimestamp(job.endedAt)}</strong>
+                  </span>
+                  <span>
+                    {isRunning ? '已运行' : '运行时长'}：<strong>{durationText}</strong>
+                  </span>
+                  <span
+                    className="train-time-meta-created"
+                    title={formatFullTimestamp(job.createdAt)}
+                  >
+                    创建：{formatTimestamp(job.createdAt)}
+                  </span>
+                </div>
+
+                {/* Machine Resource Usage (VRAM / RAM / Disk) */}
+                <ResourceStatsBar stats={job.systemStats} live={isRunning} />
+
+                {/* Error Callout */}
+                {job.error && (
+                  <div className="train-job-error">
+                    <MaterialIcon name="error_outline" size={15} />
+                    <span>{job.error}</span>
+                  </div>
+                )}
+  </>
+);

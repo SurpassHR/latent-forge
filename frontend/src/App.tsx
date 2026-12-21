@@ -790,9 +790,14 @@ export function App() {
 
       {/* Main Split Workspace */}
       <div className="flow-body">
-        {store.route !== 'home' && store.route !== 'training' && store.route !== 'servers' && (
+        {/* The home page reuses the same sidebar with only its global entries
+            (训练队列 / 服务在线 / 收起); the workspace-level entries appear once
+            a workspace is open. */}
+        {(store.route === 'home' ||
+          (store.route !== 'training' && store.route !== 'servers')) && (
         <LeftSidebar
           route={store.route}
+          globalOnly={store.route === 'home'}
           activeCollectionId={store.activeCollectionId}
           collections={store.collections}
           collapsed={store.sidebarCollapsed}

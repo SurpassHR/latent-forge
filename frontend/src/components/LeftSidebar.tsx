@@ -25,6 +25,11 @@ export const SIDEBAR_DEFAULT_WIDTH = 231;
 
 interface LeftSidebarProps {
   route: ActiveRoute;
+  /** Home page variant: the workspace-level entries (库 / 图像配对 / 归档 /
+   * 隐私检测) belong to a workspace, so on the home page the sidebar keeps only
+   * the global ones (训练队列 / 服务在线 / 收起) while reusing the very same
+   * chrome, width and collapse behaviour. */
+  globalOnly?: boolean;
   activeCollectionId: string | null;
   collections: CollectionItem[];
   collapsed: boolean;
@@ -62,6 +67,7 @@ interface LeftSidebarProps {
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   route,
+  globalOnly = false,
   activeCollectionId,
   collections,
   collapsed,
@@ -739,7 +745,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       className={`project-sidenav ${collapsed ? 'collapsed' : ''} ${
         draggingActive ? 'dragging-mode' : ''
       } ${resizing ? 'resizing' : ''}`}
-      aria-label="项目导航"
+      aria-label={globalOnly ? "全局导航" : "项目导航"}
       style={collapsed ? undefined : { width: `${sidebarWidth}px` }}
     >
       {!collapsed && (
@@ -756,11 +762,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         />
       )}
 
-      {sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
+      {!globalOnly && sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
 
       {/* 全局入口：训练队列 + 服务在线（固定不可拖拽，紧贴收起上方） */}
       <div className="sidenav-spacer" />
-      <div className="sidenav-section-divider" role="separator" aria-label="全局功能" />
+      {!globalOnly && (
+        <div className="sidenav-section-divider" role="separator" aria-label="全局功能" />
+      )}
       {renderGlobalBlock('training')}
       {renderGlobalBlock('servers')}
 

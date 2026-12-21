@@ -181,12 +181,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <MaterialIcon name="arrow_back" size={20} />
         </button>
 
-        {/* Home is always present and doubles as the workspace switcher: click
-            it to go to the workspace home, or hover/press to pick another one. */}
+        {/* Home is always present. Inside a workspace it goes home (click) and
+            only offers the workspace switcher on Shift+Enter; on the home page
+            hovering it opens the switcher, which is where picking another
+            workspace belongs. */}
         <div
           className="header-home-wrap"
           onPointerEnter={() => {
             if (workspaces.length <= 1) return;
+            // Hover only opens the switcher from the home page. Inside a
+            // workspace the home icon means "go home", and a menu sliding out
+            // under the cursor made every pass look like a switcher.
+            if (!isHome) return;
             const rect = homeBtnRef.current?.getBoundingClientRect();
             if (rect) openWorkspaceMenu(rect.left, rect.bottom + 4);
           }}
@@ -198,12 +204,24 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             ref={homeBtnRef}
             type="button"
             className="icon-btn header-home-btn"
-            title="主页 · 悬停可切换工作区"
-            aria-label="主页"
-            aria-haspopup="menu"
+            title={
+              workspaces.length > 1
+                ? isHome
+                  ? '主页 · 悬停可切换工作区'
+                  : '返回工作区主页 · Shift+Enter 切换工作区'
+                : '主页'
+            }
+            aria-label={isHome ? '切换工作区' : '返回工作区主页'}
+            aria-haspopup={workspaces.length > 1 ? 'menu' : undefined}
             aria-expanded={openPopover === 'workspaces'}
             data-header-trigger
-            onClick={onGoHome}
+            onClick={() => {
+              // Clicking the home icon inside a workspace goes home; the
+              // workspace switcher is reached with Shift+Enter (or by hovering
+              // while already on the home page).
+              setOpenPopover(null);
+              onGoHome();
+            }}
             onKeyDown={(e) => {
               // Keyboard parity with the hover switcher: ArrowDown/ArrowUp/Enter
               // on the home icon opens the workspace menu instead of navigating.

@@ -54,7 +54,7 @@ Antigravity 不读 `.mcp.json`，只读 `~/.gemini/config/mcp_config.json`（全
 ```json
 {
   "mcpServers": {
-    "latent-forge": {
+    "ldp": {
       "command": "${PLUGIN_ROOT}/../../../.venv/bin/python",
       "args": ["-m", "ldp.mcp_server"],
       "env": {
@@ -68,8 +68,12 @@ Antigravity 不读 `.mcp.json`，只读 `~/.gemini/config/mcp_config.json`（全
 }
 ```
 
-启用后在 **Additional Options (...) > MCP Servers** 里能看到 `latent-forge`，
+启用后在 **Additional Options (...) > MCP Servers** 里能看到 `latent-forge_ldp`，
 工具名为 `ldp_*`（23 个，离线）与 `studio_*`（44 个，需 8000 后端）。
+
+> [!IMPORTANT] `mcpServers` 的键名是**短后缀**，Antigravity 拼上插件目录名作前缀：
+> 键 `ldp` + 插件 `latent-forge` → 实际 server 名 `latent-forge_ldp`。键名再写一遍
+> `latent-forge` 会拼成 `latent-forge_latent-forge`，用裸名查询匹配不上。
 
 > [!NOTE] 首次加载需要重载窗口让 Antigravity 重新扫描自定义目录。插件默认启用；
 > 想临时关掉用 `config.json` 的 `plugins` 映射（键是目录名 `latent-forge`）。

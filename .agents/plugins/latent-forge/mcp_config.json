@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "latent-forge": {
+    "ldp": {
       "command": "${PLUGIN_ROOT}/../../../.venv/bin/python",
       "args": ["-m", "ldp.mcp_server"],
       "env": {

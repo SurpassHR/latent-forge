@@ -24,6 +24,37 @@ from ..db import (
 from ..events import event_bus
 from . import colab_manager, modal_bridge, modal_manager
 
+# Probe hysteresis. A single failed HTTP probe must not flip a healthy node to
+# offline: Colab tunnels blip while the VM bootstraps, while a large dataset
+# upload saturates the tunnel, and while Colab's own tunnel handshake jitters.
+# Each blip used to persist "offline" and publish a server.updated, which made
+# the UI flicker between 在线/离线 and made training actions treat the node as
+# unreachable. Going offline now needs this many consecutive failures; going
+# online still happens on the first success.
+_PROBE_FAIL_THRESHOLD = 3
+_PROBE_TIMEOUT_SECONDS = 4.0
+# server_id -> consecutive failed probes. Process-local on purpose: a backend
+# restart clears it, which only costs one extra probe before a node may go
+# offline again.
+_PROBE_FAILURES: dict[str, int] = {}
+
+
+def _record_probe_result(server_id: str, online: bool) -> str:
+    """Track consecutive probe failures; return the status to persist.
+
+    ``online=True`` clears the counter, so recovery stays immediate. A failure
+    below the threshold returns ``"flapping"`` so the caller keeps the node's
+    last known status instead of declaring it offline.
+    """
+    if online:
+        _PROBE_FAILURES.pop(server_id, None)
+        return "online"
+    failures = _PROBE_FAILURES.get(server_id, 0) + 1
+    _PROBE_FAILURES[server_id] = failures
+    if failures < _PROBE_FAIL_THRESHOLD:
+        return "flapping"
+    return "offline"
+
 
 def _attach_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(server_dict, dict):
@@ -290,7 +321,7 @@ def test_server(server_id: str) -> dict[str, Any]:
                 probe,
                 reason="user_probe",
                 server_id=server_id,
-                timeout=2.5,
+                timeout=_PROBE_TIMEOUT_SECONDS,
                 headers=headers,
             )
             elapsed = max(1, int(round((time.perf_counter() - t0) * 1000)))
@@ -302,7 +333,11 @@ def test_server(server_id: str) -> dict[str, Any]:
         except (requests.RequestException, FizgigError):
             continue
 
-    next_status = "online" if is_online else "offline"
+    next_status = _record_probe_result(server_id, is_online)
+    flapping = next_status == "flapping"
+    if flapping:
+        # Keep the previously persisted status; only record that the probe failed.
+        next_status = str(srv.get("status") or "offline")
     with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = ?, latency_ms = ? WHERE id = ?",
@@ -318,16 +353,28 @@ def test_server(server_id: str) -> dict[str, Any]:
             {"message": f"节点“{serialized['name']}”连接正常（{latency_ms}ms）"},
         )
     else:
-        if last_http_status in (401, 403):
-            reason = f"HTTP {last_http_status} 鉴权失败"
-        elif last_http_status is not None:
-            reason = f"HTTP {last_http_status}"
+        if flapping:
+            event_bus.publish(
+                "toast",
+                {
+                    "message": (
+                        f"节点“{serialized['name']}”探测抖动"
+                        f"（{_PROBE_FAILURES.get(server_id, 0)}/{_PROBE_FAIL_THRESHOLD} 次失败），"
+                        "暂保持在线状态"
+                    )
+                },
+            )
         else:
-            reason = "已标记离线"
-        event_bus.publish(
-            "toast",
-            {"message": f"节点“{serialized['name']}”当前不可达（{reason}）"},
-        )
+            if last_http_status in (401, 403):
+                reason = f"HTTP {last_http_status} 鉴权失败"
+            elif last_http_status is not None:
+                reason = f"HTTP {last_http_status}"
+            else:
+                reason = "已标记离线"
+            event_bus.publish(
+                "toast",
+                {"message": f"节点“{serialized['name']}”当前不可达（{reason}）"},
+            )
     return serialized
 
 

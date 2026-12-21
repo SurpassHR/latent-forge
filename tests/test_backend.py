@@ -4224,3 +4224,74 @@ def test_colab_fizgig_server_schema_and_auto_release(
         assert stop_calls == ["lf-fz-e2e"]
     finally:
         colab_manager.reset_all()
+
+
+def test_probe_hysteresis_keeps_node_online_until_threshold(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """A single probe blip must not flip a healthy node to offline.
+
+    Colab tunnels time out while the VM bootstraps or while a dataset upload
+    saturates the tunnel; each blip used to persist ``offline`` and make the UI
+    flicker. Recovery on the first success must stay immediate.
+    """
+    from backend.services import server_service
+
+    created = client.post(
+        "/api/servers",
+        json={
+            "kind": "fizgig",
+            "name": "probe-flap",
+            "url": "http://127.0.0.1:9",
+            "gpu": "L4",
+            "activate": False,
+        },
+    )
+    assert created.status_code == 200
+    sid = str(created.json()["id"])
+    server_service._PROBE_FAILURES.pop(sid, None)
+
+    toasts: list[str] = []
+    real_publish = server_service.event_bus.publish
+
+    def capture_publish(kind: str, payload=None):
+        if kind == "toast" and isinstance(payload, dict):
+            toasts.append(str(payload.get("message") or ""))
+        return real_publish(kind, payload)
+
+    monkeypatch.setattr(server_service.event_bus, "publish", capture_publish)
+
+    class BlipResp:
+        status_code = 503
+
+    # The node starts online; force that status so the first blip is measured
+    # against a healthy baseline instead of the freshly created default.
+    with server_service.get_server_conn() as conn:
+        conn.execute("UPDATE servers SET status = 'online' WHERE id = ?", (sid,))
+
+    monkeypatch.setattr(server_service.modal_bridge, "http_get", lambda *a, **k: BlipResp())
+
+    threshold = server_service._PROBE_FAIL_THRESHOLD
+    for idx in range(threshold - 1):
+        toasts.clear()
+        res = client.post(f"/api/servers/{sid}/test").json()
+        assert res["status"] == "online", f"blip {idx + 1} flipped the node offline"
+        assert any("探测抖动" in item for item in toasts), f"blip {idx + 1} had no toast"
+
+    # The threshold'th failure is what actually marks the node offline.
+    toasts.clear()
+    res = client.post(f"/api/servers/{sid}/test").json()
+    assert res["status"] == "offline"
+    assert any("HTTP 503" in item for item in toasts)
+
+    # One success clears the counter and brings the node straight back online.
+    class OkResp:
+        status_code = 200
+
+    monkeypatch.setattr(server_service.modal_bridge, "http_get", lambda *a, **k: OkResp())
+    res = client.post(f"/api/servers/{sid}/test").json()
+    assert res["status"] == "online"
+    assert res["latencyMs"] is not None
+    assert sid not in server_service._PROBE_FAILURES
+
+    server_service._PROBE_FAILURES.pop(sid, None)

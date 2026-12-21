@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..c40793c
 --- /dev/null
 +++ b/src/fizgig/web/hf_upload.py
-@@ -0,0 +1,1153 @@
+@@ -0,0 +1,1174 @@
 +"""Fizgig web-side Hugging Face Hub uploader reading directly from local disk."""
 +
 +from __future__ import annotations
@@ -524,6 +524,27 @@ index 0000000..c40793c
 +            private=bool(private),
 +            exist_ok=True,
 +        )
++
++        # The model card is written before the weights so a reader who lands on
++        # the repo mid-upload still sees what this run is.
++        try:
++            api.upload_file(
++                path_or_fileobj=build_readme_card(
++                    lora=clean_lora,
++                    repo=resolved_repo,
++                    prefix=prefix,
++                    dataset=dataset,
++                    target=target,
++                    run_id=run_id,
++                    files=files,
++                    job=job,
++                ).encode("utf-8"),
++                path_in_repo="README.md",
++                repo_id=resolved_repo,
++                repo_type="model",
++            )
++        except Exception:  # noqa: BLE001 - a card must never block the weights
++            pass
 +
 +        def _repo_path_of(item: dict[str, Any]) -> str:
 +            bucket = {"sample": "samples", "state": "states", "dataset": "dataset"}.get(str(item["kind"]), "loras")

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import type {
   ActiveRoute,
@@ -62,24 +62,69 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const homeBtnRef = useRef<HTMLButtonElement>(null);
   /** Viewport coordinates for the workspace switcher menu (the base menu class
-   * is `position: fixed`, so it cannot rely on the wrapper's box). */
-  const [homeMenuPos, setHomeMenuPos] = useState<{ left: number; top: number }>({
-    left: 0,
-    top: 0,
-  });
+   * is `position: fixed`, so it cannot rely on the wrapper's box). `flip` moves
+   * the menu above the trigger when it would otherwise run past the viewport
+   * bottom, which is what happened with nine workspaces. */
+  const [homeMenuPos, setHomeMenuPos] = useState<{
+    left: number;
+    top: number;
+    flip: boolean;
+  }>({ left: 0, top: 0, flip: false });
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const homeMenuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [homeMenuIndex, setHomeMenuIndex] = useState(0);
 
-  const openWorkspaceMenu = useCallback((anchorLeft: number, anchorTop: number) => {
-    setHomeMenuPos({ left: Math.max(8, anchorLeft), top: anchorTop });
-    const idx = Math.max(
-      0,
-      workspaces.findIndex((w) => w.id === activeWorkspaceId)
-    );
-    setHomeMenuIndex(idx);
-    setOpenPopover('workspaces');
-  }, [workspaces, activeWorkspaceId]);
+  // The menu height depends on the workspace count, so it is measured after the
+  // menu mounts instead of being guessed from a fixed max-height.
+  const [homeMenuSize, setHomeMenuSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  useLayoutEffect(() => {
+    if (openPopover !== 'workspaces') return;
+    const node = homeMenuRef.current;
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    setHomeMenuSize({ width: rect.width, height: rect.height });
+  }, [openPopover, workspaces.length]);
+
+  const openWorkspaceMenu = useCallback(
+    (anchorLeft: number, anchorTop: number) => {
+      const idx = Math.max(
+        0,
+        workspaces.findIndex((w) => w.id === activeWorkspaceId)
+      );
+      setHomeMenuIndex(idx);
+      // Measure the anchor first, then place: a menu taller than the space
+      // below the header must open upwards, and a wide one must not spill off
+      // the right edge.
+      const margin = 8;
+      const gap = 4;
+      const anchor = homeBtnRef.current?.getBoundingClientRect();
+      const anchorWidth = anchor ? anchor.width : 0;
+      const viewportWidth = window.innerWidth || 1024;
+      const viewportHeight = window.innerHeight || 768;
+      const measuredHeight = homeMenuSize.height || 0;
+      const estimatedHeight = measuredHeight > 0
+        ? measuredHeight
+        : Math.min(workspaces.length, 8) * 38 + 16;
+      const flip =
+        measuredHeight > 0 &&
+        anchorTop + gap + estimatedHeight > viewportHeight - margin &&
+        anchorTop > estimatedHeight + gap;
+      const left = Math.min(
+        Math.max(margin, anchorLeft),
+        Math.max(margin, viewportWidth - margin - Math.max(homeMenuSize.width, 200))
+      );
+      setHomeMenuPos({
+        left,
+        top: flip ? Math.max(margin, anchorTop - gap - estimatedHeight) : anchorTop + gap,
+        flip,
+      });
+      setOpenPopover('workspaces');
+    },
+    [workspaces, activeWorkspaceId, homeMenuSize.height]
+  );
 
   // Roving focus: Arrow keys move DOM focus between the menu items and Enter
   // activates the focused one, which is what a native menu does.
@@ -250,7 +295,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               className="flow-context-menu header-workspace-menu"
               role="menu"
               aria-label="切换工作区"
-              style={{ left: homeMenuPos.left, top: homeMenuPos.top }}
+              style={{
+                left: homeMenuPos.left,
+                top: homeMenuPos.top,
+                transformOrigin: homeMenuPos.flip ? 'bottom left' : 'top left',
+              }}
             >
               {workspaces.map((ws, index) => {
                 const active = ws.id === activeWorkspaceId;

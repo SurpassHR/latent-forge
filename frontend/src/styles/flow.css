@@ -171,8 +171,15 @@ button:disabled {
   position: fixed;
   min-width: 200px;
   max-width: 260px;
-  max-height: 320px;
+  /* Nine workspaces at 36px each plus padding overflowed a 320px box, and the
+     resulting scrollbar cut the last rows in half. Let the menu grow to fit
+     its content; HeaderBar flips it above the trigger when the viewport is
+     too short, so an unbounded height cannot run off-screen either. */
+  max-height: min(70vh, 100dvh - 24px);
   overflow-y: auto;
+  /* Reserve the scrollbar gutter so the track never overlaps the row text or
+     the trailing 当前 chip. */
+  scrollbar-gutter: stable;
   /* Bridge the 4px gap to the icon so pointerleave only fires when the user
      really leaves the whole icon+menu region. */
   padding-top: 10px;
@@ -198,6 +205,14 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The name must be the part that yields: without min-width: 0 a flex item
+   keeps its content width and pushes the 当前 chip (and the row) past the menu
+   edge, which reads as horizontal overflow. */
+.header-workspace-menu .menu-item-btn > span:not(.ws-menu-current) {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .header-workspace-menu .menu-item-btn.active {

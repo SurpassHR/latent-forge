@@ -1,21 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import type {
-  AnnotationDatasetDetail,
-  AnnotationDatasetSummary,
   AnnotationGeometry,
   CollectionItem,
   MediaAsset,
   PrivacyDetectionJob,
-  PrivacyDetectionModelStatus,
   PrivacyDetectionResult,
   PrivacyDetectionSaveResult,
 } from '../types/flow';
-import { MaterialIcon } from './MaterialIcon';
 import { PrivacyModelManagerModal } from './PrivacyModelManagerModal';
 import { usePrivacyDetectionJobs } from '../hooks/usePrivacyDetectionJobs';
+import { usePrivacyModels } from '../hooks/usePrivacyModels';
+import { useSavedAnnotationDatasets } from '../hooks/useSavedAnnotationDatasets';
 import { DetectionJobCard } from './privacy/DetectionJobCard';
 import { DetectionResultList } from './privacy/DetectionResultList';
+import { PrivacyHero } from './privacy/PrivacyHero';
 import { PrivacyToolbar } from './privacy/PrivacyToolbar';
 import { SaveDatasetCard } from './privacy/SaveDatasetCard';
 import { SavedDatasetList } from './privacy/SavedDatasetList';
@@ -76,12 +75,20 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   const localCounterRef = useRef(0);
   const localItemsRef = useRef(localItems);
 
-  const [modelStatus, setModelStatus] = useState<PrivacyDetectionModelStatus | null>(
-    null
-  );
-  const [modelLoading, setModelLoading] = useState(true);
-  const [modelError, setModelError] = useState('');
-  const [downloadingModels, setDownloadingModels] = useState(false);
+  const {
+    modelStatus,
+    modelLoading,
+    modelError,
+    downloadingModels,
+    loadModelStatus,
+    handleModelStatusChange,
+    downloadModels,
+    bboxAvailableCount,
+    effectiveSegModel,
+    effectiveBboxModels,
+    modelMissing,
+    modelDependencyHint,
+  } = usePrivacyModels(onToast);
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
 
   const [starting, setStarting] = useState(false);
@@ -95,20 +102,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     Record<string, { deleted?: boolean; reviewed?: boolean }>
   >({});
 
-  const [annotationDatasets, setAnnotationDatasets] = useState<
-    AnnotationDatasetSummary[]
-  >([]);
-  const [datasetsLoading, setDatasetsLoading] = useState(false);
-  const [savedDatasetId, setSavedDatasetId] = useState<string | null>(
-    storedRef.current.savedDatasetId || null
-  );
-  const [savedDataset, setSavedDataset] = useState<AnnotationDatasetDetail | null>(
-    null
-  );
-  const [savedDatasetError, setSavedDatasetError] = useState('');
-  const [savedDatasetLoading, setSavedDatasetLoading] = useState(false);
-  const [savedAssetIndex, setSavedAssetIndex] = useState(0);
-
   const [saveTargetMode, setSaveTargetMode] = useState<'new' | 'existing'>('new');
   const [newDatasetName, setNewDatasetName] = useState<string>(() =>
     makeDefaultDatasetName()
@@ -118,6 +111,27 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   const [saveError, setSaveError] = useState('');
   const [saveResult, setSaveResult] = useState<PrivacyDetectionSaveResult | null>(
     null
+  );
+
+  const {
+    annotationDatasets,
+    datasetsLoading,
+    savedDatasetId,
+    setSavedDatasetId,
+    savedDataset,
+    setSavedDataset,
+    savedDatasetError,
+    savedDatasetLoading,
+    savedAssetIndex,
+    setSavedAssetIndex,
+    loadSavedDataset,
+    loadAnnotationDatasets,
+    savedAsset,
+    savedAssets,
+    savedOverlayItems,
+  } = useSavedAnnotationDatasets(
+    storedRef.current.savedDatasetId || null,
+    setSaveDatasetId
   );
 
   const resetReviewState = useCallback(() => {
@@ -136,81 +150,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   useEffect(
     () => () => {
       localItemsRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
-    },
-    []
-  );
-
-  const loadModelStatus = useCallback(async () => {
-    setModelLoading(true);
-    setModelError('');
-    try {
-      const status = await apiClient.getPrivacyDetectionModels();
-      setModelStatus(status);
-    } catch (err) {
-      setModelError(errorMessage(err));
-    } finally {
-      setModelLoading(false);
-    }
-  }, []);
-
-  const handleModelStatusChange = useCallback(
-    (status: PrivacyDetectionModelStatus) => {
-      setModelStatus(status);
-      setModelError('');
-    },
-    []
-  );
-
-  const loadSavedDataset = useCallback(async (collectionId: string) => {
-    setSavedDatasetId(collectionId);
-    writeStoredState({ savedDatasetId: collectionId });
-    setSavedDatasetLoading(true);
-    setSavedDatasetError('');
-    try {
-      const detail = await apiClient.getAnnotationDataset(collectionId);
-      setSavedDataset(detail);
-      setSavedAssetIndex(0);
-    } catch (err) {
-      setSavedDatasetError(errorMessage(err));
-      setSavedDataset(null);
-    } finally {
-      setSavedDatasetLoading(false);
-    }
-  }, []);
-
-  const loadAnnotationDatasets = useCallback(
-    async (preferId?: string | null) => {
-      setDatasetsLoading(true);
-      try {
-        const list = await apiClient.listAnnotationDatasets();
-        setAnnotationDatasets(list);
-        const stored = readStoredState();
-        const wanted = preferId ?? stored.savedDatasetId ?? null;
-        if (wanted && list.some((item) => item.collectionId === wanted)) {
-          setSavedDatasetId(wanted);
-          setSaveDatasetId((prev) => prev || wanted);
-          setSavedDatasetLoading(true);
-          try {
-            const detail = await apiClient.getAnnotationDataset(wanted);
-            setSavedDataset(detail);
-            setSavedAssetIndex(0);
-            setSavedDatasetError('');
-          } catch (err) {
-            setSavedDatasetError(errorMessage(err));
-          } finally {
-            setSavedDatasetLoading(false);
-          }
-        } else if (list.length > 0) {
-          setSaveDatasetId((prev) => prev || list[0].collectionId);
-        } else {
-          setSavedDataset(null);
-          setSavedDatasetId(null);
-        }
-      } catch (err) {
-        setSavedDatasetError(errorMessage(err));
-      } finally {
-        setDatasetsLoading(false);
-      }
     },
     []
   );
@@ -334,22 +273,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
 
   const pendingCount =
     sourceMode === 'collection' ? pendingCollectionAssets.length : localItems.length;
-
-  const bboxAvailableCount = modelStatus
-    ? modelStatus.bbox.filter((item) => item.available).length
-    : 0;
-  const segAvailable = Boolean(modelStatus?.seg?.available);
-  const managedModels = modelStatus?.models || [];
-  const effectiveSegModel =
-    managedModels.find((model) => model.kind === 'seg' && model.effective) ||
-    null;
-  const effectiveBboxModels = managedModels.filter(
-    (model) => model.kind === 'bbox' && model.effective
-  );
-  const anyModelAvailable = segAvailable || bboxAvailableCount > 0;
-  const modelMissing = Boolean(
-    modelStatus && !anyModelAvailable && !modelStatus.autoDownload
-  );
 
   const activeJob = Boolean(job && ACTIVE_JOB_STATUSES.has(job.status));
   const allResults = useMemo(
@@ -544,19 +467,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     currentAsset?.title ||
     (job?.current ? `第 ${job.current.index + 1} 张` : '');
 
-  const savedAsset =
-    savedDataset?.assets?.[savedAssetIndex] || savedDataset?.assets?.[0] || null;
-  const savedAssets = savedDataset?.assets || [];
-  const savedOverlayItems: OverlayItem[] = useMemo(() => {
-    if (!savedAsset) return [];
-    return (savedAsset.annotations || []).map((annotation) => ({
-      key: annotation.id,
-      label: annotation.label,
-      confidence: annotation.confidence,
-      geometry: annotation.geometry,
-      reviewed: annotation.reviewed,
-    }));
-  }, [savedAsset]);
 
   const addLocalFiles = useCallback((files: FileList | File[]) => {
     const incoming = Array.from(files).filter((file) => {
@@ -757,21 +667,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     }
   }, [failedAssetIds, confidence, device, applyJob]);
 
-  const downloadModels = useCallback(async () => {
-    if (downloadingModels) return;
-    setDownloadingModels(true);
-    setModelError('');
-    try {
-      await apiClient.downloadPrivacyDetectionModels();
-      await loadModelStatus();
-      onToast('bbox 回退模型已下载并校验');
-    } catch (err) {
-      setModelError(errorMessage(err));
-    } finally {
-      setDownloadingModels(false);
-    }
-  }, [downloadingModels, loadModelStatus, onToast]);
-
   const deleteDetection = useCallback((key: string) => {
     setEdits((prev) => ({
       ...prev,
@@ -889,77 +784,22 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     onToast,
   ]);
 
-  const modelDependencyHint =
-    modelStatus && !modelStatus.dependencies.ultralytics
-      ? '未检测到 ultralytics 依赖；可执行 pip install "ultralytics>=8.3" 后重启服务。'
-      : '';
-
   return (
-    <div
-      className={`privacy-page ${dragActive ? 'drag-over' : ''}`}
-      onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes('Files')) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setDragActive(true);
-      }}
-      onDragLeave={(event) => {
-        if (
-          event.relatedTarget &&
-          event.currentTarget.contains(event.relatedTarget as Node)
-        ) {
-          return;
-        }
-        setDragActive(false);
-      }}
-      onDrop={(event) => {
-        if (!event.dataTransfer.files || event.dataTransfer.files.length === 0) {
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        setDragActive(false);
-        addLocalFiles(event.dataTransfer.files);
-      }}
+    <PrivacyHero
+      dragActive={dragActive}
+      setDragActive={setDragActive}
+      localFileInputRef={localFileInputRef}
+      addLocalFiles={addLocalFiles}
+      modal={
+        <PrivacyModelManagerModal
+          open={modelManagerOpen}
+          initialStatus={modelStatus}
+          onClose={() => setModelManagerOpen(false)}
+          onStatusChange={handleModelStatusChange}
+          onToast={onToast}
+        />
+      }
     >
-      <input
-        ref={localFileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        onChange={(event) => {
-          if (event.target.files && event.target.files.length > 0) {
-            addLocalFiles(event.target.files);
-          }
-          event.target.value = '';
-        }}
-      />
-
-      <div className="privacy-page-inner">
-        <div className="privacy-hero">
-          <div>
-            <span className="privacy-eyebrow">独立隐私工具</span>
-            <h2>隐私检测</h2>
-            <p>
-              从集合或本地图像发起批量检测，按原图坐标查看 seg polygon / bbox
-              叠加结果，人工复核后保存为新的或指定的标注数据集。
-            </p>
-          </div>
-          <div className="privacy-hero-badges">
-            <span className="privacy-hero-badge">
-              <MaterialIcon name="shield" size={15} />
-              seg 优先 · bbox 回退
-            </span>
-            <span className="privacy-hero-badge">
-              <MaterialIcon name="lock" size={15} />
-              不写入日志/遥测
-            </span>
-          </div>
-        </div>
-
-        <div className="privacy-layout">
-
             <PrivacyToolbar
               pendingCount={pendingCount}
               sourceMode={sourceMode}
@@ -1077,15 +917,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
                 savedOverlayItems={savedOverlayItems}
               />
           </section>
-        </div>
-      </div>
-      <PrivacyModelManagerModal
-        open={modelManagerOpen}
-        initialStatus={modelStatus}
-        onClose={() => setModelManagerOpen(false)}
-        onStatusChange={handleModelStatusChange}
-        onToast={onToast}
-      />
-    </div>
+    </PrivacyHero>
   );
 };

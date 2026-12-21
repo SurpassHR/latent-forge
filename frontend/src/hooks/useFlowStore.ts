@@ -218,6 +218,11 @@ function normalizeSidebarOrder(raw?: SidebarNavItemId[]): SidebarNavItemId[] {
       }
     }
   }
+  // 库 is pinned to the top: its position cannot be reordered.
+  if (order.includes('library') && order[0] !== 'library') {
+    order.splice(order.indexOf('library'), 1);
+    order.unshift('library');
+  }
   return order;
 }
 

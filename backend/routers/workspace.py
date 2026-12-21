@@ -61,6 +61,10 @@ def _normalize_sidebar_order(raw: Any) -> list[str]:
                 order.insert(order.index("library") + 1, item)
             else:
                 order.append(item)
+    # 库 is pinned to the top: its position cannot be reordered.
+    if "library" in order and order[0] != "library":
+        order.remove("library")
+        order.insert(0, "library")
     return order
 
 

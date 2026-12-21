@@ -179,6 +179,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleNavPointerDown = (id: SidebarNavItemId, e: React.PointerEvent) => {
+    // 库 is pinned at the top: its position cannot be reordered.
+    if (id === 'library') return;
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target.closest('button, .library-resize-handle, .collection-tree-scroll')) return;
@@ -269,9 +271,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       return (
         <div
           key={itemId}
-          data-sidebar-item-id={itemId}
-          className={wrapperClass}
-          onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+          className="sidebar-sortable-item"
         >
           {/* 库 Pill */}
           <div
@@ -286,7 +286,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               onOpenLibraryRoot();
             }}
             onKeyDown={(e) => e.key === 'Enter' && onOpenLibraryRoot()}
-            title={collapsed ? '库' : '拖拽可调整顺序'}
+            title={collapsed ? '库' : undefined}
           >
             <MaterialIcon name="folder" size={20} filled={route === 'library'} />
             {!collapsed && (
@@ -367,7 +367,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     />
                   </button>
                 </div>
-                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
               </>
             )}
           </div>
@@ -418,6 +417,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       >
                         {col.name}
                       </span>
+                      {(col.sourceCollectionIds?.length ?? 0) > 0 && (
+                        <span
+                          className="collection-merged-mini"
+                          title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
+                        >
+                          <MaterialIcon name="link" size={11} />
+                        </span>
+                      )}
                       <span
                         className={`sidebar-dataset-badge type-${col.datasetType || 't2i'}`}
                         title={
@@ -428,14 +435,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       >
                         {getDatasetTypeMeta(col.datasetType).shortLabel}
                       </span>
-                      {(col.sourceCollectionIds?.length ?? 0) > 0 && (
-                        <span
-                          className="collection-merged-mini"
-                          title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
-                        >
-                          <MaterialIcon name="link" size={11} />
-                        </span>
-                      )}
                       {col.triggerWord && (
                         <span
                           style={{
@@ -564,7 +563,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {i2iProjectCount > 0 && (
                   <span
                     style={{
-                      marginLeft: 'auto',
                       fontSize: 11,
                       padding: '1px 7px',
                       borderRadius: 999,
@@ -610,7 +608,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {trashCount > 0 && (
                   <span
                     style={{
-                      marginLeft: 'auto',
                       fontSize: 11,
                       padding: '1px 7px',
                       borderRadius: 999,
@@ -686,7 +683,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {activeTrainingCount > 0 && (
                   <span
                     style={{
-                      marginLeft: 'auto',
                       fontSize: 11,
                       padding: '1px 7px',
                       borderRadius: 999,

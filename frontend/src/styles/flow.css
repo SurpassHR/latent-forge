@@ -388,6 +388,12 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* In the library row the action buttons own the auto margin so they right-align;
+   the grip follows immediately after them instead of splitting the free space. */
+.nav-row-actions + .nav-drag-grip {
+  margin-left: 0;
+}
+
 .nav-pill-row:hover .nav-drag-grip {
   opacity: 1;
 }
@@ -411,7 +417,6 @@ button:disabled {
 }
 
 .nav-status-badge {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;

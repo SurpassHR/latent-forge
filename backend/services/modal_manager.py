@@ -13,8 +13,8 @@ from typing import Any
 
 from ldp import modal_runtime
 
-from ..config import db_path, get_data_dir
-from ..db import deep_merge_dicts, default_server_config, get_conn, serialize_server
+from ..config import db_path, get_data_dir, servers_db_path
+from ..db import deep_merge_dicts, default_server_config, get_conn, get_server_conn, serialize_server
 from ..events import event_bus
 
 _LOCK = threading.RLock()
@@ -72,7 +72,7 @@ def _short_gpu_id(value: Any) -> str:
 
 def _chmod_db_private() -> None:
     try:
-        target = db_path()
+        target = servers_db_path()
         if target.exists():
             os.chmod(target, 0o600)
     except OSError:
@@ -179,7 +179,7 @@ def resolve_modal_config(srv: dict[str, Any]) -> dict[str, Any]:
 
 def resolve_modal_auth(server_id: str) -> tuple[str, str]:
     """Return (url, proxy_token) for a Modal server, falling back to linked Fizgig Modal token."""
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             return "", ""
@@ -230,7 +230,7 @@ def _save_fizgig_from_modal(server_id: str, patch: dict[str, Any]) -> None:
         return
 
     updated_fizgigs: list[dict[str, Any]] = []
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         modal_row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not modal_row:
             return
@@ -416,7 +416,7 @@ def find_modal_server_for_url(url: str) -> dict[str, Any] | None:
     norm = str(url or "").strip().rstrip("/").lower()
     if not norm:
         return None
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM servers WHERE kind = 'modal' ORDER BY active DESC, created_at ASC"
         ).fetchall()
@@ -522,7 +522,7 @@ def attach_modal_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_modal_server(server_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -533,7 +533,7 @@ def _update_linked_fizgig_status(
     server_id: str, *, status: str, device: str = "", clear_latency: bool = False
 ) -> None:
     updated: list[dict[str, Any]] = []
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             return
@@ -583,7 +583,7 @@ def _ensure_watcher(server_id: str, rt: modal_runtime.ModalRuntime) -> None:
                     if sig != last_sig:
                         last_sig = sig
                         serialized: dict[str, Any] | None = None
-                        with get_conn() as conn:
+                        with get_server_conn() as conn:
                             row = conn.execute(
                                 "SELECT * FROM servers WHERE id = ?", (server_id,)
                             ).fetchone()
@@ -680,7 +680,7 @@ def start_modal(server_id: str) -> dict[str, Any]:
     rt = get_runtime(server_id)
     rt.start()
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'starting', latency_ms = NULL WHERE id = ?",
             (server_id,),
@@ -718,7 +718,7 @@ def stop_modal(server_id: str) -> dict[str, Any]:
     rt = get_runtime(server_id)
     rt.stop()
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'stopping', latency_ms = NULL WHERE id = ?",
             (server_id,),
@@ -746,7 +746,7 @@ def remove_runtime(server_id: str) -> None:
 
 def find_modal_server_for_training(server_id: str | None) -> dict[str, Any] | None:
     """Resolve a configured Modal server matching ``server_id`` (directly or by shared URL)."""
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         rows = conn.execute("SELECT * FROM servers ORDER BY active DESC, created_at ASC").fetchall()
 
     by_id = {str(r["id"]): dict(r) for r in rows}

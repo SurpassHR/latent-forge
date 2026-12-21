@@ -7,7 +7,7 @@ import time
 from typing import Any
 import uuid
 
-from ..db import get_conn, serialize_agent_sessions
+from ..db import get_conn, get_server_conn, serialize_agent_sessions
 from . import ops_service, server_service, training_service
 
 
@@ -97,8 +97,10 @@ def send_message(
 
         assets = conn.execute("SELECT * FROM assets WHERE trashed = 0").fetchall()
         collections = conn.execute("SELECT * FROM collections WHERE trashed = 0").fetchall()
-        servers = conn.execute("SELECT * FROM servers").fetchall()
         jobs = conn.execute("SELECT * FROM training_jobs").fetchall()
+
+    with get_server_conn() as sconn:
+        servers = sconn.execute("SELECT * FROM servers").fetchall()
 
     lower = goal.lower()
     tool_calls: list[dict[str, Any]] = []

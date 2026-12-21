@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 from ldp.media import IMAGE_EXTS
 
 from ..config import REPO_ROOT, blobs_dir, db_path, thumbs_dir, train_samples_dir
-from ..db import get_conn
+from ..db import get_conn, get_server_conn, servers_db_path
 from ..events import event_bus
 from .media_service import _aspect_label, atomic_write_bytes
 
@@ -436,6 +436,7 @@ def scan_sources(source_root: Path | None = None) -> dict[str, Any]:
         existing_jobs = {
             r["id"] for r in conn.execute("SELECT id FROM training_jobs").fetchall()
         }
+    with get_server_conn() as conn:
         existing_urls = {
             r["url"] for r in conn.execute("SELECT url FROM servers").fetchall()
         }
@@ -954,7 +955,7 @@ def execute_import(
     # Import selected server configs with full secrets/config fidelity
     want_srvs = set(server_ids or [])
     if want_srvs:
-        with get_conn() as conn:
+        with get_server_conn() as conn:
             existing_urls = {
                 r["url"] for r in conn.execute("SELECT url FROM servers").fetchall()
             }
@@ -994,8 +995,8 @@ def execute_import(
                 servers_imported += 1
         if servers_imported:
             try:
-                if db_path().exists():
-                    os.chmod(db_path(), 0o600)
+                if servers_db_path().exists():
+                    os.chmod(servers_db_path(), 0o600)
             except OSError:
                 pass
 

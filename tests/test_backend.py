@@ -1866,7 +1866,7 @@ def test_training_enqueue_with_sample_test_set_and_live_fizgig_dispatch(
     monkeypatch.setattr(training_service, "_POLL_INTERVAL", 0.02)
 
     # Mark srv-fizgig-local online in SQLite so live dispatch triggers
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute("UPDATE servers SET status = 'online' WHERE id = 'srv-fizgig-local'")
 
     schema_online = client.get("/api/training/schema?server_id=srv-fizgig-local")
@@ -2259,7 +2259,7 @@ def test_remote_training_runs_sync_dedup_and_controls(
         lambda _sid: (shared_url, "tok"),
     )
 
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'online', url = ? WHERE id = 'srv-fizgig-local'",
             (shared_url,),
@@ -2271,6 +2271,7 @@ def test_remote_training_runs_sync_dedup_and_controls(
             """,
             (f"{shared_url}/",),
         )
+    with training_service.get_conn() as conn:
         conn.execute(
             """
             INSERT INTO training_jobs (
@@ -2468,7 +2469,7 @@ def test_hf_backup_config_dual_mode_upload_and_download(
     assert (tok_path.stat().st_mode & 0o777) == 0o600
 
     # 3. Seed an offline Modal job and an online self-hosted Fizgig job
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO servers (id, kind, name, url, status, active, gpu, created_at)
@@ -2481,6 +2482,7 @@ def test_hf_backup_config_dual_mode_upload_and_download(
             VALUES ('srv-host-hf', 'fizgig', 'MyHost HF', 'http://127.0.0.1:18082', 'online', 0, 'RTX 4090', 2)
             """
         )
+    with training_service.get_conn() as conn:
         for jid, sid, sname, lora in (
             ("tq_modal_hf", "srv-modal-hf", "Modal HF", "modal_lora_v1"),
             ("tq_host_hf", "srv-host-hf", "MyHost HF", "host_lora_v1"),
@@ -2760,10 +2762,11 @@ def test_job_logs_incremental_and_blocked_when_not_running(
             }
 
     monkeypatch.setattr(training_service, "FizgigClient", LogClient)
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'online', url = 'https://modal-log.example.run' WHERE id = 'srv-fizgig-local'"
         )
+    with training_service.get_conn() as conn:
         conn.execute(
             """
             INSERT INTO training_jobs (
@@ -2878,10 +2881,11 @@ def test_remote_media_caches_locally_and_blocks_idle_modal_miss(
             )
 
     monkeypatch.setattr(training_service, "FizgigClient", MediaClient)
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'online', url = 'https://demo--modal-fizgig.modal.run' WHERE id = 'srv-fizgig-local'"
         )
+    with training_service.get_conn() as conn:
         conn.execute("DELETE FROM training_jobs WHERE server_id = 'srv-fizgig-local'")
 
     # 1. Idle Modal server + uncached image -> blocked (404, ZERO remote HTTP calls)
@@ -2945,10 +2949,11 @@ def test_modal_bridge_blocks_unexpected_idle_requests(client: TestClient):
             self.base_url = url
             self.session = DummySession()
 
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'online', url = 'https://guard--modal-fizgig.modal.run' WHERE id = 'srv-fizgig-local'"
         )
+    with training_service.get_conn() as conn:
         conn.execute("DELETE FROM training_jobs WHERE server_id = 'srv-fizgig-local'")
 
     # 1. Passive / unknown intent on idle Modal endpoint must be blocked immediately
@@ -3055,7 +3060,7 @@ def test_training_schema_presets_and_advanced_overrides(
 
     monkeypatch.setattr(training_service, "_ENABLE_LIVE_DISPATCH", False)
     monkeypatch.setattr(training_service, "_resolve_fizgig_client", lambda *_a, **_kw: SchemaClient())
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute("UPDATE servers SET status = 'online' WHERE id = 'srv-fizgig-local'")
 
     resp = client.get("/api/training/schema?server_id=srv-fizgig-local")
@@ -3298,7 +3303,7 @@ def test_cross_machine_continue_requires_hf_state_and_restores(
     assert r_off.status_code == 400
 
     # Mark target online
-    with training_service.get_conn() as conn:
+    with training_service.get_server_conn() as conn:
         conn.execute("UPDATE servers SET status = 'online' WHERE id = ?", (target_id,))
 
     # 2. Reject when job has no HF-archived state
@@ -3916,7 +3921,12 @@ def test_colab_runtime_provision_stop_and_probe(
         assert offline_srv is not None
         assert state["stop_calls"] == ["lf-l4"]
 
-        # 10. Workspace reset clears colab_manager and restores default 4 servers
+        # 10. Workspace reset clears the workspace domain; global server nodes
+        # are workspace-shared assets, so they survive the reset. Remove the two
+        # Colab nodes this test created first, then assert the registry is back
+        # to the four default placeholders.
+        for leftover in (unconf.json()["id"], sid):
+            client.delete(f"/api/servers/{leftover}")
         rst = client.post("/api/workspace/reset")
         assert rst.status_code == 200
         assert len(rst.json()["servers"]) == 4

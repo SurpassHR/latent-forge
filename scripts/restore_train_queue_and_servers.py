@@ -34,6 +34,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_ROOT = REPO_ROOT / "data"
 LEGACY_QUEUE = DATA_ROOT / "train_queue.sqlite3"
 WORKSPACE_ROOT = DATA_ROOT / "workspace"
+# Servers are workspace-shared now: one global registry, not per-workspace rows.
+SERVERS_DB = WORKSPACE_ROOT / "servers.sqlite3"
 DEFAULT_WORKSPACE = "ws-decensor-fedf62"
 
 PHASES = {
@@ -619,7 +621,7 @@ def _config_for(kind: str, inst: dict[str, Any], raw: dict[str, Any]) -> dict[st
         cfg = {
             "cli_path": "",
             "session_name": "latent-forge",
-            "accelerator": "T4",
+            "accelerator": "L4",
             "high_mem": False,
             "auth_mode": "oauth2",
             "idle_timeout_minutes": 60,
@@ -633,6 +635,10 @@ def _config_for(kind: str, inst: dict[str, Any], raw: dict[str, Any]) -> dict[st
             "ssh_identity": "",
             "auto_stop_after_train": True,
             "modal_project_dir": "",
+            # Colab-Fizgig training: the whole point of a Colab node here is to
+            # run Fizgig on rented Colab compute, so enable it by default and
+            # point it at the same Modal project dir the other nodes use.
+            "fizgig_enabled": True,
         }
         for key in ("cli_path", "session_name", "ssh_identity", "accelerator",
                     "auth_mode", "drive_cache_dir", "model_families",
@@ -674,6 +680,10 @@ def _server_row(kind: str, idx: int, inst: dict[str, Any], raw: dict[str, Any]) 
         # The node's own GPU column feeds the resolve/gpu picker, so keep a real
         # spec label instead of the bare legacy id or an empty value.
         gpu = _gpu_label(gpu or cfg.get("gpu") or (raw or {}).get("gpu"))
+    if kind == "colab":
+        # Colab stores its accelerator in config.accelerator, but the servers.gpu
+        # column still drives the UI badge, so mirror the spec label there too.
+        gpu = _gpu_label(gpu or cfg.get("accelerator"))
     return {
         "kind": kind,
         "name": name,
@@ -729,13 +739,15 @@ def _node_is_current(row: sqlite3.Row, chosen: dict[str, Any]) -> bool:
 
 
 def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
-    """Refresh the four placeholder nodes with the real legacy configs.
+    """Refresh the placeholder nodes in the GLOBAL server registry.
 
-    One node per service kind: the legacy configs describe ONE active instance
-    per service (Fizgig active = myhost, ComfyUI active = local endpoint, ...),
-    so the extra instances only become provenance inside ``config_json``.
+    Servers are workspace-shared now, so this writes ``servers.sqlite3`` at the
+    data root instead of a per-workspace ``workspace.sqlite3``. ``db_file`` is
+    kept for call-site compatibility but ignored; the global registry path is
+    used directly.
     """
-    conn = sqlite3.connect(str(db_file))
+    del db_file
+    conn = sqlite3.connect(str(SERVERS_DB))
     conn.row_factory = sqlite3.Row
     report = {"inserted": 0, "updated": 0, "skipped": 0}
     try:
@@ -929,21 +941,25 @@ def main() -> int:
     for db in dbs:
         print(f"\n== {db.parent.name}")
         jobs = restore_jobs(db, args.dry_run, only_ids=job_targets(db))
-        servers = restore_servers(db, args.dry_run)
         print(
             f"  训练：新增 {jobs['inserted']} / 修复 {jobs.get('repaired', 0)}"
-            f" / 跳过 {jobs['skipped']}"
-            f" / 未匹配集合 {jobs['unmatched']}；节点：更新 {servers['updated']}"
-            f" / 新增 {servers['inserted']} / 跳过 {servers['skipped']}"
+            f" / 跳过 {jobs['skipped']} / 未匹配集合 {jobs['unmatched']}"
         )
         for key in totals:
-            totals[key] += jobs.get(key, 0) + servers.get(key, 0)
+            totals[key] += jobs.get(key, 0)
+    # Servers are workspace-shared: refresh the global registry once, not per workspace.
+    servers = restore_servers(dbs[0], args.dry_run)
+    print(
+        f"\n== 全局服务库 {SERVERS_DB.name}"
+        f"：更新 {servers['updated']} / 新增 {servers['inserted']} / 跳过 {servers['skipped']}"
+    )
+    for key in totals:
+        totals[key] += servers.get(key, 0)
     print(
         f"\n合计：训练新增 {totals['inserted']}、跳过 {totals['skipped']}、"
         f"未匹配 {totals['unmatched']}；节点更新 {totals['updated']}"
     )
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

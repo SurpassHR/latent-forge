@@ -13,7 +13,7 @@ from typing import Any
 from ldp import colab_runtime
 
 from ..config import get_data_dir
-from ..db import deep_merge_dicts, default_server_config, get_conn, serialize_server
+from ..db import deep_merge_dicts, default_server_config, get_conn, get_server_conn, serialize_server
 from ..events import event_bus
 
 _LOCK = threading.RLock()
@@ -104,7 +104,7 @@ def find_linked_fizgig_servers(colab_server_id: str) -> list[dict[str, Any]]:
     cid = str(colab_server_id or "").strip()
     if not cid:
         return []
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM servers WHERE kind = 'fizgig' ORDER BY active DESC, created_at ASC"
         ).fetchall()
@@ -197,7 +197,7 @@ def resolve_colab_config(srv: dict[str, Any], *, include_version: bool = False) 
 
 
 def _load_colab_server(server_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -248,7 +248,7 @@ def _build_runtime(server_id: str) -> colab_runtime.ColabRuntime:
         return _runtime_dir(server_id)
 
     def _cfg_cb() -> dict[str, Any]:
-        with get_conn() as conn:
+        with get_server_conn() as conn:
             row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
             if not row:
                 return {}
@@ -559,7 +559,7 @@ def _ensure_watcher(server_id: str, rt: colab_runtime.ColabRuntime) -> None:
                     if sig != last_sig:
                         last_sig = sig
                         serialized: dict[str, Any] | None = None
-                        with get_conn() as conn:
+                        with get_server_conn() as conn:
                             row = conn.execute(
                                 "SELECT * FROM servers WHERE id = ?", (server_id,)
                             ).fetchone()
@@ -594,7 +594,7 @@ def _ensure_watcher(server_id: str, rt: colab_runtime.ColabRuntime) -> None:
                         linked_fz_rows = find_linked_fizgig_servers(server_id)
                         if linked_fz_rows:
                             mirror_updates: list[dict[str, Any]] = []
-                            with get_conn() as conn:
+                            with get_server_conn() as conn:
                                 for fz in linked_fz_rows:
                                     fz_id = str(fz["id"])
                                     fz_target_url = (
@@ -725,7 +725,7 @@ def probe_colab(server_id: str) -> dict[str, Any]:
     with _LOCK:
         _PROBE_CACHE[key] = dict(result)
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         if ok and session_url.startswith("https://"):
             conn.execute(
                 "UPDATE servers SET status = ?, latency_ms = ?, url = ? WHERE id = ?",
@@ -787,7 +787,7 @@ def start_colab(server_id: str) -> dict[str, Any]:
     rt = get_runtime(server_id)
     rt.start()
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'starting', latency_ms = NULL WHERE id = ?",
             (server_id,),
@@ -814,7 +814,7 @@ def stop_colab(server_id: str) -> dict[str, Any]:
     rt = get_runtime(server_id)
     rt.stop()
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = 'stopping', latency_ms = NULL WHERE id = ?",
             (server_id,),
@@ -940,7 +940,7 @@ def find_colab_server_for_training(server_id: str | None) -> dict[str, Any] | No
     sid = str(server_id or "").strip()
     if not sid:
         return None
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (sid,)).fetchone()
     if not row:
         return None

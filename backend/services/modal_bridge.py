@@ -20,7 +20,7 @@ import requests
 
 from ldp.fizgig import FizgigClient, FizgigError
 
-from ..db import get_conn
+from ..db import get_conn, get_server_conn
 from . import modal_manager
 
 logger = logging.getLogger("latent_forge.modal_bridge")
@@ -64,8 +64,9 @@ def norm_url(raw: Any) -> str:
 def _load_modal_context() -> tuple[set[str], set[str], set[str]]:
     """Return (modal_urls, active_server_ids, active_server_urls)."""
     try:
-        with get_conn() as conn:
+        with get_server_conn() as conn:
             srv_rows = conn.execute("SELECT id, kind, url FROM servers").fetchall()
+        with get_conn() as conn:
             job_rows = conn.execute(
                 "SELECT server_id, phase FROM training_jobs"
             ).fetchall()

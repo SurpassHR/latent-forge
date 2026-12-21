@@ -14,11 +14,11 @@ import requests
 from ldp import colab_runtime, gpu_catalog, modal_runtime
 from ldp.fizgig import FizgigClient, FizgigError
 
-from ..config import db_path
+from ..config import servers_db_path
 from ..db import (
     deep_merge_dicts,
     default_server_config,
-    get_conn,
+    get_server_conn,
     serialize_server,
 )
 from ..events import event_bus
@@ -48,7 +48,7 @@ def _bearer_header(token: str | None) -> dict[str, str] | None:
 
 def _chmod_db_private() -> None:
     try:
-        target = db_path()
+        target = servers_db_path()
         if target.exists():
             os.chmod(target, 0o600)
     except OSError:
@@ -77,7 +77,7 @@ def _short_gpu_from_display(gpu_value: str | None) -> str:
 
 
 def list_servers() -> list[dict[str, Any]]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         rows = conn.execute("SELECT * FROM servers ORDER BY created_at ASC").fetchall()
         return [_attach_runtime(serialize_server(r)) for r in rows]
 
@@ -128,7 +128,7 @@ def _probe_modal_endpoint(
 
 
 def test_server(server_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -145,7 +145,7 @@ def test_server(server_id: str) -> dict[str, Any]:
                 if (colab_ser.get("status") == "online" and rt.get("fizgigReady"))
                 else str(colab_ser.get("status") or "offline")
             )
-            with get_conn() as conn:
+            with get_server_conn() as conn:
                 conn.execute(
                     "UPDATE servers SET status = ?, latency_ms = ? WHERE id = ?",
                     (next_status, colab_ser.get("latencyMs"), server_id),
@@ -194,7 +194,7 @@ def test_server(server_id: str) -> dict[str, Any]:
             recorded_containers = 0 if checked else None
 
         next_status = "online" if ok else "offline"
-        with get_conn() as conn:
+        with get_server_conn() as conn:
             conn.execute(
                 "UPDATE servers SET status = ?, latency_ms = ? WHERE id = ?",
                 (next_status, latency_ms, server_id),
@@ -264,7 +264,7 @@ def test_server(server_id: str) -> dict[str, Any]:
         elif not modal_bridge.has_active_job(server_id, probe_target):
             skip_reason = "指向 Modal 地址但未关联可用的 Modal CLI，已跳过 HTTP 探测以免唤醒 GPU"
         if skip_reason:
-            with get_conn() as conn:
+            with get_server_conn() as conn:
                 conn.execute(
                     "UPDATE servers SET status = 'offline', latency_ms = NULL WHERE id = ?",
                     (server_id,),
@@ -303,7 +303,7 @@ def test_server(server_id: str) -> dict[str, Any]:
             continue
 
     next_status = "online" if is_online else "offline"
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = ?, latency_ms = ? WHERE id = ?",
             (next_status, latency_ms, server_id),
@@ -332,7 +332,7 @@ def test_server(server_id: str) -> dict[str, Any]:
 
 
 def toggle_power(server_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -354,7 +354,7 @@ def toggle_power(server_id: str) -> dict[str, Any]:
                 except colab_runtime.ColabRuntimeError as exc:
                     event_bus.publish("toast", {"message": f"启动失败：{exc}"})
                     raise
-            with get_conn() as conn:
+            with get_server_conn() as conn:
                 conn.execute(
                     "UPDATE servers SET status = ?, latency_ms = NULL WHERE id = ?",
                     (colab_ser.get("status") or "offline", server_id),
@@ -393,7 +393,7 @@ def toggle_power(server_id: str) -> dict[str, Any]:
     turning_on = srv["status"] == "offline"
     next_status = "online" if turning_on else "offline"
     latency = 42 if turning_on else None
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         conn.execute(
             "UPDATE servers SET status = ?, latency_ms = ? WHERE id = ?",
             (next_status, latency, server_id),
@@ -413,7 +413,7 @@ def toggle_power(server_id: str) -> dict[str, Any]:
 
 def release_server(server_id: str) -> dict[str, Any]:
     """Force-stop and release remote compute session even when local status is offline."""
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -430,7 +430,7 @@ def release_server(server_id: str) -> dict[str, Any]:
         linked_colab = colab_manager.find_colab_server_for_training(server_id)
         if linked_colab is not None:
             colab_ser = colab_manager.stop_colab(str(linked_colab["id"]))
-            with get_conn() as conn:
+            with get_server_conn() as conn:
                 conn.execute(
                     "UPDATE servers SET status = ?, latency_ms = NULL WHERE id = ?",
                     (colab_ser.get("status") or "stopping", server_id),
@@ -447,7 +447,7 @@ def release_server(server_id: str) -> dict[str, Any]:
 
 
 def select_server(server_id: str) -> list[dict[str, Any]]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -516,7 +516,7 @@ def add_server(
             lp = colab_runtime._as_int(merged_cfg.get("local_port"), colab_runtime.DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535)
             final_url = f"http://127.0.0.1:{lp}"
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         existing_count = conn.execute(
             "SELECT COUNT(*) FROM servers WHERE kind = ?",
             (kind,),
@@ -563,7 +563,7 @@ def add_server(
 
 
 def update_server(server_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -663,7 +663,7 @@ def update_server(server_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         sets.append("config_json = ?")
         params.append(json.dumps(cfg, ensure_ascii=False))
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         if sets:
             params.append(server_id)
             conn.execute(f"UPDATE servers SET {', '.join(sets)} WHERE id = ?", params)
@@ -686,7 +686,7 @@ def update_server(server_id: str, patch: dict[str, Any]) -> dict[str, Any]:
 def delete_server(server_id: str) -> list[dict[str, Any]]:
     promoted: dict[str, Any] | None = None
     deleted_kind = ""
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             raise KeyError(f"Server not found: {server_id}")
@@ -888,7 +888,7 @@ def sync_legacy_servers(
     synced_kinds = sorted({entry["kind"] for entry in incoming})
     now_ms = int(time.time() * 1000)
 
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         if replace_placeholders:
             for kind in synced_kinds:
                 pid = placeholders.get(kind)

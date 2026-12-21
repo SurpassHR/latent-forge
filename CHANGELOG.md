@@ -37,6 +37,31 @@
   CHANGELOG 从未提及；恢复脚本按 `colab_runtime` 默认值（session `latent-forge`、T4、oauth2、
   端口 18082/8081）为全部工作区补种 `srv-colab` 节点，服务在线页不再是空状态，
   后续用户在 UI 里改过的值优先于默认值。
+- **补全 Colab 的 Fizgig 训练配置**：旧配置已丢（`data/fizgig.json` 全历史无 `colab` 字段、
+  无历史版本存过非空 `colab_server_id`），按现有证据直接填写：`fizgig_enabled=true`
+  （Colab 节点的核心用途就是在租用 Colab 算力上跑 Fizgig 训练）、`accelerator=L4`
+  （`colab_state.json` 提示“可申请 L4”，与 Modal 节点一致）、`model_families=moss_image,krea2`、
+  Drive 缓存 `/content/drive/MyDrive/fizgig_cache`、端口 18082/8081；`servers.gpu` 同步写为
+  `L4 (24GB)` 供 UI 徽章渲染。验证：`find_colab_server_for_training` 能解析到 `srv-colab`，
+  `resolve_colab_config` 返回 `fizgig_enabled=true`、无 configError，Colab→Fizgig 训练链路打通。
+
+### 服务节点改为全局共享
+
+- 服务节点（Fizgig/Modal/ComfyUI/Caption/Colab）是**机器/账户级**配置而非工作区数据，
+  从每工作区 `workspace.sqlite3` 的 `servers` 表迁到数据根的全局库
+  `data/workspace/servers.sqlite3`：改一次配置全工作区生效，不再需要逐工作区刷 10 份。
+- 新增 `backend.config.servers_db_path()` 与 `backend.db.get_server_conn()`/`init_servers_db()`；
+  首次初始化把各工作区旧 `servers` 行合并进全局库（id 冲突先到先得）并幂等重跑 Colab→Fizgig 拆分。
+- `server_service`/`colab_manager`/`modal_manager`/`modal_bridge`/`ops_service`/`agent_service`/
+  `import_service`/`training_service` 的 servers 读写全部切到全局连接；混合查询（servers +
+  training_jobs/assets）拆成两个连接。`_pick_training_server`/`_list_unique_online_training_servers`
+  内部改读全局库，调用方签名不变。
+- `_chmod_db_private` 与导入 chmod 改指向全局库（0600）；`reset_db` 不再清全局 servers；
+  工作区 `init_db` 不再 seed/migrate servers。conftest 新增 autouse fixture 重置工作区与全局库
+  初始化缓存，测试切换 `LATENT_FORGE_DATA_DIR` 后能干净重初始化。
+- `scripts/restore_train_queue_and_servers.py` 的 `restore_servers` 改写入全局库并只跑一次
+  （不再逐工作区）；训练队列仍按工作区写入。验证：384 后端测试通过、前端构建成功、
+  浏览器确认两个工作区服务节点列表完全一致、改一次配置全工作区生效。
 
 - 训练队列为**全局层级**：`training_service.list_jobs(all_workspaces=True)` 合并每个工作区的
   `training_jobs`（只读、跳过坏库），`/api/training/jobs` 默认 `scope=all`（`scope=workspace`

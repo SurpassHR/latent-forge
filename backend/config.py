@@ -76,6 +76,16 @@ def db_path() -> Path:
     return _workspace_root() / "workspace.sqlite3"
 
 
+def servers_db_path() -> Path:
+    """Global server registry shared by every workspace.
+
+    Service nodes (Fizgig/Modal/ComfyUI/Caption/Colab) are machine/account-level
+    config, not per-workspace data, so they live in one SQLite file at the data
+    root instead of being duplicated into each workspace's ``workspace.sqlite3``.
+    """
+    return get_data_dir() / "servers.sqlite3"
+
+
 def blobs_dir() -> Path:
     return _workspace_root() / "blobs"
 

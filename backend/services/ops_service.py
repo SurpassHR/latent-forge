@@ -17,7 +17,7 @@ from ldp.caption import CaptionClient
 from ldp.upscale import ComfyUIClient, ComfyUIError, UpscaleOptions, compose_workflow
 
 from ..config import blobs_dir
-from ..db import deep_merge_dicts, default_server_config, get_conn, serialize_asset
+from ..db import deep_merge_dicts, default_server_config, get_conn, get_server_conn, serialize_asset
 from ..events import event_bus
 from .media_service import _aspect_label, atomic_write_bytes, generate_thumbnail
 
@@ -37,7 +37,7 @@ def get_upscale_job() -> dict[str, Any] | None:
 
 
 def _init_comfy_upscale_client() -> tuple[bool, ComfyUIClient | None, UpscaleOptions]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         srv = conn.execute(
             "SELECT * FROM servers WHERE kind = 'comfyui' ORDER BY active DESC, created_at ASC LIMIT 1"
         ).fetchone()
@@ -533,10 +533,11 @@ def caption_assets(
     model_name: str | None = None,
     mode: str = "long",
 ) -> dict[str, Any]:
-    with get_conn() as conn:
+    with get_server_conn() as conn:
         srv = conn.execute(
             "SELECT * FROM servers WHERE kind = 'caption' ORDER BY active DESC, created_at ASC LIMIT 1"
         ).fetchone()
+    with get_conn() as conn:
         rows = [
             conn.execute(
                 "SELECT * FROM assets WHERE id = ? AND trashed = 0 AND kind = 'image'",

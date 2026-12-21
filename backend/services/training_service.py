@@ -38,6 +38,7 @@ from ..db import (
     fetch_collection_names,
     fetch_job_system_stats,
     get_conn,
+    get_server_conn,
     is_merged_collection,
     serialize_training_job,
 )
@@ -295,9 +296,11 @@ def _maybe_shutdown_linux_host_after_train(job_id: str, server_id: str | None) -
             sc = {}
         if not isinstance(sc, dict) or not bool(sc.get("shutdownAfterTrain")):
             return False
-        srv_row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
-        if not srv_row:
-            return False
+    with get_server_conn() as sconn:
+        srv_row = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+    if not srv_row:
+        return False
+    with get_conn() as conn:
         srv_kind = str(srv_row["kind"] or "").lower()
         srv_url = str(srv_row["url"] or "").lower()
         if srv_kind == "modal" or ".modal.run" in srv_url:
@@ -380,13 +383,18 @@ def set_job_shutdown_after_train(job_id: str, enabled: bool) -> dict[str, Any]:
 
 
 def _pick_training_server(conn: sqlite3.Connection, server_id: str | None) -> Any:
-    if server_id:
-        srv = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
-        if srv:
-            return srv
-    return conn.execute(
-        "SELECT * FROM servers WHERE kind IN ('fizgig', 'modal', 'colab') ORDER BY active DESC, created_at ASC LIMIT 1"
-    ).fetchone()
+    # Servers live in the global registry, not the per-workspace DB, so this
+    # ignores the caller's workspace conn and reads the global one instead.
+    # ``conn`` is kept for call-site compatibility.
+    del conn
+    with get_server_conn() as sconn:
+        if server_id:
+            srv = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+            if srv:
+                return srv
+        return sconn.execute(
+            "SELECT * FROM servers WHERE kind IN ('fizgig', 'modal', 'colab') ORDER BY active DESC, created_at ASC LIMIT 1"
+        ).fetchone()
 
 
 def _resolve_fizgig_client(
@@ -523,7 +531,8 @@ def get_training_schema(server_id: str | None = None) -> dict[str, Any]:
     with get_conn() as conn:
         srv = _pick_training_server(conn, server_id)
         local_jobs = [dict(r) for r in conn.execute("SELECT server_id, phase FROM training_jobs").fetchall()]
-        srv_rows = conn.execute("SELECT id, kind, url FROM servers").fetchall()
+    with get_server_conn() as sconn:
+        srv_rows = sconn.execute("SELECT id, kind, url FROM servers").fetchall()
 
     if not srv:
         return {
@@ -1943,8 +1952,9 @@ def _maybe_upload_colab_checkpoints_to_hf(
     """Auto-upload newly saved `.safetensors` checkpoints to HF on Colab runs."""
     import tempfile
 
+    with get_server_conn() as sconn:
+        srv_row = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
     with get_conn() as conn:
-        srv_row = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         job_row = conn.execute(
             "SELECT dataset_name, target_lora FROM training_jobs WHERE id = ?", (job_id,)
         ).fetchone()
@@ -2121,8 +2131,8 @@ def _poll_fizgig_run(
                         if dev_name:
                             patch["gpu"] = dev_name
                             try:
-                                with get_conn() as conn:
-                                    conn.execute(
+                                with get_server_conn() as sconn:
+                                    sconn.execute(
                                         "UPDATE servers SET gpu = ? WHERE id = ? AND kind = 'fizgig' AND (gpu IS NULL OR gpu = '' OR gpu != ?)",
                                         (dev_name, server_id, dev_name),
                                     )
@@ -3378,13 +3388,16 @@ def retry_job(job_id: str) -> dict[str, Any]:
 
 
 def _list_unique_online_training_servers(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT * FROM servers
-        WHERE kind IN ('fizgig', 'modal', 'colab') AND status = 'online'
-        ORDER BY CASE WHEN kind = 'fizgig' THEN 0 WHEN kind = 'colab' THEN 1 ELSE 2 END, active DESC, created_at ASC
-        """
-    ).fetchall()
+    # Servers live in the global registry; ``conn`` is kept for call-site compat.
+    del conn
+    with get_server_conn() as sconn:
+        rows = sconn.execute(
+            """
+            SELECT * FROM servers
+            WHERE kind IN ('fizgig', 'modal', 'colab') AND status = 'online'
+            ORDER BY CASE WHEN kind = 'fizgig' THEN 0 WHEN kind = 'colab' THEN 1 ELSE 2 END, active DESC, created_at ASC
+            """
+        ).fetchall()
     seen_urls: set[str] = set()
     unique: list[dict[str, Any]] = []
     for row in rows:
@@ -3456,8 +3469,8 @@ def _start_reattach_worker(
         try:
             if initial_delay > 0 and stop_ev.wait(initial_delay):
                 return
-            with get_conn() as conn:
-                srv = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+            with get_server_conn() as sconn:
+                srv = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
             if not srv:
                 return
             client = _resolve_fizgig_client(srv, timeout=15.0, reason="active_job")
@@ -3637,9 +3650,10 @@ def get_remote_runs(
     keeps Modal containers awake or blocks scaledown_window.
     """
     with get_conn() as conn:
-        servers = _list_unique_online_training_servers(conn)
         local_jobs = [dict(r) for r in conn.execute("SELECT * FROM training_jobs").fetchall()]
-        srv_rows = conn.execute("SELECT id, kind, url FROM servers").fetchall()
+    servers = _list_unique_online_training_servers(None)
+    with get_server_conn() as sconn:
+        srv_rows = sconn.execute("SELECT id, kind, url FROM servers").fetchall()
         all_server_urls = {
             str(r["id"]): _norm_url(r["url"])
             for r in srv_rows
@@ -4086,8 +4100,7 @@ def sync_active_runs_on_startup() -> None:
         pass
     if not _ENABLE_LIVE_DISPATCH:
         return
-    with get_conn() as conn:
-        servers = _list_unique_online_training_servers(conn)
+    servers = _list_unique_online_training_servers(None)
     if not servers:
         return
 
@@ -4101,8 +4114,8 @@ def sync_active_runs_on_startup() -> None:
 
 
 def stop_remote_run(server_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
-        srv = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+    with get_server_conn() as sconn:
+        srv = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
     if not srv:
         raise KeyError(f"Training server not found: {server_id}")
     _resolve_fizgig_client(srv, timeout=8.0, reason="stop_delete").stop()
@@ -4113,8 +4126,8 @@ def stop_remote_run(server_id: str) -> dict[str, Any]:
 
 
 def delete_remote_run(server_id: str, run_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
-        srv = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+    with get_server_conn() as sconn:
+        srv = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
     if not srv:
         raise KeyError(f"Training server not found: {server_id}")
     client = _resolve_fizgig_client(srv, timeout=8.0, reason="stop_delete")
@@ -4164,12 +4177,13 @@ def fetch_remote_media(server_id: str, remote_path: str) -> tuple[bytes, str]:
         }
         return cache_path.read_bytes(), ctype_map.get(ext, "image/png")
 
-    with get_conn() as conn:
-        srv = conn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+    with get_server_conn() as sconn:
+        srv = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not srv:
             raise KeyError(f"Training server not found: {server_id}")
+        srv_rows = sconn.execute("SELECT id, kind, url FROM servers").fetchall()
+    with get_conn() as conn:
         local_jobs = [dict(r) for r in conn.execute("SELECT server_id, phase FROM training_jobs").fetchall()]
-        srv_rows = conn.execute("SELECT id, kind, url FROM servers").fetchall()
 
     # 2. Never wake an idle Modal container just to load a missing thumbnail.
     srv_dict = dict(srv)
@@ -4287,15 +4301,15 @@ def sync_hf_token_to_host(
     resolved_server_id = str(server_id or "").strip()
     resolved_server_name = ""
     host = str(ssh_host or "").strip()
-    with get_conn() as conn:
+    with get_server_conn() as sconn:
         srv_row = None
         if resolved_server_id:
-            srv_row = conn.execute("SELECT * FROM servers WHERE id = ?", (resolved_server_id,)).fetchone()
+            srv_row = sconn.execute("SELECT * FROM servers WHERE id = ?", (resolved_server_id,)).fetchone()
         elif not host:
             srv_row = next(
                 (
                     r
-                    for r in conn.execute("SELECT * FROM servers WHERE kind = 'fizgig' ORDER BY active DESC, created_at ASC").fetchall()
+                    for r in sconn.execute("SELECT * FROM servers WHERE kind = 'fizgig' ORDER BY active DESC, created_at ASC").fetchall()
                     if ".modal.run" not in str(r["url"] or "").lower()
                 ),
                 None,

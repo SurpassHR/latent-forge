@@ -220,10 +220,13 @@ def test_legacy_colab_fizgig_migrates_to_standalone_fizgig_server(
 
     monkeypatch.setenv("LATENT_FORGE_DATA_DIR", str(tmp_path / "data"))
     db._INITIALIZED_PATH = None
+    db._SERVERS_INITIALIZED_PATH = None
     db.init_db(force=True)
+    db.init_servers_db(force=True)
     try:
-        # Simulate a legacy Colab server row with fizgig_enabled=true
-        with db.get_conn() as conn:
+        # Simulate a legacy Colab server row with fizgig_enabled=true in the
+        # global server registry (servers are workspace-shared now).
+        with db.get_server_conn() as conn:
             conn.execute(
                 """
                 INSERT INTO servers (
@@ -250,8 +253,9 @@ def test_legacy_colab_fizgig_migrates_to_standalone_fizgig_server(
                 ),
             )
 
-        # Re-run init_db() -> idempotent migration splits Colab Fizgig into standalone fizgig row
-        db.init_db(force=True)
+        # Re-run the servers migration -> idempotent split of Colab Fizgig into
+        # a standalone fizgig row (servers live in the global registry now).
+        db.init_servers_db(force=True)
         servers = server_service.list_servers()
         colab_row = next(s for s in servers if s["id"] == "srv-colab-legacy1")
         assert colab_row["config"]["fizgig_enabled"] is False
@@ -279,8 +283,8 @@ def test_legacy_colab_fizgig_migrates_to_standalone_fizgig_server(
         assert resolved_cfg["local_port"] == 18099
         assert resolved_cfg["drive_cache_dir"] == "/content/drive/MyDrive/my_cache"
 
-        # Running init_db() again must not duplicate the migrated Fizgig entry
-        db.init_db(force=True)
+        # Running the migration again must not duplicate the migrated Fizgig entry
+        db.init_servers_db(force=True)
         linked_fz_after = [
             s
             for s in server_service.list_servers()
@@ -291,6 +295,7 @@ def test_legacy_colab_fizgig_migrates_to_standalone_fizgig_server(
         assert len(linked_fz_after) == 1
     finally:
         db._INITIALIZED_PATH = None
+        db._SERVERS_INITIALIZED_PATH = None
 
 
 def test_filter_requirements_strips_inline_comments_and_normalizes(tmp_path: Path) -> None:

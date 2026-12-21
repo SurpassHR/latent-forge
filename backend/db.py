@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 import sqlite3
 import threading
 import time
 from typing import Any, Iterator
 
-from .config import db_path, ensure_dirs
+from .config import db_path, ensure_dirs, servers_db_path
 
 _DB_LOCK = threading.RLock()
+_SERVERS_LOCK = threading.RLock()
 _INITIALIZED_PATH: str | None = None
+_SERVERS_INITIALIZED_PATH: str | None = None
 
 DATASET_TYPES: tuple[str, ...] = (
     "normal",
@@ -86,6 +89,179 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
+
+
+_SERVERS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS servers (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offline',
+    active INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER,
+    gpu TEXT,
+    auto_stop_idle INTEGER NOT NULL DEFAULT 1,
+    token_set INTEGER NOT NULL DEFAULT 0,
+    auth_token TEXT,
+    auth_password TEXT,
+    password_set INTEGER NOT NULL DEFAULT 0,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    model_name TEXT,
+    created_at INTEGER NOT NULL
+);
+"""
+
+
+def _connect_servers() -> sqlite3.Connection:
+    """Open the global (workspace-shared) server registry database."""
+    ensure_dirs()
+    conn = sqlite3.connect(str(servers_db_path()), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def init_servers_db(*, force: bool = False) -> None:
+    """Create/seed the global servers table and migrate legacy per-workspace rows.
+
+    Servers are machine-level config shared by every workspace, so they live in
+    one global SQLite file. On first run the rows from each workspace's old
+    ``workspace.sqlite3`` are merged in (first-seen wins on id collision) and
+    the per-workspace copies are dropped so they cannot drift again.
+    """
+    global _SERVERS_INITIALIZED_PATH
+    target = str(servers_db_path())
+    with _SERVERS_LOCK:
+        if (
+            not force
+            and _SERVERS_INITIALIZED_PATH == target
+            and servers_db_path().exists()
+        ):
+            return
+        with _connect_servers() as conn:
+            conn.executescript(_SERVERS_SCHEMA)
+            _migrate_legacy_server_rows(conn)
+            _seed_default_servers(conn)
+            _migrate_colab_fizgig_servers(conn)
+            conn.commit()
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        _SERVERS_INITIALIZED_PATH = target
+
+
+def _migrate_legacy_server_rows(conn: sqlite3.Connection) -> None:
+    """Merge servers from every workspace DB into the global registry (idempotent)."""
+    try:
+        from . import workspaces as ws_registry
+
+        ws_ids = [entry["id"] for entry in ws_registry.list_workspaces()]
+    except Exception:  # noqa: BLE001 - registry unavailable (tests); nothing to merge
+        ws_ids = []
+    if not ws_ids:
+        return
+    for ws_id in ws_ids:
+        try:
+            ws_db = ws_registry.workspace_dir(ws_id) / "workspace.sqlite3"
+        except Exception:  # noqa: BLE001
+            continue
+        if not ws_db.exists():
+            continue
+        try:
+            wconn = sqlite3.connect(f"file:{ws_db}?mode=ro", uri=True)
+            wconn.row_factory = sqlite3.Row
+        except sqlite3.Error:
+            continue
+        try:
+            has_table = wconn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='servers'"
+            ).fetchone()
+            if not has_table:
+                continue
+            rows = wconn.execute("SELECT * FROM servers").fetchall()
+        finally:
+            wconn.close()
+        for row in rows:
+            exists = conn.execute(
+                "SELECT 1 FROM servers WHERE id = ?", (str(row["id"]),)
+            ).fetchone()
+            if exists:
+                continue
+            keys = row.keys()
+            conn.execute(
+                """
+                INSERT INTO servers (
+                    id, kind, name, url, status, active, latency_ms, gpu,
+                    auto_stop_idle, token_set, auth_token, auth_password,
+                    password_set, config_json, model_name, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"], row["kind"], row["name"], row["url"],
+                    row["status"], row["active"], row["latency_ms"], row["gpu"],
+                    row["auto_stop_idle"], row["token_set"], row["auth_token"],
+                    row["auth_password"] if "auth_password" in keys else None,
+                    row["password_set"] if "password_set" in keys else 0,
+                    row["config_json"] or "{}",
+                    row["model_name"] if "model_name" in keys else None,
+                    row["created_at"],
+                ),
+            )
+
+
+def _seed_default_servers(conn: sqlite3.Connection) -> None:
+    """Seed the four placeholder nodes when the global registry is empty."""
+    count = conn.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
+    if count:
+        return
+    now_ms = int(time.time() * 1000)
+    default_servers = [
+        (
+            "srv-fizgig-local", "fizgig", "Fizgig Local / SSH",
+            "http://127.0.0.1:7860", "offline", 1, None, "NVIDIA RTX 4090 (24GB)",
+            0, 0, None, now_ms,
+        ),
+        (
+            "srv-modal-l40s", "modal", "Modal · modal-fizgig",
+            "https://modal.run/xmsthc/fizgig-l40s", "offline", 1, None, "L40S (48GB)",
+            1, 0, None, now_ms,
+        ),
+        (
+            "srv-comfy-seedvr2", "comfyui", "ComfyUI SeedVR2 (T4)",
+            "http://127.0.0.1:8188", "offline", 1, None, "T4 (1280px 短边上限)",
+            1, 0, None, now_ms,
+        ),
+        (
+            "srv-caption-joy", "caption", "JoyCaption Beta One (Metal)",
+            "http://127.0.0.1:8088/v1", "offline", 1, None, None,
+            0, 0, "llama-joycaption-beta-one-Q4_K", now_ms,
+        ),
+    ]
+    conn.executemany(
+        """
+        INSERT INTO servers (
+            id, kind, name, url, status, active, latency_ms, gpu,
+            auto_stop_idle, token_set, model_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        default_servers,
+    )
+
+
+@contextmanager
+def get_server_conn() -> Iterator[sqlite3.Connection]:
+    """Connection to the global (workspace-shared) servers database."""
+    init_servers_db()
+    with _SERVERS_LOCK:
+        conn = _connect_servers()
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def init_db(*, force: bool = False) -> None:
@@ -351,18 +527,6 @@ def init_db(*, force: bool = False) -> None:
             conn.execute(
                 "UPDATE collections SET updated_at = created_at WHERE updated_at IS NULL"
             )
-            srv_cols = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(servers)").fetchall()
-            }
-            for col_name, col_def in (
-                ("auth_token", "TEXT"),
-                ("auth_password", "TEXT"),
-                ("password_set", "INTEGER NOT NULL DEFAULT 0"),
-                ("config_json", "TEXT NOT NULL DEFAULT '{}'"),
-            ):
-                if col_name not in srv_cols:
-                    conn.execute(f"ALTER TABLE servers ADD COLUMN {col_name} {col_def}")
             job_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(training_jobs)").fetchall()
@@ -381,7 +545,6 @@ def init_db(*, force: bool = False) -> None:
                 if col_name not in job_cols:
                     conn.execute(f"ALTER TABLE training_jobs ADD COLUMN {col_name} {col_def}")
             _seed_defaults_if_empty(conn)
-            _migrate_colab_fizgig_servers(conn)
             conn.commit()
         _INITIALIZED_PATH = target
 
@@ -767,76 +930,6 @@ def _migrate_annotation_schema(conn: sqlite3.Connection) -> None:
 def _seed_defaults_if_empty(conn: sqlite3.Connection) -> None:
     now_ms = int(time.time() * 1000)
 
-    srv_count = conn.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
-    if srv_count == 0:
-        default_servers = [
-            (
-                "srv-fizgig-local",
-                "fizgig",
-                "Fizgig Local / SSH",
-                "http://127.0.0.1:7860",
-                "offline",
-                1,
-                None,
-                "NVIDIA RTX 4090 (24GB)",
-                0,
-                0,
-                None,
-                now_ms,
-            ),
-            (
-                "srv-modal-l40s",
-                "modal",
-                "Modal · modal-fizgig",
-                "https://modal.run/xmsthc/fizgig-l40s",
-                "offline",
-                1,
-                None,
-                "L40S (48GB)",
-                1,
-                0,
-                None,
-                now_ms,
-            ),
-            (
-                "srv-comfy-seedvr2",
-                "comfyui",
-                "ComfyUI SeedVR2 (T4)",
-                "http://127.0.0.1:8188",
-                "offline",
-                1,
-                None,
-                "T4 (1280px 短边上限)",
-                1,
-                0,
-                None,
-                now_ms,
-            ),
-            (
-                "srv-caption-joy",
-                "caption",
-                "JoyCaption Beta One (Metal)",
-                "http://127.0.0.1:8088/v1",
-                "offline",
-                1,
-                None,
-                None,
-                0,
-                0,
-                "llama-joycaption-beta-one-Q4_K",
-                now_ms,
-            ),
-        ]
-        conn.executemany(
-            """
-            INSERT INTO servers (
-                id, kind, name, url, status, active, latency_ms, gpu,
-                auto_stop_idle, token_set, model_name, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            default_servers,
-        )
-
     ses_count = conn.execute("SELECT COUNT(*) FROM agent_sessions").fetchone()[0]
     if ses_count == 0:
         conn.execute(
@@ -892,7 +985,6 @@ def reset_db() -> None:
                 "training_jobs",
                 "assets",
                 "collections",
-                "servers",
                 "kv_store",
             ):
                 conn.execute(f"DELETE FROM {tbl}")

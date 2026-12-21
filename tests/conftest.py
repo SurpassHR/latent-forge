@@ -55,6 +55,19 @@ def no_chrome_relay(monkeypatch):
     monkeypatch.setattr(gelbooru, "chrome_available", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def reset_db_caches():
+    """Reset the workspace + global-server DB init caches around every test so
+    a test that repoints ``LATENT_FORGE_DATA_DIR`` re-initializes cleanly."""
+    from backend import db
+
+    db._INITIALIZED_PATH = None
+    db._SERVERS_INITIALIZED_PATH = None
+    yield
+    db._INITIALIZED_PATH = None
+    db._SERVERS_INITIALIZED_PATH = None
+
+
 @pytest.fixture
 def caption_stub():
     stub = CaptionStub()

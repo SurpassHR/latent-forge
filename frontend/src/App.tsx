@@ -790,14 +790,16 @@ export function App() {
 
       {/* Main Split Workspace */}
       <div className="flow-body">
-        {/* The home page reuses the same sidebar with only its global entries
-            (训练队列 / 服务在线 / 收起); the workspace-level entries appear once
-            a workspace is open. */}
-        {(store.route === 'home' ||
-          (store.route !== 'training' && store.route !== 'servers')) && (
+        {/* 主页 / 训练队列 / 服务在线 sit ABOVE any workspace, so they reuse the
+            same sidebar chrome with only the global entries (训练队列 / 服务在线
+            / 收起). The workspace-level entries appear once a workspace is open. */}
         <LeftSidebar
           route={store.route}
-          globalOnly={store.route === 'home'}
+          globalOnly={
+            store.route === 'home' ||
+            store.route === 'training' ||
+            store.route === 'servers'
+          }
           activeCollectionId={store.activeCollectionId}
           collections={store.collections}
           collapsed={store.sidebarCollapsed}
@@ -851,7 +853,6 @@ export function App() {
           onCollectionSortChange={store.setCollectionSort}
           sortCollections={store.sortCollections}
         />
-        )}
 
         <main className="workspace-main">
           {store.route === 'home' ? (

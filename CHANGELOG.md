@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+### 训练队列：删除任务不再误杀同名的活 run
+
+- `delete_job()` 此前用 **LoRA 名**兜底判断"远端当前 run 是否属于本任务"，而 `client.stop()`
+  停的是节点上**当前**的 run。重排队同一数据集时新旧任务 LoRA 名相同，删除已停止的旧任务
+  会把新任务正在跑的训练一起停掉（实测 `tq_58e2567d88` 在 step 37 被旧任务的删除操作终止）。
+- 现在只认 `fizgig_run_id` 严格相等，且要求被删任务自己仍在派发
+  （`_ACTIVE_STOP_EVENTS` 中有该 job）：删别人的活 run 只删远端结果，不停训练。
+- 回归测试 `test_delete_job_does_not_stop_another_jobs_live_run` 覆盖两条路径。
+
+### Colab 节点状态与任务释放
+
+- `_release_colab_if_idle()` 的活跃任务查询用 `colab_id` 匹配 `training_jobs.server_id`，
+  而任务行存的是 Fizgig 节点 id，查询恒为 0 行 —— "还有其他任务在跑就别停 VM"的保护从未生效，
+  停任意一个任务都会释放 VM。现同时按 `colab_id` 与 `server_id` 查询。
+- 节点探测加**滞回**：连续 3 次失败才判离线，单次成功立即恢复；探测超时 2.5s → 4s。
+  Colab 隧道在 VM 初始化、数据集上传占满带宽、隧道握手抖动时单次超时不再让 UI 在
+  在线/离线之间闪烁。回归测试 `test_probe_hysteresis_keeps_node_online_until_threshold`。
+
+### 工作区切换菜单与首页侧边栏
+
+- 工作区菜单行去掉前导单选圆点（读起来像"必选项"），改为文件夹图标 + 右侧「当前」标签；
+  `role` 从 `menuitemradio` 改为 `menuitem`，点击任意行（含当前行）都进入该工作区。
+- 菜单与 home 图标视为**同一个悬停区域**：取两者矩形并集判定，指针跨越图标与菜单之间的
+  缝隙不再触发关闭，离开该区域立即关闭（无延时）。
+- 行内文字硬左对齐：名称 span 改为 `flex: 0 1 auto` + `text-align: left`，不再吃掉整行剩余
+  宽度后居中渲染；「当前」标签移除 `margin-left: auto`。
+- 菜单高度改为 `min(70vh, 100dvh - 24px)` + `scrollbar-gutter: stable`，9 个工作区不再被
+  320px 硬上限切掉半行；视口过矮时菜单翻转到图标上方。
+- 首页排序下拉的两层渐变三角形位置错开，渲染成两个箭头；改为重叠成单个三角形并垂直居中。
+- 首页 / 训练队列 / 服务在线复用同一侧边栏（`LeftSidebar` 新增 `globalOnly`），只显示
+  训练队列、服务在线、收起；库、图像配对、归档、隐私检测等工作区级入口进入工作区后才出现。
+
+### 移除 0.25 MP 低清测试阶段
+
+- 按用户要求彻底删除：`TrainingEnqueueIn.lowResTestFirst`、`training_jobs.low_res_test_first`
+  列与序列化、`approve-test` 路由与 `approve_training_test()`、MCP `studio_train_approve_test`、
+  前后端 `testing` / `awaiting_approval` 阶段、`is_test_stage` 判定与各处阶段集合、README/docs/tests。
+- 入队即直接正式训练；首跑即正式 run（`run_1`），相关测试断言随之更新。
+
+### 媒体缩略图 URL 修复
+
+- `_media_scope_query(*, first=False)`：素材原图 URL 此前生成 `/media/<id>/thumb&workspaceId=`
+  （缺 `?`），训练详情里的参考图/样例图全部 404。现按首个查询参数正确拼接，
+  并在 `serialize_training_job` 中把历史 `&workspaceId=` 归一化为 `?workspaceId=`。
+
 ### Antigravity 项目内 MCP 插件
 
 - 新增 `.agents/plugins/latent-forge/`（`plugin.json` + `mcp_config.json`）：Antigravity 只读

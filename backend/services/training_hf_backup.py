@@ -588,16 +588,24 @@ def delete_job(job_id: str, *, delete_remote: bool = True) -> None:
             except FizgigError:
                 current = {}
 
-            lora = str(row["lora_name"] or _ascii_slug(row["dataset_name"]) or "").strip()
             recorded_run_id = str(row["fizgig_run_id"] or "").strip()
             cur_state = str(current.get("state") or "").lower()
             cur_run_id = str(current.get("history_id") or "").strip()
-            cur_lora = str(current.get("lora") or "").strip()
-            matches_current = cur_state in {"starting", "running", "paused"} and (
-                (recorded_run_id and cur_run_id == recorded_run_id)
-                or (lora and cur_lora == lora)
+            # `client.stop()` stops whatever run is CURRENT on the node, not the
+            # run of the job being deleted. Two jobs sharing a LoRA name (the
+            # normal case when re-queueing a dataset) therefore killed each other:
+            # deleting an already-stopped old job stopped the new job's live run,
+            # because the lora-name fallback matched it. Trust the recorded run id
+            # only, and only while that job is the one dispatching.
+            owns_current_run = bool(
+                recorded_run_id
+                and cur_run_id
+                and cur_run_id == recorded_run_id
+                and cur_state in {"starting", "running", "paused"}
             )
-            if row["phase"] in {"training", "uploading"} or matches_current:
+            with _DISPATCH_LOCK:
+                is_dispatching = _ACTIVE_STOP_EVENTS.get(job_id) is not None
+            if is_dispatching or (row["phase"] in {"training", "uploading"} and owns_current_run):
                 try:
                     client.stop()
                     stopped_remote = True

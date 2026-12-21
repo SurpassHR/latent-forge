@@ -4295,3 +4295,78 @@ def test_probe_hysteresis_keeps_node_online_until_threshold(
     assert sid not in server_service._PROBE_FAILURES
 
     server_service._PROBE_FAILURES.pop(sid, None)
+
+
+def test_delete_job_does_not_stop_another_jobs_live_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Deleting a stopped job must not stop the run another job owns.
+
+    ``client.stop()`` stops whatever run is CURRENT on the node. Two jobs that
+    share a LoRA name (re-queueing a dataset) used to kill each other, because
+    the delete path fell back to matching on the LoRA name alone.
+    """
+    from backend.services import server_service, training_service
+
+    # delete_job only touches the remote when its server row reads online.
+    with server_service.get_server_conn() as sconn:
+        sconn.execute(
+            """
+            INSERT INTO servers (
+                id, kind, name, url, status, active, latency_ms, gpu,
+                auto_stop_idle, token_set, config_json, created_at
+            ) VALUES ('srv-fizgig-colab-colab', 'fizgig', 'Colab Fizgig',
+                      'http://127.0.0.1:18099', 'online', 0, 12, 'L4', 1, 0, '{}', 1)
+            """
+        )
+
+    calls: list[str] = []
+    live_run = {"state": "running", "history_id": "run-new", "lora": "merged_dataset"}
+
+    class FakeClient:
+        def run(self):
+            return dict(live_run)
+
+        def stop(self):
+            calls.append("stop")
+
+        def delete_run(self, run_id):
+            calls.append(f"delete:{run_id}")
+            return {"ok": True}
+
+    monkeypatch.setattr(
+        training_service, "_resolve_fizgig_client", lambda *a, **k: FakeClient()
+    )
+    monkeypatch.setattr(training_service, "_ENABLE_LIVE_DISPATCH", True)
+
+    with training_service.get_conn() as conn:
+        for job_id, phase, run_id in (
+            ("tq_old_deleted", "stopped", "run-old"),
+            ("tq_new_running", "training", "run-new"),
+        ):
+            conn.execute(
+                """
+                INSERT INTO training_jobs (
+                    id, dataset_id, dataset_name, trigger_word, train_mode,
+                    family, lora_name, target_lora, server_id, server_name, gpu,
+                    rank, epochs, current_epoch, step, total_steps, loss, lr,
+                    speed_it_per_sec, eta_sec, phase, sample_prompts_json,
+                    sample_config_json, samples_json, output_dir, error,
+                    fizgig_run_id, created_at
+                ) VALUES (?, 'col-x', 'merged_dataset', '', 'i2i', 'moss_image',
+                          'merged_dataset', '', ?, 'Colab', 'L4', 32, 14, 0, 0,
+                          1498, 0.0, '2.0e-4', 0.0, 0, ?, '[]', '{}', '[]', '',
+                          '', ?, 1)
+                """,
+                (job_id, "srv-fizgig-colab-colab", phase, run_id),
+            )
+
+    # Deleting the OLD stopped job while the NEW job's run is live must not stop
+    # that run; it may only delete the old job's own remote result.
+    training_service.delete_job("tq_old_deleted")
+    assert calls == ["delete:run-old"], calls
+
+    # Deleting the job that IS running still stops its run.
+    calls.clear()
+    training_service.delete_job("tq_new_running")
+    assert calls == ["stop", "delete:run-new"], calls

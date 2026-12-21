@@ -584,7 +584,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       );
     }
 
-    if (itemId === 'training') {
+    if (itemId === 'trash') {
       return (
         <div
           key={itemId}
@@ -595,13 +595,89 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <div
             role="button"
             tabIndex={0}
+            className={`nav-pill-row ${route === 'trash' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenTrash();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenTrash()}
+            title={collapsed ? '归档' : '拖拽可调整顺序'}
+          >
+            <MaterialIcon name="archive" size={20} filled={route === 'trash'} />
+            {!collapsed && (
+              <>
+                <span className="nav-label">归档</span>
+                {trashCount > 0 && (
+                  <span
+                    style={{
+                      marginLeft: 'auto',
+                      fontSize: 11,
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(255,255,255,0.12)',
+                      color: 'rgba(255,255,255,0.85)',
+                    }}
+                  >
+                    {trashCount}
+                  </span>
+                )}
+                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (itemId === 'privacy') {
+      return (
+        <div
+          key={itemId}
+          data-sidebar-item-id={itemId}
+          className={wrapperClass}
+          onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            className={`nav-pill-row privacy-nav-entry ${route === 'privacy' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenPrivacy();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenPrivacy()}
+            title={collapsed ? '隐私检测' : '拖拽可调整顺序'}
+            aria-label="隐私检测"
+          >
+            <MaterialIcon name="privacy_tip" size={20} filled={route === 'privacy'} />
+            {!collapsed && (
+              <>
+                <span className="nav-label">隐私检测</span>
+                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+  };
+
+  // 训练队列 / 服务在线 are fixed global entries: rendered right above 收起,
+  // outside the draggable sidebarOrder, so they carry no drag handle.
+  const renderGlobalBlock = (itemId: 'training' | 'servers') => {
+    if (itemId === 'training') {
+      return (
+        <div key={itemId} className="sidebar-global-item">
+          <div
+            role="button"
+            tabIndex={0}
             className={`nav-pill-row ${route === 'training' ? 'active' : ''}`}
             onClick={() => {
               if (suppressClickRef.current) return;
               onOpenTraining();
             }}
             onKeyDown={(e) => e.key === 'Enter' && onOpenTraining()}
-            title={collapsed ? '训练队列' : '拖拽可调整顺序'}
+            title={collapsed ? '训练队列' : '全局 · 训练队列'}
           >
             <MaterialIcon name="model_training" size={20} filled={route === 'training'} />
             {!collapsed && (
@@ -622,7 +698,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     {activeTrainingCount}
                   </span>
                 )}
-                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
               </>
             )}
           </div>
@@ -631,12 +706,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
 
     return (
-      <div
-        key={itemId}
-        data-sidebar-item-id={itemId}
-        className={wrapperClass}
-        onPointerDown={(e) => handleNavPointerDown(itemId, e)}
-      >
+      <div key={itemId} className="sidebar-global-item">
         <div
           role="button"
           tabIndex={0}
@@ -646,7 +716,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             onOpenServers();
           }}
           onKeyDown={(e) => e.key === 'Enter' && onOpenServers()}
-          title={collapsed ? `服务在线 ${onlineServers}/${servers.length}` : '拖拽可调整顺序'}
+          title={collapsed ? `服务在线 ${onlineServers}/${servers.length}` : '全局 · 服务在线'}
           aria-label="服务状态页面"
         >
           <span className="nav-icon-wrap">
@@ -660,7 +730,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 <span className={`status-dot ${serverStatusTone}`} />
                 {onlineServers}/{servers.length}
               </span>
-              <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
             </>
           )}
         </div>
@@ -693,58 +762,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
 
-      {/* 独立功能入口：不参与 sidebarOrder 拖拽排序 */}
-      <div className="sidenav-section-divider" role="separator" aria-label="独立功能" />
-      <div
-        role="button"
-        tabIndex={0}
-        className={`nav-pill-row privacy-nav-entry ${route === 'privacy' ? 'active' : ''}`}
-        onClick={onOpenPrivacy}
-        onKeyDown={(e) => e.key === 'Enter' && onOpenPrivacy()}
-        title={collapsed ? '隐私检测' : '隐私检测 · 独立页面'}
-        aria-label="隐私检测"
-      >
-        <MaterialIcon name="privacy_tip" size={20} filled={route === 'privacy'} />
-        {!collapsed && (
-          <>
-            <span className="nav-label">隐私检测</span>
-            <span className="privacy-nav-badge">独立</span>
-          </>
-        )}
-      </div>
-
+      {/* 全局入口：训练队列 + 服务在线（固定不可拖拽，紧贴收起上方） */}
       <div className="sidenav-spacer" />
-
-      {/* 归档 */}
-      <div
-        role="button"
-        tabIndex={0}
-        className={`nav-pill-row ${route === 'trash' ? 'active' : ''}`}
-        onClick={onOpenTrash}
-        onKeyDown={(e) => e.key === 'Enter' && onOpenTrash()}
-        title={collapsed ? '归档' : undefined}
-      >
-        <MaterialIcon name="archive" size={20} filled={route === 'trash'} />
-        {!collapsed && (
-          <>
-            <span>归档</span>
-            {trashCount > 0 && (
-              <span
-                style={{
-                  marginLeft: 'auto',
-                  fontSize: 11,
-                  padding: '1px 7px',
-                  borderRadius: 999,
-                  background: 'rgba(255,255,255,0.12)',
-                  color: 'rgba(255,255,255,0.85)',
-                }}
-              >
-                {trashCount}
-              </span>
-            )}
-          </>
-        )}
-      </div>
+      <div className="sidenav-section-divider" role="separator" aria-label="全局功能" />
+      {renderGlobalBlock('training')}
+      {renderGlobalBlock('servers')}
 
       {/* 收起 */}
       <div

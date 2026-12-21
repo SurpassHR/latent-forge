@@ -384,7 +384,7 @@ button:disabled {
   color: rgba(255, 255, 255, 0.4);
   cursor: grab;
   transition: opacity 120ms ease;
-  margin-left: 2px;
+  margin-left: auto;
   flex-shrink: 0;
 }
 

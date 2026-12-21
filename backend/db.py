@@ -70,7 +70,10 @@ DEFAULT_AGENT_CONFIG: dict[str, Any] = {
     ],
 }
 
-DEFAULT_SIDEBAR_ORDER: list[str] = ["library", "pairing", "training", "servers"]
+# Only workspace-domain nav items are part of the draggable sidebar order;
+# 训练队列 and 服务在线 are fixed global entries rendered right above the
+# collapse button, so they are excluded from the persisted order.
+DEFAULT_SIDEBAR_ORDER: list[str] = ["library", "pairing", "trash", "privacy"]
 
 DEFAULT_WORKSPACES: list[dict[str, Any]] = [
     {

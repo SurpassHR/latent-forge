@@ -321,7 +321,9 @@ class AgentMessageCreateIn(BaseModel):
 class WorkspacePrefsPatchIn(BaseModel):
     projectTitle: str | None = None
     projectCoverId: str | None = None
-    sidebarOrder: list[Literal["library", "pairing", "training", "servers"]] | None = None
+    sidebarOrder: list[
+        Literal["library", "pairing", "trash", "privacy", "training", "servers"]
+    ] | None = None
     appSettings: dict[str, Any] | None = None
     promptSettings: dict[str, Any] | None = None
     agentConfig: dict[str, Any] | None = None

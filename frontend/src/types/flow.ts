@@ -13,7 +13,13 @@ export type ActiveRoute =
   | 'privacy'
   | 'trash'
   | 'edit';
-export type SidebarNavItemId = 'library' | 'pairing' | 'training' | 'servers';
+export type SidebarNavItemId =
+  | 'library'
+  | 'pairing'
+  | 'trash'
+  | 'privacy'
+  | 'training'
+  | 'servers';
 export type EditorSubMode = 'view' | 'edit' | 'crop';
 export type CropPreset = '16:9' | '9:16' | '1:1' | '2:3' | '3:4' | 'free';
 export type CollectionSortField = 'updated' | 'created' | 'name' | 'type' | 'count';

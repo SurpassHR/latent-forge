@@ -42,7 +42,12 @@ import {
   type WorkspaceSummary,
 } from '../types/flow';
 
-const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
+const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = [
+  'library',
+  'pairing',
+  'trash',
+  'privacy',
+];
 
 /** Default sidebar width in px; must match the `.project-sidenav` CSS width. */
 const DEFAULT_SIDEBAR_WIDTH = 231;
@@ -189,7 +194,15 @@ function writeStoredNavState(state: StoredNavState): void {
 }
 
 function normalizeSidebarOrder(raw?: SidebarNavItemId[]): SidebarNavItemId[] {
-  const valid: SidebarNavItemId[] = ['library', 'pairing', 'training', 'servers'];
+  // 训练队列 / 服务在线 are fixed global entries rendered right above 收起
+  // (outside the draggable order); only the workspace-domain items below are
+  // sortable, so those two ids are filtered out of the persisted order.
+  const valid: SidebarNavItemId[] = [
+    'library',
+    'pairing',
+    'trash',
+    'privacy',
+  ];
   const order: SidebarNavItemId[] = [];
   if (Array.isArray(raw)) {
     for (const item of raw) {

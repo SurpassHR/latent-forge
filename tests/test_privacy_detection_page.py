@@ -413,7 +413,7 @@ def test_save_detections_appends_to_existing_dataset_and_accepts_job_alias(
     assert missing.status_code == 404
 
 
-def test_privacy_page_routing_and_independent_sidebar_entry():
+def test_privacy_page_routing_and_sidebar_entry():
     flow_types = (ROOT / "frontend/src/types/flow.ts").read_text(encoding="utf-8")
     sidebar = (ROOT / "frontend/src/components/LeftSidebar.tsx").read_text(
         encoding="utf-8"
@@ -426,11 +426,9 @@ def test_privacy_page_routing_and_independent_sidebar_entry():
     styles = (ROOT / "frontend/src/styles/flow.css").read_text(encoding="utf-8")
 
     assert re.search(r"export type ActiveRoute =[\s\S]*?'privacy'", flow_types)
-    assert re.search(
-        r"export type SidebarNavItemId = 'library' \| 'pairing' \| 'training' \| 'servers';",
-        flow_types,
-    )
-    assert "'privacy'" not in re.search(
+    # 隐私检测 is a draggable sidebar nav item now ('privacy' is part of the id union).
+    assert re.search(r"export type SidebarNavItemId =[\s\S]*?'privacy'", flow_types)
+    assert "'privacy'" in re.search(
         r"const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId\[\] = \[([^\]]*)\]",
         store,
     ).group(1)
@@ -441,12 +439,15 @@ def test_privacy_page_routing_and_independent_sidebar_entry():
 
     assert "onOpenPrivacy" in sidebar
     assert "privacy-nav-entry" in sidebar
-    assert "sidenav-section-divider" in sidebar
+    # The privacy entry renders inside the draggable sidebarOrder map now, so it
+    # carries a drag handle; it appears in the source before the map call site
+    # because renderSortableBlock is defined above the JSX return.
     privacy_entry_pos = sidebar.find("privacy-nav-entry")
     sortable_pos = sidebar.find("sidebarOrder.map((itemId) => renderSortableBlock(itemId))")
-    assert sortable_pos != -1 and privacy_entry_pos > sortable_pos
-    entry_block = sidebar[privacy_entry_pos - 300 : privacy_entry_pos + 900]
-    assert "data-sidebar-item-id" not in entry_block
+    assert sortable_pos != -1 and privacy_entry_pos != -1
+    assert privacy_entry_pos < sortable_pos
+    entry_block = sidebar[privacy_entry_pos - 900 : privacy_entry_pos + 600]
+    assert "data-sidebar-item-id" in entry_block
     assert "onOpenPrivacy" in entry_block
 
     assert "PrivacyDetectionPage" in app_source

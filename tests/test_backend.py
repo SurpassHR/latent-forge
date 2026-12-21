@@ -61,7 +61,12 @@ def test_health_and_initial_workspace(client: TestClient):
     assert ws.status_code == 200
     body = ws.json()
     assert body["projectTitle"] == "Latent Forge 工作区"
-    assert body["sidebarOrder"] == ["library", "pairing", "training", "servers"]
+    assert body["sidebarOrder"] == [
+        "library",
+        "pairing",
+        "trash",
+        "privacy",
+    ]
     assert len(body["servers"]) == 4
     assert len(body["agentSessions"]) == 1
     assert body["assets"] == []
@@ -322,13 +327,23 @@ def test_servers_agent_prefs_and_reset(client: TestClient, monkeypatch: pytest.M
     )
     ws = client.get("/api/workspace").json()
     assert ws["projectTitle"] == "测试项目"
-    assert ws["sidebarOrder"] == ["library", "servers", "pairing", "training"]
+    assert ws["sidebarOrder"] == [
+        "library",
+        "pairing",
+        "trash",
+        "privacy",
+    ]
 
     # Reset restores defaults
     rst = client.post("/api/workspace/reset")
     assert rst.status_code == 200
     assert rst.json()["projectTitle"] == "Latent Forge 工作区"
-    assert rst.json()["sidebarOrder"] == ["library", "pairing", "training", "servers"]
+    assert rst.json()["sidebarOrder"] == [
+        "library",
+        "pairing",
+        "trash",
+        "privacy",
+    ]
 
 
 def test_selective_manual_import(
@@ -446,7 +461,14 @@ def test_legacy_sidebar_order_includes_pairing(client: TestClient):
         db.set_kv(conn, "sidebarOrder", ["library", "training", "servers"])
     ws = client.get("/api/workspace")
     assert ws.status_code == 200
-    assert ws.json()["sidebarOrder"] == ["library", "pairing", "training", "servers"]
+    # training/servers are fixed global entries now (filtered out of the order);
+    # only the draggable workspace items remain, with defaults appended.
+    assert ws.json()["sidebarOrder"] == [
+        "library",
+        "pairing",
+        "trash",
+        "privacy",
+    ]
 
 
 def test_i2i_pairing_flow_and_start_end_export(client: TestClient):

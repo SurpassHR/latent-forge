@@ -47,7 +47,9 @@ router = APIRouter(prefix="/api", tags=["workspace"])
 
 
 def _normalize_sidebar_order(raw: Any) -> list[str]:
-    valid = ("library", "pairing", "training", "servers")
+    # 训练队列 / 服务在线 are fixed global entries rendered above 收起, so they
+    # are filtered out of the persisted (draggable) order here.
+    valid = ("library", "pairing", "trash", "privacy")
     order: list[str] = []
     if isinstance(raw, list):
         for item in raw:

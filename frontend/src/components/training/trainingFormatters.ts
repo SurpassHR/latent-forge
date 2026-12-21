@@ -58,8 +58,6 @@ export function formatJobEta(job: TrainingJob): string {
   switch (job.phase) {
     case 'completed':
       return '已完成';
-    case 'awaiting_approval':
-      return '待确认';
     case 'stopped':
       return '已停止';
     case 'failed':
@@ -72,7 +70,6 @@ export function formatJobEta(job: TrainingJob): string {
       return '启动中…';
     case 'uploading':
       return '上传中…';
-    case 'testing':
     case 'training':
       return '计算中…';
     default:

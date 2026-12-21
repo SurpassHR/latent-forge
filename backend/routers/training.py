@@ -47,7 +47,6 @@ def enqueue_job(body: TrainingEnqueueIn) -> dict:
             rank=body.rank,
             epochs=body.epochs,
             megapixels=body.megapixels,
-            low_res_test_first=body.lowResTestFirst,
             sample_at_first=body.sampleAtFirst,
             val_collection_id=body.valCollectionId,
             sample_prompts=body.samplePrompts,
@@ -75,14 +74,6 @@ def _run_job_action(job_id: str, action, *args, **kwargs):
     """
     with training_service.scoped_to_job_workspace(job_id):
         return action(job_id, *args, **kwargs)
-
-
-@router.post("/jobs/{job_id}/approve-test")
-def approve_test(job_id: str) -> dict:
-    try:
-        return _run_job_action(job_id, training_service.approve_test)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/jobs/{job_id}/continue")

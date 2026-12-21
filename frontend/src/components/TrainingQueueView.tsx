@@ -45,7 +45,6 @@ interface TrainingQueueViewProps {
     executor?: 'auto' | 'modal-cpu' | 'fizgig-host',
     targetLora?: string
   ) => Promise<void>;
-  onApproveTest: (jobId: string) => void;
   onContinue: (jobId: string, extraEpochs: number, serverId?: string) => void;
   onStop: (jobId: string) => void;
   onRetry: (jobId: string) => void;
@@ -66,7 +65,6 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
   onStopRemoteRun,
   onDeleteRemoteRun,
   onUploadToHf,
-  onApproveTest,
   onContinue,
   onStop,
   onRetry,
@@ -143,7 +141,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
       let stoppedOrFailedCount = 0;
       let latestTimeMs = 0;
       for (const j of groupJobs) {
-        if (isJobRunningPhase(j.phase) || j.phase === 'awaiting_approval' || j.phase === 'queued') {
+        if (isJobRunningPhase(j.phase) || j.phase === 'queued') {
           activeCount += 1;
         } else if (j.phase === 'completed') {
           completedCount += 1;
@@ -547,7 +545,6 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                         selectedLoraFileByJob={selectedLoraFileByJob}
                         setSelectedLoraFileByJob={setSelectedLoraFileByJob}
                         nowMs={nowMs}
-                        onApproveTest={onApproveTest}
                         onContinue={onContinue}
                         onUploadToHf={onUploadToHf}
                         onStop={onStop}

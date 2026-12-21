@@ -189,7 +189,6 @@ def test_collections_from_selection_export_zip_and_training(client: TestClient):
             "serverId": "srv-fizgig-local",
             "rank": 16,
             "epochs": 20,
-            "lowResTestFirst": True,
             "samplePrompts": ["portrait on black background"],
         },
     )
@@ -199,10 +198,9 @@ def test_collections_from_selection_export_zip_and_training(client: TestClient):
     assert jid.startswith("tq_")
     assert job["samplePrompts"][0].startswith("rm_style, ")
 
-    assert client.post(f"/api/training/jobs/{jid}/approve-test").json()["phase"] == "training"
     assert client.post(f"/api/training/jobs/{jid}/continue", json={"extraEpochs": 5}).json()["epochs"] == 25
     assert client.post(f"/api/training/jobs/{jid}/stop").json()["phase"] == "stopped"
-    assert client.post(f"/api/training/jobs/{jid}/retry").json()["phase"] == "testing"
+    assert client.post(f"/api/training/jobs/{jid}/retry").json()["phase"] == "training"
     assert client.delete(f"/api/training/jobs/{jid}").json()["deleted"] == jid
 
 
@@ -606,7 +604,6 @@ def test_i2i_pairing_flow_and_start_end_export(client: TestClient):
             "serverId": servers[0]["id"],
             "rank": 16,
             "epochs": 10,
-            "lowResTestFirst": True,
             "samplePrompts": ["rainy neon street"],
         },
     )
@@ -1906,7 +1903,6 @@ def test_training_enqueue_with_sample_test_set_and_live_fizgig_dispatch(
             "rank": 32,
             "epochs": 24,
             "megapixels": "1.5",
-            "lowResTestFirst": True,
             "sampleAtFirst": False,
             "samplePrompts": ["rmtoon, test prompt A", "rmtoon, test prompt B"],
             "sampleRefCollectionId": cid,
@@ -1926,39 +1922,7 @@ def test_training_enqueue_with_sample_test_set_and_live_fizgig_dispatch(
     assert job["sampleConfig"]["outputsPerEpoch"] == 2
     assert job["sampleConfig"]["pairing"] == "one_to_one"
 
-    # Wait for 0.25 MP test stage to reach awaiting_approval
-    awaiting = None
-    for _ in range(100):
-        jobs = client.get("/api/training/jobs").json()
-        cur = next(j for j in jobs if j["id"] == job["id"])
-        if cur["phase"] == "awaiting_approval":
-            awaiting = cur
-            break
-        time.sleep(0.03)
-
-    assert awaiting is not None
-    assert len(uploads) == 3
-    assert uploads[0][0] == "rmtoon_i2i_demo"
-    assert uploads[1][0] == "rmtoon_i2i_demo_start"
-    assert uploads[2] == ("sample_refs/rmtoon_i2i_demo", True, ["00_ref_a.jpg", "01_ref_b.jpg"])
-
-    assert len(start_calls) == 1
-    v0 = start_calls[0]["values"]
-    assert v0["FAMILY_EDIT"] is True
-    assert v0["FAMILY_EDIT_DIR"] == "/mnt/fizgig/datasets/rmtoon_i2i_demo_start"
-    assert v0["DATASET_MEGAPIXELS"] == "0.25"
-    assert v0["SAMPLE_AT_FIRST"] is False
-    assert v0["MAX_TRAIN_EPOCHS"] == "2"
-    assert v0["SAMPLE_REFERENCE_DIR"] == "/mnt/fizgig/datasets/sample_refs/rmtoon_i2i_demo"
-    assert v0["SAMPLE_PAIRING"] == "one_to_one"
-    assert v0["SAMPLE_MAX_OUTPUTS"] == "6"
-    assert v0["SAMPLE_EVERY_N_EPOCHS"] == 2
-    assert v0["NETWORK_DIM"] == 32
-
-    # Approve 0.25 MP test -> launches full 24-epoch training -> completes cleanly
-    approved = client.post(f"/api/training/jobs/{job['id']}/approve-test")
-    assert approved.status_code == 200
-
+    # Formal 24-epoch training launches directly (no low-res test stage) and completes cleanly
     completed = None
     for _ in range(100):
         jobs = client.get("/api/training/jobs").json()
@@ -1969,13 +1933,25 @@ def test_training_enqueue_with_sample_test_set_and_live_fizgig_dispatch(
         time.sleep(0.03)
 
     assert completed is not None
-    assert len(start_calls) == 2
-    assert start_calls[0]["values"]["SAVE_STATE_ON_TRAIN_END"] is False
-    assert start_calls[1]["values"]["SAVE_STATE_ON_TRAIN_END"] is True
-    assert start_calls[1]["values"]["SAVE_STATE"] is True
-    assert start_calls[1]["values"]["DATASET_MEGAPIXELS"] == "1.5"
-    assert start_calls[1]["values"]["SAMPLE_AT_FIRST"] is False
-    assert start_calls[1]["values"]["MAX_TRAIN_EPOCHS"] == "24"
+    assert len(uploads) == 3
+    assert uploads[0][0] == "rmtoon_i2i_demo"
+    assert uploads[1][0] == "rmtoon_i2i_demo_start"
+    assert uploads[2] == ("sample_refs/rmtoon_i2i_demo", True, ["00_ref_a.jpg", "01_ref_b.jpg"])
+
+    assert len(start_calls) == 1
+    v0 = start_calls[0]["values"]
+    assert v0["FAMILY_EDIT"] is True
+    assert v0["FAMILY_EDIT_DIR"] == "/mnt/fizgig/datasets/rmtoon_i2i_demo_start"
+    assert v0["DATASET_MEGAPIXELS"] == "1.5"
+    assert v0["SAMPLE_AT_FIRST"] is False
+    assert v0["MAX_TRAIN_EPOCHS"] == "24"
+    assert v0["SAVE_STATE_ON_TRAIN_END"] is True
+    assert v0["SAVE_STATE"] is True
+    assert v0["SAMPLE_REFERENCE_DIR"] == "/mnt/fizgig/datasets/sample_refs/rmtoon_i2i_demo"
+    assert v0["SAMPLE_PAIRING"] == "one_to_one"
+    assert v0["SAMPLE_MAX_OUTPUTS"] == "6"
+    assert v0["SAMPLE_EVERY_N_EPOCHS"] == 2
+    assert v0["NETWORK_DIM"] == 32
     assert completed["loraFilename"] == "rmtoon_lora_v1_r32_e24.safetensors"
 
     # Continue training from checkpoint -> invokes continue_run(run_2, more_epochs=34)
@@ -1990,7 +1966,7 @@ def test_training_enqueue_with_sample_test_set_and_live_fizgig_dispatch(
             break
         time.sleep(0.03)
     assert resumed_done is not None
-    assert continue_calls == [{"run_id": "run_2", "more_epochs": 34}]
+    assert continue_calls == [{"run_id": "run_1", "more_epochs": 34}]
     assert resumed_done["loraFilename"] == "rmtoon_lora_v1_r32_e34.safetensors"
 
     # If Fizgig reports no saved checkpoint (continue: False), continue blocks clearly
@@ -2066,7 +2042,6 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
             "serverId": "srv-fizgig-local",
             "rank": 16,
             "epochs": 12,
-            "lowResTestFirst": True,
             "valCollectionId": val_i2i["id"],
             "samplePrompts": [],
             "sampleMaxOutputs": 6,
@@ -2111,7 +2086,6 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
             "serverId": "srv-fizgig-local",
             "rank": 16,
             "epochs": 10,
-            "lowResTestFirst": False,
             "samplePrompts": [],
         },
     )
@@ -2138,7 +2112,6 @@ def test_validation_collections_and_push_training_resolution(client: TestClient)
             "serverId": "srv-fizgig-local",
             "rank": 16,
             "epochs": 10,
-            "lowResTestFirst": False,
             "samplePrompts": [],
         },
     )
@@ -2300,13 +2273,13 @@ def test_remote_training_runs_sync_dedup_and_controls(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_blocked01', 'col_dummy', 'rickmorty_i2i', 'rmtoon', 'i2i',
                 'moss_image', 'rmstyle_v1', 'srv-fizgig-local', 'Fizgig Local', 'L4', 16, 12, 0,
                 0, 288, 0.0, '1.0e-4', 0.0, 0,
-                0, 'blocked', '[]', '{}',
+                'blocked', '[]', '{}',
                 '[]', '', 'name collision', '', 1000
             )
             """
@@ -2426,13 +2399,13 @@ def test_remote_training_runs_sync_dedup_and_controls(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_histfill', 'col_dummy', 'rickmorty_i2i', 'rmtoon', 'i2i',
                 'moss_image', 'old_style', 'srv-fizgig-local', 'Fizgig Local', 'L4', 16, 12, 12,
                 288, 288, 0.312, '1.0e-4', 0.0, 0,
-                0, 'completed', '[]', '{}',
+                'completed', '[]', '{}',
                 '[]', '', '', 'old_run_01', 1000
             )
             """
@@ -2515,13 +2488,13 @@ def test_hf_backup_config_dual_mode_upload_and_download(
                     id, dataset_id, dataset_name, trigger_word, train_mode,
                     family, lora_name, target_lora, server_id, server_name, gpu, rank, epochs, current_epoch,
                     step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                    low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                    phase, sample_prompts_json, sample_config_json,
                     samples_json, output_dir, error, fizgig_run_id, hf_backup_json, created_at
                 ) VALUES (
                     ?, 'col_demo', 'demo_ds', 'demo', 'i2i',
                     'moss_image', ?, 'shared_rmstyle', ?, ?, 'L4', 16, 12, 12,
                     288, 288, 0.3, '1e-4', 0.5, 0,
-                    0, 'completed', '[]', '{"remoteDatasetPath":"/mnt/fizgig/datasets/demo_ds","remoteControlPath":"/mnt/fizgig/datasets/demo_ds_start"}',
+                    'completed', '[]', '{"remoteDatasetPath":"/mnt/fizgig/datasets/demo_ds","remoteControlPath":"/mnt/fizgig/datasets/demo_ds_start"}',
                     '[]', '/mnt/fizgig/output_loras', '', ?, '{}', 1000
                 )
                 """,
@@ -2795,13 +2768,13 @@ def test_job_logs_incremental_and_blocked_when_not_running(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_logtest', 'col_log', 'log_ds', 'rmtoon', 'i2i',
                 'moss_image', 'log_v1', 'srv-fizgig-local', 'Modal', 'L4', 16, 12, 1,
                 10, 288, 0.45, '1e-4', 0.3, 100,
-                0, 'training', '[]', '{}',
+                'training', '[]', '{}',
                 '[]', '', '', 'log_run_1', 1000
             )
             """
@@ -2925,13 +2898,13 @@ def test_remote_media_caches_locally_and_blocks_idle_modal_miss(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_media_act', 'col_m', 'media_ds', 'rmtoon', 'i2i',
                 'moss_image', 'media_v1', 'srv-fizgig-local', 'Modal', 'L4', 16, 12, 1,
                 10, 288, 0.4, '1e-4', 0.3, 100,
-                0, 'training', '[]', '{}',
+                'training', '[]', '{}',
                 '[]', '', '', 'media_run_1', 1000
             )
             """
@@ -3010,13 +2983,13 @@ def test_modal_bridge_blocks_unexpected_idle_requests(client: TestClient):
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_br_act', 'col_b', 'br_ds', 'rmtoon', 'i2i',
                 'moss_image', 'br_v1', 'srv-fizgig-local', 'Modal', 'L4', 16, 12, 1,
                 5, 100, 0.4, '1e-4', 0.3, 100,
-                0, 'training', '[]', '{}',
+                'training', '[]', '{}',
                 '[]', '', '', 'br_run_1', 1000
             )
             """
@@ -3117,7 +3090,6 @@ def test_training_schema_presets_and_advanced_overrides(
             "family": "moss_image",
             "rank": 16,
             "epochs": 10,
-            "lowResTestFirst": False,
             "overrides": {"LEARNING_RATE": -0.1},
         },
     )
@@ -3133,7 +3105,6 @@ def test_training_schema_presets_and_advanced_overrides(
             "family": "moss_image",
             "rank": 16,
             "epochs": 10,
-            "lowResTestFirst": False,
             "preset": "Edit Strong",
             "overrides": {
                 "LEARNING_RATE": "5e-5",
@@ -3199,7 +3170,6 @@ def test_training_job_name_resolves_dynamically_by_collection_id(
             "trainMode": "i2i",
             "rank": 16,
             "epochs": 6,
-            "lowResTestFirst": False,
             "samplePrompts": [],
         },
     ).json()
@@ -3252,13 +3222,13 @@ def test_training_system_stats_normalize_persist_and_serialize(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_stats_1', 'col_s', 'stats_ds', 'rmtoon', 'i2i',
                 'moss_image', 'stats_v1', 'srv-fizgig-local', 'Modal', 'L4', 16, 12, 4,
                 100, 300, 0.38, '1e-4', 0.06, 3600,
-                0, 'training', '[]', '{}',
+                'training', '[]', '{}',
                 '[]', '', '', 'stats_run_1', 2000
             )
             """
@@ -3305,13 +3275,13 @@ def test_cross_machine_continue_requires_hf_state_and_restores(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, hf_backup_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_xc_1', 'col_xc', 'xc_ds', 'rmtoon', 'i2i',
                 'moss_image', 'xc_v1', 'srv-fizgig-local', 'SourceHost', 'L4', 16, 12, 12,
                 288, 288, 0.35, '1e-4', 0.2, 0,
-                0, 'completed', '[]', '{"megapixels": "1.0"}',
+                'completed', '[]', '{"megapixels": "1.0"}',
                 '[]', '{}', '', '', 'run_orig_1', 3000
             )
             """
@@ -3469,13 +3439,13 @@ def test_reconcile_stale_hf_uploads_on_startup(client: TestClient) -> None:
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, hf_backup_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_stale_hf', 'col_sh', 'sh_ds', 'rmtoon', 'i2i',
                 'moss_image', 'sh_v1', 'srv-fizgig-local', 'Modal', 'L4', 16, 12, 12,
                 288, 288, 0.35, '1e-4', 0.2, 0,
-                0, 'completed', '[]', '{}',
+                'completed', '[]', '{}',
                 '[]', '{"state": "running", "executor": "modal-cpu", "repo": "poke7887/rmstyle"}',
                 '', '', 'sh_run_1', 4000
             )
@@ -3504,13 +3474,13 @@ def test_poll_idle_without_progress_marks_failed_and_skips_hf_upload(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, hf_backup_json, output_dir, error, fizgig_run_id, created_at
             ) VALUES (
                 'tq_premature_idle', 'col_pi', 'pi_ds', 'rmtoon', 'i2i',
                 'moss_image', 'pi_v3', 'srv-fizgig-local', 'myhost', 'RTX 4070 SUPER', 16, 12, 0,
                 0, 288, 0.0, '1e-4', 0.0, 0,
-                0, 'training', '[]', '{}',
+                'training', '[]', '{}',
                 '[]', '{}', '', '', 'hist_pi_1', 5000
             )
             """
@@ -3536,7 +3506,6 @@ def test_poll_idle_without_progress_marks_failed_and_skips_hf_upload(
         lora_name="pi_v3",
         rank=16,
         target_epochs=12,
-        is_test_stage=False,
         remote_dataset_path="",
         stop_ev=threading.Event(),
     )
@@ -4225,13 +4194,13 @@ def test_colab_fizgig_server_schema_and_auto_release(
                     id, dataset_id, dataset_name, trigger_word, train_mode,
                     family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                     step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                    low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                    phase, sample_prompts_json, sample_config_json,
                     samples_json, hf_backup_json, created_at
                 ) VALUES (
                     'tq_colab_1', 'col1', 'ds1', 'trig', 't2i',
                     'moss_image', 'cb_v1', ?, 'Colab Fizgig L4', 'L4', 16, 10, 10,
                     100, 100, 0.2, '1e-4', 1.0, 0,
-                    0, 'completed', '[]', '{}',
+                    'completed', '[]', '{}',
                     '[]', '{"state":"running"}', 1000
                 )
                 """,

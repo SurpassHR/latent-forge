@@ -902,7 +902,6 @@ export function useFlowStore() {
       (j) =>
         j.phase === 'modal_starting' ||
         j.phase === 'uploading' ||
-        j.phase === 'testing' ||
         j.phase === 'training'
     );
   }, [trainingJobs]);
@@ -965,7 +964,6 @@ export function useFlowStore() {
           (j) =>
             j.phase === 'modal_starting' ||
             j.phase === 'uploading' ||
-            j.phase === 'testing' ||
             j.phase === 'training'
         );
         if (hasActiveJob) {
@@ -2729,18 +2727,6 @@ export function useFlowStore() {
     [showToast]
   );
 
-  const approveTrainingTest = useCallback(
-    async (jobId: string) => {
-      try {
-        const upd = await apiClient.approveTrainingTest(jobId);
-        setTrainingJobs((prev) => upsertById(prev, upd));
-      } catch (err) {
-        showToast(`确认失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-    [showToast]
-  );
-
   const continueTrainingJob = useCallback(
     async (jobId: string, extraEpochs = 10, serverId?: string) => {
       try {
@@ -2842,7 +2828,7 @@ export function useFlowStore() {
             trainingJobs.some(
               (j) =>
                 j.id === r.matchedJobId &&
-                (j.phase === 'uploading' || j.phase === 'testing' || j.phase === 'training')
+                (j.phase === 'uploading' || j.phase === 'training')
             )
           )
       ),
@@ -3247,7 +3233,6 @@ export function useFlowStore() {
     deleteRemoteTrainingRun,
     uploadTrainingJobToHf,
     enqueueTrainingJob,
-    approveTrainingTest,
     continueTrainingJob,
     stopTrainingJob,
     retryTrainingJob,

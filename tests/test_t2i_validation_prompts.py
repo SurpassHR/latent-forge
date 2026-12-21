@@ -96,7 +96,6 @@ def _enqueue(
         "serverId": "srv-fizgig-local",
         "rank": 16,
         "epochs": 2,
-        "lowResTestFirst": False,
         "samplePrompts": list(sample_prompts or []),
     }
     if val_collection_id:

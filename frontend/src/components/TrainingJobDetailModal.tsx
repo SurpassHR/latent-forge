@@ -199,7 +199,7 @@ export const ResourceStatsBar: React.FC<{
 };
 
 function isRunningPhase(phase: TrainingJob['phase']): boolean {
-  return phase === 'testing' || phase === 'training';
+  return phase === 'training';
 }
 
 function fmtTs(ms?: number | null): string {
@@ -537,7 +537,6 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
   const activeRunTime =
     job.phase === 'modal_starting' ||
     job.phase === 'uploading' ||
-    job.phase === 'testing' ||
     job.phase === 'training';
   const startMs = job.startedAt || (activeRunTime ? job.createdAt : null);
   const sampleCfg = (job.sampleConfig || {}) as Record<string, unknown>;

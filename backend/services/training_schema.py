@@ -303,7 +303,7 @@ def _resolve_sample_config(
             "id": row["id"],
             "title": row["title"],
             "dimensions": row["dimensions"] or "",
-            "thumbnailUrl": f"/media/{row['id']}/thumb{_media_scope_query()}",
+            "thumbnailUrl": f"/media/{row['id']}/thumb{_media_scope_query(first=True)}",
         })
 
     pairs: list[dict[str, Any]] = []

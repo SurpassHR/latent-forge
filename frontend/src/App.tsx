@@ -920,7 +920,6 @@ export function App() {
               onStopRemoteRun={store.stopRemoteTrainingRun}
               onDeleteRemoteRun={store.deleteRemoteTrainingRun}
               onUploadToHf={store.uploadTrainingJobToHf}
-              onApproveTest={store.approveTrainingTest}
               onContinue={store.continueTrainingJob}
               onStop={store.stopTrainingJob}
               onRetry={store.retryTrainingJob}
@@ -1884,27 +1883,37 @@ export function App() {
               ?.sourceCollectionIds?.length ?? 0) > 0
           );
         const ownerColId = pair.sourceCollectionId || comparingPair.collectionId;
+        const navPairs = store.getResolvedCollectionPairs(comparingPair.collectionId);
+        const navIndex = navPairs.findIndex((item) => item.id === pair.id);
+        const totalPairs = navPairs.length;
+        const canNavigate = totalPairs > 1 && navIndex >= 0;
+        const goPrev = () => {
+          if (!canNavigate) return;
+          const prev = navPairs[(navIndex - 1 + totalPairs) % totalPairs];
+          setComparingPair({ collectionId: comparingPair.collectionId, pairId: prev.id });
+        };
+        const goNext = () => {
+          if (!canNavigate) return;
+          const nxt = navPairs[(navIndex + 1) % totalPairs];
+          setComparingPair({ collectionId: comparingPair.collectionId, pairId: nxt.id });
+        };
         return (
           <PairCompareModal
             pairNumber={pair.pairNumber}
+            counterLabel={canNavigate ? `${navIndex + 1} / ${totalPairs}` : undefined}
+            onPrev={canNavigate ? goPrev : undefined}
+            onNext={canNavigate ? goNext : undefined}
             subtitle={
               isMergedCompare
-                ? `只读视图 · 来自源子数据集“${pair.sourceCollectionName || '子数据集'}”，不允许在此修改`
+                ? `来自源子数据集“${pair.sourceCollectionName || '子数据集'}” · 指令可在此修改并同步回源，增减图像请前往源数据集`
                 : undefined
             }
-            readOnlyInstruction={isMergedCompare}
-            primaryActionLabel={isMergedCompare ? '前往源数据集' : undefined}
             startAsset={pair.startAsset}
             endAsset={pair.endAsset}
             instruction={pair.instruction}
             busy={comparingBusy}
             onClose={() => setComparingPair(null)}
             onSave={async (nextInst) => {
-              if (isMergedCompare) {
-                setComparingPair(null);
-                if (pair.sourceCollectionId) store.openCollection(pair.sourceCollectionId);
-                return;
-              }
               setComparingBusy(true);
               try {
                 const res = await apiClient.updatePairingPair(
@@ -1913,7 +1922,11 @@ export function App() {
                   nextInst
                 );
                 store.syncCollectionI2IPairs(ownerColId, res.pairs);
-                store.showToast('已保存编辑指令');
+                store.showToast(
+                  isMergedCompare
+                    ? `已同步更新源数据集“${pair.sourceCollectionName || ''}”的指令`
+                    : '已保存编辑指令'
+                );
               } catch (err) {
                 store.showToast(`保存指令失败：${err instanceof Error ? err.message : String(err)}`);
               } finally {

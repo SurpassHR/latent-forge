@@ -41,8 +41,6 @@ DEFAULT_WORKSPACE = "ws-decensor-fedf62"
 PHASES = {
     "queued",
     "modal_starting",
-    "testing",
-    "awaiting_approval",
     "training",
     "completed",
     "stopped",
@@ -227,7 +225,6 @@ def _job_row(job: dict[str, Any], dataset_id: str, dataset_name: str) -> dict[st
         "lr": lr,
         "speed_it_per_sec": speed_val,
         "eta_sec": 0 if completed else int(prog.get("percent") or 0),
-        "low_res_test_first": 1,
         "phase": phase,
         "sample_prompts_json": json.dumps(prompts, ensure_ascii=False),
         "sample_config_json": json.dumps(
@@ -277,7 +274,6 @@ JOB_COLUMNS = (
     "lr",
     "speed_it_per_sec",
     "eta_sec",
-    "low_res_test_first",
     "phase",
     "sample_prompts_json",
     "sample_config_json",

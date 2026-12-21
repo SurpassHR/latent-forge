@@ -782,14 +782,6 @@ class ModalRuntime:
             phase = self._phase
             if phase == "unconfigured" and config["configured"]:
                 phase = "stopped"
-            pending_approval = 0
-            approved_tests = {str(job.get("parent_test")) for job in jobs if job.get("parent_test")}
-            approved_tests.update(str(job.get("id")) for job in jobs if job.get("approved_job"))
-            for job in jobs:
-                if job.get("status") != "waiting_approval":
-                    continue
-                if str(job.get("id")) not in approved_tests:
-                    pending_approval += 1
             busy = any(job.get("status") in {"uploading", "starting", "running", "queued"}
                        for job in jobs)
             wait = None
@@ -833,7 +825,6 @@ class ModalRuntime:
                 "queue": {
                     "jobs": len(jobs),
                     "busy": busy,
-                    "pending_approval": pending_approval,
                     "queued": sum(1 for job in jobs if job.get("status") == "queued"),
                 },
             }
@@ -1178,11 +1169,6 @@ class ModalRuntime:
                 "queued", "uploading", "starting", "running", "interrupted", "paused"
             }
                           for job in jobs)
-            approved_tests = {str(job.get("parent_test")) for job in jobs if job.get("parent_test")}
-            approved_tests.update(str(job.get("id")) for job in jobs if job.get("approved_job"))
-            for job in jobs:
-                if job.get("status") == "waiting_approval" and str(job.get("id")) not in approved_tests:
-                    pending = True
             if jobs and not self._saw_work:
                 self._saw_work = True
                 self._save_state_locked()

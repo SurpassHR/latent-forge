@@ -182,7 +182,6 @@ def send_message(
                 server_id=(servers[0]["id"] if servers else "srv-fizgig-local"),
                 rank=16,
                 epochs=20,
-                low_res_test_first=True,
                 sample_prompts=[],
             )
             summary = f"已入队 {job['id']} ({job['datasetName']})"

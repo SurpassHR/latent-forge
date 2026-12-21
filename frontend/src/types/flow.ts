@@ -787,8 +787,6 @@ export type TrainingPhase =
   | 'queued'
   | 'modal_starting'
   | 'uploading'
-  | 'testing'
-  | 'awaiting_approval'
   | 'training'
   | 'completed'
   | 'stopped'
@@ -865,7 +863,6 @@ export interface TrainingEnqueueInput {
   rank: number;
   epochs: number;
   megapixels?: string;
-  lowResTestFirst: boolean;
   sampleAtFirst?: boolean;
   valCollectionId?: string | null;
   samplePrompts: string[];
@@ -965,7 +962,6 @@ export interface TrainingJob {
   lr: string;
   speedItPerSec: number;
   etaSec: number;
-  lowResTestFirst: boolean;
   megapixels?: string;
   sampleAtFirst?: boolean;
   phase: TrainingPhase;

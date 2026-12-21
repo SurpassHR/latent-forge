@@ -209,9 +209,7 @@ def _queue_summary_for_server(server_id: str) -> dict[str, Any]:
         "queued": "queued",
         "modal_starting": "starting",
         "uploading": "uploading",
-        "testing": "running",
         "training": "running",
-        "awaiting_approval": "waiting_approval",
     }
     try:
         with get_conn() as conn:

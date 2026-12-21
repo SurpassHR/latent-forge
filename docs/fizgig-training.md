@@ -95,8 +95,6 @@ workspace 开启 RBAC 导致 403 时，仍然可以手动生成并在配置里�
 训练队列持有 Modal 的生命周期，而不是单个数据集页面：
 
 - run 处于 `uploading / starting / running`，或有排队项时，GPU 保持运行。
-- 测试完成停在 `waiting_approval` 时仍然保活，因为样例通过 Fizgig 读取；确认正式训练、
-  停止或移除这个测试后才会继续排空计时。
 - `interrupted / paused` 项也会阻止自动停止，避免在 Studio 重启后误杀仍可能存在的远端 run。
 - 队列排空后等待 `stop_grace_seconds`（默认 90 秒，给 Volume 最终提交留时间），然后执行
   `modal app stop <app_name> -y`。
@@ -107,30 +105,23 @@ workspace 开启 RBAC 导致 403 时，仍然可以手动生成并在配置里�
 
 1. 「组装与导出」确认 `built=true`、caption 全覆盖。
 2. 「训练」选择 Fizgig 模型系列（Krea 2 / MOSS-Image / MiniMax H3 / …）。
-3. 默认策略是「先测试」：队列先跑 **0.25 MP / 2 epochs** 的低分辨率测试；
-   也可以明确选「直接正式」跳到高分辨率。
-4. 点「加入测试队列」。Studio 把数据集打成 zip，上传到 Fizgig 的训练文件夹，
+3. 点「加入训练队列」。Studio 把数据集打成 zip，上传到 Fizgig 的训练文件夹，
    调用 `/api/plan` 做启动检查，再调用 `/api/start`。
-5. 测试完成后队列项停在 `waiting_approval`。Studio 在容器仍运行时就把样例图下载到
-   `data/train_samples/<job>/`，之后由本机直接提供；如果容器已经停止，会通过
-   `modal volume get` 从 `modal-fizgig-workspace` 的 `output_loras/sample/` 兜底恢复。
-   用户查看后点
-   「通过测试，排正式训练」，正式训练才进入队列。
-6. 进度来自 `/api/run`，日志来自 `/api/log` 的 SSE 增量；停止用 `/api/stop`，
+4. 进度来自 `/api/run`，日志来自 `/api/log` 的 SSE 增量；停止用 `/api/stop`，
    已保存的 epoch 不会删除。
-7. 输出来自 `/api/outputs`；下载链接经本机后端代理，不把 Modal/Fizgig
+5. 输出来自 `/api/outputs`；下载链接经本机后端代理，不把 Modal/Fizgig
    凭据交给浏览器。
 
-训练队列是**全局的**：`#/train`（顶栏「训练队列」）列出所有数据集的测试/正式 run，
+训练队列是**全局的**：`#/train`（顶栏「训练队列」）列出所有数据集的训练 run，
 一次只跑一个 GPU run；项目页只负责把数据集加入队列。
-训练结束（测试为 `waiting_approval`，正式为 `completed`）后，LoRA 下载入口统一来自
+训练结束（`completed`）后，LoRA 下载入口统一来自
 Hugging Face 归档：备份完成后用下拉框选择 `.safetensors`。备份验证成功后会自动删除本机
 `data/train_outputs/<job>` 缓存和对应 Fizgig run，不再自动复制到本机；需要本地副本时再显式调用
 `studio_train_download_outputs`。
 启动时如果备份状态停在 `running` / `error` / `queued`，会直接从已有 Hugging Face 仓库读取
 LoRA 文件列表，恢复下拉框，不会重新上传。
 
-Agent 也可以创建持久工作流，把数据准备、Modal 启动、测试/正式训练、产物下载和资源释放串起来；
+Agent 也可以创建持久工作流，把数据准备、Modal 启动、训练、产物下载和资源释放串起来；
 状态与人工确认入口在 `#/workflows`，详见 [workflows.md](workflows.md)。
 
 Modal 未就绪时，加入队列的任务会保持 `queued` 并显示原因，不会直接失败；启动完成后

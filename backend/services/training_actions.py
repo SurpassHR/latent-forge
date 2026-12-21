@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Training-queue user actions: enqueue, approve-test, continue, stop, retry.
+"""Training-queue user actions: enqueue, continue, stop, retry.
 
 Extracted from ``training_service.py`` without behavior changes. Worker thread
 helpers live in ``training_workers``; this module only orchestrates them.
@@ -55,7 +55,6 @@ def enqueue_job(
     server_id: str,
     rank: int,
     epochs: int,
-    low_res_test_first: bool,
     sample_prompts: list[str],
     megapixels: str = "1.0",
     sample_at_first: bool = True,
@@ -337,7 +336,7 @@ def enqueue_job(
             phase = "uploading"
             should_dispatch = True
         else:
-            phase = "testing" if low_res_test_first else "training"
+            phase = "training"
     elif srv and srv["kind"] == "modal":
         phase = "modal_starting"
 
@@ -349,9 +348,9 @@ def enqueue_job(
                 id, dataset_id, dataset_name, trigger_word, train_mode,
                 family, lora_name, target_lora, server_id, server_name, gpu, rank, epochs, current_epoch,
                 step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                phase, sample_prompts_json, sample_config_json,
                 samples_json, output_dir, error, fizgig_run_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0.0, ?, 0.0, 0, ?, ?, ?, ?, '[]', ?, '', '', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0.0, ?, 0.0, 0, ?, ?, ?, '[]', ?, '', '', ?)
             """,
             (
                 job_id,
@@ -369,7 +368,6 @@ def enqueue_job(
                 safe_epochs,
                 total_steps,
                 init_lr,
-                int(bool(low_res_test_first)),
                 phase,
                 json.dumps(clean_prompts, ensure_ascii=False),
                 json.dumps(sample_config, ensure_ascii=False),
@@ -402,27 +400,7 @@ def enqueue_job(
         {"message": f"已打包并推送“{col['name']}”（{export_info['itemCount']} 项{val_note}{ref_note}{trigger_note}）至训练队列 ({job_id})"},
     )
     if should_dispatch:
-        _start_dispatch_worker(job_id, is_test_stage=bool(low_res_test_first))
-    return serialized
-
-def approve_test(job_id: str) -> dict[str, Any]:
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
-        if not row:
-            raise KeyError(f"Training job not found: {job_id}")
-        srv = _pick_training_server(conn, row["server_id"])
-        next_phase = "uploading" if (srv and srv["status"] == "online" and _ENABLE_LIVE_DISPATCH) else "training"
-        conn.execute(
-            "UPDATE training_jobs SET phase = ? WHERE id = ?",
-            (next_phase, job_id),
-        )
-        upd = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
-        names = fetch_collection_names(conn)
-    serialized = serialize_training_job(upd, collection_names=names)
-    event_bus.publish("training.updated", {"job": serialized})
-    event_bus.publish("toast", {"message": f"已确认 0.25 MP 测试样例，推进正式训练 ({job_id})"})
-    if next_phase == "uploading":
-        _start_dispatch_worker(job_id, is_test_stage=False)
+        _start_dispatch_worker(job_id)
     return serialized
 
 def continue_job(
@@ -530,7 +508,7 @@ def stop_job(job_id: str) -> dict[str, Any]:
         if not row:
             raise KeyError(f"Training job not found: {job_id}")
         srv = _pick_training_server(conn, row["server_id"])
-        if srv and srv["status"] == "online" and row["phase"] in {"testing", "training", "uploading"}:
+        if srv and srv["status"] == "online" and row["phase"] in {"training", "uploading"}:
             try:
                 _resolve_fizgig_client(srv, timeout=5.0, reason="stop_delete").stop()
             except FizgigError:
@@ -555,11 +533,7 @@ def retry_job(job_id: str) -> dict[str, Any]:
             raise KeyError(f"Training job not found: {job_id}")
         srv = _pick_training_server(conn, row["server_id"])
         is_online = bool(srv and srv["status"] == "online" and _ENABLE_LIVE_DISPATCH)
-        next_phase = (
-            "uploading"
-            if is_online
-            else ("testing" if row["low_res_test_first"] else "training")
-        )
+        next_phase = "uploading" if is_online else "training"
         conn.execute(
             """
             UPDATE training_jobs
@@ -577,5 +551,5 @@ def retry_job(job_id: str) -> dict[str, Any]:
     event_bus.publish("training.updated", {"job": serialized})
     event_bus.publish("toast", {"message": f"已重新入队任务 {job_id}"})
     if is_online:
-        _start_dispatch_worker(job_id, is_test_stage=bool(row["low_res_test_first"]))
+        _start_dispatch_worker(job_id)
     return serialized

@@ -413,9 +413,6 @@ class StudioClient:
             "POST", "/api/training/jobs", json_body=body, timeout=600.0
         )
 
-    def approve_training_test(self, job_id: str) -> dict[str, Any]:
-        return self.request("POST", f"/api/training/jobs/{job_id}/approve-test")
-
     def continue_training_job(
         self, job_id: str, extra_epochs: int = 10
     ) -> dict[str, Any]:

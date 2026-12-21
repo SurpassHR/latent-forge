@@ -256,7 +256,6 @@ class TrainingEnqueueIn(BaseModel):
     rank: int = 16
     epochs: int = 20
     megapixels: str = "1.0"
-    lowResTestFirst: bool = True
     sampleAtFirst: bool = True
     valCollectionId: str | None = None
     samplePrompts: list[str] = Field(default_factory=list)

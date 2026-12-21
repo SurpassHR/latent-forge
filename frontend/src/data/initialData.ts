@@ -488,7 +488,6 @@ export const INITIAL_TRAINING_JOBS: TrainingJob[] = [
     lr: '1.0e-4',
     speedItPerSec: 2.85,
     etaSec: 0,
-    lowResTestFirst: true,
     phase: 'completed',
     samplePrompts: [
       'rm_style, side-profile portrait with knit beanie and glasses against obsidian studio backdrop',

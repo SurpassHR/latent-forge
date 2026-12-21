@@ -100,7 +100,6 @@ def _poll_fizgig_run(
     lora_name: str,
     rank: int,
     target_epochs: int,
-    is_test_stage: bool,
     stop_ev: threading.Event,
 ) -> None:
     last_output_dir = output_dir.strip()
@@ -245,37 +244,27 @@ def _poll_fizgig_run(
                     event_bus.publish("toast", {"message": f"训练任务中断 ({job_id})：{patch['error']}"})
                     break
 
-            if is_test_stage:
-                patch["phase"] = "awaiting_approval"
-                patch["eta_sec"] = 0
-                patch["ended_at"] = ended_ms
-                _update_job(job_id, patch)
-                event_bus.publish(
-                    "toast",
-                    {"message": f"0.25 MP 测试采样完成，请确认后启动正式训练 ({job_id})"},
-                )
-            else:
-                patch["phase"] = "completed"
-                patch["eta_sec"] = 0
-                patch["ended_at"] = ended_ms
-                if patch.get("total_steps"):
-                    patch["step"] = patch["total_steps"]
-                patch["current_epoch"] = target_epochs
-                patch["lora_filename"] = f"{lora_name}_r{rank}_e{target_epochs}.safetensors"
-                _update_job(job_id, patch)
-                event_bus.publish("toast", {"message": f"训练任务已完成 ({job_id})"})
-                hf_started = False
-                try:
-                    hf_cfg = get_hf_backup_config()
-                    if hf_cfg.get("enabled") and str(hf_cfg.get("repo") or "").strip():
-                        upload_job_to_hf(job_id)
-                        hf_started = True
-                except Exception:  # noqa: BLE001
-                    pass
-                if not hf_started:
-                    _release_modal_if_idle(server_id)
-                    _release_colab_if_idle(server_id)
-                    _maybe_shutdown_linux_host_after_train(job_id, server_id)
+            patch["phase"] = "completed"
+            patch["eta_sec"] = 0
+            patch["ended_at"] = ended_ms
+            if patch.get("total_steps"):
+                patch["step"] = patch["total_steps"]
+            patch["current_epoch"] = target_epochs
+            patch["lora_filename"] = f"{lora_name}_r{rank}_e{target_epochs}.safetensors"
+            _update_job(job_id, patch)
+            event_bus.publish("toast", {"message": f"训练任务已完成 ({job_id})"})
+            hf_started = False
+            try:
+                hf_cfg = get_hf_backup_config()
+                if hf_cfg.get("enabled") and str(hf_cfg.get("repo") or "").strip():
+                    upload_job_to_hf(job_id)
+                    hf_started = True
+            except Exception:  # noqa: BLE001
+                pass
+            if not hf_started:
+                _release_modal_if_idle(server_id)
+                _release_colab_if_idle(server_id)
+                _maybe_shutdown_linux_host_after_train(job_id, server_id)
             break
         if state in {"stopped", "canceled"}:
             patch["phase"] = "stopped"
@@ -403,7 +392,6 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
                 lora_name=lora_name,
                 rank=int(job_row["rank"] or 16),
                 target_epochs=target_epochs,
-                is_test_stage=False,
                 stop_ev=stop_ev,
             )
         except Exception as exc:  # noqa: BLE001
@@ -423,7 +411,7 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
     thread.start()
 
 
-def _start_dispatch_worker(job_id: str, *, is_test_stage: bool) -> None:
+def _start_dispatch_worker(job_id: str) -> None:
     if not _ENABLE_LIVE_DISPATCH:
         return
     with _DISPATCH_LOCK:
@@ -504,9 +492,9 @@ def _start_dispatch_worker(job_id: str, *, is_test_stage: bool) -> None:
 
             schema = client.schema()
             family_key = _pick_family_key(schema, str(job_row["family"] or ""), train_mode)
-            target_epochs = 2 if is_test_stage else max(1, int(job_row["epochs"] or 20))
+            target_epochs = max(1, int(job_row["epochs"] or 20))
             formal_mp = str(sample_cfg.get("megapixels") or "1.0").strip() or "1.0"
-            megapixels = "0.25" if is_test_stage else formal_mp
+            megapixels = formal_mp
             sample_at_first = bool(sample_cfg.get("sampleAtFirst", True))
 
             saved_preset = str(sample_cfg.get("preset") or "").strip()
@@ -518,15 +506,11 @@ def _start_dispatch_worker(job_id: str, *, is_test_stage: bool) -> None:
             effective_overrides: dict[str, Any] = dict(saved_overrides)
             effective_overrides["NETWORK_DIM"] = int(job_row["rank"] or 16)
             effective_overrides["SAMPLE_AT_FIRST"] = sample_at_first
-            if is_test_stage:
-                effective_overrides["SAVE_STATE_ON_TRAIN_END"] = False
-                effective_overrides["SAVE_STATE"] = False
-            else:
-                save_end_default = bool(saved_overrides.get("SAVE_STATE_ON_TRAIN_END", True))
-                effective_overrides["SAVE_STATE_ON_TRAIN_END"] = save_end_default
-                effective_overrides["SAVE_STATE"] = bool(
-                    saved_overrides.get("SAVE_STATE", save_end_default)
-                )
+            save_end_default = bool(saved_overrides.get("SAVE_STATE_ON_TRAIN_END", True))
+            effective_overrides["SAVE_STATE_ON_TRAIN_END"] = save_end_default
+            effective_overrides["SAVE_STATE"] = bool(
+                saved_overrides.get("SAVE_STATE", save_end_default)
+            )
 
             _fam, values = build_train_values(
                 schema,
@@ -577,7 +561,7 @@ def _start_dispatch_worker(job_id: str, *, is_test_stage: bool) -> None:
                 if remote_refs_dir:
                     sample_cfg["remoteRefsDir"] = remote_refs_dir
             _update_job(job_id, {
-                "phase": "testing" if is_test_stage else "training",
+                "phase": "training",
                 "family": family_key,
                 "sample_config_json": json.dumps(sample_cfg, ensure_ascii=False),
                 "error": "",
@@ -593,7 +577,6 @@ def _start_dispatch_worker(job_id: str, *, is_test_stage: bool) -> None:
                 lora_name=lora_name,
                 rank=int(job_row["rank"] or 16),
                 target_epochs=int(job_row["epochs"] or target_epochs),
-                is_test_stage=is_test_stage,
                 stop_ev=stop_ev,
             )
         except Exception as exc:  # noqa: BLE001
@@ -782,7 +765,6 @@ def _start_cross_machine_continue_worker(
                 lora_name=lora_name,
                 rank=rank,
                 target_epochs=target_epochs,
-                is_test_stage=False,
                 remote_dataset_path=str(sample_cfg.get("remoteDatasetPath") or ""),
                 stop_ev=stop_ev,
             )

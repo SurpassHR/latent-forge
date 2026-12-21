@@ -41,7 +41,7 @@ _DISPATCH_LOCK = threading.RLock()
 _ACTIVE_STOP_EVENTS: dict[str, threading.Event] = {}
 _JOB_LOG_CACHE: dict[str, dict[str, Any]] = {}
 _SCHEMA_CACHE: dict[str, list[dict[str, Any]]] = {}
-_ACTIVE_LOG_PHASES = {"testing", "training"}
+_ACTIVE_LOG_PHASES = {"training"}
 _MAX_LOG_LINES = 800
 _MAX_LOSS_POINTS = 400
 _UPLOAD_CACHE_KV_KEY = "fizgig_dataset_upload_cache_v1"
@@ -91,7 +91,7 @@ def _release_modal_if_idle(server_id: str | None) -> bool:
                 hf_running = isinstance(hf_obj, dict) and str(hf_obj.get("state") or "").lower() == "running"
             except (TypeError, ValueError):
                 pass
-        if phase not in {"uploading", "testing", "training", "waiting_approval"} and not hf_running:
+        if phase not in {"uploading", "training"} and not hf_running:
             continue
         other_modal = modal_manager.find_modal_server_for_training(r["server_id"])
         if other_modal and str(other_modal["id"]) == modal_id:
@@ -138,7 +138,7 @@ def _release_colab_if_idle(server_id: str | None) -> bool:
                 hf_running = isinstance(hf_obj, dict) and str(hf_obj.get("state") or "").lower() == "running"
             except (TypeError, ValueError):
                 pass
-        if phase in {"uploading", "testing", "training", "waiting_approval"} or hf_running:
+        if phase in {"uploading", "training"} or hf_running:
             return False
 
     try:
@@ -181,7 +181,7 @@ def _maybe_shutdown_linux_host_after_train(job_id: str, server_id: str | None) -
         ).fetchall()
         for r in other_rows:
             ph = str(r["phase"] or "")
-            if ph in {"uploading", "testing", "training", "waiting_approval"}:
+            if ph in {"uploading", "training"}:
                 return False
             raw_hf = str(r["hf_backup_json"] or "").strip()
             if raw_hf:
@@ -721,7 +721,7 @@ def _active_job_server_targets(
 ) -> tuple[set[str], set[str]]:
     active_ids: set[str] = set()
     active_urls: set[str] = set()
-    active_phases = {"modal_starting", "uploading", "testing", "training"}
+    active_phases = {"modal_starting", "uploading", "training"}
     for job in local_jobs:
         if str(job.get("phase") or "") not in active_phases:
             continue

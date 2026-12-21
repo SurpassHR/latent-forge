@@ -25,7 +25,7 @@ from . import modal_manager
 
 logger = logging.getLogger("latent_forge.modal_bridge")
 
-ACTIVE_JOB_PHASES = frozenset({"modal_starting", "uploading", "testing", "training"})
+ACTIVE_JOB_PHASES = frozenset({"modal_starting", "uploading", "training"})
 
 # Caller explicitly initiated by a user click or lifecycle transition.
 EXPLICIT_USER_REASONS = frozenset({

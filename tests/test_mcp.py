@@ -650,7 +650,6 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
         "studio_server_delete",
         "studio_train_queue",
         "studio_train_enqueue",
-        "studio_train_approve_test",
         "studio_train_continue",
         "studio_train_control",
         "studio_import_scan",
@@ -1119,7 +1118,7 @@ def test_studio_servers_and_modal_spend_gate(studio_server, tmp_path):
     assert all(s["id"] != created["id"] for s in after_del["servers"])
 
 
-def test_studio_training_queue_and_approval_gate(studio_server, tmp_path):
+def test_studio_training_queue_flow(studio_server, tmp_path):
     studio_server.connect()
     img = tmp_path / "train_sample.png"
     Image.new("RGB", (256, 256), (90, 60, 140)).save(img)
@@ -1140,23 +1139,12 @@ def test_studio_training_queue_and_approval_gate(studio_server, tmp_path):
         "server_id": offline_fizgig["id"],
         "rank": 16,
         "epochs": 6,
-        "low_res_test_first": True,
         "sample_prompts": ["studio portrait"],
     })
     assert job["phase"] == "queued"
 
     queue = studio_server.call_ok("studio_train_queue")
     assert any(j["id"] == job["id"] for j in queue["jobs"])
-
-    refused = studio_server.call("studio_train_approve_test", {"job_id": job["id"]})
-    assert refused["result"]["isError"] is True
-    assert "confirm_user_approval=true" in error_text(refused)
-
-    approved = studio_server.call_ok("studio_train_approve_test", {
-        "job_id": job["id"],
-        "confirm_user_approval": True,
-    })
-    assert approved["phase"] == "training"
 
     cont = studio_server.call_ok("studio_train_continue", {
         "job_id": job["id"],

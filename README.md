@@ -77,7 +77,7 @@
   「后端控制」页集中启动/停止 Fizgig 进程或 Modal、检测 ComfyUI 与打标服务；
   存在多个实例时逐项显示在线状态，并可一键重新检测。
   项目页把数据集加入
-  全局队列；默认先跑 **0.25 MP / 2 epochs** 测试，查看生成样例后确认，才排正式高分辨率训练。
+  全局队列；直接按正式参数训练。
   采样 prompt 支持每行一条，并可用设置里的 Provider/模型按数据集 caption 自动生成多条；
   Fizgig 会为每条 prompt 生成预览图。入队只给采样 prompt 加显式声明的 trigger
   （`dataset_info.json` / `job.json` / `t2i.json` / `i2i.json`），没有显式 trigger 时

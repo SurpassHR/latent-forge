@@ -1508,7 +1508,6 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                 rank,
                 epochs,
                 megapixels,
-                lowResTestFirst: false,
                 sampleAtFirst,
                 valCollectionId: selectedI2IValId,
                 samplePrompts,

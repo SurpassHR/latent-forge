@@ -23,7 +23,6 @@ export interface TrainingJobCardProps {
   selectedLoraFileByJob: Record<string, string>;
   setSelectedLoraFileByJob: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   nowMs: number;
-  onApproveTest: (jobId: string) => void;
   onContinue: (jobId: string, extraEpochs: number, serverId?: string) => void;
   onUploadToHf: (
     jobId: string,
@@ -51,7 +50,6 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
   selectedLoraFileByJob,
   setSelectedLoraFileByJob,
   nowMs,
-  onApproveTest,
   onContinue,
   onUploadToHf,
   onStop,
@@ -166,18 +164,6 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
           <MaterialIcon name="terminal" size={14} />
           <span>详情</span>
         </button>
-        {job.phase === 'awaiting_approval' && (
-          <button
-            type="button"
-            className="editor-primary-pill"
-            style={{ height: 30, fontSize: 12 }}
-            onClick={() => onApproveTest(job.id)}
-          >
-            <MaterialIcon name="check_circle" size={15} />
-            <span>确认样例并启动正式训练</span>
-          </button>
-        )}
-
         {(job.phase === 'completed' || job.phase === 'stopped') && (() => {
           const origServerId =
             job.serverId ||

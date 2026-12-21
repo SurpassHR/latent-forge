@@ -38,7 +38,6 @@ def _start_reattach_worker(
     lora_name: str,
     rank: int,
     target_epochs: int,
-    is_test_stage: bool,
     initial_delay: float = 0.0,
 ) -> None:
     from .training_workers import _poll_fizgig_run  # local import: training_workers imports this module
@@ -69,7 +68,6 @@ def _start_reattach_worker(
                 lora_name=lora_name,
                 rank=rank,
                 target_epochs=target_epochs,
-                is_test_stage=is_test_stage,
                 stop_ev=stop_ev,
             )
         except Exception:  # noqa: BLE001
@@ -139,8 +137,7 @@ def _adopt_remote_run(
             }
 
             safe_epochs = max(1, int(epochs or 12))
-            is_test = megapixels == "0.25" and safe_epochs <= 2
-            phase = "testing" if is_test else "training"
+            phase = "training"
             current_epoch = int(metrics.get("epoch") or 0)
             step = int(metrics.get("step") or 0)
             total_steps = int(metrics.get("total_steps") or 0) or max(24, safe_epochs * 24)
@@ -168,9 +165,9 @@ def _adopt_remote_run(
                     id, dataset_id, dataset_name, trigger_word, train_mode,
                     family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
                     step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                    low_res_test_first, phase, sample_prompts_json, sample_config_json,
+                    phase, sample_prompts_json, sample_config_json,
                     samples_json, output_dir, error, fizgig_run_id, started_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
                 """,
                 (
                     cand_id,
@@ -192,7 +189,6 @@ def _adopt_remote_run(
                     lr_val,
                     speed_val,
                     eta_val,
-                    int(is_test),
                     phase,
                     json.dumps(sample_prompts, ensure_ascii=False),
                     json.dumps(sample_config, ensure_ascii=False),

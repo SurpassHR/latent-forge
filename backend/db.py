@@ -367,7 +367,6 @@ def init_db(*, force: bool = False) -> None:
                     lr TEXT NOT NULL DEFAULT '1.0e-4',
                     speed_it_per_sec REAL NOT NULL DEFAULT 0.0,
                     eta_sec INTEGER NOT NULL DEFAULT 0,
-                    low_res_test_first INTEGER NOT NULL DEFAULT 1,
                     phase TEXT NOT NULL DEFAULT 'queued',
                     sample_prompts_json TEXT NOT NULL DEFAULT '[]',
                     sample_config_json TEXT NOT NULL DEFAULT '{}',
@@ -1007,12 +1006,15 @@ def get_conn() -> Iterator[sqlite3.Connection]:
             conn.close()
 
 
-def _media_scope_query() -> str:
+def _media_scope_query(*, first: bool = False) -> str:
     """Query suffix that scopes ``/media/...`` URLs to the active workspace.
 
     ``<img src>`` and ``<a href>`` cannot carry the ``X-Workspace-Id`` header, so
     the workspace must travel in the URL. The middleware reads ``workspaceId``
     from the query string for exactly this reason (EventSource, image tags).
+
+    Returns ``?workspaceId=...`` when ``first=True`` (URL has no existing query)
+    or ``&workspaceId=...`` otherwise.
     """
     try:
         from . import workspaces as ws_registry
@@ -1020,7 +1022,9 @@ def _media_scope_query() -> str:
         ws_id = ws_registry.resolve_active_workspace_id()
     except Exception:
         return ""
-    return f"&workspaceId={ws_id}" if ws_id else ""
+    if not ws_id:
+        return ""
+    return f"{'?' if first else '&'}workspaceId={ws_id}"
 
 
 def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -1039,6 +1043,7 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             ingredient_ids = None
     ver = f"{r.get('created_at', 0)}_{len(r.get('current_path', '') or '')}_{1 if crop_box else 0}_{1 if r.get('upscaled') else 0}"
     scope = _media_scope_query()
+    first_scope = _media_scope_query(first=True)
     return {
         "id": r["id"],
         "title": r["title"],
@@ -1055,7 +1060,7 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "ingredientIds": ingredient_ids,
         "thumbnailUrl": f"/media/{r['id']}/thumb?v={ver}{scope}",
         "originalThumbnailUrl": (
-            f"/media/{r['id']}/orig{scope}"
+            f"/media/{r['id']}/orig{first_scope}"
             if r.get("crop_box_json") or r.get("hr_path")
             else None
         ),
@@ -1380,6 +1385,21 @@ def serialize_training_job(
         sample_cfg = {}
     if not isinstance(sample_cfg, dict):
         sample_cfg = {}
+    # Normalize legacy sample-ref thumbnails written before the query prefix fix
+    # (`/media/<id>/thumb&workspaceId=...` -> `/media/<id>/thumb?workspaceId=...`).
+    raw_refs = sample_cfg.get("refs")
+    if isinstance(raw_refs, list):
+        fixed_refs = []
+        changed = False
+        for ref in raw_refs:
+            if isinstance(ref, dict):
+                url = str(ref.get("thumbnailUrl") or "")
+                if url.startswith("/media/") and "?" not in url and "&workspaceId=" in url:
+                    ref = {**ref, "thumbnailUrl": url.replace("&workspaceId=", "?workspaceId=", 1)}
+                    changed = True
+            fixed_refs.append(ref)
+        if changed:
+            sample_cfg = {**sample_cfg, "refs": fixed_refs}
     try:
         hf_backup = json.loads(r.get("hf_backup_json") or "{}")
     except (TypeError, ValueError):
@@ -1445,7 +1465,6 @@ def serialize_training_job(
         "lr": r["lr"],
         "speedItPerSec": r["speed_it_per_sec"],
         "etaSec": r["eta_sec"],
-        "lowResTestFirst": bool(r["low_res_test_first"]),
         "megapixels": str(sample_cfg.get("megapixels") or "1.0"),
         "sampleAtFirst": bool(sample_cfg.get("sampleAtFirst", True)),
         "phase": r["phase"],

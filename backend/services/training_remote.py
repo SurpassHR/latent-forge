@@ -255,7 +255,7 @@ def get_remote_runs(
                     (
                         j
                         for j in local_jobs
-                        if str(j.get("phase") or "") in {"uploading", "testing", "training", "queued"}
+                        if str(j.get("phase") or "") in {"uploading", "training", "queued"}
                         and str(j.get("lora_name") or "").strip() == lora
                         and (
                             str(j.get("server_id") or "") == srv_id
@@ -295,12 +295,10 @@ def get_remote_runs(
                     lora_name=lora or str(adopted.get("lora_name") or ""),
                     rank=int(adopted.get("rank") or rank),
                     target_epochs=int(adopted.get("epochs") or epochs or 12),
-                    is_test_stage=str(adopted.get("phase") or "") == "testing",
                     initial_delay=_POLL_INTERVAL,
                 )
             elif matched_row and str(matched_row.get("phase") or "") in {
                 "uploading",
-                "testing",
                 "training",
                 "queued",
             }:
@@ -324,10 +322,7 @@ def get_remote_runs(
                     upd_patch["speed_it_per_sec"] = float(metrics["speed_it_per_sec"])
                 if samples:
                     upd_patch["samples_json"] = json.dumps(samples, ensure_ascii=False)
-                is_test_stage = bool(matched_row.get("low_res_test_first")) and int(
-                    epochs or 0
-                ) <= 2 and str(matched_row.get("phase") or "") == "testing"
-                upd_patch["phase"] = "testing" if is_test_stage else "training"
+                upd_patch["phase"] = "training"
                 _update_job(matched_row["id"], upd_patch)
                 _start_reattach_worker(
                     job_id=str(matched_row["id"]),
@@ -337,7 +332,6 @@ def get_remote_runs(
                     lora_name=lora or str(matched_row.get("lora_name") or ""),
                     rank=int(matched_row.get("rank") or rank),
                     target_epochs=int(matched_row.get("epochs") or epochs or 12),
-                    is_test_stage=is_test_stage,
                     initial_delay=_POLL_INTERVAL,
                 )
 

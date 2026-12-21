@@ -511,10 +511,6 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
-  approveTrainingTest: (jobId: string) =>
-    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/approve-test`, {
-      method: 'POST',
-    }),
   continueTrainingJob: (jobId: string, extraEpochs: number, serverId?: string) =>
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/continue`, {
       method: 'POST',

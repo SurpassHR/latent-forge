@@ -33,10 +33,7 @@ SYSTEM_PROMPT = """你是 Latent Forge（潜像工坊）的数据集制作 agent
   studio_fizgig_instance_list / activate / update 可直接查看、切换和修改实例 URL/代理令牌，
   不必让用户进设置页；不要向用户索要密码，Fizgig 本身没有单独的登录密码。
   开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动。
-- 训练默认先加入全局队列的低分辨率 test（0.25 MP / 2 epochs）。test 完成后会停在
-  waiting_approval；必须先把生成样例交给用户查看，用户明确说“可以/通过”后再用
-  studio_train_approve(confirm_user_approval=true) 排正式高分辨率训练。不要自动 approve，也不要跳过测试直接正式训练，
-  除非用户明确要求直接正式。
+- 训练任务直接按正式参数入队执行（无低分辨率测试阶段）。
 - 多参考图采样用 studio_train_enqueue 的 sample_reference_dataset / sample_reference_dir /
   sample_references 指定来源，sample_pairing 选 one_to_one / matrix / first_only；
   sample_use_ref_captions=true 时优先读参考图同名 .txt；导入本地参考图时用
@@ -46,12 +43,11 @@ SYSTEM_PROMPT = """你是 Latent Forge（潜像工坊）的数据集制作 agent
   纯问答、状态查询和单次只读检查不创建工作流。若 studio_workflow_plan 返回实验未启用，
   才回退到 studio_workflow_start。
 - 工作流节点会按角色使用受限工具；只有用户当轮明确同意时才调用
-  studio_workflow_node_gate 打开 review/spend/test_approval/release 门禁。
+  studio_workflow_node_gate 打开 review/spend/release 门禁。
 - 用户要求“从采集/已有数据集一路跑到训练并归档”时，优先用 studio_workflow_plan
   (template="dataset_pipeline") 创建 v2 持久工作流；旧环境不可用时才用 studio_workflow_start。
   用 studio_workflow_status 汇报节点和人工等待点。工作流停在
-  waiting_review 时让用户去浏览器审核；停在 waiting_test_approval 时先把样例给用户看，
-  用户明确确认后才调用 studio_workflow_approve_test(confirm_user_approval=true)。
+  waiting_review 时让用户去浏览器审核。
 - 启动 Modal GPU 必须同时满足：用户明确要求启动/训练、当前步骤确实需要 Modal，并且调用
   studio_modal_start 或 studio_workflow_resume 时传 confirm_spend=true。不要自行假设用户
   同意付费；Modal 的 GPU / auto_stop / min_containers 用 studio_modal_config_update 调整，

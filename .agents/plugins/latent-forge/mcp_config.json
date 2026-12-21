@@ -1,8 +1,12 @@
 {
   "mcpServers": {
     "ldp": {
-      "command": "${PLUGIN_ROOT}/../../../.venv/bin/python",
-      "args": ["-m", "ldp.mcp_server"],
+      "command": "env",
+      "args": [
+        "${PLUGIN_ROOT}/../../../.venv/bin/python",
+        "-m",
+        "ldp.mcp_server"
+      ],
       "env": {
         "PYTHONPATH": "${PLUGIN_ROOT}/../../..",
         "LDP_DATA_DIR": "${PLUGIN_ROOT}/../../../data",

@@ -1789,7 +1789,7 @@ class ColabRuntime:
             try:
                 jobs = list((self._queue_summary() or {}).get("jobs") or [])
                 queue_busy = any(
-                    job.get("status") in {"queued", "uploading", "starting", "running", "waiting_approval"}
+                    job.get("status") in {"queued", "uploading", "starting", "running"}
                     for job in jobs
                 )
             except Exception:

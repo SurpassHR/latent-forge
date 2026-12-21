@@ -597,7 +597,7 @@ def delete_job(job_id: str, *, delete_remote: bool = True) -> None:
                 (recorded_run_id and cur_run_id == recorded_run_id)
                 or (lora and cur_lora == lora)
             )
-            if row["phase"] in {"testing", "training", "uploading"} or matches_current:
+            if row["phase"] in {"training", "uploading"} or matches_current:
                 try:
                     client.stop()
                     stopped_remote = True

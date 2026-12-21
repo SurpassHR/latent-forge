@@ -49,14 +49,15 @@ Antigravity 不读 `.mcp.json`，只读 `~/.gemini/config/mcp_config.json`（全
 ```
 
 `mcp_config.json` 用 `${PLUGIN_ROOT}` 相对路径指向仓库根，因此绝对路径不进版本控制，
-换机器或换 checkout 位置都不需要改：
+换机器或换 checkout 位置都不需要改（注意 `${PLUGIN_ROOT}` 只在 `args` / `env` / `cwd`
+里展开，`command` 必须是字面命令，所以用 `env` 把解释器路径放进 `args`）：
 
 ```json
 {
   "mcpServers": {
     "ldp": {
-      "command": "${PLUGIN_ROOT}/../../../.venv/bin/python",
-      "args": ["-m", "ldp.mcp_server"],
+      "command": "env",
+      "args": ["${PLUGIN_ROOT}/../../../.venv/bin/python", "-m", "ldp.mcp_server"],
       "env": {
         "PYTHONPATH": "${PLUGIN_ROOT}/../../..",
         "LDP_DATA_DIR": "${PLUGIN_ROOT}/../../../data",
@@ -234,8 +235,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_server_power` | 唤醒或停止节点；唤醒离线 Modal GPU 节点会产生按分钟计费，必须传 `confirm_spend=true` |
 | `studio_server_delete` | 删除指定服务节点 |
 | `studio_train_queue` | 查看全局训练队列中所有任务的状态、阶段、进度与采样图 |
-| `studio_train_enqueue` | 打包集合（自动校验 T2I/I2I）并推入训练队列；支持 `low_res_test_first=True` 先行 0.25 MP 测试 |
-| `studio_train_approve_test` | 用户查看 0.25 MP 测试样例并明确确认后（必须传 `confirm_user_approval=true`）推进正式训练 |
+| `studio_train_enqueue` | 打包集合（自动校验 T2I/I2I）并推入训练队列，直接按正式参数训练 |
 | `studio_train_continue` | 为已有训练任务追加 `extra_epochs` 继续训练 |
 | `studio_train_control` | 控制队列任务：`action="stop"`（停止）/ `"retry"`（重新入队）/ `"delete"`（删除） |
 
@@ -273,8 +273,8 @@ studio_create_collection(name="style_edit_v1", dataset_type="i2i")
   → studio_train_enqueue(dataset_id=..., train_mode="auto")
 ```
 
-**3) 测试训练人工门禁与 Modal 费用门禁**
+**3) Modal 费用门禁**
 
 - 唤醒离线 Modal GPU 节点前必须先向用户说明 GPU 费用并征得同意，然后调用 `studio_server_power(..., confirm_spend=true)`。
-- 训练入队后默认先执行低分辨率 test；测试完成后必须先把样例交给用户确认，用户明确同意后才能调用 `studio_train_approve_test(job_id=..., confirm_user_approval=true)` 推进正式训练。
+- 训练入队后直接按正式参数执行。
 - 重置整个工作区与永久清空回收站仅在浏览器界面操作，MCP 故意不暴露这两类破坏性工具。

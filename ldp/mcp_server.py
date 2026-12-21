@@ -103,8 +103,7 @@ INSTRUCTIONS = (
     "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
     "studio_train_queue / studio_train_enqueue / studio_train_continue / studio_train_control 管理训练队列；"
-    "默认先跑 0.25 MP 测试，测试样例必须展示给用户并获得明确同意后，"
-    "才能调用 studio_train_approve_test(confirm_user_approval=true) 推进正式训练。\n"
+    "开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动。\n"
     "3) 安全边界：破坏性的工作区全库重置与清空回收站仅保留在浏览器界面，不向 agent 暴露。"
 )
 
@@ -1622,7 +1621,6 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             rank: int = 16,
             epochs: int = 20,
             megapixels: str = "1.0",
-            low_res_test_first: bool = True,
             sample_at_first: bool = True,
             val_collection_id: str | None = None,
             sample_prompts: list[str] | None = None,
@@ -1650,22 +1648,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 "rank": int(rank),
                 "epochs": int(epochs),
                 "megapixels": str(megapixels or "1.0").strip() or "1.0",
-                "lowResTestFirst": bool(low_res_test_first),
                 "sampleAtFirst": bool(sample_at_first),
                 "valCollectionId": val_collection_id,
                 "samplePrompts": list(sample_prompts or []),
             })
-
-        @tool("批准 0.25 MP 测试训练并推进正式训练。"
-              "必须先让用户确认测试样例并传 confirm_user_approval=true。")
-        def studio_train_approve_test(
-            job_id: str, confirm_user_approval: bool = False
-        ) -> dict:
-            if not confirm_user_approval:
-                raise ValueError(
-                    "推进正式训练前必须先把 0.25 MP 测试样例展示给用户，经用户明确同意后传 confirm_user_approval=true"
-                )
-            return client.approve_training_test(job_id)
 
         @tool("为已有训练任务追加 epochs 并继续训练。")
         def studio_train_continue(job_id: str, extra_epochs: int = 10) -> dict:

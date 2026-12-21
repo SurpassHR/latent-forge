@@ -261,9 +261,7 @@ def _queue_summary() -> dict[str, Any]:
     phase_map = {
         "queued": "queued",
         "modal_starting": "starting",
-        "testing": "running",
         "training": "running",
-        "awaiting_approval": "waiting_approval",
     }
     try:
         with get_conn() as conn:

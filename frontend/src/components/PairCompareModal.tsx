@@ -341,10 +341,10 @@ export const PairCompareModal: React.FC<PairCompareModalProps> = ({
               {singleImageOnly
                 ? '使用 ← / → 切换采样图，Esc 关闭'
                 : compareLayout === 'side-by-side'
-                  ? '左右并排对比原图与输出，点击上方「滑块」可切换重叠对比；支持 ← / → 切换，Esc 关闭'
+                  ? `左右并排对比原图与输出，点击上方「滑块」可切换重叠对比；${(onPrev || onNext) ? '支持 ← / → 切换，' : ''}Esc 关闭`
                   : isPending
-                    ? '拖动滑块或按住 Space 对比，确认无误后点「确认配对」；直接关闭不会配对'
-                    : '拖动滑块或按住 Space 原地闪切对比'}
+                    ? `拖动滑块或按住 Space 对比，确认无误后点「确认配对」；直接关闭不会配对${(onPrev || onNext) ? '；← / → 切换' : ''}`
+                    : `拖动滑块或按住 Space 原地闪切对比${(onPrev || onNext) ? '；← / → 切换上一对 / 下一对，Esc 关闭' : ''}`}
             </span>
             {!hideRatioMeta && (
               <span>

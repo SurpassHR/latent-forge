@@ -894,8 +894,6 @@ def execute_import(
                     in {
                         "queued",
                         "modal_starting",
-                        "testing",
-                        "awaiting_approval",
                         "training",
                         "completed",
                         "stopped",
@@ -929,9 +927,9 @@ def execute_import(
                         id, dataset_id, dataset_name, trigger_word, train_mode,
                         server_name, gpu, rank, epochs, current_epoch,
                         step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
-                        low_res_test_first, phase, sample_prompts_json, samples_json,
+                        phase, sample_prompts_json, samples_json,
                         lora_filename, created_at
-                    ) VALUES (?, ?, ?, '', 't2i', ?, 'L40S', ?, ?, ?, ?, ?, 0.04, '1.0e-4', 0.0, 0, 1, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, '', 't2i', ?, 'L40S', ?, ?, ?, ?, ?, 0.04, '1.0e-4', 0.0, 0, ?, ?, ?, ?, ?)
                     """,
                     (
                         jid,

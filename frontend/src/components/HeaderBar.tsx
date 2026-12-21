@@ -315,11 +315,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     onFocus={() => setHomeMenuIndex(index)}
                     className={`menu-item-btn ${active ? 'active' : ''}`}
                     onClick={() => {
+                      // Clicking a row enters that workspace, including the one
+                      // already active: the row is a link, not a radio option.
                       setOpenPopover(null);
-                      if (!active) onSwitchWorkspace(ws.id);
+                      onSwitchWorkspace(ws.id);
                     }}
                   >
-                    <MaterialIcon name="folder" size={18} />
+                    {/* Material Symbols Rounded has no plain `folder` glyph that
+                        matches the filled home icon; `workspaces` is the
+                        workspace-shaped icon and stays legible at 18px. */}
+                    <MaterialIcon name="workspaces" size={18} filled={active} />
                     <span>{ws.name}</span>
                     {active ? <span className="ws-menu-current">当前</span> : null}
                   </button>

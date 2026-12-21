@@ -1090,7 +1090,7 @@ export interface ContextMenuState {
   open: boolean;
   x: number;
   y: number;
-  targetType: 'asset' | 'collection' | 'sidebar-collection' | 'multi' | 'canvas';
+  targetType: 'asset' | 'collection' | 'sidebar-collection' | 'multi' | 'canvas' | 'archive';
   targetId?: string;
 }
 

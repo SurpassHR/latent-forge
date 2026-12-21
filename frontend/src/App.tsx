@@ -656,6 +656,23 @@ export function App() {
       ? store.collections.find((c) => c.id === contextMenu.targetId)
       : undefined;
 
+  // The archive page keeps its own selection; App mirrors it so the shared
+  // right-click menu can restore/delete exactly what is selected there.
+  const [archiveSelection, setArchiveSelection] = useState<string[]>([]);
+
+  // The archive page owns its own selection state, so App re-expands the archived units
+  // it knows about: every trashed collection plus the trashed assets inside it.
+  const resolveArchiveSelection = useCallback(() => {
+    const picked = new Set(archiveSelection);
+    const assets = store.trashedAssets
+      .filter((a) => picked.has(a.id) || (a.collectionId ? picked.has(a.collectionId) : false))
+      .map((a) => a.id);
+    const collections = store.trashedCollections
+      .filter((c) => picked.has(c.id))
+      .map((c) => c.id);
+    return { assets, collections };
+  }, [archiveSelection, store.trashedAssets, store.trashedCollections]);
+
   const dragPreviewAssets = dragState.assetIds
     .map((id) => store.allActiveAssets.find((a) => a.id === id))
     .filter(Boolean) as MediaAsset[];
@@ -899,12 +916,38 @@ export function App() {
               trashedAssets={store.trashedAssets}
               trashedCollections={store.trashedCollections}
               collections={store.collections}
+              selectedIds={archiveSelection}
+              onSelectedIdsChange={setArchiveSelection}
               onRestoreAll={store.restoreAllTrash}
               onEmptyTrash={store.emptyTrash}
               onRestoreAssets={(ids) => store.restoreAssets(ids)}
               onRestoreCollection={store.restoreCollection}
               onRestoreSelected={store.restoreFromArchive}
               onDeleteSelected={store.deleteFromArchive}
+              onOpenContextMenu={(e, unit) => {
+                // Right-clicking an archived unit keeps the current selection when the unit
+                // is already part of it, so batch actions still apply to the whole selection.
+                const unitIds = [unit.id, ...unit.members.map((m) => m.id)];
+                const inSelection = unitIds.some((id) => archiveSelection.includes(id));
+                if (!inSelection) setArchiveSelection(unitIds);
+                setContextMenu({
+                  open: true,
+                  x: e.clientX,
+                  y: e.clientY,
+                  targetType: 'archive',
+                  targetId: unit.id,
+                });
+              }}
+              onContextMenuEmpty={(e) => {
+                setArchiveSelection([]);
+                store.clearSelection();
+                setContextMenu({
+                  open: true,
+                  x: e.clientX,
+                  y: e.clientY,
+                  targetType: 'canvas',
+                });
+              }}
             />
           ) : (
             <>
@@ -1522,7 +1565,13 @@ export function App() {
         onBatchDuplicateSelection={() => {
           store.duplicateAssets(store.selectedIds);
         }}
-        onClearSelection={store.clearSelection}
+        onClearSelection={() => {
+          store.clearSelection();
+          setArchiveSelection([]);
+        }}
+        resolveArchiveSelection={resolveArchiveSelection}
+        onRestoreSelected={store.restoreFromArchive}
+        onDeleteSelected={store.deleteFromArchive}
       />
 
       {/* Popup Image Crop Modal */}

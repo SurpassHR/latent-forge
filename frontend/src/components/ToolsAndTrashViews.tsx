@@ -9,12 +9,22 @@ interface ArchiveViewProps {
   trashedCollections: CollectionItem[];
   /** Full (non-trashed included) collection list, used to attribute nested content. */
   collections?: CollectionItem[];
+  /** Selection lives in App so the shared right-click menu can act on it. */
+  selectedIds: string[];
+  onSelectedIdsChange: (ids: string[]) => void;
   onRestoreAll: () => void;
   onEmptyTrash: () => void;
   onRestoreAssets: (ids: string[]) => void;
   onRestoreCollection: (id: string) => void;
   onRestoreSelected: (ids: { assets: string[]; collections: string[] }) => void;
   onDeleteSelected: (ids: { assets: string[]; collections: string[] }) => void;
+  /** Opens the shared right-click menu; `unit` is the archived unit under the pointer. */
+  onOpenContextMenu: (
+    e: React.MouseEvent,
+    unit: { kind: 'collection' | 'asset'; id: string; members: MediaAsset[] }
+  ) => void;
+  /** Right-click on empty archive space; omit to disable the empty-space menu. */
+  onContextMenuEmpty?: (e: React.MouseEvent) => void;
 }
 
 // A trashed collection is archived as ONE unit: the collection tile carries all of its
@@ -37,14 +47,32 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   trashedAssets,
   trashedCollections,
   collections = [],
+  selectedIds: selectedIdList,
+  onSelectedIdsChange,
   onRestoreAll,
   onEmptyTrash,
   onRestoreAssets,
   onRestoreCollection,
   onRestoreSelected,
   onDeleteSelected,
+  onOpenContextMenu,
+  onContextMenuEmpty,
 }) => {
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIdsState] = useState<Set<string>>(new Set());
+  // Mirror App-owned selection ids into the local set the view reads from.
+  useEffect(() => {
+    setSelectedIdsState((prev) => {
+      if (prev.size === selectedIdList.length && selectedIdList.every((id) => prev.has(id))) {
+        return prev;
+      }
+      return new Set(selectedIdList);
+    });
+  }, [selectedIdList]);
+  const setSelectedIds = (next: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+    const resolved = next instanceof Set ? next : next(selectedIds);
+    setSelectedIdsState(resolved);
+    onSelectedIdsChange(Array.from(resolved));
+  };
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     try {
       const stored = localStorage.getItem('archive-collapsed-groups');
@@ -268,6 +296,21 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       className="workspace-scroll archive-view-scroll"
       style={{ paddingBottom: 120 }}
       onPointerDown={handleCanvasPointerDown}
+      onPointerDownCapture={(e) => {
+        // Right-click outside any tile opens the shared menu on the archive page,
+        // mirroring the workspace canvas empty-space menu.
+        if (e.button !== 2) return;
+        if ((e.target as HTMLElement).closest('[data-tile-root]')) return;
+        if (!onContextMenuEmpty) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenuEmpty(e);
+      }}
+      onContextMenu={(e) => {
+        // Suppress the native menu anywhere inside the archive view; tiles and the
+        // empty-space handler above open the shared menu themselves.
+        e.preventDefault();
+      }}
     >
       {totalCount === 0 ? (
         <div
@@ -349,14 +392,22 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       data-tile-root
                       data-selectable-id={entry.id}
                       onPointerDown={(e) => {
-                        // The marquee hook bails out on `[data-tile-root]`, so this handler is
-                        // the only selection path for tiles; it owns plain, additive and
-                        // marquee-suppressed clicks.
-                        e.stopPropagation();
+                        // Right-click never changes the selection: it either opens the menu
+                        // on the unit under the pointer or keeps the current selection.
+                        if (e.button === 2) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenContextMenu(e, {
+                            kind: entry.kind,
+                            id: entry.id,
+                            members: members,
+                          });
+                          return;
+                        }
                         const unit = expandSelection([entry.id]);
                         if (e.shiftKey || e.metaKey || e.ctrlKey) {
                           const alreadyPicked = pickedUnit(entry);
-                          setSelectedIds((prev) => {
+                          setSelectedIds((prev: Set<string>) => {
                             const next = new Set(prev);
                             unit.forEach((id) =>
                               alreadyPicked ? next.delete(id) : next.add(id)

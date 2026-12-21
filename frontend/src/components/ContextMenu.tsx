@@ -49,7 +49,11 @@ interface ContextMenuProps {
   onCreateCollectionFromSelection: () => void;
   onBatchDownloadSelection: () => void;
   onBatchDuplicateSelection: () => void;
+  onRestoreSelected: (ids: { assets: string[]; collections: string[] }) => void;
+  onDeleteSelected: (ids: { assets: string[]; collections: string[] }) => void;
   onClearSelection: () => void;
+  /** Expands the current archive selection into `{ assets, collections }` ids. */
+  resolveArchiveSelection: () => { assets: string[]; collections: string[] };
 }
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
@@ -93,6 +97,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onBatchDownloadSelection,
   onBatchDuplicateSelection,
   onClearSelection,
+  resolveArchiveSelection,
+  onRestoreSelected,
+  onDeleteSelected,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const holdTimerRef = useRef<number | null>(null);
@@ -1083,6 +1090,68 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           >
             <MaterialIcon name="archive" size={18} />
             <span>移至归档</span>
+          </button>
+        </>
+      )}
+
+      {menu.targetType === 'archive' && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item-btn"
+            onClick={() => {
+              onRestoreSelected(resolveArchiveSelection());
+              onClose();
+            }}
+          >
+            <MaterialIcon name="unarchive" size={18} style={{ color: '#a8c7fa' }} />
+            <span>
+              {selectedCount > 1
+                ? `恢复选中 (${selectedCount})`
+                : '恢复此归档项'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item-btn"
+            onClick={() => {
+              onBatchDownloadSelection();
+              onClose();
+            }}
+          >
+            <MaterialIcon name="download" size={18} />
+            <span>下载</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item-btn"
+            onClick={() => {
+              onClearSelection();
+              onClose();
+            }}
+          >
+            <MaterialIcon name="deselect" size={18} />
+            <span>取消选择</span>
+          </button>
+
+          <hr className="menu-hr" aria-hidden="true" />
+
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item-btn danger"
+            onClick={() => {
+              onDeleteSelected(resolveArchiveSelection());
+              onClose();
+            }}
+          >
+            <MaterialIcon name="delete" size={18} />
+            <span>永久删除</span>
           </button>
         </>
       )}

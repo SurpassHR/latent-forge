@@ -1,21 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { apiClient, subscribeWorkspaceEvents } from '../services/apiClient';
+import { apiClient } from '../services/apiClient';
 import type {
   AnnotationDatasetDetail,
   AnnotationDatasetSummary,
   AnnotationGeometry,
   CollectionItem,
   MediaAsset,
-  PrivacyDetectionGeometry,
-  PrivacyDetectionItem,
   PrivacyDetectionJob,
   PrivacyDetectionModelStatus,
   PrivacyDetectionResult,
   PrivacyDetectionSaveResult,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
-import { FilterSelect } from './FilterSelect';
 import { PrivacyModelManagerModal } from './PrivacyModelManagerModal';
+import { usePrivacyDetectionJobs } from '../hooks/usePrivacyDetectionJobs';
+import { DetectionJobCard } from './privacy/DetectionJobCard';
+import { DetectionResultList } from './privacy/DetectionResultList';
+import { PrivacyToolbar } from './privacy/PrivacyToolbar';
+import { SaveDatasetCard } from './privacy/SaveDatasetCard';
+import { SavedDatasetList } from './privacy/SavedDatasetList';
+import { toAnnotationGeometry, toOverlayGeometry } from './privacy/geometry';
+import {
+  ACTIVE_JOB_STATUSES,
+  IMAGE_EXT_RE,
+  LIBRARY_SOURCE_ID,
+  detectionKey,
+  errorMessage,
+  isEditableElement,
+  makeDefaultDatasetName,
+  readStoredState,
+  sourceAssetId,
+  writeStoredState,
+} from './privacy/utils';
+import type { StoredPrivacyState } from './privacy/utils';
+import type { OverlayItem } from './privacy/types';
 
 interface PrivacyDetectionPageProps {
   collections: CollectionItem[];
@@ -26,465 +44,6 @@ interface PrivacyDetectionPageProps {
   onOpenCollection: (collectionId: string) => void;
   onToast: (message: string) => void;
 }
-
-const STORAGE_KEY = 'latent_forge_privacy_detection_v1';
-const LIBRARY_SOURCE_ID = '__library__';
-const ACTIVE_JOB_STATUSES = new Set(['queued', 'running', 'canceling']);
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
-
-interface StoredPrivacyState {
-  jobId?: string;
-  savedDatasetId?: string;
-  sourceMode?: 'collection' | 'local';
-  selectedCollectionId?: string;
-  includeSubcollections?: boolean;
-}
-
-interface OverlayItem {
-  key: string;
-  label: string;
-  confidence: number | null;
-  geometry: AnnotationGeometry | PrivacyDetectionGeometry;
-  selected?: boolean;
-  reviewed?: boolean;
-  onClick?: () => void;
-}
-
-interface OverlayRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-function readStoredState(): StoredPrivacyState {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const state: StoredPrivacyState = {};
-    if (typeof parsed.jobId === 'string' && parsed.jobId.trim()) {
-      state.jobId = parsed.jobId.trim();
-    }
-    if (typeof parsed.savedDatasetId === 'string' && parsed.savedDatasetId.trim()) {
-      state.savedDatasetId = parsed.savedDatasetId.trim();
-    }
-    if (parsed.sourceMode === 'collection' || parsed.sourceMode === 'local') {
-      state.sourceMode = parsed.sourceMode;
-    }
-    if (typeof parsed.selectedCollectionId === 'string' && parsed.selectedCollectionId.trim()) {
-      state.selectedCollectionId = parsed.selectedCollectionId.trim();
-    }
-    if (typeof parsed.includeSubcollections === 'boolean') {
-      state.includeSubcollections = parsed.includeSubcollections;
-    }
-    return state;
-  } catch {
-    return {};
-  }
-}
-
-function writeStoredState(patch: StoredPrivacyState): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const next: StoredPrivacyState = { ...readStoredState(), ...patch };
-    (Object.keys(next) as Array<keyof StoredPrivacyState>).forEach((key) => {
-      if (next[key] === undefined || next[key] === '') delete next[key];
-    });
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota or privacy-mode errors.
-  }
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  if (!element || typeof element.tagName !== 'string') return false;
-  const tag = element.tagName.toUpperCase();
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (element.isContentEditable) return true;
-  return Boolean(
-    element.closest?.(
-      '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]'
-    )
-  );
-}
-
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(1, value));
-}
-
-function displayError(message: string | null | undefined): string {
-  const text = String(message || '').trim();
-  if (!text) return '';
-  const sanitized = text.replace(
-    /(?:\/(?:Users|tmp|var|private|home|root|opt)\/[^\s，。；;)]+|[A-Za-z]:\\[^\s，。；;)]+)/g,
-    '[本地路径]'
-  );
-  return sanitized.length > 400 ? `${sanitized.slice(0, 400)}…` : sanitized;
-}
-
-function errorMessage(err: unknown): string {
-  if (err instanceof Error) return displayError(err.message);
-  return displayError(String(err));
-}
-
-function makeDefaultDatasetName(): string {
-  const date = new Date();
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `privacy_review_${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(
-    date.getDate()
-  )}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
-function detectionKey(resultIndex: number, detectionIndex: number): string {
-  return `${resultIndex}:${detectionIndex}`;
-}
-
-function sourceAssetId(result: PrivacyDetectionResult): string {
-  const source = result?.source;
-  if (!source) return '';
-  if (source.kind === 'collection') return source.assetId || '';
-  if (source.kind === 'asset') return source.assetId || source.id || '';
-  return '';
-}
-
-function sourceTitle(result: PrivacyDetectionResult, asset?: MediaAsset): string {
-  const title = result?.source?.title || asset?.title || '';
-  return title.trim() || `图片 ${Number(result?.index ?? 0) + 1}`;
-}
-
-function toAnnotationGeometry(det: PrivacyDetectionItem): AnnotationGeometry | null {
-  const geometry = det?.geometry;
-  if (
-    geometry?.kind === 'seg' &&
-    Array.isArray(geometry.points) &&
-    geometry.points.length >= 3
-  ) {
-    const points = geometry.points
-      .filter((point) => Array.isArray(point) && point.length >= 2)
-      .map(
-        ([x, y]) =>
-          [clamp01(Number(x)), clamp01(Number(y))] as [number, number]
-      );
-    if (points.length >= 3) return { kind: 'seg', points };
-  }
-  const bbox = det?.bbox || { x: 0, y: 0, width: 0, height: 0 };
-  const x = clamp01(Number(geometry?.x ?? bbox.x ?? 0));
-  const y = clamp01(Number(geometry?.y ?? bbox.y ?? 0));
-  const rawWidth = clamp01(Number(geometry?.width ?? bbox.width ?? 0));
-  const rawHeight = clamp01(Number(geometry?.height ?? bbox.height ?? 0));
-  const width = Math.min(rawWidth, 1 - x);
-  const height = Math.min(rawHeight, 1 - y);
-  if (!(width > 0) || !(height > 0)) return null;
-  return { kind: 'bbox', x, y, w: width, h: height };
-}
-
-function toOverlayGeometry(
-  det: PrivacyDetectionItem
-): AnnotationGeometry | PrivacyDetectionGeometry {
-  const geometry = det?.geometry;
-  if (
-    geometry?.kind === 'seg' &&
-    Array.isArray(geometry.points) &&
-    geometry.points.length >= 3
-  ) {
-    return { kind: 'seg', points: geometry.points };
-  }
-  const bbox = det?.bbox || { x: 0, y: 0, width: 0, height: 0 };
-  return {
-    kind: 'bbox',
-    x: Number(geometry?.x ?? bbox.x ?? 0),
-    y: Number(geometry?.y ?? bbox.y ?? 0),
-    width: Number(geometry?.width ?? bbox.width ?? 0),
-    height: Number(geometry?.height ?? bbox.height ?? 0),
-  };
-}
-
-function annotationBBox(
-  geometry: AnnotationGeometry | PrivacyDetectionGeometry
-): { x: number; y: number; w: number; h: number } | null {
-  if (!geometry) return null;
-  if (geometry.kind === 'seg') {
-    const points = geometry.points;
-    if (!Array.isArray(points) || points.length < 3) return null;
-    const xs = points.map(([x]) => clamp01(Number(x)));
-    const ys = points.map(([, y]) => clamp01(Number(y)));
-    const x = Math.min(...xs);
-    const y = Math.min(...ys);
-    const w = Math.max(...xs) - x;
-    const h = Math.max(...ys) - y;
-    if (!(w > 0) || !(h > 0)) return null;
-    return { x, y, w, h };
-  }
-  const raw = geometry as {
-    x?: number;
-    y?: number;
-    w?: number;
-    h?: number;
-    width?: number;
-    height?: number;
-  };
-  const x = clamp01(Number(raw.x ?? 0));
-  const y = clamp01(Number(raw.y ?? 0));
-  const w = Math.min(clamp01(Number(raw.w ?? raw.width ?? 0)), 1 - x);
-  const h = Math.min(clamp01(Number(raw.h ?? raw.height ?? 0)), 1 - y);
-  if (!(w > 0) || !(h > 0)) return null;
-  return { x, y, w, h };
-}
-
-function jobStatusLabel(status: PrivacyDetectionJob['status']): string {
-  switch (status) {
-    case 'queued':
-      return '排队中';
-    case 'running':
-      return '检测中';
-    case 'canceling':
-      return '取消中';
-    case 'completed':
-      return '已完成';
-    case 'partial':
-      return '部分完成';
-    case 'failed':
-      return '失败';
-    case 'canceled':
-      return '已取消';
-    case 'interrupted':
-      return '已中断';
-    default:
-      return status;
-  }
-}
-
-function jobStatusTitle(status: PrivacyDetectionJob['status']): string {
-  switch (status) {
-    case 'queued':
-      return '任务已排队，等待开始';
-    case 'running':
-      return '正在批量检测';
-    case 'canceling':
-      return '正在取消任务';
-    case 'completed':
-      return '批量检测完成';
-    case 'partial':
-      return '批量检测完成，部分图片失败';
-    case 'failed':
-      return '批量检测失败';
-    case 'canceled':
-      return '批量检测已取消';
-    case 'interrupted':
-      return '任务因服务重启而中断';
-    default:
-      return status;
-  }
-}
-
-const OverlayLayer: React.FC<{ rect: OverlayRect | null; items: OverlayItem[] }> = ({
-  rect,
-  items,
-}) => {
-  if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-  return (
-    <div
-      className="privacy-overlay-layer"
-      style={{
-        left: `${rect.left}px`,
-        top: `${rect.top}px`,
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-      }}
-    >
-      <svg
-        className="privacy-overlay-svg"
-        viewBox="0 0 1 1"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {items.map((item) => {
-          const geometry = item.geometry;
-          if (
-            geometry.kind === 'seg' &&
-            Array.isArray(geometry.points) &&
-            geometry.points.length >= 3
-          ) {
-            const points = geometry.points
-              .map(([x, y]) => `${clamp01(Number(x))},${clamp01(Number(y))}`)
-              .join(' ');
-            return (
-              <polygon
-                key={item.key}
-                points={points}
-                className={`privacy-overlay-shape seg ${
-                  item.selected ? 'selected' : ''
-                } ${item.reviewed ? 'reviewed' : ''}`}
-                vectorEffect="non-scaling-stroke"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  item.onClick?.();
-                }}
-              />
-            );
-          }
-          const box = annotationBBox(geometry);
-          if (!box) return null;
-          return (
-            <rect
-              key={item.key}
-              x={box.x}
-              y={box.y}
-              width={box.w}
-              height={box.h}
-              className={`privacy-overlay-shape bbox ${
-                item.selected ? 'selected' : ''
-              } ${item.reviewed ? 'reviewed' : ''}`}
-              vectorEffect="non-scaling-stroke"
-              onClick={(event) => {
-                event.stopPropagation();
-                item.onClick?.();
-              }}
-            />
-          );
-        })}
-      </svg>
-      {items.map((item) => {
-        const box = annotationBBox(item.geometry);
-        if (!box) return null;
-        const kindClass = item.geometry.kind === 'seg' ? 'seg' : 'bbox';
-        return (
-          <button
-            key={`label-${item.key}`}
-            type="button"
-            className={`privacy-overlay-label ${kindClass} ${
-              item.selected ? 'selected' : ''
-            } ${item.reviewed ? 'reviewed' : ''}`}
-            style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%` }}
-            onClick={(event) => {
-              event.stopPropagation();
-              item.onClick?.();
-            }}
-          >
-            <span className="privacy-overlay-label-name">{item.label}</span>
-            {item.confidence != null && (
-              <span className="privacy-overlay-label-conf">
-                {Math.round(item.confidence * 100)}%
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-};
-
-const ImageViewport: React.FC<{
-  imageUrl: string;
-  alt: string;
-  overlayItems: OverlayItem[];
-  onStageClick?: () => void;
-  emptyMessage?: string;
-  errorMessage?: string;
-}> = ({ imageUrl, alt, overlayItems, onStageClick, emptyMessage, errorMessage }) => {
-  const stageRef = useRef<HTMLDivElement>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
-  const [rect, setRect] = useState<OverlayRect | null>(null);
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const imgLoaded = Boolean(imageUrl) && loadedUrl === imageUrl;
-  const imgFailed = Boolean(imageUrl) && failedUrl === imageUrl;
-
-  const updateRect = useCallback(() => {
-    const img = imgRef.current;
-    const stage = stageRef.current;
-    if (!img || !stage) return;
-    const imgRect = img.getBoundingClientRect();
-    const stageRect = stage.getBoundingClientRect();
-    if (imgRect.width <= 0 || imgRect.height <= 0) {
-      setRect(null);
-      return;
-    }
-    setRect({
-      left: imgRect.left - stageRect.left,
-      top: imgRect.top - stageRect.top,
-      width: imgRect.width,
-      height: imgRect.height,
-    });
-  }, []);
-
-  useEffect(() => {
-    setRect(null);
-    if (!imageUrl) return;
-    const img = imgRef.current;
-    if (img?.complete) {
-      if (img.naturalWidth > 0) {
-        setLoadedUrl(imageUrl);
-        setFailedUrl(null);
-      } else {
-        setFailedUrl(imageUrl);
-        setLoadedUrl(null);
-      }
-    }
-    const raf = window.requestAnimationFrame(updateRect);
-    const stage = stageRef.current;
-    let observer: ResizeObserver | null = null;
-    if (img && stage && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(updateRect);
-      observer.observe(img);
-      observer.observe(stage);
-    }
-    window.addEventListener('resize', updateRect);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      observer?.disconnect();
-      window.removeEventListener('resize', updateRect);
-    };
-  }, [imageUrl, updateRect]);
-
-  return (
-    <div
-      className="privacy-canvas-stage"
-      ref={stageRef}
-      onClick={() => onStageClick?.()}
-    >
-      {!imageUrl ? (
-        <div className="privacy-canvas-placeholder">
-          <MaterialIcon name="hide_image" size={34} />
-          <span>当前图片没有可用预览</span>
-        </div>
-      ) : imgFailed ? (
-        <div className="privacy-canvas-placeholder error">
-          <MaterialIcon name="broken_image" size={34} />
-          <span>图片预览加载失败</span>
-        </div>
-      ) : (
-        <>
-          {!imgLoaded && <div className="privacy-canvas-loading">加载图片…</div>}
-          <img
-            key={imageUrl}
-            ref={imgRef}
-            src={imageUrl}
-            alt={alt}
-            className="privacy-canvas-img"
-            onLoad={() => {
-              setLoadedUrl(imageUrl);
-              setFailedUrl(null);
-              updateRect();
-              window.requestAnimationFrame(updateRect);
-            }}
-            onError={() => {
-              setFailedUrl(imageUrl);
-              setLoadedUrl(null);
-            }}
-          />
-          {imgLoaded && <OverlayLayer rect={rect} items={overlayItems} />}
-        </>
-      )}
-      {emptyMessage && <div className="privacy-canvas-note">{emptyMessage}</div>}
-      {errorMessage && <div className="privacy-canvas-error">{errorMessage}</div>}
-    </div>
-  );
-};
 
 export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   collections,
@@ -525,12 +84,8 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   const [downloadingModels, setDownloadingModels] = useState(false);
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
 
-  const [job, setJob] = useState<PrivacyDetectionJob | null>(null);
-  const [jobLoading, setJobLoading] = useState(true);
-  const [jobError, setJobError] = useState('');
   const [starting, setStarting] = useState(false);
   const [canceling, setCanceling] = useState(false);
-  const jobIdRef = useRef<string | null>(null);
 
   const [selectedResultIndex, setSelectedResultIndex] = useState(0);
   const [selectedDetectionKey, setSelectedDetectionKey] = useState<string | null>(
@@ -565,6 +120,15 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     null
   );
 
+  const resetReviewState = useCallback(() => {
+    setSelectedResultIndex(0);
+    setSelectedDetectionKey(null);
+    setEdits({});
+  }, []);
+
+  const { job, setJob, jobLoading, jobError, setJobError, applyJob } =
+    usePrivacyDetectionJobs(resetReviewState);
+
   useEffect(() => {
     localItemsRef.current = localItems;
   }, [localItems]);
@@ -575,10 +139,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
     },
     []
   );
-
-  useEffect(() => {
-    jobIdRef.current = job?.id || null;
-  }, [job?.id]);
 
   const loadModelStatus = useCallback(async () => {
     setModelLoading(true);
@@ -661,115 +221,12 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
   }, [loadModelStatus, loadAnnotationDatasets]);
 
   useEffect(() => {
-    let cancelled = false;
-    const restore = async () => {
-      setJobLoading(true);
-      const stored = readStoredState();
-      try {
-        let restored: PrivacyDetectionJob | null = null;
-        if (stored.jobId) {
-          try {
-            const response = await apiClient.getPrivacyDetectionJob(stored.jobId);
-            restored = response.job;
-          } catch {
-            restored = null;
-          }
-        }
-        if (!restored) {
-          const { jobs } = await apiClient.listPrivacyDetectionJobs(20);
-          const chosen =
-            jobs.find((item) => ACTIVE_JOB_STATUSES.has(item.status)) ||
-            jobs[0] ||
-            null;
-          if (chosen) {
-            const response = await apiClient.getPrivacyDetectionJob(chosen.id);
-            restored = response.job;
-          }
-        }
-        if (cancelled) return;
-        if (restored) {
-          setJob(restored);
-          setSelectedResultIndex(0);
-          setSelectedDetectionKey(null);
-          setEdits({});
-          jobIdRef.current = restored.id;
-          writeStoredState({ jobId: restored.id });
-        }
-      } catch (err) {
-        if (!cancelled) setJobError(errorMessage(err));
-      } finally {
-        if (!cancelled) setJobLoading(false);
-      }
-    };
-    void restore();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
     writeStoredState({
       sourceMode,
       selectedCollectionId: selectedCollectionId || undefined,
       includeSubcollections,
     });
   }, [sourceMode, selectedCollectionId, includeSubcollections]);
-
-  useEffect(() => {
-    writeStoredState({ jobId: job?.id || undefined });
-  }, [job?.id]);
-
-  useEffect(() => {
-    if (!job || !ACTIVE_JOB_STATUSES.has(job.status)) return;
-    let cancelled = false;
-    const refresh = async () => {
-      try {
-        const response = await apiClient.getPrivacyDetectionJob(job.id);
-        if (!cancelled) setJob(response.job);
-      } catch (err) {
-        if (!cancelled) setJobError(errorMessage(err));
-      }
-    };
-    const timer = window.setInterval(refresh, 1200);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [job?.id, job?.status]);
-
-  useEffect(() => {
-    const unsubscribe = subscribeWorkspaceEvents((event) => {
-      if (event.type === 'privacy_detection.progress') {
-        const payload = event.payload as { job?: { id?: string } };
-        const id = payload.job?.id;
-        if (!id || id !== jobIdRef.current) return;
-        apiClient
-          .getPrivacyDetectionJob(id)
-          .then((response) => {
-            if (jobIdRef.current === id) setJob(response.job);
-          })
-          .catch(() => {});
-      } else if (event.type === 'privacy_detection.result') {
-        const payload = event.payload as {
-          jobId?: string;
-          result?: PrivacyDetectionResult;
-        };
-        const id = payload.jobId;
-        const result = payload.result;
-        if (!id || id !== jobIdRef.current || !result) return;
-        setJob((prev) => {
-          if (!prev || prev.id !== id) return prev;
-          const existing = prev.results || [];
-          if (existing.some((item) => item.index === result.index)) return prev;
-          return {
-            ...prev,
-            results: [...existing, result].sort((a, b) => a.index - b.index),
-          };
-        });
-      }
-    });
-    return unsubscribe;
-  }, []);
 
   const collectionOptions = useMemo(() => {
     const byId = new Map(collections.map((item) => [item.id, item]));
@@ -1100,16 +557,6 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
       reviewed: annotation.reviewed,
     }));
   }, [savedAsset]);
-
-  const applyJob = useCallback((next: PrivacyDetectionJob) => {
-    jobIdRef.current = next.id;
-    setJob(next);
-    setSelectedResultIndex(0);
-    setSelectedDetectionKey(null);
-    setEdits({});
-    setJobError('');
-    writeStoredState({ jobId: next.id });
-  }, []);
 
   const addLocalFiles = useCallback((files: FileList | File[]) => {
     const incoming = Array.from(files).filter((file) => {
@@ -1512,1036 +959,123 @@ export const PrivacyDetectionPage: React.FC<PrivacyDetectionPageProps> = ({
         </div>
 
         <div className="privacy-layout">
-          <section className="privacy-side-column">
-            <div className="privacy-card">
-              <div className="privacy-card-head">
-                <div>
-                  <span className="privacy-step">1</span>
-                  <h3>选择来源</h3>
-                </div>
-                <span className="privacy-pending-pill">待处理 {pendingCount} 张</span>
-              </div>
-              <div className="privacy-source-tabs" role="tablist" aria-label="来源类型">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sourceMode === 'collection'}
-                  className={`privacy-tab ${sourceMode === 'collection' ? 'active' : ''}`}
-                  onClick={() => setSourceMode('collection')}
-                >
-                  <MaterialIcon name="folder" size={16} />
-                  <span>从集合选择</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sourceMode === 'local'}
-                  className={`privacy-tab ${sourceMode === 'local' ? 'active' : ''}`}
-                  onClick={() => setSourceMode('local')}
-                >
-                  <MaterialIcon name="upload_file" size={16} />
-                  <span>本地图像</span>
-                </button>
-              </div>
 
-              {sourceMode === 'collection' ? (
-                <div className="privacy-source-body">
-                  <label className="privacy-field">
-                    <span>来源集合</span>
-                    <FilterSelect
-                      ariaLabel="选择来源集合"
-                      value={selectedCollectionId}
-                      onChange={(val) => setSelectedCollectionId(val)}
-                      options={[
-                        { value: LIBRARY_SOURCE_ID, label: '素材库（全部图片）' },
-                        ...collectionOptions.map((option) => ({
-                          value: option.id,
-                          label: option.label,
-                        })),
-                      ]}
-                    />
-                  </label>
-                  {selectedCollectionId !== LIBRARY_SOURCE_ID && (
-                    <label className="privacy-checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={includeSubcollections}
-                        onChange={(event) =>
-                          setIncludeSubcollections(event.target.checked)
-                        }
-                      />
-                      <span>包含子集合</span>
-                    </label>
-                  )}
-                  {pendingCount === 0 && (
-                    <div className="privacy-inline-empty">
-                      所选集合暂无图片，请选择其他集合或改用本地图像。
-                    </div>
-                  )}
-                  {pendingCollectionAssets.length > 0 && (
-                    <div className="privacy-source-preview-strip">
-                      {pendingCollectionAssets.slice(0, 6).map((asset) => (
-                        <img
-                          key={asset.id}
-                          src={asset.thumbnailUrl}
-                          alt=""
-                          className="privacy-source-thumb"
-                        />
-                      ))}
-                      {pendingCollectionAssets.length > 6 && (
-                        <span className="privacy-source-more">
-                          +{pendingCollectionAssets.length - 6}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="privacy-source-body">
-                  <div
-                    className={`privacy-dropzone ${dragActive ? 'active' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => localFileInputRef.current?.click()}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        localFileInputRef.current?.click();
-                      }
-                    }}
-                  >
-                    <MaterialIcon name="upload_file" size={26} />
-                    <strong>拖入本地图像，或点击选择</strong>
-                    <span>支持多张图片；开始检测时才写入工作区素材</span>
-                  </div>
-                  {localItems.length > 0 && (
-                    <>
-                      <div className="privacy-local-grid">
-                        {localItems.map((item) => (
-                          <div key={item.id} className="privacy-local-item">
-                            <img src={item.previewUrl} alt="" />
-                            <button
-                              type="button"
-                              className="privacy-icon-btn"
-                              aria-label="移除本地图像"
-                              onClick={() => removeLocalItem(item.id)}
-                            >
-                              <MaterialIcon name="close" size={14} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="privacy-local-actions">
-                        <span>已选 {localItems.length} 张</span>
-                        <button
-                          type="button"
-                          className="privacy-link-btn"
-                          onClick={clearLocalItems}
-                        >
-                          清空
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
+            <PrivacyToolbar
+              pendingCount={pendingCount}
+              sourceMode={sourceMode}
+              setSourceMode={setSourceMode}
+              selectedCollectionId={selectedCollectionId}
+              setSelectedCollectionId={setSelectedCollectionId}
+              includeSubcollections={includeSubcollections}
+              setIncludeSubcollections={setIncludeSubcollections}
+              collectionOptions={collectionOptions}
+              pendingCollectionAssets={pendingCollectionAssets}
+              dragActive={dragActive}
+              localFileInputRef={localFileInputRef}
+              localItems={localItems}
+              removeLocalItem={removeLocalItem}
+              clearLocalItems={clearLocalItems}
+              confidence={confidence}
+              setConfidence={setConfidence}
+              device={device}
+              setDevice={setDevice}
+              activeJob={activeJob}
+              canceling={canceling}
+              job={job}
+              cancelDetection={cancelDetection}
+              canStart={canStart}
+              starting={starting}
+              startDetection={startDetection}
+              modelMissing={modelMissing}
+              downloadingModels={downloadingModels}
+              downloadModels={downloadModels}
+              jobError={jobError}
+              modelLoading={modelLoading}
+              setModelManagerOpen={setModelManagerOpen}
+              modelStatus={modelStatus}
+              effectiveSegModel={effectiveSegModel}
+              effectiveBboxModels={effectiveBboxModels}
+              bboxAvailableCount={bboxAvailableCount}
+              modelDependencyHint={modelDependencyHint}
+              modelError={modelError}
+            />
 
-              <div className="privacy-run-options">
-                <label className="privacy-field compact">
-                  <span>置信度阈值</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={confidence}
-                    onChange={(event) => {
-                      const value = Number(event.target.value);
-                      setConfidence(
-                        Number.isFinite(value)
-                          ? Math.max(0, Math.min(1, value))
-                          : 0.25
-                      );
-                    }}
-                  />
-                </label>
-                <label className="privacy-field compact">
-                  <span>设备</span>
-                  <FilterSelect
-                    ariaLabel="选择检测设备"
-                    value={device}
-                    onChange={(val) => setDevice(val)}
-                    options={[
-                      { value: 'auto', label: '自动' },
-                      { value: 'cpu', label: 'CPU' },
-                      { value: 'mps', label: 'MPS' },
-                      { value: 'cuda:0', label: 'CUDA:0' },
-                    ]}
-                  />
-                </label>
-              </div>
+            <section className="privacy-main-column">
+              <DetectionJobCard
+                jobLoading={jobLoading}
+                job={job}
+                activeJob={activeJob}
+                currentTitle={currentTitle}
+                jobError={jobError}
+                failedAssetIds={failedAssetIds}
+                allResults={allResults}
+                retryFailed={retryFailed}
+                restartDetection={restartDetection}
+              />
 
-              <div className="privacy-run-actions">
-                {activeJob ? (
-                  <button
-                    type="button"
-                    className="pairing-btn danger"
-                    disabled={canceling || job?.status === 'canceling'}
-                    onClick={() => void cancelDetection()}
-                  >
-                    <MaterialIcon name="stop_circle" size={16} />
-                    <span>
-                      {canceling || job?.status === 'canceling'
-                        ? '取消中…'
-                        : '取消批量检测'}
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="editor-primary-pill"
-                    disabled={!canStart}
-                    onClick={() => void startDetection()}
-                  >
-                    <MaterialIcon
-                      name={starting ? 'progress_activity' : 'play_arrow'}
-                      size={16}
-                      className={starting ? 'spin' : undefined}
-                    />
-                    <span>{starting ? '正在启动…' : '开始批量检测'}</span>
-                  </button>
-                )}
-                {modelMissing && (
-                  <button
-                    type="button"
-                    className="pairing-btn"
-                    disabled={downloadingModels}
-                    onClick={() => void downloadModels()}
-                  >
-                    <MaterialIcon name="download" size={16} />
-                    <span>
-                      {downloadingModels ? '下载中…' : '下载 bbox 回退模型'}
-                    </span>
-                  </button>
-                )}
-              </div>
-              {jobError && (
-                <div className="privacy-alert error" role="alert">
-                  {jobError}
-                </div>
-              )}
-            </div>
-
-            <div className="privacy-card">
-              <div className="privacy-card-head">
-                <div>
-                  <span className="privacy-step">2</span>
-                  <h3>检测模型</h3>
-                </div>
-                <div className="privacy-model-card-head-actions">
-                  {modelLoading && (
-                    <span className="privacy-muted">检查中…</span>
-                  )}
-                  <button
-                    type="button"
-                    className="pairing-btn privacy-manage-models-btn"
-                    onClick={() => setModelManagerOpen(true)}
-                    aria-haspopup="dialog"
-                  >
-                    <MaterialIcon name="tune" size={15} />
-                    <span>管理模型</span>
-                  </button>
-                </div>
-              </div>
-              {modelStatus ? (
-                <>
-                  <div className="privacy-model-row">
-                    <span className="privacy-model-name">
-                      实例分割（seg 优先）
-                      {effectiveSegModel ? ` · ${effectiveSegModel.name}` : ''}
-                    </span>
-                    <span
-                      className={`privacy-model-state ${
-                        modelStatus.seg.available ? 'ok' : 'off'
-                      }`}
-                    >
-                      {modelStatus.seg.available ? '可用' : '未配置'}
-                    </span>
-                  </div>
-                  <div className="privacy-model-row">
-                    <span className="privacy-model-name">
-                      bbox 回退
-                      {effectiveBboxModels.length
-                        ? ` · ${effectiveBboxModels
-                            .map((model) => model.name)
-                            .join(' / ')}`
-                        : ''}
-                    </span>
-                    <span
-                      className={`privacy-model-state ${
-                        bboxAvailableCount === modelStatus.bbox.length &&
-                        bboxAvailableCount > 0
-                          ? 'ok'
-                          : 'warn'
-                      }`}
-                    >
-                      {bboxAvailableCount}/{modelStatus.bbox.length} 可用
-                    </span>
-                  </div>
-                  <div className="privacy-model-meta">
-                    <span>设备：{modelStatus.device}</span>
-                    <span>
-                      ultralytics：{modelStatus.dependencies.ultralytics ? '已安装' : '未安装'}
-                    </span>
-                  </div>
-                  {modelMissing && (
-                    <div className="privacy-alert warning">
-                      <strong>模型缺失</strong>
-                      <span>
-                        未找到可用的分割或 bbox 权重。请下载 bbox
-                        回退模型，或将分割权重放入 models/privacy_detection/seg/。
-                      </span>
-                    </div>
-                  )}
-                  {!modelMissing && !modelStatus.seg.available && (
-                    <div className="privacy-hint">
-                      当前没有分割权重，将使用 bbox 回退结果（无 polygon）。
-                    </div>
-                  )}
-                  {modelStatus.autoDownload &&
-                    !modelMissing &&
-                    !modelStatus.seg.available &&
-                    bboxAvailableCount < modelStatus.bbox.length && (
-                      <div className="privacy-hint">
-                        任务开始时会自动下载并校验缺失的 bbox 回退权重。
-                      </div>
-                    )}
-                  {modelDependencyHint && (
-                    <div className="privacy-hint warning-text">
-                      {modelDependencyHint}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="privacy-hint">
-                  {modelLoading
-                    ? '正在读取模型状态…'
-                    : modelError || '无法读取模型状态'}
-                </div>
-              )}
-              {modelError && (
-                <div className="privacy-alert error">{modelError}</div>
-              )}
-              <div className="privacy-model-note">
-                策略：优先实例分割 polygon；模型不支持、无 polygon
-                或推理失败时逐图回退 bbox。
-              </div>
-            </div>
-          </section>
-
-          <section className="privacy-main-column">
-            {jobLoading ? (
-              <div className="privacy-card privacy-loading-card">
-                <MaterialIcon
-                  name="progress_activity"
-                  size={18}
-                  className="spin"
+              {allResults.length > 0 && (
+                <DetectionResultList
+                  allResults={allResults}
+                  keptCount={keptCount}
+                  assetById={assetById}
+                  edits={edits}
+                  selectedResult={selectedResult}
+                  selectedAsset={selectedAsset}
+                  setSelectedResultIndex={setSelectedResultIndex}
+                  selectedDetectionKey={selectedDetectionKey}
+                  setSelectedDetectionKey={setSelectedDetectionKey}
+                  visibleDetections={visibleDetections}
+                  selectedOverlayItems={selectedOverlayItems}
+                  markResultReviewed={markResultReviewed}
+                  retryFailed={retryFailed}
+                  toggleReviewed={toggleReviewed}
+                  deleteDetection={deleteDetection}
                 />
-                <span>正在恢复最近一次检测任务…</span>
-              </div>
-            ) : job ? (
-              <div className="privacy-card privacy-job-card">
-                <div className="privacy-job-head">
-                  <div>
-                    <span className="privacy-eyebrow">检测任务</span>
-                    <h3>{jobStatusTitle(job.status)}</h3>
-                  </div>
-                  <span className={`privacy-job-pill ${job.status}`}>
-                    {jobStatusLabel(job.status)}
-                  </span>
-                </div>
-                <div className="privacy-progress-track">
-                  <div
-                    className="privacy-progress-fill"
-                    style={{
-                      width: `${Math.max(0, Math.min(100, job.percent || 0))}%`,
-                    }}
-                  />
-                </div>
-                <div className="privacy-job-stats">
-                  <span>
-                    {job.processed}/{job.total} 已处理
-                  </span>
-                  <span>成功 {job.completed}</span>
-                  <span>失败 {job.failed}</span>
-                  <span>{job.percent}%</span>
-                </div>
-                {job.current && activeJob && currentTitle && (
-                  <div className="privacy-job-current">正在处理：{currentTitle}</div>
-                )}
-                {job.model?.warnings && job.model.warnings.length > 0 && (
-                  <details className="privacy-warnings">
-                    <summary>模型提示（{job.model.warnings.length}）</summary>
-                    <ul>
-                      {job.model.warnings.map((warning, index) => (
-                        <li key={index}>{displayError(warning)}</li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-                {job.status === 'partial' && (
-                  <div className="privacy-alert warning">
-                    <span>部分图片失败（{job.failed} 张），已保留成功结果。</span>
-                    {failedAssetIds.length > 0 && (
-                      <button
-                        type="button"
-                        className="privacy-link-btn"
-                        onClick={() => void retryFailed()}
-                      >
-                        重试失败项
-                      </button>
-                    )}
-                  </div>
-                )}
-                {job.status === 'canceled' && (
-                  <div className="privacy-alert info">
-                    <span>
-                      任务已取消，已保留 {(job.results || []).length} 张结果。
-                    </span>
-                    <button
-                      type="button"
-                      className="privacy-link-btn"
-                      onClick={() => void restartDetection()}
-                    >
-                      重新检测
-                    </button>
-                  </div>
-                )}
-                {job.status === 'interrupted' && (
-                  <div className="privacy-alert warning">
-                    <span>
-                      服务重启导致任务中断，已保留 {(job.results || []).length} 张结果。
-                    </span>
-                    <button
-                      type="button"
-                      className="privacy-link-btn"
-                      onClick={() => void restartDetection()}
-                    >
-                      重新检测
-                    </button>
-                  </div>
-                )}
-                {job.status === 'failed' && (
-                  <div className="privacy-alert error">
-                    <span>{displayError(job.error) || '检测任务失败'}</span>
-                    <button
-                      type="button"
-                      className="privacy-link-btn"
-                      onClick={() => void restartDetection()}
-                    >
-                      重试
-                    </button>
-                  </div>
-                )}
-                {job.status === 'completed' &&
-                  job.completed > 0 &&
-                  allResults.length > 0 &&
-                  allResults.every((result) => result.status === 'empty') && (
-                    <div className="privacy-alert info">
-                      本批未检测到隐私部位，可调整置信度或更换图片后重试。
-                    </div>
-                  )}
-                {jobError && (
-                  <div className="privacy-alert error" role="alert">
-                    {jobError}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="privacy-card privacy-empty-intro">
-                <MaterialIcon name="privacy_tip" size={34} />
-                <div>
-                  <h3>开始一次隐私检测</h3>
-                  <p>
-                    在左侧选择来源集合并开始批量检测；也可以切换到「本地图像」拖入图片。
-                    检测完成后在此查看叠加结果，确认或删除标注，再保存为标注数据集。
-                  </p>
-                </div>
-              </div>
-            )}
+              )}
 
-            {job && activeJob && allResults.length === 0 && (
-              <div className="privacy-card privacy-loading-card">
-                <MaterialIcon
-                  name="progress_activity"
-                  size={18}
-                  className="spin"
+              {allResults.length > 0 && (
+                <SaveDatasetCard
+                  saveTargetMode={saveTargetMode}
+                  setSaveTargetMode={setSaveTargetMode}
+                  newDatasetName={newDatasetName}
+                  setNewDatasetName={setNewDatasetName}
+                  saveDatasetId={saveDatasetId}
+                  setSaveDatasetId={setSaveDatasetId}
+                  annotationDatasets={annotationDatasets}
+                  targetError={targetError}
+                  selectedSaveTargetName={selectedSaveTargetName}
+                  keptCount={keptCount}
+                  saveableAssetIds={saveableAssetIds}
+                  reviewedCount={reviewedCount}
+                  existingTargetSummary={existingTargetSummary}
+                  keptDetections={keptDetections}
+                  activeJob={activeJob}
+                  canSave={canSave}
+                  saveAnnotations={saveAnnotations}
+                  saving={saving}
+                  savedDataset={savedDataset}
+                  onOpenCollection={onOpenCollection}
+                  saveError={saveError}
+                  saveResult={saveResult}
                 />
-                <span>{job.stage || '正在准备检测…'}</span>
-              </div>
-            )}
-
-            {allResults.length > 0 && (
-              <div className="privacy-card privacy-results-card">
-                <div className="privacy-results-head">
-                  <div>
-                    <span className="privacy-eyebrow">结果复核</span>
-                    <h3>逐图叠加与人工确认</h3>
-                  </div>
-                  <span className="privacy-muted">
-                    共 {allResults.length} 张 · 保留 {keptCount} 条标注
-                  </span>
-                </div>
-                <div className="privacy-results-layout">
-                  <div className="privacy-result-list" role="list">
-                    {allResults.map((result) => {
-                      const assetId = sourceAssetId(result);
-                      const asset = assetId ? assetById.get(assetId) : undefined;
-                      const visibleCount = (result.detections || []).filter(
-                        (_, index) =>
-                          !edits[detectionKey(result.index, index)]?.deleted
-                      ).length;
-                      return (
-                        <button
-                          key={result.index}
-                          type="button"
-                          role="listitem"
-                          className={`privacy-result-item ${
-                            selectedResult?.index === result.index ? 'active' : ''
-                          }`}
-                          onClick={() => {
-                            setSelectedResultIndex(result.index);
-                            setSelectedDetectionKey(null);
-                          }}
-                        >
-                          <div className="privacy-result-thumb">
-                            {asset?.thumbnailUrl ? (
-                              <img src={asset.thumbnailUrl} alt="" />
-                            ) : (
-                              <MaterialIcon name="image" size={18} />
-                            )}
-                          </div>
-                          <div className="privacy-result-meta">
-                            <span className="privacy-result-name">
-                              {sourceTitle(result, asset)}
-                            </span>
-                            <span className="privacy-result-sub">
-                              {result.status === 'error'
-                                ? '处理失败'
-                                : result.status === 'empty'
-                                  ? '无检测'
-                                  : `${result.engine === 'seg' ? 'seg' : 'bbox'} · ${visibleCount} 条`}
-                            </span>
-                          </div>
-                          <span
-                            className={`privacy-status-dot ${result.status}`}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="privacy-viewer-column">
-                    {selectedResult ? (
-                      <>
-                        <div className="privacy-viewer-head">
-                          <div className="privacy-viewer-title">
-                            <strong>
-                              {sourceTitle(selectedResult, selectedAsset)}
-                            </strong>
-                            <span
-                              className={`privacy-engine-badge ${
-                                selectedResult.engine || 'none'
-                              }`}
-                            >
-                              {selectedResult.engine === 'seg'
-                                ? 'seg polygon'
-                                : selectedResult.engine === 'bbox'
-                                  ? 'bbox 回退'
-                                  : selectedResult.status === 'error'
-                                    ? '失败'
-                                    : '无检测'}
-                            </span>
-                            {selectedResult.status === 'empty' && (
-                              <span className="privacy-muted">
-                                未检测到隐私部位
-                              </span>
-                            )}
-                            {selectedResult.fallbackReason && (
-                              <span
-                                className="privacy-muted"
-                                title={displayError(selectedResult.fallbackReason)}
-                              >
-                                回退原因：{displayError(selectedResult.fallbackReason)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="privacy-viewer-actions">
-                            <button
-                              type="button"
-                              className="pairing-btn"
-                              disabled={visibleDetections.length === 0}
-                              onClick={() =>
-                                markResultReviewed(selectedResult, true)
-                              }
-                            >
-                              <MaterialIcon name="done_all" size={15} />
-                              <span>确认本图</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="pairing-btn"
-                              disabled={visibleDetections.length === 0}
-                              onClick={() =>
-                                markResultReviewed(selectedResult, false)
-                              }
-                            >
-                              <span>取消复核</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        <ImageViewport
-                          imageUrl={selectedAsset?.thumbnailUrl || ''}
-                          alt={sourceTitle(selectedResult, selectedAsset)}
-                          overlayItems={selectedOverlayItems}
-                          onStageClick={() => setSelectedDetectionKey(null)}
-                          emptyMessage={
-                            selectedResult.status === 'empty'
-                              ? '未检测到隐私部位'
-                              : undefined
-                          }
-                          errorMessage={
-                            selectedResult.status === 'error'
-                              ? displayError(selectedResult.error) ||
-                                '图片处理失败'
-                              : undefined
-                          }
-                        />
-
-                        {selectedResult.status === 'error' && (
-                          <div className="privacy-inline-recovery">
-                            <button
-                              type="button"
-                              className="pairing-btn"
-                              onClick={() => void retryFailed()}
-                            >
-                              <MaterialIcon name="refresh" size={15} />
-                              <span>重试失败项</span>
-                            </button>
-                          </div>
-                        )}
-                        {selectedResult.status === 'ok' &&
-                          visibleDetections.length === 0 && (
-                            <div className="privacy-inline-empty">
-                              本图所有标注已删除；可从左侧选择其他图片或重新检测。
-                            </div>
-                          )}
-
-                        {visibleDetections.length > 0 && (
-                          <div className="privacy-detection-list">
-                            <div className="privacy-detection-list-head">
-                              <span>本图标注（{visibleDetections.length}）</span>
-                              <span className="privacy-kbd-hint">
-                                选中后按 Delete / Backspace 删除
-                              </span>
-                            </div>
-                            {visibleDetections.map(({ key, det, reviewed }) => {
-                              const selected = key === selectedDetectionKey;
-                              const geometry = toOverlayGeometry(det);
-                              return (
-                                <div
-                                  key={key}
-                                  className={`privacy-detection-row ${
-                                    selected ? 'selected' : ''
-                                  } ${reviewed ? 'reviewed' : ''}`}
-                                  onClick={() => setSelectedDetectionKey(key)}
-                                >
-                                  <button
-                                    type="button"
-                                    className={`privacy-review-toggle ${
-                                      reviewed ? 'on' : ''
-                                    }`}
-                                    aria-pressed={reviewed}
-                                    title={reviewed ? '取消已复核' : '标记已复核'}
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      toggleReviewed(key);
-                                    }}
-                                  >
-                                    <MaterialIcon
-                                      name={
-                                        reviewed
-                                          ? 'check_circle'
-                                          : 'radio_button_unchecked'
-                                      }
-                                      size={18}
-                                    />
-                                  </button>
-                                  <div className="privacy-detection-main">
-                                    <div className="privacy-detection-title">
-                                      <span>{det.label || 'unknown'}</span>
-                                      <span className="privacy-kind-badge">
-                                        {geometry.kind === 'seg' ? 'seg' : 'bbox'}
-                                      </span>
-                                    </div>
-                                    <div className="privacy-detection-meta">
-                                      <span>
-                                        置信度{' '}
-                                        {typeof det.confidence === 'number'
-                                          ? `${Math.round(det.confidence * 100)}%`
-                                          : '—'}
-                                      </span>
-                                      <span>{reviewed ? '已复核' : '待复核'}</span>
-                                      {det.model && (
-                                        <span className="privacy-model-tag">
-                                          {det.model}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    className="privacy-icon-btn danger"
-                                    title="删除标注"
-                                    aria-label="删除标注"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      deleteDetection(key);
-                                    }}
-                                  >
-                                    <MaterialIcon name="delete" size={16} />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {allResults.length > 0 && (
-              <div className="privacy-card privacy-save-card">
-                <div className="privacy-card-head">
-                  <div>
-                    <span className="privacy-step">3</span>
-                    <h3>保存为标注数据集</h3>
-                  </div>
-                  <span className="privacy-muted">
-                    人工确认后保存，不覆盖已有数据集
-                  </span>
-                </div>
-                <div className="privacy-save-target-tabs">
-                  <button
-                    type="button"
-                    className={`privacy-tab ${
-                      saveTargetMode === 'new' ? 'active' : ''
-                    }`}
-                    onClick={() => setSaveTargetMode('new')}
-                  >
-                    新建标注数据集
-                  </button>
-                  <button
-                    type="button"
-                    className={`privacy-tab ${
-                      saveTargetMode === 'existing' ? 'active' : ''
-                    }`}
-                    onClick={() => setSaveTargetMode('existing')}
-                  >
-                    保存到已有标注数据集
-                  </button>
-                </div>
-                {saveTargetMode === 'new' ? (
-                  <label className="privacy-field">
-                    <span>新数据集名称</span>
-                    <input
-                      type="text"
-                      value={newDatasetName}
-                      onChange={(event) => setNewDatasetName(event.target.value)}
-                      placeholder="例如 privacy_review_20261220"
-                    />
-                  </label>
-                ) : (
-                  <label className="privacy-field">
-                    <span>目标标注数据集</span>
-                    <FilterSelect
-                      ariaLabel="选择目标标注数据集"
-                      value={saveDatasetId}
-                      onChange={(val) => setSaveDatasetId(val)}
-                      disabled={annotationDatasets.length === 0}
-                      options={[
-                        {
-                          value: '',
-                          label:
-                            annotationDatasets.length === 0
-                              ? '暂无标注数据集，请先新建'
-                              : '请选择标注数据集',
-                        },
-                        ...annotationDatasets.map((dataset) => ({
-                          value: dataset.collectionId,
-                          label: `${dataset.name}（${dataset.annotationCount} 条 / ${dataset.assetCount} 张）`,
-                        })),
-                      ]}
-                    />
-                  </label>
-                )}
-                {targetError && (
-                  <div className="privacy-alert warning" role="alert">
-                    {targetError}
-                  </div>
-                )}
-                <div className="privacy-save-summary">
-                  <div>
-                    <span>目标数据集</span>
-                    <strong>{selectedSaveTargetName || '（未选择）'}</strong>
-                  </div>
-                  <div>
-                    <span>将保存标注</span>
-                    <strong>
-                      {keptCount} 条标注 / {saveableAssetIds.length} 张图
-                    </strong>
-                  </div>
-                  <div>
-                    <span>复核状态</span>
-                    <strong>
-                      已复核 {reviewedCount} · 待复核{' '}
-                      {Math.max(0, keptCount - reviewedCount)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>涉及图片</span>
-                    <strong>{saveableAssetIds.length} 张</strong>
-                  </div>
-                  {existingTargetSummary && saveTargetMode === 'existing' && (
-                    <div>
-                      <span>保存后预计</span>
-                      <strong>
-                        {existingTargetSummary.annotationCount + keptCount} 条
-                      </strong>
-                    </div>
-                  )}
-                </div>
-                {keptDetections.unsaveable > 0 && (
-                  <div className="privacy-hint warning-text">
-                    有 {keptDetections.unsaveable}{' '}
-                    条标注来自本地文件路径且未关联素材，无法保存为标注数据集；请从集合或本地上传入口发起检测。
-                  </div>
-                )}
-                {activeJob && (
-                  <div className="privacy-hint">
-                    检测进行中，完成后可保存当前结果。
-                  </div>
-                )}
-                <div className="privacy-save-actions">
-                  <button
-                    type="button"
-                    className="editor-primary-pill"
-                    disabled={!canSave}
-                    onClick={() => void saveAnnotations()}
-                  >
-                    <MaterialIcon
-                      name={saving ? 'progress_activity' : 'save'}
-                      size={16}
-                      className={saving ? 'spin' : undefined}
-                    />
-                    <span>{saving ? '正在保存…' : '保存标注数据集'}</span>
-                  </button>
-                  {savedDataset && (
-                    <button
-                      type="button"
-                      className="pairing-btn"
-                      onClick={() => onOpenCollection(savedDataset.collectionId)}
-                    >
-                      <MaterialIcon name="open_in_new" size={15} />
-                      <span>打开已保存数据集</span>
-                    </button>
-                  )}
-                </div>
-                {saveError && (
-                  <div className="privacy-alert error" role="alert">
-                    {saveError}
-                  </div>
-                )}
-                {saveResult && (
-                  <div className="privacy-alert success" role="status">
-                    <strong>已保存到“{saveResult.target.name}”</strong>
-                    <span>
-                      新增 {saveResult.addedAnnotations} 条标注 /{' '}
-                      {saveResult.addedAssets} 张图；当前共{' '}
-                      {saveResult.totalAssets} 张图 /{' '}
-                      {saveResult.totalAnnotations} 条标注。标注数据集不参与训练。
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="privacy-card privacy-saved-card">
-              <div className="privacy-card-head">
-                <div>
-                  <span className="privacy-eyebrow">已保存标注</span>
-                  <h3>标注数据集</h3>
-                </div>
-                <button
-                  type="button"
-                  className="privacy-link-btn"
-                  disabled={datasetsLoading}
-                  onClick={() => void loadAnnotationDatasets(savedDatasetId)}
-                >
-                  {datasetsLoading ? '读取中…' : '刷新'}
-                </button>
-              </div>
-              {datasetsLoading && annotationDatasets.length === 0 ? (
-                <div className="privacy-hint">正在读取标注数据集…</div>
-              ) : annotationDatasets.length === 0 ? (
-                <div className="privacy-inline-empty">
-                  还没有标注数据集。完成一次检测并保存后会显示在这里。
-                </div>
-              ) : (
-                <div className="privacy-saved-list">
-                  {annotationDatasets.map((dataset) => (
-                    <button
-                      key={dataset.collectionId}
-                      type="button"
-                      className={`privacy-saved-item ${
-                        savedDatasetId === dataset.collectionId ? 'active' : ''
-                      }`}
-                      onClick={() => void loadSavedDataset(dataset.collectionId)}
-                    >
-                      <div>
-                        <strong>{dataset.name}</strong>
-                        <span>
-                          {dataset.assetCount} 张图 · {dataset.annotationCount} 条标注
-                          · 已复核 {dataset.reviewedCount}
-                        </span>
-                      </div>
-                      <MaterialIcon name="chevron_right" size={18} />
-                    </button>
-                  ))}
-                </div>
               )}
-              {savedDatasetError && (
-                <div className="privacy-alert error">{savedDatasetError}</div>
-              )}
-              {savedDatasetLoading && (
-                <div className="privacy-hint">正在加载已保存标注…</div>
-              )}
-              {savedDataset && (
-                <div className="privacy-saved-detail">
-                  <div className="privacy-saved-detail-head">
-                    <div>
-                      <strong>{savedDataset.name}</strong>
-                      <span>
-                        {savedDataset.assetCount} 张图 ·{' '}
-                        {savedDataset.annotationCount} 条标注 · 已复核{' '}
-                        {savedDataset.reviewedCount} · 不可用于训练
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="pairing-btn"
-                      onClick={() =>
-                        onOpenCollection(savedDataset.collectionId)
-                      }
-                    >
-                      <MaterialIcon name="open_in_new" size={15} />
-                      <span>在侧栏打开</span>
-                    </button>
-                  </div>
-                  {savedAssets.length === 0 ? (
-                    <div className="privacy-inline-empty">
-                      该标注数据集还没有图片。
-                    </div>
-                  ) : (
-                    <>
-                      <div className="privacy-saved-assets">
-                        {savedAssets.map((asset, index) => (
-                          <button
-                            key={asset.assetId}
-                            type="button"
-                            className={`privacy-saved-asset ${
-                              index === savedAssetIndex ? 'active' : ''
-                            }`}
-                            onClick={() => setSavedAssetIndex(index)}
-                          >
-                            <img src={asset.thumbnailUrl} alt="" />
-                            <span>{asset.annotationCount} 条</span>
-                          </button>
-                        ))}
-                      </div>
-                      {savedAsset && (
-                        <>
-                          <ImageViewport
-                            imageUrl={savedAsset.thumbnailUrl}
-                            alt={savedAsset.title || '已保存标注'}
-                            overlayItems={savedOverlayItems}
-                            emptyMessage={
-                              savedAsset.annotations.length === 0
-                                ? '该图没有标注'
-                                : undefined
-                            }
-                          />
-                          {savedAsset.annotations.length > 0 && (
-                            <div className="privacy-detection-list compact">
-                              {savedAsset.annotations.map((annotation) => (
-                                <div
-                                  key={annotation.id}
-                                  className={`privacy-detection-row ${
-                                    annotation.reviewed ? 'reviewed' : ''
-                                  }`}
-                                >
-                                  <MaterialIcon
-                                    name={
-                                      annotation.reviewed
-                                        ? 'check_circle'
-                                        : 'radio_button_unchecked'
-                                    }
-                                    size={18}
-                                  />
-                                  <div className="privacy-detection-main">
-                                    <div className="privacy-detection-title">
-                                      <span>{annotation.label}</span>
-                                      <span className="privacy-kind-badge">
-                                        {annotation.geometry.kind}
-                                      </span>
-                                    </div>
-                                    <div className="privacy-detection-meta">
-                                      <span>
-                                        置信度{' '}
-                                        {annotation.confidence != null
-                                          ? `${Math.round(
-                                              annotation.confidence * 100
-                                            )}%`
-                                          : '—'}
-                                      </span>
-                                      <span>
-                                        {annotation.reviewed
-                                          ? '已复核'
-                                          : '待复核'}
-                                      </span>
-                                      {annotation.model && (
-                                        <span className="privacy-model-tag">
-                                          {annotation.model}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+
+              <SavedDatasetList
+                datasetsLoading={datasetsLoading}
+                annotationDatasets={annotationDatasets}
+                savedDatasetId={savedDatasetId}
+                loadAnnotationDatasets={loadAnnotationDatasets}
+                loadSavedDataset={loadSavedDataset}
+                savedDatasetError={savedDatasetError}
+                savedDatasetLoading={savedDatasetLoading}
+                savedDataset={savedDataset}
+                onOpenCollection={onOpenCollection}
+                savedAssets={savedAssets}
+                savedAssetIndex={savedAssetIndex}
+                setSavedAssetIndex={setSavedAssetIndex}
+                savedAsset={savedAsset}
+                savedOverlayItems={savedOverlayItems}
+              />
           </section>
         </div>
       </div>

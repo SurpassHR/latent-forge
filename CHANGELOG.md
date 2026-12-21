@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Colab 检查点自动归档即时同步到训练卡片
+
+- Colab Fizgig 训练期间每个新保存的 `.safetensors` checkpoint 都会自动上传 HF，但上传成功后
+  从不写回 `training_jobs.hf_backup_json`；训练卡片读的是这一列，所以在训练跑完前 HF 面板和
+  「下载 LoRA」一直不出现，也看不到已归档的中间 LoRA。
+- `training_telemetry._record_colab_checkpoint_hf_archive()` 在每个 checkpoint 上传完成（或
+  远端已有同尺寸文件被跳过）后，把 lora 条目合并进 `hf_backup_json`（`repo` / `prefix` /
+  `repoUrl` / `files` / `finalDownloadUrl` / `executor: "colab-auto"`），并通过原有的
+  `training.updated` 事件即时推送到前端；`finalDownloadUrl` 始终指向最新 epoch。
+- 若同时存在显式全量上传（`state=running` 或 `executor=fizgig-host/modal-cpu`），只合并
+  files，不覆盖其状态、executor 与 `finalDownloadUrl`。
+- 重启恢复：`savedCheckpoints` 现在随日志状态一起落盘；远端 HF 已有同尺寸文件时先比对
+  `Content-Length`，跳过重复下载与上传但仍把条目补进卡片；重试任务会清掉旧的 checkpoint
+  上传去重记录。
+- 前端训练卡片：HF 面板在训练中也展示「Colab 自动归档」与已归档 LoRA 数量/下拉下载；
+  只要有已归档 LoRA，运行中的卡片也会显示「下载 LoRA (HF)」直链；产物框显示最新已归档
+  checkpoint 文件名。
+- 回归测试：`test_colab_checkpoint_auto_archive_updates_training_card`、
+  `test_colab_checkpoint_archive_keeps_running_full_upload_state`。
+
 ### HF 归档写入完整训练配置的 model card
 
 - 此前上传 HF 只传产物（`loras/`、`samples/`、`states/`、`dataset/`），仓库页面上除了文件名

@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ldp import hf_backup as _hf_backup
 from ldp.fizgig import FizgigClient, FizgigError
@@ -47,6 +48,7 @@ def _reset_job_log_state(job_id: str) -> None:
         "next": 0,
         "lines": [],
         "lossHistory": [],
+        "savedCheckpoints": [],
         "stage": "",
         "speedText": "",
         "etaText": "",
@@ -57,6 +59,10 @@ def _reset_job_log_state(job_id: str) -> None:
     }
     with _DISPATCH_LOCK:
         _JOB_LOG_CACHE[job_id] = empty
+        for key in [item for item in _COLAB_CKPT_UPLOAD_DONE if item[0] == job_id]:
+            _COLAB_CKPT_UPLOAD_DONE.discard(key)
+        for key in [item for item in _COLAB_CKPT_UPLOAD_INFLIGHT if item[0] == job_id]:
+            _COLAB_CKPT_UPLOAD_INFLIGHT.discard(key)
     _persist_job_log_state(job_id, empty)
 
 
@@ -209,7 +215,26 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
     raw_lines = res.get("lines") or []
     next_cursor = int(res.get("next") or fetch_since)
     changed = False
+    # Fizgig's console log is shared across runs: a freshly dispatched job can
+    # still read the previous run's lines before its own `=== Fizgig run` header
+    # arrives. Drop everything before the newest header so a new job never
+    # inherits the old run's steps or [save] lines (which previously made the
+    # old LoRA's checkpoints get auto-uploaded under the new run's HF prefix).
+    last_header_idx = -1
+    for idx, item in enumerate(raw_lines):
+        if not isinstance(item, dict):
+            continue
+        raw_text = item.get("text")
+        if isinstance(raw_text, str) and raw_text.strip().startswith("=== Fizgig run,"):
+            last_header_idx = idx
+    if last_header_idx >= 0:
+        raw_lines = raw_lines[last_header_idx:]
     with _DISPATCH_LOCK:
+        if last_header_idx >= 0:
+            st["lines"] = []
+            st["savedCheckpoints"] = []
+            st["lossHistory"] = []
+            st["lastEpoch"] = 0
         buf: list[dict[str, Any]] = st["lines"]
         seen = {int(item.get("line") or 0) for item in buf}
         for item in raw_lines:
@@ -326,6 +351,120 @@ def _sync_job_loss_from_fizgig(
     _persist_job_log_state(job_id, st)
     return True
 
+_HF_CKPT_EPOCH_RE = re.compile(r"-(\d+)(?:\.safetensors)?$")
+
+
+def _hf_lora_sort_key(item: dict[str, Any]) -> tuple[int, int, str]:
+    name = str(item.get("name") or "")
+    match = _HF_CKPT_EPOCH_RE.search(name)
+    if name.endswith(".safetensors") and match is None:
+        return (1, 10**9, name)
+    return (0, int(match.group(1)) if match else 0, name)
+
+
+def _record_colab_checkpoint_hf_archive(
+    job_id: str,
+    *,
+    repo: str,
+    prefix: str,
+    filename: str,
+    repo_path: str,
+    size: int,
+) -> None:
+    """Expose a Colab-auto-archived checkpoint on the training card.
+
+    Colab runs push each freshly saved epoch checkpoint directly to Hugging
+    Face, but previously never updated ``training_jobs.hf_backup_json``. The
+    training card reads that column, so it stayed blank until the final upload.
+    Merging every verified checkpoint into the same payload shape lets the card
+    show and download newly archived LoRAs while training is still running.
+    """
+    clean_prefix = str(prefix or "").strip("/")
+    tree_subpath = f"{clean_prefix}/loras" if clean_prefix else "loras"
+    download_url = (
+        f"https://huggingface.co/{repo}/resolve/main/{quote(repo_path, safe='/')}"
+    )
+    repo_url = f"https://huggingface.co/{repo}/tree/main/{quote(tree_subpath, safe='/')}"
+    now_ms = int(time.time() * 1000)
+    with _DISPATCH_LOCK:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT hf_backup_json FROM training_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            if not row:
+                return
+            try:
+                current = json.loads(row["hf_backup_json"] or "{}")
+            except (TypeError, ValueError):
+                current = {}
+            if not isinstance(current, dict):
+                current = {}
+            merged = dict(current)
+            raw_files = merged.get("files")
+            files = (
+                [dict(item) for item in raw_files if isinstance(item, dict)]
+                if isinstance(raw_files, list)
+                else []
+            )
+            entry = {
+                "kind": "lora",
+                "name": filename,
+                "repoPath": repo_path,
+                "size": int(size or 0),
+                "downloadUrl": download_url,
+            }
+            for idx, item in enumerate(files):
+                if str(item.get("repoPath") or "") == repo_path or (
+                    item.get("kind") == "lora"
+                    and str(item.get("name") or "") == filename
+                ):
+                    files[idx] = {**item, **entry}
+                    break
+            else:
+                files.append(entry)
+
+            merged["repo"] = str(merged.get("repo") or repo)
+            merged["prefix"] = str(merged.get("prefix") or prefix)
+            merged["repoUrl"] = str(merged.get("repoUrl") or repo_url)
+            merged["files"] = files
+
+            current_state = str(current.get("state") or "").lower()
+            current_executor = str(current.get("executor") or "")
+            full_upload_owns_state = (
+                current_state == "running"
+                or current_executor in {"fizgig-host", "modal-cpu"}
+            )
+            if not full_upload_owns_state:
+                lora_files = sorted(
+                    (item for item in files if item.get("kind") == "lora"),
+                    key=_hf_lora_sort_key,
+                )
+                if len(lora_files) == len(files):
+                    merged["files"] = lora_files
+                latest = lora_files[-1] if lora_files else {}
+                merged.update(
+                    {
+                        "ok": True,
+                        "state": "done",
+                        "executor": "colab-auto",
+                        "finalDownloadUrl": str(latest.get("downloadUrl") or ""),
+                        "done": len(lora_files),
+                        "total": len(lora_files),
+                        "bytes": sum(int(item.get("size") or 0) for item in lora_files),
+                        "error": "",
+                    }
+                )
+            merged["updatedAt"] = now_ms
+            if merged == current:
+                return
+        from .training_dataset_zip import _update_job
+
+        _update_job(
+            job_id,
+            {"hf_backup_json": json.dumps(merged, ensure_ascii=False)},
+        )
+
+
 def _maybe_upload_colab_checkpoints_to_hf(
     job_id: str,
     server_id: str,
@@ -364,7 +503,16 @@ def _maybe_upload_colab_checkpoints_to_hf(
 
     st = _ensure_job_log_state(job_id)
     with _DISPATCH_LOCK:
-        candidates = list(st.get("savedCheckpoints") or [])
+        raw_candidates = list(st.get("savedCheckpoints") or [])
+    # Only checkpoints saved by THIS run. The log stream is shared with the
+    # previous run, so stale `[save]` lines can still sit in savedCheckpoints
+    # for a moment; without this filter the previous LoRA's checkpoints were
+    # uploaded under the new run's HF prefix.
+    def _belongs_to_run(path: str) -> bool:
+        name = Path(str(path)).name
+        return name == f"{lora_name}.safetensors" or name.startswith(f"{lora_name}-")
+
+    candidates = [p for p in raw_candidates if _belongs_to_run(p)]
     output_dir = str(run.get("output_dir") or "/content/fizgig/output_loras").strip().rstrip("/")
     if output_dir and lora_name and cur_epoch > 1:
         for ep in range(1, cur_epoch):
@@ -390,6 +538,23 @@ def _maybe_upload_colab_checkpoints_to_hf(
     )
     private = bool(hf_cfg.get("private", True))
 
+    def _mark_done(key: tuple[str, str]) -> None:
+        with _DISPATCH_LOCK:
+            _COLAB_CKPT_UPLOAD_DONE.add(key)
+
+    def _publish_archived(filename: str, repo_path: str, size: int) -> None:
+        try:
+            _record_colab_checkpoint_hf_archive(
+                job_id,
+                repo=resolved_repo,
+                prefix=resolved_prefix,
+                filename=filename,
+                repo_path=repo_path,
+                size=size,
+            )
+        except Exception:  # noqa: BLE001 - a card sync must never break uploads
+            pass
+
     def _worker() -> None:
         try:
             from huggingface_hub import HfApi
@@ -401,12 +566,33 @@ def _maybe_upload_colab_checkpoints_to_hf(
                 filename = Path(remote_path).name
                 repo_path = f"{resolved_prefix}/loras/{filename}"
                 try:
+                    existing_size = -1
+                    try:
+                        existing = api.get_paths_info(
+                            resolved_repo, [repo_path], repo_type="model"
+                        )
+                        if existing:
+                            existing_size = int(getattr(existing[0], "size", -1) or -1)
+                    except Exception:  # noqa: BLE001 - nothing landed yet
+                        existing_size = -1
                     with client.open_download(remote_path) as resp:
                         if resp.status_code == 404:
-                            with _DISPATCH_LOCK:
-                                _COLAB_CKPT_UPLOAD_DONE.add(key)
+                            _mark_done(key)
                             continue
                         resp.raise_for_status()
+                        declared_raw = None
+                        headers = getattr(resp, "headers", None)
+                        if headers is not None and hasattr(headers, "get"):
+                            declared_raw = headers.get("Content-Length")
+                        if (
+                            existing_size > 0
+                            and declared_raw is not None
+                            and str(declared_raw).isdigit()
+                            and int(declared_raw) == existing_size
+                        ):
+                            _mark_done(key)
+                            _publish_archived(filename, repo_path, existing_size)
+                            continue
                         with tempfile.TemporaryDirectory(prefix="lf-ckpt-") as tmpdir:
                             part_path = Path(tmpdir) / f"{filename}.part"
                             final_path = Path(tmpdir) / filename
@@ -419,24 +605,18 @@ def _maybe_upload_colab_checkpoints_to_hf(
                             if size <= 0:
                                 continue
                             part_path.rename(final_path)
-                            try:
-                                existing = api.get_paths_info(
-                                    resolved_repo, [repo_path], repo_type="model"
-                                )
-                                if existing and int(getattr(existing[0], "size", -1) or -1) == size:
-                                    with _DISPATCH_LOCK:
-                                        _COLAB_CKPT_UPLOAD_DONE.add(key)
-                                    continue
-                            except Exception:  # noqa: BLE001
-                                pass
+                            if existing_size > 0 and existing_size == size:
+                                _mark_done(key)
+                                _publish_archived(filename, repo_path, size)
+                                continue
                             api.upload_file(
                                 path_or_fileobj=str(final_path),
                                 path_in_repo=repo_path,
                                 repo_id=resolved_repo,
                                 repo_type="model",
                             )
-                    with _DISPATCH_LOCK:
-                        _COLAB_CKPT_UPLOAD_DONE.add(key)
+                    _mark_done(key)
+                    _publish_archived(filename, repo_path, size)
                     event_bus.publish(
                         "toast",
                         {"message": f"已自动备份检查点至 HF：{filename} → {resolved_repo}/{repo_path}"},

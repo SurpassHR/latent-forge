@@ -52,6 +52,8 @@ SERVER_SPECS = (
     ("modal", "modal.json"),
     ("comfyui", "comfyui.json"),
     ("caption", "caption.json"),
+    # No legacy colab.json exists; the seed below builds the node from defaults.
+    ("colab", "colab.json"),
 )
 
 # Placeholder node ids that ship in every fresh workspace DB. A real legacy
@@ -61,6 +63,7 @@ PLACEHOLDER_ID_BY_KIND = {
     "modal": "srv-modal-l40s",
     "comfyui": "srv-comfy-seedvr2",
     "caption": "srv-caption-joy",
+    "colab": "srv-colab",
 }
 
 # Datasets owned by a workspace other than decensor. The legacy queue is global
@@ -507,25 +510,170 @@ def collect_server_configs() -> list[dict[str, Any]]:
         if isinstance(instances, list) and instances:
             for idx, inst in enumerate(instances):
                 if isinstance(inst, dict):
-                    configs.append(_server_row(kind, idx, inst))
+                    configs.append(_server_row(kind, idx, inst, data))
         elif data.get("url") or data.get("base_url"):
-            configs.append(_server_row(kind, 0, data))
-        # ComfyUI keeps its endpoints in a separate list.
+            configs.append(_server_row(kind, 0, data, data))
+        # ComfyUI keeps its endpoints in a separate list; its knobs live at the
+        # top level of the same file, so pass the file through as well.
         endpoints = data.get("endpoints")
         if kind == "comfyui" and isinstance(endpoints, list):
             for idx, ep in enumerate(endpoints):
                 if isinstance(ep, dict):
-                    configs.append(_server_row(kind, idx, ep))
+                    configs.append(_server_row(kind, idx, ep, data))
+    # Colab keeps no legacy file at all (verified against data/, every workspace
+    # DB and the backups): seed the node from runtime defaults so the Colab
+    # service page is not an empty state.
+    if not any(c["kind"] == "colab" for c in configs):
+        configs.append(_server_row("colab", 0, {}, {"default": True}))
     return configs
 
 
-def _server_row(kind: str, idx: int, inst: dict[str, Any]) -> dict[str, Any]:
+GPU_LABELS = {
+    "l4": "L4 (24GB)",
+    "l40s": "L40S (48GB)",
+    "a10g": "A10G (24GB)",
+    "a100": "A100 (40GB)",
+    "a100-40gb": "A100 (40GB)",
+    "t4": "T4 (16GB)",
+}
+
+
+def _gpu_label(value: Any) -> str | None:
+    """Turn a bare legacy GPU id into the spec label the UI shows."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    low = text.lower()
+    for key, label in GPU_LABELS.items():
+        if low == key or low.startswith(f"{key} ") or low.startswith(f"{key}("):
+            return label
+    return text
+
+
+def _config_for(kind: str, inst: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild the ``servers.config_json`` body the services actually read.
+
+    The first restore only wrote URL + token, which left every node on defaults:
+    Modal lost its project dir / GPU / volume, ComfyUI lost max_short_edge and
+    the color-correction mode, Fizgig lost its launcher block. Each service
+    reads its own keys back out of ``config_json``, so the legacy instance must
+    be mapped onto them instead of being stashed under ``legacyIndex``.
+    """
+    cfg: dict[str, Any] = {}
+    if kind == "modal":
+        for key in (
+            "project_dir",
+            "app_file",
+            "cli_path",
+            "app_name",
+            "workspace_volume",
+            "profile",
+            "environment",
+            "gpu",
+        ):
+            val = inst.get(key)
+            if isinstance(val, str) and val.strip():
+                cfg[key] = val.strip()
+        for key in ("allowed_gpus",):
+            val = inst.get(key)
+            if isinstance(val, list) and val:
+                cfg[key] = [str(v) for v in val if str(v).strip()]
+        for key in (
+            "auto_gpu",
+            "prefetch_models",
+            "auto_proxy_token",
+            "auto_stop",
+        ):
+            if key in inst:
+                cfg[key] = bool(inst[key])
+        for key in (
+            "min_containers",
+            "scaledown_seconds",
+            "stop_grace_seconds",
+            "startup_timeout_seconds",
+        ):
+            val = inst.get(key)
+            if isinstance(val, (int, float)):
+                cfg[key] = int(val)
+    elif kind == "comfyui":
+        # ComfyUI keeps its knobs at the TOP level of the legacy file, not on the
+        # endpoint instance, so merge both.
+        for key in ("max_short_edge", "max_resolution", "workflow", "color_correction"):
+            if key in raw:
+                cfg[key] = raw[key]
+        for key in ("max_short_edge", "max_resolution", "workflow", "color_correction"):
+            if key in inst:
+                cfg[key] = inst[key]
+    elif kind == "fizgig":
+        launcher = inst.get("launcher")
+        if isinstance(launcher, dict) and launcher:
+            cfg["launcher"] = launcher
+        colab = raw.get("colab_fizgig")
+        if isinstance(colab, dict) and colab:
+            cfg["colab_fizgig"] = colab
+    elif kind == "colab":
+        # Colab nodes carry no URL: the runtime connects through the user's own
+        # Google account, so the config body below is everything the service
+        # reads. Values match colab_runtime's module constants; a real legacy
+        # config file (when one shows up) only overrides the keys it carries.
+        cfg = {
+            "cli_path": "",
+            "session_name": "latent-forge",
+            "accelerator": "T4",
+            "high_mem": False,
+            "auth_mode": "oauth2",
+            "idle_timeout_minutes": 60,
+            "startup_timeout_seconds": 300,
+            "local_port": 18082,
+            "remote_port": 8081,
+            "drive_mount": False,
+            "drive_cache_dir": "/content/drive/MyDrive/fizgig_cache",
+            "model_families": "moss_image,krea2",
+            "prefetch_models": False,
+            "ssh_identity": "",
+            "auto_stop_after_train": True,
+            "modal_project_dir": "",
+        }
+        for key in ("cli_path", "session_name", "ssh_identity", "accelerator",
+                    "auth_mode", "drive_cache_dir", "model_families",
+                    "modal_project_dir"):
+            val = inst.get(key)
+            if isinstance(val, str) and val.strip():
+                cfg[key] = val.strip()
+        for key in ("high_mem", "drive_mount", "prefetch_models", "auto_stop_after_train"):
+            if key in inst:
+                cfg[key] = bool(inst[key])
+        for key in ("idle_timeout_minutes", "startup_timeout_seconds",
+                    "local_port", "remote_port"):
+            val = inst.get(key)
+            if isinstance(val, (int, float)):
+                cfg[key] = int(val)
+    elif kind == "caption":
+        for section in ("local", "openai"):
+            val = inst.get(section)
+            if isinstance(val, dict) and val:
+                cfg[section] = val
+        if "backend" in inst:
+            cfg["backend"] = str(inst["backend"])
+        model = inst.get("model") or (inst.get("openai") or {}).get("model")
+        if isinstance(model, str) and model.strip():
+            cfg["model"] = model.strip()
+    return cfg
+
+
+def _server_row(kind: str, idx: int, inst: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
     url = str(inst.get("url") or inst.get("base_url") or "").strip()
     name = str(inst.get("name") or "").strip() or f"{kind} {idx}"
+    if kind == "colab" and idx == 0 and not inst:
+        name = "colab"
     gpu = str(inst.get("gpu") or inst.get("default_gpu") or "") or None
     secret = inst.get("proxy_token") or inst.get("api_key") or inst.get("token") or ""
     password = inst.get("password") or ""
-    launcher = inst.get("launcher") if isinstance(inst.get("launcher"), dict) else {}
+    cfg = _config_for(kind, inst, raw if isinstance(raw, dict) else {})
+    if kind == "modal":
+        # The node's own GPU column feeds the resolve/gpu picker, so keep a real
+        # spec label instead of the bare legacy id or an empty value.
+        gpu = _gpu_label(gpu or cfg.get("gpu") or (raw or {}).get("gpu"))
     return {
         "kind": kind,
         "name": name,
@@ -534,14 +682,50 @@ def _server_row(kind: str, idx: int, inst: dict[str, Any]) -> dict[str, Any]:
         "auto_stop_idle": 0 if kind == "fizgig" else 1,
         "token": str(secret or ""),
         "password": str(password or ""),
-        # Keep the whole legacy instance so nothing (launcher, project dir,
-        # backend choice, model) is lost by the import.
+        # The whole legacy instance stays as provenance next to the mapped keys.
         "config_json": json.dumps(
-            {"launcher": launcher, "legacyKind": kind, "legacyIndex": idx},
+            {
+                **cfg,
+                "legacyKind": kind,
+                "legacyIndex": idx,
+                "legacyInstance": inst,
+            },
             ensure_ascii=False,
         ),
         "model_name": None,
     }
+
+
+def _node_is_current(row: sqlite3.Row, chosen: dict[str, Any]) -> bool:
+    """True when a node already carries this config (endpoint + config body)."""
+    stored_url = str(row["url"] or "")
+    wanted_url = str(chosen.get("url") or "") or stored_url
+    if stored_url != wanted_url:
+        return False
+    try:
+        stored = json.loads(str(row["config_json"] or "{}"))
+    except ValueError:
+        return False
+    try:
+        wanted = json.loads(str(chosen.get("config_json") or "{}"))
+    except ValueError:
+        return False
+    if not isinstance(stored, dict) or not isinstance(wanted, dict):
+        return False
+    # Compare only the mapped keys; the provenance fields are always rewritten.
+    def mapped(cfg: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in cfg.items() if not k.startswith("legacy")}
+
+    if mapped(stored) != mapped(wanted):
+        return False
+    # The node's gpu column is compared too: a bare legacy id ("L4") must be
+    # upgraded to its spec label even though the config body already matches.
+    # Nodes with no legacy GPU information (Fizgig, ComfyUI, caption) keep
+    # whatever the user set in the UI, so an empty legacy value never clears it.
+    label = _gpu_label(wanted.get("gpu"))
+    if not label:
+        return True
+    return str(row["gpu"] or "") == label
 
 
 def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
@@ -563,13 +747,15 @@ def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
             if chosen is None:
                 report["skipped"] += 1
                 continue
-            if row is not None and str(row["url"] or "") == chosen["url"]:
-                # Already restored by an earlier run.
+            if row is not None and _node_is_current(row, chosen):
+                # Already restored by an earlier run (same endpoint AND same config).
                 report["skipped"] += 1
                 continue
             if row is None:
                 report["inserted"] += 1
-                new_id = f"srv-{kind}"
+                # Keep the id in sync with the placeholder map so repeat runs
+                # find the node instead of colliding on the primary key.
+                new_id = target_id or f"srv-{kind}"
                 print(f"  server + {new_id} <- {chosen['name']} | {chosen['url']}")
                 if dry_run:
                     continue
@@ -590,8 +776,8 @@ def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
                         chosen["auto_stop_idle"],
                         1 if chosen["token"] else 0,
                         chosen["token"] or None,
-                        1 if chosen["password"] else 0,
                         chosen["password"] or None,
+                        1 if chosen["password"] else 0,
                         chosen["config_json"],
                         None,
                         int(time.time() * 1000),
@@ -599,9 +785,13 @@ def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
                 )
                 continue
             report["updated"] += 1
+            # A URL-less config (Modal project dir, caption backend) configures
+            # the node without replacing the endpoint it already had.
+            new_url = chosen["url"] or str(row["url"] or "")
             print(
-                f"  server {target_id} <- {kind} | {chosen['name']} | {chosen['url']}"
+                f"  server {target_id} <- {kind} | {chosen['name']} | {new_url}"
                 + (" | token yes" if chosen["token"] else "")
+                + (" | config yes" if chosen["config_json"] not in ("", "{}") else "")
             )
             if dry_run:
                 continue
@@ -615,8 +805,8 @@ def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
                 """,
                 (
                     chosen["name"],
-                    chosen["url"],
-                    chosen["gpu"],
+                    new_url,
+                    chosen["gpu"] or row["gpu"],
                     chosen["auto_stop_idle"],
                     1 if chosen["token"] else 0,
                     chosen["token"] or None,
@@ -635,10 +825,15 @@ def restore_servers(db_file: Path, dry_run: bool) -> dict[str, int]:
 
 def _choose_active_instance(kind: str) -> dict[str, Any] | None:
     """Pick the instance the legacy config points at as active."""
-    for _k, filename in SERVER_SPECS:
-        if filename is None:
-            continue
-    candidates = [c for c in collect_server_configs() if c["kind"] == kind and c["url"]]
+    # Modal/caption nodes are configured by project dir / backend, not URL, so a
+    # URL-less instance is still a valid choice for them. Colab is the same: a
+    # node with no URL is a fully-formed node.
+    urlless_ok = kind in {"modal", "caption", "colab"}
+    candidates = [
+        c
+        for c in collect_server_configs()
+        if c["kind"] == kind and (c["url"] or urlless_ok)
+    ]
     if not candidates:
         return None
     if len(candidates) == 1:

@@ -26,6 +26,17 @@
 - 修复旧队列 `hf_backup.files` 存成**数字**（旁边是 `paths`）导致训练队列整页白屏：
   恢复脚本 `_normalize_hf_backup()` 按路径重建 `{kind,name,repoPath,size,downloadUrl}`
   数组（重复运行会修复旧行），前端新增 `hfBackupFiles()` 只在真数组时返回。
+- 找回**服务节点的真实配置体**：首次恢复只写入 URL/token，`servers.config_json` 停在默认值，
+  Modal 丢失项目目录/GPU/卷，ComfyUI 丢失 max_short_edge 与颜色校正，Fizgig 丢失启动器。
+  恢复脚本 `_config_for()` 按各服务实际读取的键映射旧实例
+  （Modal → project_dir/app_file/gpu L4/volume，ComfyUI → max_short_edge 1536/wavelet 等顶层键，
+  Fizgig → launcher/colab_fizgig，Caption → backend openai + deepseek-v4.1-flash），
+  Modal 的裸 GPU id 升级为规格标签（L4 → L4 (24GB)）；`_node_is_current()` 按映射键+GPU 标签
+  幂等判断，重复运行只补差异。
+- **Colab 配置确认不可恢复**：`data/` 无 colab.json、10 个工作区库 0 行 colab、备份中也无，
+  CHANGELOG 从未提及；恢复脚本按 `colab_runtime` 默认值（session `latent-forge`、T4、oauth2、
+  端口 18082/8081）为全部工作区补种 `srv-colab` 节点，服务在线页不再是空状态，
+  后续用户在 UI 里改过的值优先于默认值。
 
 - 训练队列为**全局层级**：`training_service.list_jobs(all_workspaces=True)` 合并每个工作区的
   `training_jobs`（只读、跳过坏库），`/api/training/jobs` 默认 `scope=all`（`scope=workspace`

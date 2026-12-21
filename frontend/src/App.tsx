@@ -144,6 +144,55 @@ export function App() {
   } | null>(null);
   const [comparingBusy, setComparingBusy] = useState(false);
 
+  const internalClipboard = useRef<{ ids: string[]; mode: 'copy' | 'cut' } | null>(null);
+  const undoStackRef = useRef<Array<() => void>>([]);
+  // [FIX] Latest store snapshot for the capture-phase select-all handler, so
+  // the listener never depends on a stale closure.
+  const storeRef = useRef(store);
+  storeRef.current = store;
+
+  // [FIX] Register select-all in the CAPTURE phase. HMR/double-mount leftovers
+  // can leave stale bubble-phase keydown listeners that call preventDefault
+  // before the live handler ever runs; a capture-phase listener on window
+  // runs before every bubble listener, so the shortcut can no longer be
+  // swallowed by a stale sibling.
+  useEffect(() => {
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod || e.key.toLowerCase() !== 'a') return;
+      const current = storeRef.current;
+      const route = current.route;
+      if (route !== 'library' && route !== 'collection') return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl?.closest?.('.flow-modal-card')) return;
+      if (
+        (isEditableElement(e.target) || isEditableElement(document.activeElement)) &&
+        document.activeElement === e.target
+      ) {
+        // A focused text field keeps its native select-text behavior.
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const allIds = Array.from(
+        new Set([
+          ...current.visibleCollections.map((c) => c.id),
+          ...current.activeCollectionPairs.flatMap((p) => [p.startAsset.id, p.endAsset.id]),
+          // Library root shows only collection cards; selecting every asset
+          // buried inside collections flooded the prompt composer. Select the
+          // visible cards only; opening a collection still selects its assets.
+          ...(route === 'collection'
+            ? current.visibleAssets.map((a) => a.id)
+            : []),
+        ])
+      );
+      current.syncSelectionAndAttachments(allIds);
+    };
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    return () => window.removeEventListener('keydown', onKeyDownCapture, true);
+  }, []);
+
   const hasOpenModal = Boolean(
     renameTarget ||
       pendingCreateCollection ||
@@ -188,11 +237,72 @@ export function App() {
       }
       if (assetIds.length > 0) store.trashAssets(assetIds);
       collectionIds.forEach((collectionId) => store.trashCollection(collectionId));
+      undoStackRef.current.push(() => {
+        if (assetIds.length > 0) store.restoreAssets(assetIds);
+        collectionIds.forEach((cid) => store.restoreCollection(cid));
+      });
     },
     [blockMergedMutation, isActiveMergedReadOnly, store]
   );
 
-  // Keyboard shortcuts (Escape, Cmd/Ctrl+A, Backspace/Delete, macOS Ctrl+V image paste fallback)
+  // Collection ids and asset ids need different destination semantics: a
+  // collection is reparented, an asset is moved/copied into a collection.
+  // Paste handler shared by Cmd/Ctrl+V and the selection action bar.
+  // `target` picks the destination: the internal clipboard target is the
+  // current collection (or root library when none is open).
+  const pasteSelection = useCallback(
+    (
+      target: 'clipboard' | 'collection' | 'root' = 'clipboard'
+    ) => {
+      const targetParentId = target === 'root' ? null : store.activeCollectionId || null;
+      const clip = internalClipboard.current;
+      if (!clip || clip.ids.length === 0) return false;
+      const { assetIds, collectionIds } = partitionSelection(
+        clip.ids,
+        store.allActiveAssets,
+        store.collections
+      );
+      if (assetIds.length === 0 && collectionIds.length === 0) return false;
+      const mode = clip.mode === 'copy' ? 'copy' : 'move';
+      if (assetIds.length > 0) {
+        if (mode === 'copy') void store.copyAssetsToCollection(assetIds, targetParentId);
+        else store.moveAssetsToCollection(assetIds, targetParentId);
+      }
+      if (collectionIds.length > 0) {
+        // A collection has no copy semantics: copying one only reparents it.
+        if (mode === 'copy' && target === 'clipboard') {
+          const targetName =
+            targetParentId === null
+              ? '根目录库'
+              : store.collections.find((c) => c.id === targetParentId)?.name || '集合';
+          store.showToast(
+            `集合暂无副本语义，${collectionIds.length} 个集合已移动到“${targetName}”`
+          );
+        }
+        void store.moveCollectionsToParent(collectionIds, targetParentId);
+      }
+      if (target === 'clipboard') internalClipboard.current = null;
+      return true;
+    },
+    [store]
+  );
+
+  // Reparent collections straight from the selection action bar. Merged
+  // datasets are read-only views, so refuse them like drag-and-drop does.
+  const moveCollectionsToSelection = useCallback(
+    (collectionIds: string[], targetParentId: string | null = store.activeCollectionId || null) => {
+      if (collectionIds.length === 0) return;
+      if (isActiveMergedReadOnly) {
+        blockMergedMutation('移动集合');
+        return;
+      }
+      void store.moveCollectionsToParent(collectionIds, targetParentId);
+    },
+    [blockMergedMutation, isActiveMergedReadOnly, store]
+  );
+
+
+  // Keyboard shortcuts (Escape, Cmd/Ctrl+Z, C/X/V, Backspace/Delete, paste)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -283,49 +393,67 @@ export function App() {
 
       if (isEditingText) return;
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
-        if (store.route === 'library' || store.route === 'collection') {
+      // Modifier-key shortcuts work even inside text fields when the field
+      // is not the active element, and always work outside text fields.
+      const mod = e.metaKey || e.ctrlKey;
+      if (isEditingText && !mod) return;
+
+      // Modal cards stop pointer/click propagation; if focus is still inside
+      // one (its input auto-focus failed), skip global shortcuts so the modal
+      // keeps ownership instead of the app swallowing them silently.
+      const activeEl = document.activeElement as HTMLElement | null;
+      const modalOwner = activeEl?.closest?.('.flow-modal-card') ?? null;
+      if (modalOwner) return;
+
+      if (mod && e.key.toLowerCase() === 'a') {
+        // Handled by the capture-phase select-all effect above.
+        return;
+      } else if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        const undoFn = undoStackRef.current.pop();
+        if (undoFn) {
+          undoFn();
+          store.showToast('已撤销');
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        if (store.selectedIds.length > 0) {
           e.preventDefault();
-          const allSelectable = Array.from(
-            new Set([
-              ...store.activeCollectionPairs.flatMap((p) => [p.startAsset.id, p.endAsset.id]),
-              ...store.visibleAssets.map((a) => a.id),
-            ])
-          );
-          store.syncSelectionAndAttachments(allSelectable);
+          internalClipboard.current = { ids: [...store.selectedIds], mode: 'copy' };
+          store.showToast(`已复制 ${store.selectedIds.length} 项`);
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x') {
+        if (store.selectedIds.length > 0) {
+          e.preventDefault();
+          internalClipboard.current = { ids: [...store.selectedIds], mode: 'cut' };
+          store.showToast(`已剪切 ${store.selectedIds.length} 项`);
         }
       } else if (
         canPasteToWorkspace &&
-        e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
         e.key.toLowerCase() === 'v' &&
-        /mac/i.test(navigator.platform || navigator.userAgent) &&
-        typeof navigator.clipboard?.read === 'function'
+        mod
       ) {
+        if (pasteSelection('clipboard')) return;
         e.preventDefault();
-        navigator.clipboard
-          .read()
-          .then(async (items) => {
-            const stamp = formatPasteStamp();
-            const files: File[] = [];
-            for (const item of items) {
-              const imgMime = item.types.find((t) => t.startsWith('image/'));
-              if (!imgMime) continue;
-              const blob = await item.getType(imgMime);
-              const ext = extensionForMime(imgMime);
-              const rawFile = new File([blob], `image.${ext}`, { type: imgMime });
-              files.push(normalizePastedImageFile(rawFile, files.length, stamp));
-            }
-            if (files.length > 0) {
-              await store.addUploadedFiles(files);
-            }
-          })
-          .catch((err) => {
-            if (err?.name === 'NotAllowedError') {
-              store.showToast('未授予剪贴板读取权限，macOS 请尝试 Cmd+V 粘贴');
-            }
-          });
+        if (typeof navigator.clipboard?.read === 'function') {
+          navigator.clipboard
+            .read()
+            .then(async (items) => {
+              const stamp = formatPasteStamp();
+              const files: File[] = [];
+              for (const item of items) {
+                const imgMime = item.types.find((t) => t.startsWith('image/'));
+                if (!imgMime) continue;
+                const blob = await item.getType(imgMime);
+                const ext = extensionForMime(imgMime);
+                const rawFile = new File([blob], `image.${ext}`, { type: imgMime });
+                files.push(normalizePastedImageFile(rawFile, files.length, stamp));
+              }
+              if (files.length > 0) {
+                await store.addUploadedFiles(files);
+              }
+            })
+            .catch(() => {});
+        }
       } else if (
         (e.key === 'Backspace' || e.key === 'Delete') &&
         store.selectedIds.length > 0 &&
@@ -346,6 +474,7 @@ export function App() {
     datasetConfigColId,
     mergeModal,
     pendingCreateCollection,
+    pasteSelection,
     pushTrainTarget,
     renameTarget,
     store,
@@ -907,46 +1036,79 @@ export function App() {
               />
 
               {(() => {
-                const selectedAssetIds = store.selectedIds.filter((id) =>
-                  store.allActiveAssets.some((a) => a.id === id)
+                const { assetIds, collectionIds } = partitionSelection(
+                  store.selectedIds,
+                  store.allActiveAssets,
+                  store.collections
                 );
-                if (selectedAssetIds.length === 0) return null;
+                if (assetIds.length === 0 && collectionIds.length === 0) return null;
+                const total = assetIds.length + collectionIds.length;
                 return (
                   <div
                     className="selection-action-bar"
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     <span className="selection-action-count">
-                      已选 {selectedAssetIds.length} 项素材
+                      {assetIds.length > 0 && collectionIds.length > 0
+                        ? `已选 ${total} 项（${assetIds.length} 素材 · ${collectionIds.length} 集合）`
+                        : assetIds.length > 0
+                          ? `已选 ${assetIds.length} 项素材`
+                          : `已选 ${collectionIds.length} 个集合`}
                     </span>
                     <div className="selection-action-btns">
-                      <button
-                        type="button"
-                        className="pairing-btn"
-                        onClick={() =>
-                          setTransferModal({ kind: 'assets', assetIds: selectedAssetIds })
-                        }
-                      >
-                        <MaterialIcon
-                          name="drive_file_move"
-                          size={15}
-                          style={{ color: '#a8c7fa' }}
-                        />
-                        <span>加入 / 移动到集合…</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="pairing-btn"
-                        onClick={() =>
-                          setPendingCreateCollection({
-                            kind: 'fromSelection',
-                            assetIds: [...store.selectedIds],
-                          })
-                        }
-                      >
-                        <MaterialIcon name="create_new_folder" size={15} />
-                        <span>新建集合</span>
-                      </button>
+                      {assetIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="pairing-btn"
+                          onClick={() =>
+                            setTransferModal({ kind: 'assets', assetIds: [...assetIds] })
+                          }
+                        >
+                          <MaterialIcon
+                            name="drive_file_move"
+                            size={15}
+                            style={{ color: '#a8c7fa' }}
+                          />
+                          <span>加入 / 移动到集合…</span>
+                        </button>
+                      )}
+                      {collectionIds.length > 0 && (
+                        <>
+                          {store.route === 'collection' && (
+                            <button
+                              type="button"
+                              className="pairing-btn"
+                              onClick={() => moveCollectionsToSelection(collectionIds)}
+                            >
+                              <MaterialIcon name="drive_file_move" size={15} />
+                              <span>移到当前集合</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="pairing-btn"
+                            onClick={() => moveCollectionsToSelection(collectionIds, null)}
+                          >
+                            <MaterialIcon name="drive_folder_upload" size={15} />
+                            <span>移到根目录</span>
+                          </button>
+                        </>
+                      )}
+                      {assetIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="pairing-btn"
+                          onClick={() =>
+                            setPendingCreateCollection({
+                              kind: 'fromSelection',
+                              assetIds: [...assetIds],
+                            })
+                          }
+                        >
+                          <MaterialIcon name="create_new_folder" size={15} />
+                          <span>新建集合</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="pairing-btn"

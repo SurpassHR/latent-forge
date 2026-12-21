@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DEFAULT_AGENT_CONFIG,
   DEFAULT_APP_SETTINGS,
@@ -254,81 +254,372 @@ function upsertById<T extends { id: string }>(list: T[], item: T, prepend = fals
   return prepend ? [item, ...list] : [...list, item];
 }
 
+// ---------------------------------------------------------------------------
+// Module-level singleton store.
+//
+// useFlowStore used to keep every piece of state inside the hook, so each
+// mounted App component got its own independent copy. Vite HMR (and StrictMode
+// double-mounting) left several stale hook instances alive in one document:
+// workspace hydration wrote 460 assets into one instance while the rendered
+// UI and the global keyboard handler read/wrote another, which is why
+// Cmd/Ctrl+A appeared dead in some browser tabs. State and refs now live here
+// once per module, and every hook mount subscribes to the same store.
+// ---------------------------------------------------------------------------
+interface FlowStoreState {
+  version: number;
+  subs: Set<() => void>;
+  projectTitle: string;
+  projectCoverId: string | null;
+  assets: MediaAsset[];
+  collections: CollectionItem[];
+  i2iPairs: I2IPairRef[];
+  annotationDatasets: Record<string, AnnotationDatasetDetail>;
+  annotationSummaries: Record<string, AnnotationDatasetSummary>;
+  appSettings: AppSettings;
+  promptSettings: PromptSettings;
+  agentConfig: AgentConfig;
+  servers: ServerInstance[];
+  trainingJobs: TrainingJob[];
+  remoteActiveRuns: RemoteTrainingRun[];
+  remoteHistoryRuns: RemoteTrainingHistoryRun[];
+  remoteTrainingLoading: boolean;
+  upscaleJob: UpscaleJobState | null;
+  agentSessions: AgentSession[];
+  activeAgentSessionId: string;
+  route: ActiveRoute;
+  activeCollectionId: string | null;
+  activePairingCollectionId: string | null;
+  pairingRefreshTick: number;
+  editingAssetId: string | null;
+  editorSubMode: EditorSubMode;
+  sidebarCollapsed: boolean;
+  libraryTreeExpanded: boolean;
+  libraryTreeHeight: number;
+  sidebarOrder: SidebarNavItemId[];
+  filterTab: FilterTab;
+  searchOpen: boolean;
+  searchQuery: string;
+  advancedFilters: AdvancedFilters;
+  selectedIds: string[];
+  promptText: string;
+  promptAttachments: string[];
+  startFrameId: string | null;
+  endFrameId: string | null;
+  toasts: ToastItem[];
+  hydratedRef: { current: boolean };
+  navStateRef: { current: StoredNavState };
+  lastRemoteFetchAtRef: { current: number };
+  remoteFetchInFlightRef: { current: Promise<void> | null };
+  upscaleActiveRef: { current: boolean };
+  hasActiveLocalTrainingRef: { current: boolean };
+}
+
+function createStoreState(): FlowStoreState {
+  const initialNav = readStoredNavState();
+  return {
+    version: 0,
+    subs: new Set(),
+    projectTitle: 'Latent Forge 工作区',
+    projectCoverId: null,
+    assets: [],
+    collections: [],
+    i2iPairs: [],
+    annotationDatasets: {},
+    annotationSummaries: {},
+    appSettings: DEFAULT_APP_SETTINGS,
+    promptSettings: DEFAULT_PROMPT_SETTINGS,
+    agentConfig: DEFAULT_AGENT_CONFIG,
+    servers: INITIAL_SERVERS,
+    trainingJobs: [],
+    remoteActiveRuns: [],
+    remoteHistoryRuns: [],
+    remoteTrainingLoading: false,
+    upscaleJob: null,
+    agentSessions: INITIAL_AGENT_SESSIONS,
+    activeAgentSessionId: INITIAL_AGENT_SESSIONS[0]?.id || 'ses-default-1',
+    route: initialNav.route,
+    activeCollectionId: initialNav.activeCollectionId,
+    activePairingCollectionId: initialNav.activePairingCollectionId,
+    pairingRefreshTick: 0,
+    editingAssetId: initialNav.editingAssetId,
+    editorSubMode: initialNav.editorSubMode,
+    sidebarCollapsed: false,
+    libraryTreeExpanded: true,
+    libraryTreeHeight: 250,
+    sidebarOrder: DEFAULT_SIDEBAR_ORDER,
+    filterTab: 'all',
+    searchOpen: false,
+    searchQuery: '',
+    advancedFilters: DEFAULT_FILTERS,
+    selectedIds: [],
+    promptText: '',
+    promptAttachments: [],
+    startFrameId: null,
+    endFrameId: null,
+    toasts: [],
+    hydratedRef: { current: false },
+    navStateRef: { current: initialNav },
+    lastRemoteFetchAtRef: { current: 0 },
+    remoteFetchInFlightRef: { current: null },
+    upscaleActiveRef: { current: false },
+    hasActiveLocalTrainingRef: { current: false },
+  };
+}
+
+let singletonStore: FlowStoreState | null = null;
+
+function getSingleton(): FlowStoreState {
+  if (!singletonStore) singletonStore = createStoreState();
+  return singletonStore;
+}
+
+function setField<K extends keyof FlowStoreState>(
+  key: K,
+  value: FlowStoreState[K] | ((prev: FlowStoreState[K]) => FlowStoreState[K])
+): void {
+  const S = getSingleton();
+  const prev = S[key];
+  const next =
+    typeof value === 'function'
+      ? (value as (p: FlowStoreState[K]) => FlowStoreState[K])(prev)
+      : value;
+  if (next === prev) return;
+  (S as unknown as Record<string, unknown>)[key as string] = next;
+  S.version += 1;
+  for (const cb of [...S.subs]) cb();
+}
+
 export function useFlowStore() {
-  const [projectTitle, setProjectTitleState] = useState('Latent Forge 工作区');
-  const [projectCoverId, setProjectCoverIdState] = useState<string | null>(null);
-  const [assets, setAssets] = useState<MediaAsset[]>([]);
-  const [collections, setCollections] = useState<CollectionItem[]>([]);
-  const [i2iPairs, setI2IPairs] = useState<I2IPairRef[]>([]);
-  const [annotationDatasets, setAnnotationDatasets] = useState<
-    Record<string, AnnotationDatasetDetail>
-  >({});
-  const [annotationSummaries, setAnnotationSummaries] = useState<
-    Record<string, AnnotationDatasetSummary>
-  >({});
-  const [appSettings, setAppSettingsState] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
-  const [promptSettings, setPromptSettingsState] = useState<PromptSettings>(DEFAULT_PROMPT_SETTINGS);
-  const [agentConfig, setAgentConfigState] = useState<AgentConfig>(DEFAULT_AGENT_CONFIG);
-  const [servers, setServers] = useState<ServerInstance[]>(INITIAL_SERVERS);
-  const [trainingJobs, setTrainingJobs] = useState<TrainingJob[]>([]);
-  const [remoteActiveRuns, setRemoteActiveRuns] = useState<RemoteTrainingRun[]>([]);
-  const [remoteHistoryRuns, setRemoteHistoryRuns] = useState<RemoteTrainingHistoryRun[]>([]);
-  const [remoteTrainingLoading, setRemoteTrainingLoading] = useState(false);
-  const lastRemoteFetchAtRef = useRef(0);
-  const remoteFetchInFlightRef = useRef<Promise<void> | null>(null);
-  const [upscaleJob, setUpscaleJob] = useState<UpscaleJobState | null>(null);
-  const upscaleActiveRef = useRef(false);
-  const [agentSessions, setAgentSessions] = useState<AgentSession[]>(INITIAL_AGENT_SESSIONS);
-  const [activeAgentSessionId, setActiveAgentSessionId] = useState<string>(
-    INITIAL_AGENT_SESSIONS[0]?.id || 'ses-default-1'
+  // ---- module-level singleton store -------------------------------------
+  // Vite HMR (and any future double-mount) used to create several independent
+  // hook instances per document: hydration wrote assets into one instance
+  // while the rendered UI (and keyboard handlers) read another, so Cmd/Ctrl+A
+  // selected into a store nobody was displaying. Keeping state, refs and the
+  // hydrate/SSE effect in module scope makes every mount share one store.
+  const S = getSingleton();
+  useSyncExternalStore(
+    (cb) => {
+      S.subs.add(cb);
+      return () => S.subs.delete(cb);
+    },
+    () => S.version,
+    () => S.version
   );
 
-  // Navigation & UI state (persisted across reloads)
-  const initialNav = useMemo(() => readStoredNavState(), []);
-  const [route, setRoute] = useState<ActiveRoute>(initialNav.route);
-  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(
-    initialNav.activeCollectionId
+  const {
+    projectTitle,
+    projectCoverId,
+    assets,
+    collections,
+    i2iPairs,
+    annotationDatasets,
+    annotationSummaries,
+    appSettings,
+    promptSettings,
+    agentConfig,
+    servers,
+    trainingJobs,
+    remoteActiveRuns,
+    remoteHistoryRuns,
+    remoteTrainingLoading,
+    upscaleJob,
+    agentSessions,
+    activeAgentSessionId,
+    route,
+    activeCollectionId,
+    activePairingCollectionId,
+    pairingRefreshTick,
+    editingAssetId,
+    editorSubMode,
+    sidebarCollapsed,
+    libraryTreeExpanded,
+    libraryTreeHeight,
+    sidebarOrder,
+    filterTab,
+    searchOpen,
+    searchQuery,
+    advancedFilters,
+    selectedIds,
+    promptText,
+    promptAttachments,
+    startFrameId,
+    endFrameId,
+    toasts,
+    hydratedRef,
+    navStateRef,
+    lastRemoteFetchAtRef,
+    remoteFetchInFlightRef,
+    upscaleActiveRef,
+    hasActiveLocalTrainingRef,
+  } = S;
+
+  // ---- singleton state field accessors (shared across all mounts) -------
+  const setProjectTitleState = useCallback(
+    (v: string | ((prev: string) => string)) => setField('projectTitle', v),
+    [S]
   );
-  const [activePairingCollectionId, setActivePairingCollectionId] = useState<string | null>(
-    initialNav.activePairingCollectionId
+  const setProjectCoverIdState = useCallback(
+    (v: string | null | ((prev: string | null) => string | null)) => setField('projectCoverId', v),
+    [S]
   );
-  const [pairingRefreshTick, setPairingRefreshTick] = useState(0);
-  const [editingAssetId, setEditingAssetId] = useState<string | null>(initialNav.editingAssetId);
-  const [editorSubMode, setEditorSubMode] = useState<EditorSubMode>(initialNav.editorSubMode);
-  const navStateRef = useRef<StoredNavState>(initialNav);
-
-  useEffect(() => {
-    const next: StoredNavState = {
-      route,
-      activeCollectionId,
-      activePairingCollectionId,
-      editingAssetId,
-      editorSubMode,
-    };
-    navStateRef.current = next;
-    writeStoredNavState(next);
-  }, [route, activeCollectionId, activePairingCollectionId, editingAssetId, editorSubMode]);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [libraryTreeExpanded, setLibraryTreeExpanded] = useState(true);
-  const [libraryTreeHeight, setLibraryTreeHeight] = useState(250);
-  const [sidebarOrder, setSidebarOrderState] = useState<SidebarNavItemId[]>(DEFAULT_SIDEBAR_ORDER);
-
-  // Filters & search
-  const [filterTab, setFilterTab] = useState<FilterTab>('all');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [advancedFilters, setAdvancedFilters] = useState<AdvancedFilters>(DEFAULT_FILTERS);
-
-  // Selection & Prompt state
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [promptText, setPromptText] = useState('');
-  const [promptAttachments, setPromptAttachments] = useState<string[]>([]);
-  const [startFrameId, setStartFrameId] = useState<string | null>(null);
-  const [endFrameId, setEndFrameId] = useState<string | null>(null);
-
-  // Toasts
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const hydratedRef = useRef(false);
+  const setAssets = useCallback(
+    (v: MediaAsset[] | ((prev: MediaAsset[]) => MediaAsset[])) => setField('assets', v),
+    [S]
+  );
+  const setCollections = useCallback(
+    (v: CollectionItem[] | ((prev: CollectionItem[]) => CollectionItem[])) =>
+      setField('collections', v),
+    [S]
+  );
+  const setI2IPairs = useCallback(
+    (v: I2IPairRef[] | ((prev: I2IPairRef[]) => I2IPairRef[])) => setField('i2iPairs', v),
+    [S]
+  );
+  const setAnnotationDatasets = useCallback(
+    (v: Record<string, AnnotationDatasetDetail> | ((prev: Record<string, AnnotationDatasetDetail>) => Record<string, AnnotationDatasetDetail>)) =>
+      setField('annotationDatasets', v),
+    [S]
+  );
+  const setAnnotationSummaries = useCallback(
+    (v: Record<string, AnnotationDatasetSummary> | ((prev: Record<string, AnnotationDatasetSummary>) => Record<string, AnnotationDatasetSummary>)) =>
+      setField('annotationSummaries', v),
+    [S]
+  );
+  const setAppSettingsState = useCallback(
+    (v: AppSettings | ((prev: AppSettings) => AppSettings)) => setField('appSettings', v),
+    [S]
+  );
+  const setPromptSettingsState = useCallback(
+    (v: PromptSettings | ((prev: PromptSettings) => PromptSettings)) => setField('promptSettings', v),
+    [S]
+  );
+  const setAgentConfigState = useCallback(
+    (v: AgentConfig | ((prev: AgentConfig) => AgentConfig)) => setField('agentConfig', v),
+    [S]
+  );
+  const setServers = useCallback(
+    (v: ServerInstance[] | ((prev: ServerInstance[]) => ServerInstance[])) => setField('servers', v),
+    [S]
+  );
+  const setTrainingJobs = useCallback(
+    (v: TrainingJob[] | ((prev: TrainingJob[]) => TrainingJob[])) => setField('trainingJobs', v),
+    [S]
+  );
+  const setRemoteActiveRuns = useCallback(
+    (v: RemoteTrainingRun[] | ((prev: RemoteTrainingRun[]) => RemoteTrainingRun[])) =>
+      setField('remoteActiveRuns', v),
+    [S]
+  );
+  const setRemoteHistoryRuns = useCallback(
+    (v: RemoteTrainingHistoryRun[] | ((prev: RemoteTrainingHistoryRun[]) => RemoteTrainingHistoryRun[])) =>
+      setField('remoteHistoryRuns', v),
+    [S]
+  );
+  const setRemoteTrainingLoading = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => setField('remoteTrainingLoading', v),
+    [S]
+  );
+  const setUpscaleJob = useCallback(
+    (v: UpscaleJobState | null | ((prev: UpscaleJobState | null) => UpscaleJobState | null)) =>
+      setField('upscaleJob', v),
+    [S]
+  );
+  const setAgentSessions = useCallback(
+    (v: AgentSession[] | ((prev: AgentSession[]) => AgentSession[])) => setField('agentSessions', v),
+    [S]
+  );
+  const setActiveAgentSessionId = useCallback(
+    (v: string | ((prev: string) => string)) => setField('activeAgentSessionId', v),
+    [S]
+  );
+  const setRoute = useCallback(
+    (v: ActiveRoute | ((prev: ActiveRoute) => ActiveRoute)) => setField('route', v),
+    [S]
+  );
+  const setActiveCollectionId = useCallback(
+    (v: string | null | ((prev: string | null) => string | null)) => setField('activeCollectionId', v),
+    [S]
+  );
+  const setActivePairingCollectionId = useCallback(
+    (v: string | null | ((prev: string | null) => string | null)) =>
+      setField('activePairingCollectionId', v),
+    [S]
+  );
+  const setPairingRefreshTick = useCallback(
+    (v: number | ((prev: number) => number)) => setField('pairingRefreshTick', v),
+    [S]
+  );
+  const setEditingAssetId = useCallback(
+    (v: string | null | ((prev: string | null) => string | null)) => setField('editingAssetId', v),
+    [S]
+  );
+  const setEditorSubMode = useCallback(
+    (v: EditorSubMode | ((prev: EditorSubMode) => EditorSubMode)) => setField('editorSubMode', v),
+    [S]
+  );
+  const setSidebarCollapsed = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => setField('sidebarCollapsed', v),
+    [S]
+  );
+  const setLibraryTreeExpanded = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => setField('libraryTreeExpanded', v),
+    [S]
+  );
+  const setLibraryTreeHeight = useCallback(
+    (v: number | ((prev: number) => number)) => setField('libraryTreeHeight', v),
+    [S]
+  );
+  const setSidebarOrderState = useCallback(
+    (v: SidebarNavItemId[] | ((prev: SidebarNavItemId[]) => SidebarNavItemId[])) =>
+      setField('sidebarOrder', v),
+    [S]
+  );
+  const setFilterTab = useCallback(
+    (v: FilterTab | ((prev: FilterTab) => FilterTab)) => setField('filterTab', v),
+    [S]
+  );
+  const setSearchOpen = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) => setField('searchOpen', v),
+    [S]
+  );
+  const setSearchQuery = useCallback(
+    (v: string | ((prev: string) => string)) => setField('searchQuery', v),
+    [S]
+  );
+  const setAdvancedFilters = useCallback(
+    (v: AdvancedFilters | ((prev: AdvancedFilters) => AdvancedFilters)) =>
+      setField('advancedFilters', v),
+    [S]
+  );
+  const setSelectedIds = useCallback(
+    (v: string[] | ((prev: string[]) => string[])) => setField('selectedIds', v),
+    [S]
+  );
+  const setPromptText = useCallback(
+    (v: string | ((prev: string) => string)) => setField('promptText', v),
+    [S]
+  );
+  const setPromptAttachments = useCallback(
+    (v: string[] | ((prev: string[]) => string[])) => setField('promptAttachments', v),
+    [S]
+  );
+  const setStartFrameId = useCallback(
+    (v: string | null | ((prev: string | null) => string | null)) => setField('startFrameId', v),
+    [S]
+  );
+  const setEndFrameId = useCallback(
+    (v: string | null | ((prev: string | null) => string | null)) => setField('endFrameId', v),
+    [S]
+  );
+  const setToasts = useCallback(
+    (v: ToastItem[] | ((prev: ToastItem[]) => ToastItem[])) => setField('toasts', v),
+    [S]
+  );
+  const setCollectionSortState = useCallback(
+    (v: CollectionSortConfig) =>
+      setField('appSettings', (prev) => ({ ...prev, collectionSort: v })),
+    [S]
+  );
 
   const showToast = useCallback((message: string, undo?: () => void) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -442,7 +733,6 @@ export function useFlowStore() {
     [showToast]
   );
 
-  const hasActiveLocalTrainingRef = useRef(false);
   useEffect(() => {
     hasActiveLocalTrainingRef.current = trainingJobs.some(
       (j) =>

@@ -58,6 +58,24 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     });
   const totalCount = trashedAssets.length + trashedCollections.length;
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+      if (e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        const allIds = [
+          ...trashedAssets.map((a) => a.id),
+          ...trashedCollections.map((c) => c.id),
+        ];
+        setSelectedIds(new Set(allIds));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [trashedAssets, trashedCollections]);
+
   const groups = useMemo<ArchiveGroup[]>(() => {
     const result: ArchiveGroup[] = [];
     for (const meta of DATASET_TYPE_OPTIONS) {

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### 桌面快捷键对集合生效
+
+- `frontend/src/hooks/useFlowStore.ts` 的全部状态（资产、集合、选区、导航等）从 hook 内部提升为**模块级单例**：
+  之前 Vite HMR / StrictMode 会在同一文档里留下多个互相独立的 hook 实例，水合把 460 个资产写进一个实例，
+  而界面渲染与全局键盘处理器读写另一个实例，导致部分标签页里 Cmd/Ctrl+A「看似被屏蔽」。现在所有挂载共享
+  同一份 store（`useSyncExternalStore` 订阅），水合、按键与界面永远操作同一数据。
+- `frontend/src/App.tsx` 的全选改注册在**捕获阶段**（capture + `stopImmediatePropagation`）并通过 `storeRef`
+  读最新 store：HMR 残留的旧冒泡监听器会先 `preventDefault` 吞掉事件，捕获阶段保证全选永远先执行，不再依赖监听器注册顺序。
+- 全选范围按视图收敛：库首页只选中**可见的集合卡片**（不再把集合内全部素材塞进提示词输入框）；集合视图选中当前可见素材与配对；其他视图不再无条件吞掉快捷键，浏览器默认行为（选中文本等）恢复正常。
+- 焦点位于 `.flow-modal-card` 弹窗内时，全局快捷键（A/Z/C/X/V、删除、粘贴）让位给弹窗，不再在弹窗输入框自动聚焦失败时被应用静默截获。
+- `frontend/src/App.tsx` 的选择操作栏改用 `partitionSelection` 拆分素材与集合选区：库首页只选中集合时也会显示操作栏，
+  计数区分「N 项素材」「N 个集合」与混合，并按选区类型给出对应动作（集合走「移到当前集合」「移到根目录」，
+  素材保留「加入 / 移动到集合…」「新建集合」），不再出现按 Cmd+A 毫无反馈的情况。
+- 新增 `pasteSelection`：Cmd/Ctrl+V 与操作栏按钮共用同一条粘贴路径，剪贴板里的集合 id 现在会调用
+  `moveCollectionsToParent` 落到目标父级，而不是像以前那样被 `copyAssetsToCollection` /
+  `moveAssetsToCollection` 静默丢弃。集合没有副本语义，复制集合时明确提示按移动处理。
+- 集合移动遵循合并数据集只读约束：合并视图下提示「不允许直接移动集合」，与拖拽行为一致。
+- 新增仓库级 `scripts/verify-affected.mjs` 与根 `package.json`：`npm run verify:affected -- --files <path>`
+  按改动文件选择聚焦校验（前端 `tsc -b` + `vite build`、`tests/test_frontend_selection.mjs`、Python 侧
+  `pytest --collect-only`），未映射路径直接失败而不回退到全量测试；支持 `--plan` 预览。
+
 ### 隐私检测 MCP 工具
 
 - `ldp/mcp_server.py` 在 Studio 可达分支新增 5 个隐私检测工具：`studio_privacy_models`（模型缓存与生效模型状态）、

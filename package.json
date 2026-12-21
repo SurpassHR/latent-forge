@@ -1,0 +1,11 @@
+{
+  "name": "latent-forge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "npm --prefix frontend exec -- tsc -b",
+    "build": "npm --prefix frontend run build",
+    "test:selection": "node --test tests/test_frontend_selection.mjs",
+    "verify:affected": "node scripts/verify-affected.mjs"
+  }
+}

@@ -145,6 +145,19 @@
 ./start.sh test-full     # 再跑视觉回归、打包/React 18 冒烟和 Playwright E2E
 ```
 
+按改动文件跑聚焦校验（不跑全量）：
+
+```bash
+npm run verify:affected                    # 从 git 改动推导要跑的检查
+npm run verify:affected -- --files frontend/src/App.tsx
+npm run verify:affected -- --plan          # 只打印将要执行的命令
+```
+
+`scripts/verify-affected.mjs` 把每个改动路径映射到一个具名检查：`frontend/src/**` 走 `tsc -b` 与
+`vite build`（后端在 8000 端口托管 `frontend/dist`，不重新构建就看不到改动），
+`tests/test_frontend_selection.mjs` / `frontend/src/utils/selection.ts` 走 node test，
+`backend/`、`ldp/`、`tests/` 走 `pytest --collect-only`。遇到未映射路径直接失败，不会静默退化成全量测试。
+
 后端测试覆盖去重/校验/并行抓取/组装/数据集 API/阶段生命周期/审核裁剪/裁剪门禁/批量排除撤销/
 导入数据集/设置持久化/MCP 工具/内置打标服务/启动脚本/Modal 启动与自动释放/Agent 工作流状态机；
 前端测试覆盖项目阶段、工作流图、检查器、裁剪几何、选择范围和关键组件，Playwright 覆盖

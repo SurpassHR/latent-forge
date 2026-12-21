@@ -13,6 +13,20 @@
   选出代表素材（优先 i2i 配对目标图，其次最新有集合的素材）并返回 `coverAssetId`，只读连接不误写；
   首页对非活动工作区改用 `/media/<id>/thumb?workspaceId=<id>` 取自己的图，活动工作区仍走本地状态解析。
 
+### 找回丢失的训练队列与服务在线信息
+
+- 工作区拆分后旧全局队列 `data/train_queue.sqlite3`（5 条）与旧服务配置
+  （`data/{fizgig,modal,comfyui,caption}.json`）从未迁入各工作区的 `workspace.sqlite3`，
+  导致训练队列显示 0 条、服务在线只剩 4 个占位节点。
+- 新增 `scripts/restore_train_queue_and_servers.py`（支持 `--dry-run`/`--all-workspaces`）：
+  按数据集归属把 5 条历史训练写回对应工作区（decensor 2 条、gonggong_ill_v2 2 条、
+  ps2_style 1 条），保留 train_mode/rank/loss/steps/lr/HF 仓库/fizgig run id/采样提示词，
+  额外溯源写入新表 `training_job_provenance`；服务节点按 `active_id` 选真实实例
+  （Fizgig → myhost `127.0.0.1:18081`，ComfyUI → SeedVR2 Modal 端点）并带 proxy token。
+- 修复旧队列 `hf_backup.files` 存成**数字**（旁边是 `paths`）导致训练队列整页白屏：
+  恢复脚本 `_normalize_hf_backup()` 按路径重建 `{kind,name,repoPath,size,downloadUrl}`
+  数组（重复运行会修复旧行），前端新增 `hfBackupFiles()` 只在真数组时返回。
+
 ### 顶栏标题改名写回对应对象
 
 - 修复工作区内顶栏标题改名无效：输入框显示的是**工作区名**，而 `handleHeaderTitleChange`

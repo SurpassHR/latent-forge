@@ -3,6 +3,7 @@ import { apiClient } from '../services/apiClient';
 import type {
   ColabServerConfig,
   HfBackupConfig,
+  HfBackupFile,
   MediaAsset,
   RemoteTrainingHistoryRun,
   RemoteTrainingRun,
@@ -177,6 +178,18 @@ function toFullRefMediaUrl(url: string): string {
     return `${url.slice(0, idx)}${url.slice(idx + '/thumb'.length)}`;
   }
   return url;
+}
+
+/**
+ * HF backup file list, tolerant of legacy payloads.
+ *
+ * Restored legacy queue rows stored ``files`` as a COUNT next to a ``paths``
+ * list. ``20 || []`` is truthy, so the old ``files || []`` fallback let a bare
+ * number through and ``.some()``/``.filter()`` crashed the whole queue view.
+ */
+function hfBackupFiles(job: TrainingJob): HfBackupFile[] {
+  const files = job.hfBackup?.files;
+  return Array.isArray(files) ? files : [];
 }
 
 export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
@@ -1109,9 +1122,10 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                     {group.jobs.map((job) => {
                       const basePhaseMeta =
                         PHASE_LABELS[job.phase] || { label: job.phase, color: '#c4c7c5' };
+                      const hfFiles = hfBackupFiles(job);
                       const hasHfLora = Boolean(
                         job.hfBackup?.finalDownloadUrl ||
-                          (job.hfBackup?.files || []).some((f) => f.kind === 'lora')
+                          hfFiles.some((f) => f.kind === 'lora')
                       );
                       const phaseMeta =
                         job.phase === 'completed'
@@ -1220,8 +1234,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                         selectedServerId && origServerId && selectedServerId !== origServerId
                       );
                       const hasHfState = Boolean(
-                        job.hfBackup?.repo &&
-                          (job.hfBackup.files || []).some((f) => f.kind === 'state')
+                        job.hfBackup?.repo && hfFiles.some((f) => f.kind === 'state')
                       );
                       const targetSrv = trainServers.find((s) => s.id === selectedServerId);
                       const targetOffline = Boolean(
@@ -1604,7 +1617,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                           </a>
                         )}
                       {(() => {
-                        const loraFiles = (job.hfBackup.files || []).filter(
+                        const loraFiles = hfBackupFiles(job).filter(
                           (f) =>
                             f.kind === 'lora' &&
                             f.downloadUrl &&

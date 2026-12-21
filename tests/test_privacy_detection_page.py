@@ -476,9 +476,18 @@ def test_privacy_page_routing_and_sidebar_entry():
 
 
 def test_privacy_page_overlay_keyboard_and_recovery_contracts():
-    page = (
-        ROOT / "frontend/src/components/PrivacyDetectionPage.tsx"
-    ).read_text(encoding="utf-8")
+    # The page was split into PrivacyDetectionPage.tsx + privacy/* subcomponents +
+    # privacy hooks; the contracts below are checked against their union.
+    page_files = [
+        ROOT / "frontend/src/components/PrivacyDetectionPage.tsx",
+        *sorted((ROOT / "frontend/src/components/privacy").glob("*.ts*")),
+        ROOT / "frontend/src/hooks/usePrivacyDetectionJobs.ts",
+        ROOT / "frontend/src/hooks/usePrivacyModels.ts",
+        ROOT / "frontend/src/hooks/useSavedAnnotationDatasets.ts",
+    ]
+    page = "\n".join(
+        path.read_text(encoding="utf-8") for path in page_files if path.is_file()
+    )
     backend_router = (
         ROOT / "backend/routers/privacy_detection.py"
     ).read_text(encoding="utf-8")

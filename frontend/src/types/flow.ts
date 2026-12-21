@@ -34,6 +34,8 @@ export interface DatasetTypeMeta {
   type: DatasetType;
   label: string;
   shortLabel: string;
+  /** Icon-only abbreviation used on 150px (小) grid cards. */
+  microLabel: string;
   isValidation: boolean;
   isTrainable: boolean;
   baseMode: 'normal' | 't2i' | 'i2i';
@@ -45,6 +47,7 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     type: 'normal',
     label: '普通集合',
     shortLabel: '普通',
+    microLabel: '普',
     isValidation: false,
     isTrainable: false,
     baseMode: 'normal',
@@ -54,6 +57,7 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     type: 't2i',
     label: 'T2I 训练集',
     shortLabel: 'T2I 训练',
+    microLabel: 'T2I',
     isValidation: false,
     isTrainable: true,
     baseMode: 't2i',
@@ -63,6 +67,7 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     type: 'i2i',
     label: 'I2I 训练集',
     shortLabel: 'I2I 训练',
+    microLabel: 'I2I',
     isValidation: false,
     isTrainable: true,
     baseMode: 'i2i',
@@ -72,6 +77,7 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     type: 'i2i_val',
     label: 'I2I 验证集',
     shortLabel: 'I2I 验证',
+    microLabel: 'I2I·V',
     isValidation: true,
     isTrainable: false,
     baseMode: 'i2i',
@@ -81,6 +87,7 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
     type: 'annotation',
     label: '标注数据集',
     shortLabel: '标注',
+    microLabel: '标',
     isValidation: false,
     isTrainable: false,
     baseMode: 'normal',

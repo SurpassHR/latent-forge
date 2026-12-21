@@ -318,6 +318,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
 
   const rowHeight = GRID_HEIGHTS[appSettings.gridSize];
+  const isSmallGrid = appSettings.gridSize === 'small';
   const isAnnotationView =
     route === 'collection' && activeCollection?.datasetType === 'annotation';
 
@@ -1315,7 +1316,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   data-selectable-id={col.id}
                   data-drop-collection-id={col.id}
                   className={`collection-tile-wrap flow-tile-container ${
-                    appSettings.gridSize === 'small' ? 'size-small' : ''
+                    isSmallGrid ? 'size-small' : ''
                   } ${isColSelected ? 'selected' : ''} ${
                     isDropTarget ? 'drop-target-active' : ''
                   }`}
@@ -1365,19 +1366,38 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     <div className="tile-scrim" />
 
                     <div className="collection-top-badges">
-                      <span className={`collection-type-badge type-${col.datasetType || 't2i'}`}>
-                        {getDatasetTypeMeta(col.datasetType).shortLabel}
+                      <span
+                        className={`collection-type-badge type-${col.datasetType || 't2i'}`}
+                        title={getDatasetTypeMeta(col.datasetType).label}
+                      >
+                        {isSmallGrid ? (
+                          getDatasetTypeMeta(col.datasetType).microLabel
+                        ) : (
+                          getDatasetTypeMeta(col.datasetType).shortLabel
+                        )}
                       </span>
                       {(col.sourceCollectionIds?.length ?? 0) > 0 && (
                         <span
                           className="collection-merged-badge"
                           title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
                         >
-                          <MaterialIcon name="link" size={12} />
-                          <span>{col.sourceCollectionIds!.length} 源</span>
+                          {isSmallGrid ? (
+                            <>
+                              <MaterialIcon name="link" size={10} />
+                              <span>{col.sourceCollectionIds!.length}</span>
+                            </>
+                          ) : (
+                            <>
+                              <MaterialIcon name="link" size={12} />
+                              <span>{col.sourceCollectionIds!.length} 源</span>
+                            </>
+                          )}
                         </span>
                       )}
-                      <span className="collection-count-badge">
+                      <span
+                        className="collection-count-badge"
+                        title={`${count} 项素材`}
+                      >
                         <MaterialIcon name="photo_library" size={13} />
                         <span>{count}</span>
                       </span>

@@ -784,7 +784,11 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
             <div className="train-log-console" ref={logBoxRef}>
               {lines.length === 0 ? (
                 <div className="train-log-empty">
-                  {jobIsRunning ? '等待后端后台任务同步日志…（可点右上角「立即拉取」）' : '当前无已缓存日志记录'}
+                  {jobIsRunning
+                    ? totalBuffered > 0
+                      ? `后端已缓存 ${totalBuffered} 行日志，正在同步到前端…（可点右上角「立即拉取」）`
+                      : '等待后端后台任务同步日志…（可点右上角「立即拉取」）'
+                    : '当前无已缓存日志记录'}
                 </div>
               ) : (
                 lines.map((entry, idx) => (

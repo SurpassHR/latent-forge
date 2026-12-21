@@ -8228,9 +8228,9 @@ button:disabled {
 
 .archive-tile-check {
   position: absolute;
-  top: 8px;
+  bottom: 8px;
   right: 8px;
-  z-index: 4;
+  z-index: 6;
   display: inline-flex;
   align-items: center;
   justify-content: center;

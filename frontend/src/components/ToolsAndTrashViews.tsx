@@ -7,6 +7,8 @@ import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
 interface ArchiveViewProps {
   trashedAssets: MediaAsset[];
   trashedCollections: CollectionItem[];
+  /** Full (non-trashed included) collection list, used to attribute nested content. */
+  collections?: CollectionItem[];
   onRestoreAll: () => void;
   onEmptyTrash: () => void;
   onRestoreAssets: (ids: string[]) => void;
@@ -15,9 +17,14 @@ interface ArchiveViewProps {
   onDeleteSelected: (ids: { assets: string[]; collections: string[] }) => void;
 }
 
+// A trashed collection is archived as ONE unit: the collection tile carries all of its
+// trashed content, so it must never be split into a bare collection tile plus loose
+// image tiles.
 interface ArchiveGroupEntry {
   kind: 'collection' | 'asset';
   id: string;
+  /** Trashed assets archived together with this collection; empty for loose assets. */
+  members?: MediaAsset[];
 }
 
 interface ArchiveGroup {
@@ -29,6 +36,7 @@ interface ArchiveGroup {
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
   trashedAssets,
   trashedCollections,
+  collections = [],
   onRestoreAll,
   onEmptyTrash,
   onRestoreAssets,
@@ -46,17 +54,59 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     }
   });
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { marquee, onPointerDown: handleMarqueePointerDown, suppressNextClickRef } =
-    useMarqueeSelection({
-      containerRef: scrollRef,
-      selectedIds: Array.from(selectedIds),
-      onSelect: (ids) => setSelectedIds(new Set(ids)),
-      ignoreSelectors: ['button', 'input', 'label', '[data-no-marquee]'],
-      moveThreshold: 5,
-      autoScroll: false,
-      suppressClickAfterMarquee: true,
-    });
+  const { marquee, onPointerDown: handleMarqueePointerDown } = useMarqueeSelection({
+    containerRef: scrollRef,
+    selectedIds: Array.from(selectedIds),
+    onSelect: (ids) => setSelectedIds(new Set(ids)),
+    ignoreSelectors: ['button', 'input', 'label', '[data-no-marquee]'],
+    moveThreshold: 5,
+    autoScroll: false,
+    suppressClickAfterMarquee: true,
+  });
+  // Map every trashed asset to the trashed collection it was archived with. An asset
+  // inside a trashed sub-collection resolves to that trashed ancestor, so a nested
+  // archive stays under a single tile instead of leaking into the loose image group.
+  const assetOwner = useMemo(() => {
+    const byId = new Map<string, CollectionItem>();
+    const parentOf = new Map<string, string | null>();
+    for (const c of collections) parentOf.set(c.id, c.parentId ?? null);
+    for (const c of trashedCollections) byId.set(c.id, c);
+    const ownerOf = new Map<string, string>();
+    for (const a of trashedAssets) {
+      let cur = a.collectionId;
+      let hops = 0;
+      while (cur && hops < 32) {
+        if (byId.has(cur)) {
+          ownerOf.set(a.id, cur);
+          break;
+        }
+        cur = parentOf.get(cur) ?? null;
+        hops += 1;
+      }
+    }
+    return ownerOf;
+  }, [trashedAssets, trashedCollections, collections]);
+
+  const collectionName = (id: string) =>
+    trashedCollections.find((c) => c.id === id)?.name ||
+    collections.find((c) => c.id === id)?.name ||
+    '';
+
+  // Restore and permanent-delete always travel as whole archived units: selecting one
+  // tile selects that collection together with every asset archived inside it.
+  const expandSelection = (ids: Iterable<string>) => {
+    const picked = new Set(ids);
+    for (const a of trashedAssets) {
+      const owner = assetOwner.get(a.id);
+      if (owner && picked.has(owner)) picked.add(a.id);
+    }
+    return picked;
+  };
+
+  // Every trashed item counts as one archived item, so the sidebar badge, the group
+  // counts and the bottom bar all report the same number.
   const totalCount = trashedAssets.length + trashedCollections.length;
+  const unitCount = (entry: ArchiveGroupEntry) => (entry.members?.length ?? 0) + 1;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -78,23 +128,37 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const groups = useMemo<ArchiveGroup[]>(() => {
     const result: ArchiveGroup[] = [];
+    const membersByCollection = new Map<string, MediaAsset[]>();
+    for (const a of trashedAssets) {
+      const owner = assetOwner.get(a.id);
+      if (!owner) continue;
+      const bucket = membersByCollection.get(owner);
+      if (bucket) bucket.push(a);
+      else membersByCollection.set(owner, [a]);
+    }
     for (const meta of DATASET_TYPE_OPTIONS) {
-      const entries = trashedCollections
+      const entries: ArchiveGroupEntry[] = trashedCollections
         .filter((c) => (c.datasetType || 'normal') === meta.type)
-        .map((c) => ({ kind: 'collection' as const, id: c.id }));
+        .map((c) => ({
+          kind: 'collection' as const,
+          id: c.id,
+          members: membersByCollection.get(c.id) || [],
+        }));
       if (entries.length > 0) {
         result.push({ key: meta.type, label: meta.label, entries });
       }
     }
-    if (trashedAssets.length > 0) {
+    // Only images that never lived inside a trashed collection stay as loose tiles.
+    const looseAssets = trashedAssets.filter((a) => !assetOwner.has(a.id));
+    if (looseAssets.length > 0) {
       result.push({
         key: 'assets',
         label: '图像',
-        entries: trashedAssets.map((a) => ({ kind: 'asset' as const, id: a.id })),
+        entries: looseAssets.map((a) => ({ kind: 'asset' as const, id: a.id })),
       });
     }
     return result;
-  }, [trashedAssets, trashedCollections]);
+  }, [trashedAssets, trashedCollections, assetOwner]);
 
   const allIds = useMemo(
     () => [
@@ -112,35 +176,46 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     });
   }, [allIds]);
 
-  const selectedCount = selectedIds.size;
+  // A unit is picked when the collection itself or any content archived inside it is
+  // picked. Check the raw selection directly: expanding through owners would make the
+  // test vacuously true because expanding a unit always contains itself.
+  const pickedUnit = (entry: ArchiveGroupEntry) =>
+    selectedIds.has(entry.id) ||
+    (entry.members || []).some((m) => selectedIds.has(m.id));
+
+  const groupPicked = (group: ArchiveGroup) =>
+    group.entries.length > 0 && group.entries.every((entry) => pickedUnit(entry));
+
+  // Group headings count archived items (a collection plus each item inside it) so the
+  // heading, the bottom bar and the sidebar badge all report the same number.
+  const groupSelectedCount = (group: ArchiveGroup) =>
+    group.entries.reduce((sum, entry) => sum + (pickedUnit(entry) ? unitCount(entry) : 0), 0);
+
+  // The heading always reports how much is archived in the group, selected or not.
+  const groupUnitCount = (group: ArchiveGroup) =>
+    group.entries.reduce((sum, entry) => sum + unitCount(entry), 0);
+
+  const selectedCount = useMemo(() => {
+    const picked = expandSelection(selectedIds);
+    let count = 0;
+    for (const c of trashedCollections) if (picked.has(c.id)) count += 1;
+    for (const a of trashedAssets) if (picked.has(a.id)) count += 1;
+    return count;
+  }, [selectedIds, trashedCollections, trashedAssets, assetOwner]);
+
   const allSelected = totalCount > 0 && selectedCount === totalCount;
 
   const toggleAll = () => {
     setSelectedIds(allSelected ? new Set() : new Set(allIds));
   };
 
-  const toggleOne = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
   const toggleGroup = (group: ArchiveGroup) => {
-    const groupIds = group.entries.map((entry) => entry.id);
-    const groupAllSelected = groupIds.length > 0 && groupIds.every((id) => selectedIds.has(id));
+    const groupAllSelected = groupPicked(group);
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (groupAllSelected) {
-        groupIds.forEach((id) => next.delete(id));
-      } else {
-        groupIds.forEach((id) => next.add(id));
-      }
+      const apply = (unitIds: Set<string>) =>
+        unitIds.forEach((id) => (groupAllSelected ? next.delete(id) : next.add(id)));
+      group.entries.forEach((entry) => apply(expandSelection([entry.id])));
       return next;
     });
   };
@@ -164,10 +239,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     handleMarqueePointerDown(e);
   };
 
-  const selectedSplit = () => ({
-    assets: trashedAssets.filter((a) => selectedIds.has(a.id)).map((a) => a.id),
-    collections: trashedCollections.filter((c) => selectedIds.has(c.id)).map((c) => c.id),
-  });
+  const selectedSplit = () => {
+    const picked = expandSelection(selectedIds);
+    return {
+      assets: trashedAssets.filter((a) => picked.has(a.id)).map((a) => a.id),
+      collections: trashedCollections.filter((c) => picked.has(c.id)).map((c) => c.id),
+    };
+  };
 
   const restoreSelected = () => {
     const { assets, collections } = selectedSplit();
@@ -232,17 +310,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   aria-expanded={!collapsedGroups.has(group.key)}
                 >
                   <MaterialIcon name={collapsedGroups.has(group.key) ? 'chevron_right' : 'expand_more'} size={18} />
-                  {group.label}（{group.entries.length}）
+                  {group.label}（{groupUnitCount(group)} 项内容）
                 </button>
                 <div className="section-divider-line" />
                 {!collapsedGroups.has(group.key) && (
                   <label className="archive-group-select-all" data-no-marquee>
                   <input
                     type="checkbox"
-                    checked={
-                      group.entries.length > 0 &&
-                      group.entries.every((entry) => selectedIds.has(entry.id))
-                    }
+                    checked={groupPicked(group)}
                     onChange={() => toggleGroup(group)}
                     aria-label={`全选${group.label}`}
                   />
@@ -262,7 +337,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       ? trashedAssets.find((a) => a.id === entry.id) || null
                       : null;
                   if (!collection && !asset) return null;
-                  const isSelected = selectedIds.has(entry.id);
+                  const isSelected = pickedUnit(entry);
+                  const members = entry.members || [];
+                  const coverUrl = members.find((m) => m.thumbnailUrl)?.thumbnailUrl || '';
+                  const memberCount = members.length;
                   return (
                     <div
                       key={entry.id}
@@ -270,26 +348,53 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       style={{ width: 180, height: 240 }}
                       data-tile-root
                       data-selectable-id={entry.id}
-                      onClick={() => {
-                        if (suppressNextClickRef.current) return;
-                        toggleOne(entry.id);
+                      onPointerDown={(e) => {
+                        // The marquee hook bails out on `[data-tile-root]`, so this handler is
+                        // the only selection path for tiles; it owns plain, additive and
+                        // marquee-suppressed clicks.
+                        e.stopPropagation();
+                        const unit = expandSelection([entry.id]);
+                        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                          const alreadyPicked = pickedUnit(entry);
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            unit.forEach((id) =>
+                              alreadyPicked ? next.delete(id) : next.add(id)
+                            );
+                            return next;
+                          });
+                          return;
+                        }
+                        setSelectedIds(pickedUnit(entry) ? new Set() : unit);
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
                       }}
                     >
                       <div className="tile-inner">
                         {collection ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              background: 'var(--collection-stack-empty-fill)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              color: 'rgba(255,255,255,0.35)',
-                            }}
-                          >
-                            <MaterialIcon name="folder" size={44} />
-                          </div>
+                          coverUrl ? (
+                            <img
+                              className="tile-img"
+                              src={coverUrl}
+                              alt={collection.name}
+                              title={`${collection.name} · 归档内含 ${memberCount} 项内容`}
+                            />
+                          ) : (
+                            <div
+                              style={{
+                                width: '100%',
+                                height: '100%',
+                                background: 'var(--collection-stack-empty-fill)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                color: 'rgba(255,255,255,0.35)',
+                              }}
+                            >
+                              <MaterialIcon name="folder" size={44} />
+                            </div>
+                          )
                         ) : (
                           <img className="tile-img" src={asset!.thumbnailUrl} alt={asset!.title} />
                         )}
@@ -299,7 +404,11 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             <button
                               type="button"
                               className="tile-overlay-btn"
-                              title={collection ? '恢复此集合及内容' : '恢复此项目'}
+                              title={
+                                collection
+                                  ? `恢复集合及归档内的 ${memberCount} 项内容`
+                                  : '恢复此项目'
+                              }
                               onClick={(e) => {
                                 e.stopPropagation();
                                 if (collection) {
@@ -313,6 +422,15 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             </button>
                           </div>
                         </div>
+                        {collection && memberCount > 0 && (
+                          <span
+                            className="archive-type-badge type-normal"
+                            style={{ position: 'absolute', top: 8, left: 8, zIndex: 5 }}
+                            title={`该集合连同归档内的 ${memberCount} 项内容一起归档`}
+                          >
+                            {memberCount} 项内容
+                          </span>
+                        )}
                         <div className="tile-bottom-bar">
                           {collection && (
                             <span

@@ -768,7 +768,7 @@ export function App() {
           collapsed={store.sidebarCollapsed}
           libraryTreeExpanded={store.libraryTreeExpanded}
           libraryTreeHeight={store.libraryTreeHeight}
-          trashCount={store.trashedAssets.length}
+          trashCount={store.trashedAssets.length + store.trashedCollections.length}
           i2iProjectCount={
             store.collections.filter((c) => !c.trashed && c.datasetType === 'i2i').length
           }
@@ -898,6 +898,7 @@ export function App() {
             <ArchiveView
               trashedAssets={store.trashedAssets}
               trashedCollections={store.trashedCollections}
+              collections={store.collections}
               onRestoreAll={store.restoreAllTrash}
               onEmptyTrash={store.emptyTrash}
               onRestoreAssets={(ids) => store.restoreAssets(ids)}

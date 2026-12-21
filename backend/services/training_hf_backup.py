@@ -349,6 +349,52 @@ def sync_hf_token_to_host(
     _write_hf_token_sync_status(record)
     return record
 
+def _build_hf_job_context(job_row: Any, sample_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Collect the Studio-side provenance that the HF model card should record.
+
+    Only whitelisted, non-secret fields: the upload crosses to another machine,
+    so tokens and local absolute paths stay behind.
+    """
+    def _text(key: str) -> str:
+        try:
+            return str(job_row[key] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            return ""
+
+    overrides = sample_cfg.get("overrides")
+    overrides = dict(overrides) if isinstance(overrides, dict) else {}
+    prompts = sample_cfg.get("samplePrompts")
+    if not isinstance(prompts, list):
+        prompts = []
+    sampling = {
+        "验证集": str(sample_cfg.get("valCollectionName") or ""),
+        "配对方式": str(sample_cfg.get("pairing") or ""),
+        "每 N epoch 出图": sample_cfg.get("everyNEpochs"),
+        "最大输出数": sample_cfg.get("maxOutputs"),
+        "首次出图": sample_cfg.get("sampleAtFirst"),
+        "远端数据集": str(sample_cfg.get("remoteDatasetPath") or ""),
+        "远端控制目录": str(sample_cfg.get("remoteControlPath") or ""),
+        "远端参考图目录": str(sample_cfg.get("remoteRefsDir") or ""),
+    }
+    context: dict[str, Any] = {
+        "jobId": _text("id"),
+        "loraName": _text("lora_name"),
+        "datasetName": _text("dataset_name"),
+        "trainMode": _text("train_mode"),
+        "family": _text("family"),
+        "rank": job_row["rank"] if "rank" in job_row.keys() else "",
+        "epochs": job_row["epochs"] if "epochs" in job_row.keys() else "",
+        "lr": _text("lr"),
+        "megapixels": str(sample_cfg.get("megapixels") or ""),
+        "serverName": _text("server_name"),
+        "gpu": _text("gpu"),
+        "overrides": overrides,
+        "samplePrompts": [str(item) for item in prompts if str(item).strip()],
+        "sampling": {k: v for k, v in sampling.items() if str(v).strip() not in {"", "None"}},
+    }
+    return {k: v for k, v in context.items() if v not in ("", None, [], {})}
+
+
 def upload_job_to_hf(
     job_id: str,
     *,
@@ -393,6 +439,12 @@ def upload_job_to_hf(
         or {"loras": True, "samples": True, "states": False, "dataset": True}
     )
     do_delete = bool(cfg.get("delete_after_upload")) if delete_after_upload is None else bool(delete_after_upload)
+
+    # Studio-side context for the HF model card. The weights already carry
+    # Fizgig's own metadata; this is everything else a reader of the repo needs
+    # and nothing in the weights records: which job, which overrides were
+    # submitted, and how sampling was planned.
+    job_context = _build_hf_job_context(job_row, sample_cfg)
 
     modal_srv = modal_manager.find_modal_server_for_training(job_row["server_id"])
     if executor == "modal-cpu":
@@ -445,6 +497,7 @@ def upload_job_to_hf(
                     sample_ref_dir=remote_ref_dir,
                     hf_token=hf_tok,
                     modal_secret_name=modal_secret_name,
+                    job_context=job_context,
                 )
                 _update_job(job_id, {"hf_backup_json": json.dumps(result, ensure_ascii=False)})
                 if result.get("ok"):
@@ -473,6 +526,7 @@ def upload_job_to_hf(
                     "sample_ref_dir": remote_ref_dir,
                     "delete_after_upload": do_delete,
                     "executor": "fizgig-host",
+                    "job": job_context,
                 })
             except FizgigError as exc:
                 err_txt = str(exc)

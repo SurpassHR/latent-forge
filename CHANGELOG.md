@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### HF 归档写入完整训练配置的 model card
+
+- 此前上传 HF 只传产物（`loras/`、`samples/`、`states/`、`dataset/`），仓库页面上除了文件名
+  什么都没有：Studio 侧的任务 ID、入队时提交的原始 overrides、采样计划都不在任何上传物里。
+  权重本身带 Fizgig 的 `__metadata__`，但那是训练端视角，缺 Studio 视角的溯源。
+- `hf_upload.build_readme_card()` 生成 `README.md`：训练任务表（LoRA/数据集/模式/家族/rank/
+  epochs/lr/分辨率/任务 ID/run id/节点/GPU）、提交的表单参数表、采样提示词、采样配置、
+  仓库文件清单，并注明完整配置见 safetensors 的 `__metadata__`。
+- 上传链路新增 `job` 上下文：`upload_job_to_hf` → `_build_hf_job_context()`（白名单字段，
+  不含 token 与本机绝对路径）→ Modal `--job-json` / Fizgig `job` → `upload_local_run(job=...)`，
+  在 `create_repo` 之后、上传权重之前写入，卡片失败不阻塞权重上传。
+- Colab 侧 `colab_fizgig/patches/fizgig-hf-upload.patch` 同步：`start_background_upload` 与
+  `/api/runs/upload_hf` 端点接收 `job`，Modal spawn 分支序列化为 `job_json`。
+- 回归测试 `test_hf_upload_sends_studio_job_context_for_the_model_card` 校验上下文字段完整、
+  且不含 token 与 `/Users/` 路径。
+
 ### 训练队列：删除任务不再误杀同名的活 run
 
 - `delete_job()` 此前用 **LoRA 名**兜底判断"远端当前 run 是否属于本任务"，而 `client.stop()`

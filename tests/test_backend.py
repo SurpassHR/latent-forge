@@ -4370,3 +4370,96 @@ def test_delete_job_does_not_stop_another_jobs_live_run(
     calls.clear()
     training_service.delete_job("tq_new_running")
     assert calls == ["stop", "delete:run-new"], calls
+
+
+def test_hf_upload_sends_studio_job_context_for_the_model_card(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """The HF archive must carry Studio-side provenance, not just the weights.
+
+    The safetensors embed Fizgig's own metadata; the job id, the submitted form
+    overrides and the sampling plan only exist in Studio, so they have to be
+    passed to the uploader for it to render the repo's README.
+    """
+    from backend.services import modal_manager, server_service, training_service
+
+    # upload_job_to_hf refuses to run without a repo template.
+    cfg_res = client.patch(
+        "/api/training/hf-config",
+        json={"enabled": True, "repo": "poke7887/{target}", "path": "{version}", "private": True},
+    )
+    assert cfg_res.status_code == 200
+
+    with server_service.get_server_conn() as sconn:
+        sconn.execute(
+            """
+            INSERT INTO servers (
+                id, kind, name, url, status, active, latency_ms, gpu,
+                auto_stop_idle, token_set, config_json, created_at
+            ) VALUES ('srv-fizgig-colab-colab', 'fizgig', 'Colab Fizgig',
+                      'http://127.0.0.1:18098', 'online', 0, 12, 'L4', 1, 0, '{}', 1)
+            """
+        )
+
+    captured: list[dict] = []
+
+    class StubClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def upload_hf(self, payload: dict) -> dict:
+            captured.append(payload)
+            return {"state": "running", "executor": "fizgig-host", "repo": "o/r", "done": 0, "total": 0}
+
+        def hf_status(self, lora: str = "", run_id: str = "") -> dict:
+            return {"ok": True, "state": "done", "executor": "fizgig-host", "repo": "o/r",
+                    "prefix": "ds/lora", "files": [], "done": 1, "total": 1, "bytes": 1, "error": ""}
+
+    monkeypatch.setattr(training_service, "FizgigClient", StubClient)
+    monkeypatch.setattr(training_service, "_POLL_INTERVAL", 0.02)
+
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode, family,
+                lora_name, target_lora, server_id, server_name, gpu, rank, epochs,
+                current_epoch, step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json, samples_json,
+                output_dir, error, fizgig_run_id, created_at
+            ) VALUES ('tq_hf_card', 'col-y', 'demo_ds', '', 'i2i', 'moss_image',
+                      'demo_lora', '', 'srv-fizgig-colab-colab', 'Colab Fizgig', 'L4',
+                      32, 14, 0, 10, 1498, 0.3, '1.0e-4', 0.0, 0, 'completed',
+                      '[]', ?, '[]', '', '', 'run_card', 1)
+            """,
+            (
+                json.dumps(
+                    {
+                        "megapixels": "1.05",
+                        "overrides": {"MOSS_LORA_SFT": True, "NETWORK_ALPHA": 32},
+                        "samplePrompts": ["Remove the mosaic."],
+                        "valCollectionName": "val_set",
+                        "remoteDatasetPath": "/content/fizgig/datasets/demo_ds",
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
+        )
+
+    res = client.post("/api/training/jobs/tq_hf_card/upload-hf", json={"executor": "fizgig-host"})
+    assert res.status_code == 200
+
+    for _ in range(100):
+        if captured:
+            break
+        time.sleep(0.02)
+    assert len(captured) == 1
+    job = captured[0]["job"]
+    assert job["jobId"] == "tq_hf_card"
+    assert job["loraName"] == "demo_lora"
+    assert job["overrides"] == {"MOSS_LORA_SFT": True, "NETWORK_ALPHA": 32}
+    assert job["samplePrompts"] == ["Remove the mosaic."]
+    assert job["sampling"]["验证集"] == "val_set"
+    # No secrets or local paths cross to the training machine.
+    assert "token" not in json.dumps(job).lower()
+    assert "/Users/" not in json.dumps(job)

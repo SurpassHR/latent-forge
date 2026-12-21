@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..c40793c
 --- /dev/null
 +++ b/src/fizgig/web/hf_upload.py
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1153 @@
 +"""Fizgig web-side Hugging Face Hub uploader reading directly from local disk."""
 +
 +from __future__ import annotations
@@ -250,6 +250,118 @@ index 0000000..c40793c
 +            })
 +
 +    return items
++
++
++def build_readme_card(
++    *,
++    lora: str,
++    repo: str,
++    prefix: str,
++    dataset: str = "",
++    target: str = "",
++    run_id: str = "",
++    files: list[dict[str, Any]] | None = None,
++    job: dict[str, Any] | None = None,
++) -> str:
++    """Render the Hugging Face model card for one archived run.
++
++    The safetensors already carry Fizgig's own ``__metadata__``; this card adds
++    the Studio-side context that never reaches the weights: which job produced
++    the run, the exact form overrides that were submitted, the sampling plan and
++    the upload provenance. Without it the repo page shows nothing but file names.
++    """
++    job_info = dict(job) if isinstance(job, dict) else {}
++    lines: list[str] = []
++    title = str(job_info.get("loraName") or lora or "LoRA").strip()
++    lines.append(f"# {title}")
++    lines.append("")
++    desc = str(job_info.get("description") or "").strip()
++    if desc:
++        lines.append(desc)
++        lines.append("")
++
++    lines.append("## 训练任务")
++    lines.append("")
++    lines.append("| 项 | 值 |")
++    lines.append("| --- | --- |")
++    rows = [
++        ("LoRA", lora),
++        ("数据集", str(job_info.get("datasetName") or dataset or "")),
++        ("训练模式", str(job_info.get("trainMode") or "")),
++        ("模型家族", str(job_info.get("family") or "")),
++        ("Rank", job_info.get("rank")),
++        ("Epochs", job_info.get("epochs")),
++        ("学习率", str(job_info.get("lr") or "")),
++        ("分辨率", str(job_info.get("megapixels") or "")),
++        ("Studio 任务 ID", str(job_info.get("jobId") or "")),
++        ("Fizgig run id", str(run_id or job_info.get("runId") or "")),
++        ("训练节点", str(job_info.get("serverName") or "")),
++        ("GPU", str(job_info.get("gpu") or "")),
++    ]
++    for label, value in rows:
++        text = str(value).strip()
++        if text:
++            lines.append(f"| {label} | {text} |")
++    lines.append("")
++
++    overrides = job_info.get("overrides")
++    if isinstance(overrides, dict) and overrides:
++        lines.append("## 提交的表单参数")
++        lines.append("")
++        lines.append("Studio 入队时提交的原始 overrides（Fizgig 表单键名）：")
++        lines.append("")
++        lines.append("| 键 | 值 |")
++        lines.append("| --- | --- |")
++        for key in sorted(overrides):
++            lines.append(f"| `{key}` | `{overrides[key]}` |")
++        lines.append("")
++
++    prompts = job_info.get("samplePrompts")
++    if isinstance(prompts, list) and prompts:
++        lines.append("## 采样提示词")
++        lines.append("")
++        for item in prompts:
++            text = str(item).strip()
++            if text:
++                lines.append(f"- {text}")
++        lines.append("")
++
++    sampling = job_info.get("sampling")
++    if isinstance(sampling, dict) and sampling:
++        lines.append("## 采样配置")
++        lines.append("")
++        lines.append("| 项 | 值 |")
++        lines.append("| --- | --- |")
++        for key in sorted(sampling):
++            value = sampling[key]
++            if isinstance(value, (list, tuple)):
++                value = ", ".join(str(v) for v in value)
++            text = str(value).strip()
++            if text:
++                lines.append(f"| {key} | {text} |")
++        lines.append("")
++
++    lines.append("## 仓库内容")
++    lines.append("")
++    lines.append("| 类型 | 文件 | 大小 |")
++    lines.append("| --- | --- | --- |")
++    for item in files or []:
++        kind = str(item.get("kind") or "")
++        name = str(item.get("name") or "")
++        size = item.get("size")
++        size_text = f"{int(size) / 1e6:.1f} MB" if isinstance(size, int) and size > 0 else "—"
++        if name:
++            lines.append(f"| {kind} | `{name}` | {size_text} |")
++    lines.append("")
++    lines.append(f"仓库：`{repo}` · 路径前缀：`{prefix}`")
++    lines.append("")
++    lines.append(
++        "> 权重内嵌的完整训练配置见 `.safetensors` 的 `__metadata__`"
++        "（`fizgig_training_config`、`ss_*` 字段）。"
++    )
++    lines.append("")
++    return "\n".join(lines)
++
 +
 +
 +def build_hf_urls(
@@ -569,6 +681,7 @@ index 0000000..c40793c
 +    delete_after_upload: bool = False,
 +    run_id: str = "",
 +    executor: str = "auto",
++    job: dict[str, Any] | None = None,
 +) -> dict[str, Any]:
 +    clean_lora = str(lora or "").strip()
 +    if not clean_lora:
@@ -602,6 +715,7 @@ index 0000000..c40793c
 +                delete_after_upload=bool(delete_after_upload),
 +                run_id=run_id,
 +                output_dir=str(output_dir),
++                job_json=json.dumps(job, ensure_ascii=False) if job else "",
 +            )
 +            initial = {
 +                "state": "running",
@@ -660,6 +774,7 @@ index 0000000..c40793c
 +                delete_after_upload=bool(delete_after_upload),
 +                run_id=run_id,
 +                executor="fizgig-host",
++                job=job,
 +            )
 +        finally:
 +            with _UPLOAD_LOCK:
@@ -1127,6 +1242,7 @@ index a3bdcc0..70ade8b 100644
 +                        delete_after_upload=bool(b.get("delete_after_upload", False)),
 +                        run_id=run_id,
 +                        executor=str(b.get("executor") or "auto"),
++                        job=b.get("job") if isinstance(b.get("job"), dict) else None,
 +                    )
 +                    return self.json(res, 200)
 +                except ValueError as exc:

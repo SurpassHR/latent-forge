@@ -786,6 +786,7 @@ def run_modal_hf_upload(
     sample_ref_dir: str = "",
     hf_token: str = "",
     modal_secret_name: str = "",
+    job_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the CPU-only Modal HF uploader against the shared workspace Volume."""
     cfg = resolve_modal_config(modal_srv)
@@ -825,6 +826,8 @@ def run_modal_hf_upload(
         "--delete-after-upload" if delete_after_upload else "--no-delete-after-upload",
         "--run-id",
         run_id,
+        "--job-json",
+        json.dumps(job_context, ensure_ascii=False) if job_context else "",
     ]
     env = modal_runtime.build_deploy_env(cfg)
     env["FIZGIG_PREFETCH_MODELS"] = "0"

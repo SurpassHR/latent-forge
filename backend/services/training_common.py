@@ -124,9 +124,17 @@ def _release_colab_if_idle(server_id: str | None) -> bool:
         return False
 
     with get_conn() as conn:
+        # Jobs are stored under the Fizgig server id (``server_id``), while
+        # ``colab_id`` is only the linked Colab launcher. Matching on the
+        # Colab id alone found zero rows, so the idle guard never fired and
+        # stopping one job released the VM out from under every other job.
+        ids = [str(colab_id or ""), str(server_id or "")]
+        ids = [item for item in dict.fromkeys(ids) if item]
+        placeholders = ", ".join("?" for _ in ids)
         active_rows = conn.execute(
-            "SELECT id, server_id, phase, hf_backup_json FROM training_jobs WHERE server_id = ?",
-            (colab_id,),
+            f"SELECT id, server_id, phase, hf_backup_json FROM training_jobs "
+            f"WHERE server_id IN ({placeholders})",
+            ids,
         ).fetchall()
     for r in active_rows:
         phase = str(r["phase"] or "")

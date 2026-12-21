@@ -6,11 +6,6 @@ import type {
   WorkspaceItem,
 } from '../types/flow';
 
-/** Grace period before a pointer that left the home icon closes the workspace
- * menu. Long enough to cross the gap to the menu, short enough to feel instant
- * once the pointer is really away. */
-const HOME_MENU_CLOSE_DELAY_MS = 320;
-
 interface HeaderBarProps {
   route: ActiveRoute;
   title: string;
@@ -63,6 +58,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onResetDemo,
 }) => {
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  /** Mirror of `openPopover` for pointer handlers, which must not re-bind on
+   * every open/close. */
+  const openPopoverRef = useRef<OpenPopover>(null);
+  useEffect(() => {
+    openPopoverRef.current = openPopover;
+  }, [openPopover]);
   const [localTitle, setLocalTitle] = useState(title);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const homeBtnRef = useRef<HTMLButtonElement>(null);
@@ -78,26 +79,26 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const homeMenuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [homeMenuIndex, setHomeMenuIndex] = useState(0);
-  /** Pending close of the workspace menu. The pointer has to cross a 4px gap
-   * between the icon and a `position: fixed` menu, so closing on the first
-   * pointerleave killed the menu before the pointer could reach it. */
-  const homeMenuCloseTimer = useRef<number | null>(null);
-
-  const cancelHomeMenuClose = useCallback(() => {
-    if (homeMenuCloseTimer.current === null) return;
-    window.clearTimeout(homeMenuCloseTimer.current);
-    homeMenuCloseTimer.current = null;
+  /** The menu stays open while the pointer is anywhere inside the icon+menu
+   * region, and closes the moment it leaves that region — no delay, no
+   * `relatedTarget` guessing. The menu is `position: fixed`, so it is not a DOM
+   * child of the home icon and a plain pointerleave on the wrapper fires on the
+   * way over; measuring both rectangles is what makes the whole area one hover
+   * target. */
+  const isInsideHomeHotZone = useCallback((x: number, y: number) => {
+    const inside = (rect: DOMRect | undefined | null) =>
+      !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    if (inside(homeBtnRef.current?.getBoundingClientRect())) return true;
+    if (openPopoverRef.current !== 'workspaces') return false;
+    return inside(homeMenuRef.current?.getBoundingClientRect());
   }, []);
 
-  const scheduleHomeMenuClose = useCallback(
-    (delayMs: number) => {
-      cancelHomeMenuClose();
-      homeMenuCloseTimer.current = window.setTimeout(() => {
-        homeMenuCloseTimer.current = null;
-        setOpenPopover((prev) => (prev === 'workspaces' ? null : prev));
-      }, delayMs);
+  const closeWorkspaceMenuIfAway = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (isInsideHomeHotZone(e.clientX, e.clientY)) return;
+      setOpenPopover((prev) => (prev === 'workspaces' ? null : prev));
     },
-    [cancelHomeMenuClose]
+    [isInsideHomeHotZone]
   );
 
   // The menu height depends on the workspace count, so it is measured after the
@@ -147,13 +148,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         top: flip ? Math.max(margin, anchorTop - gap - estimatedHeight) : anchorTop + gap,
         flip,
       });
-      cancelHomeMenuClose();
       setOpenPopover('workspaces');
     },
-    [workspaces, activeWorkspaceId, homeMenuSize.height, cancelHomeMenuClose]
+    [workspaces, activeWorkspaceId, homeMenuSize.height]
   );
-
-  useEffect(() => cancelHomeMenuClose, [cancelHomeMenuClose]);
 
   // Roving focus: Arrow keys move DOM focus between the menu items and Enter
   // activates the focused one, which is what a native menu does.
@@ -198,6 +196,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   useEffect(() => {
     setLocalTitle(title);
   }, [title]);
+
+  // While the workspace menu is open, follow the pointer: the icon and the menu
+  // are separate boxes, so only a pointer that leaves BOTH can close the menu.
+  useEffect(() => {
+    if (openPopover !== 'workspaces') return;
+    const onMove = (e: PointerEvent) => {
+      if (isInsideHomeHotZone(e.clientX, e.clientY)) return;
+      setOpenPopover((prev) => (prev === 'workspaces' ? null : prev));
+    };
+    window.addEventListener('pointermove', onMove, true);
+    return () => window.removeEventListener('pointermove', onMove, true);
+  }, [openPopover, isInsideHomeHotZone]);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -261,11 +271,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           className="header-home-wrap"
           onPointerEnter={() => {
             if (workspaces.length <= 1) return;
-            cancelHomeMenuClose();
             const rect = homeBtnRef.current?.getBoundingClientRect();
             if (rect) openWorkspaceMenu(rect.left, rect.bottom + 4);
           }}
-          onPointerLeave={() => scheduleHomeMenuClose(HOME_MENU_CLOSE_DELAY_MS)}
+          onPointerLeave={closeWorkspaceMenuIfAway}
         >
           <button
             ref={homeBtnRef}
@@ -321,8 +330,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               ref={homeMenuRef}
               data-header-popover
               className="flow-context-menu header-workspace-menu"
-              onPointerEnter={cancelHomeMenuClose}
-              onPointerLeave={() => scheduleHomeMenuClose(HOME_MENU_CLOSE_DELAY_MS)}
               role="menu"
               aria-label="切换工作区"
               style={{

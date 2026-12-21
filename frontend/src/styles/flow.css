@@ -205,6 +205,20 @@ button:disabled {
   color: #fff;
 }
 
+/* The active workspace is flagged with a trailing text chip instead of a radio
+   dot: a leading dot read as "this row is a selectable option I must pick",
+   while the row is really a link that enters the workspace on click. */
+.header-workspace-menu .ws-menu-current {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: var(--interactive-tint-10);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 10px;
+  line-height: 16px;
+  flex-shrink: 0;
+}
+
 .project-title-input {
   background: transparent;
   border: 1px solid transparent;

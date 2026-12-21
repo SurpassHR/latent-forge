@@ -181,18 +181,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <MaterialIcon name="arrow_back" size={20} />
         </button>
 
-        {/* Home is always present. Inside a workspace it goes home (click) and
-            only offers the workspace switcher on Shift+Enter; on the home page
-            hovering it opens the switcher, which is where picking another
-            workspace belongs. */}
+        {/* Home is always present and doubles as the workspace switcher: hover
+            to pick another workspace, click to enter it. */}
         <div
           className="header-home-wrap"
           onPointerEnter={() => {
             if (workspaces.length <= 1) return;
-            // Hover only opens the switcher from the home page. Inside a
-            // workspace the home icon means "go home", and a menu sliding out
-            // under the cursor made every pass look like a switcher.
-            if (!isHome) return;
             const rect = homeBtnRef.current?.getBoundingClientRect();
             if (rect) openWorkspaceMenu(rect.left, rect.bottom + 4);
           }}
@@ -206,20 +200,30 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             className="icon-btn header-home-btn"
             title={
               workspaces.length > 1
-                ? isHome
-                  ? '主页 · 悬停可切换工作区'
-                  : '返回工作区主页 · Shift+Enter 切换工作区'
+                ? `进入工作区${
+                    workspaces[homeMenuIndex]?.name
+                      ? `：${workspaces[homeMenuIndex].name}`
+                      : ''
+                  } · 悬停可切换`
                 : '主页'
             }
-            aria-label={isHome ? '切换工作区' : '返回工作区主页'}
+            aria-label={workspaces.length > 1 ? '切换工作区' : '主页'}
             aria-haspopup={workspaces.length > 1 ? 'menu' : undefined}
             aria-expanded={openPopover === 'workspaces'}
             data-header-trigger
             onClick={() => {
-              // Clicking the home icon inside a workspace goes home; the
-              // workspace switcher is reached with Shift+Enter (or by hovering
-              // while already on the home page).
+              // The menu is open because the pointer is here, so a click means
+              // "enter the highlighted workspace". Keyboard users reach the
+              // same menu with ArrowDown / Shift+Enter and activate an entry
+              // with Enter, which goes through the menu item's own handler.
+              const target =
+                workspaces[homeMenuIndex] ||
+                workspaces.find((w) => w.id === activeWorkspaceId);
               setOpenPopover(null);
+              if (target && target.id !== activeWorkspaceId) {
+                onSwitchWorkspace(target.id);
+                return;
+              }
               onGoHome();
             }}
             onKeyDown={(e) => {
@@ -257,8 +261,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       homeMenuItemRefs.current[index] = el;
                     }}
                     type="button"
-                    role="menuitemradio"
-                    aria-checked={active}
+                    role="menuitem"
                     tabIndex={index === homeMenuIndex ? 0 : -1}
                     onFocus={() => setHomeMenuIndex(index)}
                     className={`menu-item-btn ${active ? 'active' : ''}`}
@@ -267,11 +270,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       if (!active) onSwitchWorkspace(ws.id);
                     }}
                   >
-                    <MaterialIcon
-                      name={active ? 'radio_button_checked' : 'radio_button_unchecked'}
-                      size={18}
-                    />
+                    <MaterialIcon name="folder" size={18} />
                     <span>{ws.name}</span>
+                    {active ? <span className="ws-menu-current">当前</span> : null}
                   </button>
                 );
               })}

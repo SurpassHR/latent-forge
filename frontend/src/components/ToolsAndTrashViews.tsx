@@ -131,12 +131,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return picked;
   };
 
-  // 「项内容」只数素材；集合只是容器，不单独计为一项。分组标题、底部栏与侧栏角标
-  // 都只统计实际归档的素材数量。`hasArchivedContent` 控制空状态与「全部恢复/删除」
-  // 是否可用：只要归档里还有任何集合或素材，就不算空。
+  // 「项内容」只数素材：集合条目数它的内容，散图条目数它自己（1 项）。集合只是容器，
+  // 不单独计为一项。分组标题、底部栏与侧栏角标都只统计实际归档的素材数量。
+  // `hasArchivedContent` 控制空状态与「全部恢复/删除」是否可用。
   const totalCount = trashedAssets.length;
   const hasArchivedContent = trashedAssets.length + trashedCollections.length > 0;
-  const unitCount = (entry: ArchiveGroupEntry) => entry.members?.length ?? 0;
+  const unitCount = (entry: ArchiveGroupEntry) =>
+    entry.kind === 'asset' ? 1 : (entry.members?.length ?? 0);
   const groupUnitCount = (group: ArchiveGroup) =>
     group.entries.reduce((sum, entry) => sum + unitCount(entry), 0);
 
@@ -361,12 +362,17 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   if (!collection && !asset) return null;
                   const isSelected = pickedUnit(entry);
                   const members = entry.members || [];
-                  const coverUrl = members.find((m) => m.thumbnailUrl)?.thumbnailUrl || '';
                   const memberCount = members.length;
+                  // Cover: a 2x2 collage of the archived content reads as "a stack of
+                  // images"; a single member uses that image; empty collections get a
+                  // folder placeholder. Mirrors the workspace collection tile look.
+                  const coverMembers = members.slice(0, 4);
+                  const hasCover = coverMembers.length > 0;
+                  const singleCover = coverMembers.length === 1;
                   return (
                     <div
                       key={entry.id}
-                      className={`flow-tile-container ${isSelected ? 'selected' : ''}`}
+                      className={`flow-tile-container ${collection ? 'collection-tile-wrap' : ''} ${isSelected ? 'selected' : ''}`}
                       style={{ width: 180, height: 240 }}
                       data-tile-root
                       data-selectable-id={entry.id}
@@ -401,35 +407,66 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         e.stopPropagation();
                       }}
                     >
+                      {collection && <div className="collection-stack-layer" />}
+                      {collection && <div className="collection-stack-layer layer-2" />}
                       <div className="tile-inner">
                         {collection ? (
-                          coverUrl ? (
-                            <img
-                              className="tile-img"
-                              src={coverUrl}
-                              alt={collection.name}
-                              title={`${collection.name} · 归档内含 ${memberCount} 项内容`}
-                            />
+                          hasCover ? (
+                            singleCover ? (
+                              <img
+                                className="tile-img"
+                                src={coverMembers[0].thumbnailUrl}
+                                alt={collection.name}
+                                draggable={false}
+                              />
+                            ) : (
+                              <div className="archive-cover-collage" aria-hidden="true">
+                                {coverMembers.map((m, i) => (
+                                  <img
+                                    key={m.id}
+                                    className={`archive-collage-cell cell-${i}`}
+                                    src={m.thumbnailUrl}
+                                    alt=""
+                                    draggable={false}
+                                  />
+                                ))}
+                              </div>
+                            )
                           ) : (
-                            <div
-                              style={{
-                                width: '100%',
-                                height: '100%',
-                                background: 'var(--collection-stack-empty-fill)',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                color: 'rgba(255,255,255,0.35)',
-                              }}
-                            >
+                            <div className="archive-cover-empty">
                               <MaterialIcon name="folder" size={44} />
                             </div>
                           )
                         ) : (
-                          <img className="tile-img" src={asset!.thumbnailUrl} alt={asset!.title} />
+                          <img
+                            className="tile-img"
+                            src={asset!.thumbnailUrl}
+                            alt={asset!.title}
+                            draggable={false}
+                          />
                         )}
                         <div className="tile-scrim" />
-                        <div className="tile-hover-top" style={{ opacity: 1, pointerEvents: 'auto' }}>
+
+                        {collection && (
+                          <div className="collection-top-badges">
+                            <span
+                              className={`collection-type-badge type-${collection.datasetType || 'normal'}`}
+                            >
+                              {getDatasetTypeMeta(collection.datasetType).shortLabel}
+                            </span>
+                            {memberCount > 0 && (
+                              <span
+                                className="collection-count-badge"
+                                title={`该集合连同归档内的 ${memberCount} 项内容一起归档`}
+                              >
+                                <MaterialIcon name="photo_library" size={13} />
+                                <span>{memberCount}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="tile-hover-top">
                           <div className="tile-pill-group">
                             <button
                               type="button"
@@ -452,26 +489,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             </button>
                           </div>
                         </div>
+
                         <div className="tile-bottom-bar">
-                          {collection && (
-                            <span
-                              className={`archive-type-badge type-${collection.datasetType || 'normal'}`}
-                            >
-                              {getDatasetTypeMeta(collection.datasetType).shortLabel}
-                            </span>
-                          )}
-                          <span className="tile-title-btn">
+                          <span className="collection-title-text" title={collection ? collection.name : asset!.title}>
                             {collection ? collection.name : asset!.title}
                           </span>
-                          {collection && memberCount > 0 && (
-                            <span
-                              className="archive-content-count"
-                              title={`该集合连同归档内的 ${memberCount} 项内容一起归档`}
-                            >
-                              {memberCount} 项内容
-                            </span>
-                          )}
                         </div>
+
                         {isSelected && (
                           <div className="archive-tile-check">
                             <MaterialIcon name="check_circle" size={18} />

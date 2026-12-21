@@ -883,6 +883,43 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* Archived collection cover: a 2x2 collage of the archived content reads as a
+   stack of images; empty collections get a centered folder placeholder. */
+.archive-cover-collage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 2px;
+  background: var(--collection-stack-empty-fill);
+}
+
+.archive-collage-cell {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.archive-cover-empty {
+  width: 100%;
+  height: 100%;
+  background: var(--collection-stack-empty-fill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.28);
+}
+
+/* Archive tile bottom bar keeps the collection name on two lines over the scrim. */
+.archive-view-scroll .tile-bottom-bar .collection-title-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
 .video-duration-pill {
   position: absolute;
   top: 10px;
@@ -8189,10 +8226,14 @@ button:disabled {
   flex-shrink: 0;
 }
 
-/* Inline content-count chip inside the tile bottom bar. The bottom bar stacks
-   vertically when a type badge is present, so align the chip to the right edge
-   on its own row; the name row above keeps its full width and ellipsis. */
+/* Content-count chip pinned to the tile top-right corner: the hover restore
+   button sits top-left and the selection check bottom-right, so the corner is
+   free and nothing overlaps. */
 .archive-content-count {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
   height: 18px;
   padding: 0 7px;
   border-radius: 999px;
@@ -8205,17 +8246,8 @@ button:disabled {
   color: #a8c7fa;
   display: inline-flex;
   align-items: center;
-  align-self: flex-end;
   flex-shrink: 0;
   white-space: nowrap;
-  margin-top: auto;
-}
-
-/* The name row keeps its full width so the count chip never overlaps it. */
-.tile-bottom-bar .tile-title-btn {
-  flex: 1 1 auto;
-  min-width: 0;
-  align-self: stretch;
 }
 
 .archive-type-badge.type-t2i {

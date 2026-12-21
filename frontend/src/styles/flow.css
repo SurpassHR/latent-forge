@@ -147,6 +147,64 @@ button:disabled {
   height: 32px;
 }
 
+.icon-btn:disabled {
+  color: rgba(255, 255, 255, 0.28);
+  cursor: default;
+}
+
+.icon-btn:disabled:hover {
+  background-color: transparent;
+  color: rgba(255, 255, 255, 0.28);
+}
+
+/* Home button doubles as the workspace switcher. The wrapper owns the hover
+   area and contains the menu, so crossing the 4px gap between icon and menu no
+   longer closes it. `.flow-context-menu` is `position: fixed`, so the menu is
+   positioned from the trigger's own rect — an absolute offset would drop it at
+   the viewport origin. */
+.header-home-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.header-workspace-menu {
+  position: fixed;
+  min-width: 200px;
+  max-width: 260px;
+  max-height: 320px;
+  overflow-y: auto;
+  /* Bridge the 4px gap to the icon so pointerleave only fires when the user
+     really leaves the whole icon+menu region. */
+  padding-top: 10px;
+  margin-top: -6px;
+}
+
+/* The bridging strip must not swallow clicks aimed at the header. */
+.header-workspace-menu::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -6px;
+  height: 10px;
+}
+
+.header-workspace-menu .menu-item-btn {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.header-workspace-menu .menu-item-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-workspace-menu .menu-item-btn.active {
+  background-color: var(--background-neutral-100);
+  color: #fff;
+}
+
 .project-title-input {
   background: transparent;
   border: 1px solid transparent;

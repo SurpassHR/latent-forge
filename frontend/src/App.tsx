@@ -752,19 +752,16 @@ export function App() {
         title={headerTitle}
         isCollectionView={store.route === 'collection'}
         appSettings={store.appSettings}
-        onBackOrHome={() => {
-          // Home is the top of the hierarchy. Top-level pages that sit above
-          // the workspace layer (training/servers) go back to home; the library
-          // root also goes home; everything else uses the normal back stack.
-          if (store.route === 'home') {
-            void store.refreshWorkspace();
-          } else if (store.route === 'library') {
-            store.setRoute('home');
-          } else if (store.route === 'training' || store.route === 'servers') {
-            store.setRoute('home');
-          } else {
-            store.navigateBack();
-          }
+        workspaces={store.workspaces}
+        activeWorkspaceId={store.activeWorkspaceId}
+        canGoBack={store.navHistory.length > 1}
+        onGoBack={() => store.navigateBack()}
+        onGoHome={() => {
+          store.setRoute('home');
+          void store.refreshWorkspace();
+        }}
+        onSwitchWorkspace={(workspaceId) => {
+          void store.switchWorkspace(workspaceId).then(() => store.openLibraryRoot());
         }}
         onTitleChange={handleHeaderTitleChange}
         onAppSettingsChange={store.setAppSettings}

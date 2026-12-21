@@ -48,6 +48,8 @@ const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = ['library', 'pairing', 'traini
 const DEFAULT_SIDEBAR_WIDTH = 231;
 
 const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
+/** Cap the back stack; deep histories add nothing but memory. */
+const MAX_NAV_HISTORY = 40;
 const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'home',
   'library',
@@ -61,6 +63,39 @@ const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'edit',
 ]);
 const VALID_EDITOR_SUB_MODES = new Set<EditorSubMode>(['view', 'edit', 'crop']);
+
+/** One navigable position. Back must return to the PREVIOUS page, not the
+ * parent level, so every route change pushes a full position snapshot. */
+export interface NavPosition {
+  route: ActiveRoute;
+  activeCollectionId: string | null;
+  activePairingCollectionId: string | null;
+  editingAssetId: string | null;
+  editorSubMode: EditorSubMode;
+  activeWorkspaceId: string | null;
+}
+
+function positionOf(S: FlowStoreState): NavPosition {
+  return {
+    route: S.route,
+    activeCollectionId: S.activeCollectionId,
+    activePairingCollectionId: S.activePairingCollectionId,
+    editingAssetId: S.editingAssetId,
+    editorSubMode: S.editorSubMode,
+    activeWorkspaceId: S.activeWorkspaceId,
+  };
+}
+
+function samePosition(a: NavPosition, b: NavPosition): boolean {
+  return (
+    a.route === b.route &&
+    a.activeCollectionId === b.activeCollectionId &&
+    a.activePairingCollectionId === b.activePairingCollectionId &&
+    a.editingAssetId === b.editingAssetId &&
+    a.editorSubMode === b.editorSubMode &&
+    a.activeWorkspaceId === b.activeWorkspaceId
+  );
+}
 
 interface StoredNavState {
   route: ActiveRoute;
@@ -317,6 +352,8 @@ interface FlowStoreState {
   hydrated: boolean;
   hydratedRef: { current: boolean };
   navStateRef: { current: StoredNavState };
+  /** True navigation history: every visited position, oldest first. */
+  navHistory: NavPosition[];
   lastRemoteFetchAtRef: { current: number };
   remoteFetchInFlightRef: { current: Promise<void> | null };
   upscaleActiveRef: { current: boolean };
@@ -369,6 +406,7 @@ function createStoreState(): FlowStoreState {
     hydrated: false,
     hydratedRef: { current: false },
     navStateRef: { current: initialNav },
+    navHistory: [],
     lastRemoteFetchAtRef: { current: 0 },
     remoteFetchInFlightRef: { current: null },
     upscaleActiveRef: { current: false },
@@ -556,12 +594,27 @@ export function useFlowStore() {
     (v: string | ((prev: string) => string)) => setField('activeAgentSessionId', v),
     [S]
   );
+  // Record the position BEFORE a route change so 返回上一页 can return to the
+  // page the user actually came from (not its parent level).
+  const pushNavHistory = useCallback(
+    () => {
+      const prevHistory = S.navHistory;
+      const last = prevHistory[prevHistory.length - 1];
+      const current = positionOf(S);
+      if (last && samePosition(last, current)) return;
+      const next = [...prevHistory, current].slice(-MAX_NAV_HISTORY);
+      if (next.length !== prevHistory.length) setField('navHistory', next);
+    },
+    [S]
+  );
+
   const setRoute = useCallback(
     (v: ActiveRoute | ((prev: ActiveRoute) => ActiveRoute)) => {
       // Navigating to the workspace home always clears the open collection and
       // selection so the homepage never inherits a stale sub-view context.
       setField('route', (prev) => {
         const next = typeof v === 'function' ? v(prev) : v;
+        if (next === prev) return next;
         if (next === 'home' && prev !== 'home') {
           setField('activeCollectionId', null);
           setField('selectedIds', []);
@@ -571,6 +624,22 @@ export function useFlowStore() {
     },
     [S]
   );
+  // Keep the back stack in sync with whatever position the app is in, so 返回
+  // can walk real pages even when navigation changed fields directly.
+  useEffect(() => {
+    if (!hydrated) return;
+    pushNavHistory();
+  }, [
+    hydrated,
+    pushNavHistory,
+    S.route,
+    S.activeCollectionId,
+    S.activePairingCollectionId,
+    S.editingAssetId,
+    S.editorSubMode,
+    S.activeWorkspaceId,
+  ]);
+
   // Persist the navigation position so a refresh lands where the user was.
   // The home page is the default; an explicit visit is what moves us elsewhere.
   useEffect(() => {
@@ -1371,6 +1440,26 @@ export function useFlowStore() {
     ]
   );
 
+  // Restore a recorded position without pushing it back onto the stack.
+  const applyNavPosition = useCallback(
+    (pos: NavPosition) => {
+      setField('activeWorkspaceId', pos.activeWorkspaceId);
+      setField('editingAssetId', pos.editingAssetId);
+      setField('editorSubMode', pos.editorSubMode);
+      setField('activePairingCollectionId', pos.activePairingCollectionId);
+      setField('activeCollectionId', pos.activeCollectionId);
+      setField('selectedIds', []);
+      setField('route', pos.route);
+      if (pos.route === 'collection' && pos.activeCollectionId) {
+        const col = collections.find((c) => c.id === pos.activeCollectionId);
+        if (col?.datasetType === 'annotation') {
+          void loadAnnotationDataset(pos.activeCollectionId);
+        }
+      }
+    },
+    [S, collections, loadAnnotationDataset]
+  );
+
   const openCollection = useCallback(
     (collectionId: string) => {
       setActiveCollectionId(collectionId);
@@ -1390,21 +1479,22 @@ export function useFlowStore() {
     clearSelection();
   }, [clearSelection]);
 
+  // 返回上一页 walks the recorded history: it restores the previous POSITION
+  // (route + collection + editor + workspace), which is what a browser back
+  // button does. Falling back to level-based navigation only happens when the
+  // stack is empty (e.g. right after a refresh).
   const navigateBack = useCallback(() => {
+    const history = S.navHistory;
+    if (history.length > 1) {
+      const nextHistory = history.slice(0, -1);
+      const target = nextHistory[nextHistory.length - 1];
+      setField('navHistory', nextHistory);
+      applyNavPosition(target);
+      return;
+    }
     if (route === 'home') {
-      // Home is the top of the hierarchy: refresh the workspace data shown there.
+      // Nothing behind us: refresh the workspace data shown there.
       void refreshWorkspace();
-      return;
-    }
-    if (route === 'training' || route === 'servers') {
-      // Top-level pages above the workspace layer: back goes to home.
-      setRoute('home');
-      return;
-    }
-    if (route === 'edit') {
-      setEditingAssetId(null);
-      setEditorSubMode('view');
-      setRoute(activeCollectionId ? 'collection' : 'library');
       return;
     }
     if (route === 'collection' && activeCollectionId) {
@@ -1420,7 +1510,13 @@ export function useFlowStore() {
     }
     setRoute('library');
     setActiveCollectionId(null);
-  }, [route, activeCollectionId, collections, clearSelection]);
+  }, [S, route, activeCollectionId, collections, clearSelection]);
+
+  /** Whether 返回上一页 has somewhere to go. */
+  const canNavigateBack = useCallback(() => S.navHistory.length > 1, [S]);
+
+  /** True navigation history, exposed for tests and the header. */
+  const navHistory = S.navHistory;
 
   const openAssetEditor = useCallback((assetId: string, mode: EditorSubMode = 'view') => {
     setEditingAssetId(assetId);
@@ -3019,6 +3115,8 @@ export function useFlowStore() {
     openLibraryRoot,
     openPairing,
     navigateBack,
+    canNavigateBack,
+    navHistory,
     editingAssetId,
     editorSubMode,
     setEditorSubMode,

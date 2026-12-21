@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import type {
   ActiveRoute,
   AppSettings,
+  WorkspaceItem,
 } from '../types/flow';
 
 interface HeaderBarProps {
@@ -10,7 +11,14 @@ interface HeaderBarProps {
   title: string;
   isCollectionView: boolean;
   appSettings: AppSettings;
-  onBackOrHome: () => void;
+  /** Every registered workspace; the home button doubles as the switcher. */
+  workspaces: WorkspaceItem[];
+  activeWorkspaceId: string | null;
+  /** True when 返回上一页 has a recorded page to go back to. */
+  canGoBack: boolean;
+  onGoBack: () => void;
+  onGoHome: () => void;
+  onSwitchWorkspace: (workspaceId: string) => void;
   onTitleChange: (title: string) => void;
   onAppSettingsChange: (s: AppSettings) => void;
   onOpenTrash: () => void;
@@ -24,14 +32,19 @@ interface HeaderBarProps {
   onResetDemo: () => void;
 }
 
-type OpenPopover = null | 'project' | 'add' | 'settings' | 'more';
+type OpenPopover = null | 'project' | 'workspaces' | 'add' | 'settings' | 'more';
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   route,
   title,
   isCollectionView,
   appSettings,
-  onBackOrHome,
+  workspaces,
+  activeWorkspaceId,
+  canGoBack,
+  onGoBack,
+  onGoHome,
+  onSwitchWorkspace,
   onTitleChange,
   onAppSettingsChange,
   onOpenTrash,
@@ -47,6 +60,64 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [localTitle, setLocalTitle] = useState(title);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const homeBtnRef = useRef<HTMLButtonElement>(null);
+  /** Viewport coordinates for the workspace switcher menu (the base menu class
+   * is `position: fixed`, so it cannot rely on the wrapper's box). */
+  const [homeMenuPos, setHomeMenuPos] = useState<{ left: number; top: number }>({
+    left: 0,
+    top: 0,
+  });
+  const homeMenuRef = useRef<HTMLDivElement>(null);
+  const homeMenuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [homeMenuIndex, setHomeMenuIndex] = useState(0);
+
+  const openWorkspaceMenu = useCallback((anchorLeft: number, anchorTop: number) => {
+    setHomeMenuPos({ left: Math.max(8, anchorLeft), top: anchorTop });
+    const idx = Math.max(
+      0,
+      workspaces.findIndex((w) => w.id === activeWorkspaceId)
+    );
+    setHomeMenuIndex(idx);
+    setOpenPopover('workspaces');
+  }, [workspaces, activeWorkspaceId]);
+
+  // Roving focus: Arrow keys move DOM focus between the menu items and Enter
+  // activates the focused one, which is what a native menu does.
+  useEffect(() => {
+    if (openPopover !== 'workspaces') return;
+    const onKey = (e: KeyboardEvent) => {
+      const items = homeMenuItemRefs.current.filter(Boolean) as HTMLButtonElement[];
+      if (items.length === 0) return;
+      const activeIdx = Math.min(Math.max(0, homeMenuIndex), items.length - 1);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const next = (activeIdx + delta + items.length) % items.length;
+        setHomeMenuIndex(next);
+        items[next]?.focus();
+        return;
+      }
+      if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const next = e.key === 'Home' ? 0 : items.length - 1;
+        setHomeMenuIndex(next);
+        items[next]?.focus();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        items[activeIdx]?.click();
+        return;
+      }
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        setOpenPopover(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [openPopover, homeMenuIndex]);
   const popoverRootRef = useRef<HTMLDivElement>(null);
   const cancelingTitleRef = useRef(false);
 
@@ -81,12 +152,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     setOpenPopover((prev) => (prev === name ? null : name));
   };
 
-  const isSubPage =
-    route === 'trash' ||
-    route === 'pairing' ||
-    route === 'import' ||
-    isCollectionView;
-
   // The workspace home sits above any single workspace: the library-scoped
   // title editor, media filter capsule, and +/settings/more menus must not
   // leak onto it. Only the back/home button remains.
@@ -100,37 +165,101 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
   return (
     <header className="flow-header" ref={popoverRootRef}>
-      {/* Left: Home/Back + Editable Title + Project Options */}
+      {/* Left: Back + Home (workspace switcher) + Editable Title + Options */}
       <div className="header-left">
-        {/* Home is the top of the hierarchy: there is nothing above it to go
-            back to, so the back/home button only appears on lower levels.
-            Top-level pages above a workspace (training/servers) get a
-            dedicated back-to-home button below. */}
-        {!isHome && !isTopLevel && (
+        {/* 返回上一页 is always present: it walks the recorded page history, so it
+            is disabled (not hidden) when there is nothing behind the user. */}
+        <button
+          type="button"
+          className="icon-btn"
+          title={canGoBack ? '返回上一页' : '没有上一页'}
+          aria-label="返回上一页"
+          disabled={!canGoBack}
+          data-header-trigger
+          onClick={onGoBack}
+        >
+          <MaterialIcon name="arrow_back" size={20} />
+        </button>
+
+        {/* Home is always present and doubles as the workspace switcher: click
+            it to go to the workspace home, or hover/press to pick another one. */}
+        <div
+          className="header-home-wrap"
+          onPointerEnter={() => {
+            if (workspaces.length <= 1) return;
+            const rect = homeBtnRef.current?.getBoundingClientRect();
+            if (rect) openWorkspaceMenu(rect.left, rect.bottom + 4);
+          }}
+          onPointerLeave={() =>
+            setOpenPopover((prev) => (prev === 'workspaces' ? null : prev))
+          }
+        >
           <button
+            ref={homeBtnRef}
             type="button"
-            className="icon-btn"
-            title={isSubPage ? '返回上一页' : '首页'}
-            aria-label={isSubPage ? '返回上一页' : '首页'}
-            onClick={onBackOrHome}
+            className="icon-btn header-home-btn"
+            title="主页 · 悬停可切换工作区"
+            aria-label="主页"
+            aria-haspopup="menu"
+            aria-expanded={openPopover === 'workspaces'}
+            data-header-trigger
+            onClick={onGoHome}
+            onKeyDown={(e) => {
+              // Keyboard parity with the hover switcher: ArrowDown/ArrowUp/Enter
+              // on the home icon opens the workspace menu instead of navigating.
+              if (workspaces.length <= 1) return;
+              if (
+                e.key === 'ArrowDown' ||
+                e.key === 'ArrowUp' ||
+                (e.key === 'Enter' && e.shiftKey)
+              ) {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                openWorkspaceMenu(rect.left, rect.bottom + 4);
+              }
+            }}
           >
-            <MaterialIcon
-              name={isSubPage ? 'arrow_back' : 'home'}
-              size={20}
-            />
+            <MaterialIcon name="home" size={20} filled={isHome} />
           </button>
-        )}
-        {isTopLevel && !isHome && (
-          <button
-            type="button"
-            className="icon-btn"
-            title="返回主页"
-            aria-label="返回主页"
-            onClick={onBackOrHome}
-          >
-            <MaterialIcon name="arrow_back" size={20} />
-          </button>
-        )}
+          {openPopover === 'workspaces' && workspaces.length > 1 && (
+            <div
+              ref={homeMenuRef}
+              data-header-popover
+              className="flow-context-menu header-workspace-menu"
+              role="menu"
+              aria-label="切换工作区"
+              style={{ left: homeMenuPos.left, top: homeMenuPos.top }}
+            >
+              {workspaces.map((ws, index) => {
+                const active = ws.id === activeWorkspaceId;
+                return (
+                  <button
+                    key={ws.id}
+                    ref={(el) => {
+                      homeMenuItemRefs.current[index] = el;
+                    }}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    tabIndex={index === homeMenuIndex ? 0 : -1}
+                    onFocus={() => setHomeMenuIndex(index)}
+                    className={`menu-item-btn ${active ? 'active' : ''}`}
+                    onClick={() => {
+                      setOpenPopover(null);
+                      if (!active) onSwitchWorkspace(ws.id);
+                    }}
+                  >
+                    <MaterialIcon
+                      name={active ? 'radio_button_checked' : 'radio_button_unchecked'}
+                      size={18}
+                    />
+                    <span>{ws.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {route === 'pairing' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>

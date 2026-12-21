@@ -33,7 +33,14 @@ from ..schemas import (
     WorkspacePatchIn,
     WorkspacePrefsPatchIn,
 )
-from ..services import colab_manager, modal_manager, ops_service, pairing_service, server_service
+from ..services import (
+    colab_manager,
+    modal_manager,
+    ops_service,
+    pairing_service,
+    server_service,
+    training_service,
+)
 from .. import workspaces as ws_registry
 
 router = APIRouter(prefix="/api", tags=["workspace"])
@@ -103,14 +110,6 @@ def build_workspace_snapshot() -> dict:
         ]
         collection_names = {c["id"]: c["name"] for c in collections}
         system_stats_map = fetch_job_system_stats(conn)
-        training_jobs = [
-            serialize_training_job(
-                r,
-                collection_names=collection_names,
-                system_stats_map=system_stats_map,
-            )
-            for r in conn.execute("SELECT * FROM training_jobs ORDER BY created_at DESC").fetchall()
-        ]
         agent_sessions = serialize_agent_sessions(conn)
         i2i_pairs = pairing_service.list_pair_refs(conn)
         snapshot_kv = {
@@ -128,6 +127,11 @@ def build_workspace_snapshot() -> dict:
                 allow_fallback=False
             ),
         }
+
+    # The queue is a top-level page, not a per-workspace view: ship every
+    # workspace's jobs (each tagged with its origin) so switching workspaces
+    # never hides another domain's runs.
+    training_jobs = training_service.list_jobs(all_workspaces=True)
 
     return {
         **snapshot_kv,

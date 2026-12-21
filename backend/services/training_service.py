@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -87,19 +88,105 @@ _FALLBACK_FAMILIES: list[dict[str, Any]] = [
 ]
 
 
-def list_jobs() -> list[dict[str, Any]]:
+def list_jobs(*, all_workspaces: bool = False) -> list[dict[str, Any]]:
+    """List training jobs.
+
+    The queue sits ABOVE the workspace layer (the sidebar entry lives outside any
+    workspace), so by default it aggregates every workspace's ``training_jobs``
+    table and tags each job with its origin. ``all_workspaces=False`` keeps the
+    per-workspace view for callers that are scoped to one domain.
+    """
+    if all_workspaces:
+        return _list_all_workspace_jobs()
     with get_conn() as conn:
         names = fetch_collection_names(conn)
         stats_map = fetch_job_system_stats(conn)
         rows = conn.execute(
             "SELECT * FROM training_jobs ORDER BY created_at DESC"
         ).fetchall()
-        return [
+        jobs = [
             serialize_training_job(
                 r, collection_names=names, system_stats_map=stats_map
             )
             for r in rows
         ]
+    active_ws = _active_workspace_id()
+    for job in jobs:
+        job["workspaceId"] = active_ws or ""
+        job["workspaceName"] = _workspace_name(active_ws)
+    return jobs
+
+
+def _active_workspace_id() -> str:
+    from .. import workspaces as ws_registry
+
+    try:
+        return str(ws_registry.resolve_active_workspace_id() or "")
+    except Exception:
+        return ""
+
+
+def _workspace_name(workspace_id: str) -> str:
+    if not workspace_id:
+        return ""
+    from .. import workspaces as ws_registry
+
+    try:
+        entry = ws_registry.get_workspace(workspace_id)
+        return str((entry or {}).get("name") or "")
+    except Exception:
+        return ""
+
+
+def _list_all_workspace_jobs() -> list[dict[str, Any]]:
+    """Read every workspace's training_jobs table and merge them.
+
+    Each workspace DB is opened read-only so this never contends with the
+    request-scoped write connection, and a corrupted/locked workspace DB is
+    skipped instead of failing the whole queue.
+    """
+    from .. import workspaces as ws_registry
+    from ..config import get_data_dir
+
+    jobs: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    try:
+        entries = ws_registry.list_workspaces()
+    except Exception:
+        entries = []
+    for entry in entries:
+        ws_id = str(entry.get("id") or "")
+        ws_name = str(entry.get("name") or "")
+        db_file = ws_registry.workspace_dir(ws_id) / "workspace.sqlite3"
+        if not db_file.exists():
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                names = fetch_collection_names(conn)
+                stats_map = fetch_job_system_stats(conn)
+                rows = conn.execute(
+                    "SELECT * FROM training_jobs ORDER BY created_at DESC"
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        for r in rows:
+            job = serialize_training_job(
+                r, collection_names=names, system_stats_map=stats_map
+            )
+            # A workspace can legitimately reuse an id, so key on both.
+            dedupe_key = f"{ws_id}:{job['id']}"
+            if dedupe_key in seen_ids:
+                continue
+            seen_ids.add(dedupe_key)
+            job["workspaceId"] = ws_id
+            job["workspaceName"] = ws_name
+            jobs.append(job)
+    jobs.sort(key=lambda item: -(item.get("createdAt") or 0))
+    return jobs
 
 
 def _release_modal_if_idle(server_id: str | None) -> bool:
@@ -1713,6 +1800,60 @@ def _sync_job_loss_from_fizgig(
         st["updatedAt"] = int(time.time() * 1000)
     _persist_job_log_state(job_id, st)
     return True
+
+
+def find_job_workspace(job_id: str) -> str | None:
+    """Return the id of the workspace whose database owns ``job_id``.
+
+    The training queue is a global page, so an action on one job must run
+    against THAT job's workspace even while the request is scoped to another.
+    """
+    from .. import workspaces as ws_registry
+
+    try:
+        entries = ws_registry.list_workspaces()
+    except Exception:
+        return None
+    for entry in entries:
+        ws_id = str(entry.get("id") or "")
+        db_file = ws_registry.workspace_dir(ws_id) / "workspace.sqlite3"
+        if not db_file.exists():
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+            try:
+                row = conn.execute(
+                    "SELECT 1 FROM training_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        if row:
+            return ws_id
+    return None
+
+
+@contextmanager
+def scoped_to_job_workspace(job_id: str):
+    """Run a block against the workspace that owns ``job_id``.
+
+    Every path helper (db_path/blobs_dir/train_samples_dir) resolves through the
+    active-workspace context var, so temporarily switching it makes all the
+    existing job code operate on the right domain without threading an id
+    through dozens of functions.
+    """
+    from .. import workspaces as ws_registry
+
+    owner = find_job_workspace(job_id)
+    if not owner:
+        yield
+        return
+    token = ws_registry.set_active_workspace(owner)
+    try:
+        yield owner
+    finally:
+        ws_registry._active_workspace_id.reset(token)
 
 
 def get_job_logs(

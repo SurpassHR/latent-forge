@@ -24,6 +24,8 @@ import {
 
 interface TrainingQueueViewProps {
   jobs: TrainingJob[];
+  /** Workspace currently in view; used to label jobs from other domains. */
+  viewedWorkspaceId?: string | null;
   servers?: ServerInstance[];
   remoteActiveRuns: RemoteTrainingRun[];
   remoteHistoryRuns: RemoteTrainingHistoryRun[];
@@ -194,6 +196,7 @@ function hfBackupFiles(job: TrainingJob): HfBackupFile[] {
 
 export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
   jobs,
+  viewedWorkspaceId = null,
   servers = [],
   remoteActiveRuns,
   remoteHistoryRuns,
@@ -1064,9 +1067,9 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {datasetGroups.map((group, groupIdx) => {
+          {datasetGroups.map((group) => {
             const expanded =
-              groupExpanded[group.key] ?? (group.activeCount > 0 || groupIdx === 0);
+              groupExpanded[group.key] ?? group.activeCount > 0;
             const summaryParts: string[] = [];
             if (group.activeCount > 0) summaryParts.push(`进行中 ${group.activeCount}`);
             if (group.completedCount > 0) summaryParts.push(`已完成 ${group.completedCount}`);
@@ -1165,6 +1168,17 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                     <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 600 }}>
                       {job.datasetName}
                     </span>
+                    {/* The queue is global, so every job carries its origin. Show
+                        it only when it differs from the workspace in view. */}
+                    {job.workspaceName && job.workspaceId !== viewedWorkspaceId && (
+                      <span
+                        className="forge-micro-badge"
+                        title={`工作区：${job.workspaceName}`}
+                        style={{ color: '#a8c7fa', borderColor: 'rgba(168,199,250,0.35)' }}
+                      >
+                        {job.workspaceName}
+                      </span>
+                    )}
                     {job.loraName && job.loraName !== job.datasetName && (
                       <span className="forge-micro-badge">{job.loraName}</span>
                     )}

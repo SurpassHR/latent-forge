@@ -210,6 +210,7 @@ def _job_row(job: dict[str, Any], dataset_id: str, dataset_name: str) -> dict[st
         "family": str(payload.get("family") or ""),
         "lora_name": lora,
         "target_lora": str(payload.get("target_lora") or lora),
+        "server_id": "",
         "server_name": "Fizgig",
         "gpu": "L40S (48GB)",
         "rank": rank,
@@ -337,6 +338,50 @@ def ensure_provenance_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def _training_nodes(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Live training-capable nodes of this workspace, most usable first."""
+    try:
+        rows = conn.execute(
+            "SELECT id, kind, name, status, url FROM servers ORDER BY id"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    nodes = [dict(r) for r in rows if str(r["kind"]) in {"fizgig", "modal", "colab"}]
+    # Prefer the node the legacy history actually used: the old queue recorded
+    # ``resource_plan.gpu == "L4"`` with a "Fizgig 不是 Modal 部署" reason, i.e.
+    # the self-hosted Fizgig box, not the Modal L40S placeholder.
+    nodes.sort(
+        key=lambda n: (
+            0 if str(n.get("status")) == "online" else 1,
+            0 if str(n.get("kind")) == "fizgig" else 1,
+        )
+    )
+    return nodes
+
+
+def _pick_training_server_id(conn: sqlite3.Connection) -> str:
+    """Bind a restored job to a node the queue UI can actually resolve.
+
+    Restored rows carry no ``server_id``; the job card looks the node up by id
+    (falling back to matching ``server_name``), so an empty id leaves the
+    continue-training selector stuck on the 请选择 placeholder.
+    """
+    nodes = _training_nodes(conn)
+    return str(nodes[0]["id"]) if nodes else ""
+
+
+def _training_server_name(conn: sqlite3.Connection, server_id: str) -> str:
+    if not server_id:
+        return "Fizgig"
+    try:
+        row = conn.execute(
+            "SELECT name FROM servers WHERE id = ?", (server_id,)
+        ).fetchone()
+    except sqlite3.Error:
+        return "Fizgig"
+    return str(row["name"]) if row and row["name"] else "Fizgig"
+
+
 def restore_jobs(
     db_file: Path, dry_run: bool, only_ids: set[str] | None = None
 ) -> dict[str, int]:
@@ -358,30 +403,47 @@ def restore_jobs(
             if not dataset_id:
                 report["unmatched"] += 1
             exists = conn.execute(
-                "SELECT hf_backup_json FROM training_jobs WHERE id = ?", (row["id"],)
+                "SELECT hf_backup_json, server_id FROM training_jobs WHERE id = ?",
+                (row["id"],),
             ).fetchone()
             if exists is not None:
-                # Re-importing must repair a bad payload instead of skipping:
-                # the first restore wrote the legacy ``files: 20`` counter.
+                # Re-importing must REPAIR legacy rows instead of skipping: the
+                # first restore wrote ``files`` as a count, and the rows carry no
+                # server binding (which left the job card on 请选择).
                 stored = str(exists["hf_backup_json"] or "")
                 try:
                     parsed = json.loads(stored) if stored else {}
                 except ValueError:
                     parsed = {}
-                needs_repair = not (
+                bad_backup = not (
                     isinstance(parsed.get("files"), list)
                     and parsed["files"]
                     and isinstance(parsed["files"][0], dict)
                 )
-                if not needs_repair:
+                target_server_id = _pick_training_server_id(conn)
+                missing_server = bool(
+                    target_server_id and not str(exists["server_id"] or "").strip()
+                )
+                if not (bad_backup or missing_server):
                     report["skipped"] += 1
                     continue
                 report["repaired"] = report.get("repaired", 0) + 1
-                print(f"  repair hf_backup {row['id']} (files was not an array)")
+                reasons = []
+                if bad_backup:
+                    reasons.append("hf_backup.files was not an array")
+                if missing_server:
+                    reasons.append(f"server_id empty -> {target_server_id}")
+                print(f"  repair {row['id']}: {'; '.join(reasons)}")
                 if not dry_run:
                     conn.execute(
-                        "UPDATE training_jobs SET hf_backup_json = ? WHERE id = ?",
-                        (row["hf_backup_json"], row["id"]),
+                        "UPDATE training_jobs SET hf_backup_json = ?,"
+                        " server_id = ?, server_name = ? WHERE id = ?",
+                        (
+                            row["hf_backup_json"],
+                            target_server_id,
+                            _training_server_name(conn, target_server_id),
+                            row["id"],
+                        ),
                     )
                 continue
             report["inserted"] += 1
@@ -393,6 +455,8 @@ def restore_jobs(
             )
             if dry_run:
                 continue
+            row["server_id"] = _pick_training_server_id(conn)
+            row["server_name"] = _training_server_name(conn, row["server_id"])
             placeholders = ", ".join("?" for _ in JOB_COLUMNS)
             conn.execute(
                 f"INSERT INTO training_jobs ({', '.join(JOB_COLUMNS)}) "

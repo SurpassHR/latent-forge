@@ -970,6 +970,9 @@ export interface TrainingJob {
   error?: string;
   fizgigRunId?: string;
   hfBackup?: HfBackupState | null;
+  /** Workspace this job belongs to; the queue is global, so it is always set. */
+  workspaceId?: string;
+  workspaceName?: string;
   startedAt?: number | null;
   endedAt?: number | null;
   systemStats?: TrainingSystemStats | null;

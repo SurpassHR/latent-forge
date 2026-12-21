@@ -914,6 +914,7 @@ export function App() {
           ) : store.route === 'training' ? (
             <TrainingQueueView
               jobs={store.trainingJobs}
+              viewedWorkspaceId={store.activeWorkspaceId}
               servers={store.servers}
               remoteActiveRuns={store.visibleRemoteTrainingRuns}
               remoteHistoryRuns={store.remoteHistoryRuns}

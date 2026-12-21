@@ -26,8 +26,12 @@ def get_training_schema(server_id: str | None = None) -> dict:
 
 
 @router.get("/jobs")
-def get_jobs() -> list[dict]:
-    return training_service.list_jobs()
+def get_jobs(scope: str = Query("all", pattern="^(all|workspace)$")) -> list[dict]:
+    """Training queue is a top-level page: it lists EVERY workspace by default.
+
+    ``scope=workspace`` is the escape hatch for a per-workspace queue view.
+    """
+    return training_service.list_jobs(all_workspaces=scope != "workspace")
 
 
 @router.post("/jobs")
@@ -62,10 +66,21 @@ def enqueue_job(body: TrainingEnqueueIn) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _run_job_action(job_id: str, action, *args, **kwargs):
+    """Run a per-job action against the workspace that owns the job.
+
+    The queue is global, so a request scoped to workspace A can act on a job of
+    workspace B; without this the service would look the id up in A's database
+    and answer 404.
+    """
+    with training_service.scoped_to_job_workspace(job_id):
+        return action(job_id, *args, **kwargs)
+
+
 @router.post("/jobs/{job_id}/approve-test")
 def approve_test(job_id: str) -> dict:
     try:
-        return training_service.approve_test(job_id)
+        return _run_job_action(job_id, training_service.approve_test)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -73,8 +88,11 @@ def approve_test(job_id: str) -> dict:
 @router.post("/jobs/{job_id}/continue")
 def continue_job(job_id: str, body: TrainingContinueIn) -> dict:
     try:
-        return training_service.continue_job(
-            job_id, body.extraEpochs, server_id=body.serverId
+        return _run_job_action(
+            job_id,
+            training_service.continue_job,
+            body.extraEpochs,
+            server_id=body.serverId,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -85,7 +103,7 @@ def continue_job(job_id: str, body: TrainingContinueIn) -> dict:
 @router.post("/jobs/{job_id}/stop")
 def stop_job(job_id: str) -> dict:
     try:
-        return training_service.stop_job(job_id)
+        return _run_job_action(job_id, training_service.stop_job)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -93,7 +111,9 @@ def stop_job(job_id: str) -> dict:
 @router.patch("/jobs/{job_id}/shutdown")
 def patch_job_shutdown(job_id: str, body: TrainingShutdownPatchIn) -> dict:
     try:
-        return training_service.set_job_shutdown_after_train(job_id, body.enabled)
+        return _run_job_action(
+            job_id, training_service.set_job_shutdown_after_train, body.enabled
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -101,14 +121,15 @@ def patch_job_shutdown(job_id: str, body: TrainingShutdownPatchIn) -> dict:
 @router.post("/jobs/{job_id}/retry")
 def retry_job(job_id: str) -> dict:
     try:
-        return training_service.retry_job(job_id)
+        return _run_job_action(job_id, training_service.retry_job)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: str, delete_remote: bool = True) -> dict:
-    training_service.delete_job(job_id, delete_remote=delete_remote)
+    with training_service.scoped_to_job_workspace(job_id):
+        training_service.delete_job(job_id, delete_remote=delete_remote)
     return {"deleted": job_id}
 
 
@@ -192,7 +213,8 @@ def get_job_logs(
     refresh: bool = Query(False),
 ) -> dict:
     try:
-        return training_service.get_job_logs(job_id, since=since, refresh=refresh)
+        with training_service.scoped_to_job_workspace(job_id):
+            return training_service.get_job_logs(job_id, since=since, refresh=refresh)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

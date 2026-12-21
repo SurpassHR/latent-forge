@@ -27,6 +27,15 @@
   恢复脚本 `_normalize_hf_backup()` 按路径重建 `{kind,name,repoPath,size,downloadUrl}`
   数组（重复运行会修复旧行），前端新增 `hfBackupFiles()` 只在真数组时返回。
 
+- 训练队列为**全局层级**：`training_service.list_jobs(all_workspaces=True)` 合并每个工作区的
+  `training_jobs`（只读、跳过坏库），`/api/training/jobs` 默认 `scope=all`（`scope=workspace`
+  为逃生口），快照也改用全局列表；任务卡只在属于其他工作区时显示工作区徒章。
+- 单任务端点（logs/approve-test/continue/stop/shutdown/retry/delete/download）先用
+  `scoped_to_job_workspace(job_id)` 切到任务所属工作区，跨工作区操作不再 404。
+- 恢复的训练任务绑定真实训练节点（优先 Fizgig），修复续训目标选择器掉到「请选择」占位符；
+  恢复脚本会修复 `server_id` 为空的旧行。
+- 训练队列分组默认只展开有进行中任务的组（不再强制展开第一组）。
+
 ### 顶栏标题改名写回对应对象
 
 - 修复工作区内顶栏标题改名无效：输入框显示的是**工作区名**，而 `handleHeaderTitleChange`

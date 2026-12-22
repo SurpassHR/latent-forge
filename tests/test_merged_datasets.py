@@ -414,3 +414,91 @@ def test_merged_dataset_blocks_direct_content_mutations(client: TestClient):
     assert (
         client.delete(f"/api/pairing/{merged_i2i['id']}/pairs/{pair_id}").status_code == 400
     )
+
+
+def test_restore_clears_dangling_parent_and_delete_reparents_children(client: TestClient):
+    root = client.post("/api/collections", json={"name": "root"}).json()
+    child = client.post(
+        "/api/collections", json={"name": "child", "parentId": root["id"]}
+    ).json()
+    grandchild = client.post(
+        "/api/collections", json={"name": "grandchild", "parentId": child["id"]}
+    ).json()
+    img = _upload_image(client, grandchild["id"], "shot.png", (10, 20, 30))
+
+    # Trash the root subtree, then permanently delete only the root: surviving
+    # descendants must be reparented instead of keeping a dangling parent_id.
+    trashed = client.delete(f"/api/collections/{root['id']}")
+    assert trashed.status_code == 200
+    assert set(trashed.json()["trashedIds"]) == {
+        root["id"],
+        child["id"],
+        grandchild["id"],
+    }
+
+    permanent = client.request(
+        "DELETE", "/api/assets/permanent", json={"collectionIds": [root["id"]]}
+    )
+    assert permanent.status_code == 200
+    cols = {c["id"]: c for c in client.get("/api/collections").json()}
+    assert cols[child["id"]]["parentId"] is None
+    assert cols[grandchild["id"]]["parentId"] == child["id"]
+
+    # Restoring child brings back its trashed descendant and assets.
+    restored = client.post(f"/api/collections/{child['id']}/restore")
+    assert restored.status_code == 200
+    body = restored.json()
+    assert {child["id"], grandchild["id"]} <= set(body["restoredCollectionIds"])
+    assert img["id"] in body["restoredAssetIds"]
+    cols = {c["id"]: c for c in client.get("/api/collections").json()}
+    assert cols[child["id"]]["trashed"] is False
+    assert cols[child["id"]]["parentId"] is None
+    assert cols[grandchild["id"]]["trashed"] is False
+
+    # Legacy dangling parent (parent row already gone): restoring promotes to root.
+    orphan = client.post("/api/collections", json={"name": "orphan"}).json()
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE collections SET parent_id = 'col-missing00' WHERE id = ?",
+            (orphan["id"],),
+        )
+    assert client.delete(f"/api/collections/{orphan['id']}").status_code == 200
+    healed = client.post(f"/api/collections/{orphan['id']}/restore")
+    assert healed.status_code == 200
+    cols = {c["id"]: c for c in client.get("/api/collections").json()}
+    assert cols[orphan["id"]]["trashed"] is False
+    assert cols[orphan["id"]]["parentId"] is None
+
+    # Restoring assets inside a trashed collection with a dangling parent also
+    # restores the collection and detaches it to root.
+    orphan2 = client.post("/api/collections", json={"name": "orphan2"}).json()
+    img2 = _upload_image(client, orphan2["id"], "orphan2.png", (40, 50, 60))
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE collections SET parent_id = 'col-missing01', trashed = 1 WHERE id = ?",
+            (orphan2["id"],),
+        )
+        conn.execute(
+            "UPDATE assets SET trashed = 1, trashed_at = 1 WHERE id = ?",
+            (img2["id"],),
+        )
+    asset_restore = client.post("/api/assets/restore", json={"assetIds": [img2["id"]]})
+    assert asset_restore.status_code == 200
+    assert orphan2["id"] in asset_restore.json()["restoredCollectionIds"]
+    cols = {c["id"]: c for c in client.get("/api/collections").json()}
+    assert cols[orphan2["id"]]["trashed"] is False
+    assert cols[orphan2["id"]]["parentId"] is None
+
+    # Emptying trash reparents an active child whose trashed parent is deleted.
+    trashed_parent = client.post("/api/collections", json={"name": "tp"}).json()
+    assert client.delete(f"/api/collections/{trashed_parent['id']}").status_code == 200
+    active_child = client.post("/api/collections", json={"name": "ac"}).json()
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE collections SET parent_id = ? WHERE id = ?",
+            (trashed_parent["id"], active_child["id"]),
+        )
+    assert client.delete("/api/assets/trash").status_code == 200
+    cols = {c["id"]: c for c in client.get("/api/collections").json()}
+    assert cols[active_child["id"]]["parentId"] is None
+    assert trashed_parent["id"] not in cols

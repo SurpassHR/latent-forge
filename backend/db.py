@@ -1220,6 +1220,71 @@ def touch_collections_updated_at(
     return visited
 
 
+def clear_dangling_collection_parents(
+    conn: sqlite3.Connection,
+    collection_ids: list[str] | None = None,
+) -> list[str]:
+    """Detach collections whose parent_id points at a missing collection.
+
+    A dangling parent_id hides a collection from the library tree (which only
+    renders root collections and children of existing nodes), so restoring an
+    orphan should promote it to a root collection.
+    """
+    rows = conn.execute("SELECT id, parent_id FROM collections").fetchall()
+    existing = {str(r["id"]) for r in rows}
+    scope = {str(cid) for cid in collection_ids} if collection_ids is not None else None
+    cleared: list[str] = []
+    for r in rows:
+        cid = str(r["id"])
+        pid = r["parent_id"]
+        if not pid:
+            continue
+        if scope is not None and cid not in scope:
+            continue
+        if str(pid) not in existing:
+            conn.execute("UPDATE collections SET parent_id = NULL WHERE id = ?", (cid,))
+            cleared.append(cid)
+    return cleared
+
+
+def reparent_children_of_deleted_collections(
+    conn: sqlite3.Connection,
+    deleted_ids: set[str],
+) -> list[str]:
+    """Reparent surviving children of collections about to be permanently deleted.
+
+    Each surviving child attaches to its nearest ancestor outside ``deleted_ids``
+    (or becomes a root when none exists), preventing dangling parent_id values.
+    """
+    if not deleted_ids:
+        return []
+    rows = conn.execute("SELECT id, parent_id FROM collections").fetchall()
+    parent_by_id = {str(r["id"]): r["parent_id"] for r in rows}
+    reparented: list[str] = []
+    for cid_raw, pid_raw in parent_by_id.items():
+        if cid_raw in deleted_ids or not pid_raw:
+            continue
+        cur = str(pid_raw)
+        seen: set[str] = set()
+        while cur and cur in deleted_ids:
+            if cur in seen:
+                cur = ""
+                break
+            seen.add(cur)
+            nxt = parent_by_id.get(cur)
+            cur = str(nxt) if nxt else ""
+        if cur and cur not in parent_by_id:
+            cur = ""
+        new_pid = cur or None
+        if new_pid != pid_raw:
+            conn.execute(
+                "UPDATE collections SET parent_id = ? WHERE id = ?",
+                (new_pid, cid_raw),
+            )
+            reparented.append(cid_raw)
+    return reparented
+
+
 def deep_merge_dicts(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge dict overrides without wiping sibling nested keys."""
     out: dict[str, Any] = {

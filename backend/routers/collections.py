@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from ..config import exports_dir
 from ..db import (
     assert_not_merged_collection,
+    clear_dangling_collection_parents,
     fetch_collection_source_ids,
     fetch_collection_sources_map,
     get_conn,
@@ -245,7 +246,9 @@ def restore_collection(collection_id: str) -> dict[str, Any]:
         restored_col_ids: list[str] = []
         # Restore ancestor chain if parent is trashed
         curr_pid = row["parent_id"]
-        while curr_pid and curr_pid in by_id:
+        seen_ancestors: set[str] = set()
+        while curr_pid and curr_pid in by_id and curr_pid not in seen_ancestors:
+            seen_ancestors.add(curr_pid)
             if by_id[curr_pid]["trashed"]:
                 restored_col_ids.append(curr_pid)
             curr_pid = by_id[curr_pid]["parent_id"]
@@ -262,6 +265,10 @@ def restore_collection(collection_id: str) -> dict[str, Any]:
             for child_id in children_map.get(cid, []):
                 if by_id[child_id]["trashed"]:
                     queue.append(child_id)
+
+        # If the old parent was permanently deleted, detach to root so the
+        # restored collection is reachable in the library tree.
+        clear_dangling_collection_parents(conn, restored_col_ids)
 
         placeholders = ",".join("?" for _ in restored_col_ids)
         conn.execute(

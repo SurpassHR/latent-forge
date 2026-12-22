@@ -3068,11 +3068,14 @@ export function useFlowStore() {
 
   const visibleCollections = useMemo(() => {
     if (route === 'trash') return [];
-    const targetParent = route === 'collection' ? activeCollectionId : null;
+    const activeIds = new Set(collections.filter((c) => !c.trashed).map((c) => c.id));
+    const insideCollection = route === 'collection' && Boolean(activeCollectionId);
     const filtered = collections.filter((c) => {
       if (c.trashed) return false;
-      if (c.parentId !== targetParent) return false;
-      return true;
+      if (insideCollection) return c.parentId === activeCollectionId;
+      // Top-level library view: include parentless collections plus orphans
+      // whose parent was deleted/trashed so restored collections stay visible.
+      return !c.parentId || !activeIds.has(c.parentId);
     });
     return sortCollections(filtered);
   }, [route, activeCollectionId, collections, sortCollections]);

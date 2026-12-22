@@ -13,7 +13,9 @@ from fastapi.responses import FileResponse
 from ..config import blobs_dir
 from ..db import (
     assert_not_merged_collection,
+    clear_dangling_collection_parents,
     fetch_collection_sources_map,
+    reparent_children_of_deleted_collections,
     get_conn,
     serialize_asset,
     serialize_collection,
@@ -199,20 +201,38 @@ def restore_assets(body: BatchAssetIdsIn) -> dict[str, Any]:
         seen_cols: set[str] = set()
         for r in rows:
             cid = r["collection_id"]
-            while cid and cid in by_id:
+            seen_chain: set[str] = set()
+            while cid and cid in by_id and cid not in seen_chain:
+                seen_chain.add(cid)
                 if by_id[cid]["trashed"] and cid not in seen_cols:
                     seen_cols.add(cid)
                     restored_col_ids.append(cid)
                 cid = by_id[cid]["parent_id"]
+        restored_col_rows = []
         if restored_col_ids:
             col_ph = ",".join("?" for _ in restored_col_ids)
             conn.execute(
                 f"UPDATE collections SET trashed = 0 WHERE id IN ({col_ph})",
                 restored_col_ids,
             )
+            clear_dangling_collection_parents(conn, restored_col_ids)
+            restored_col_rows = conn.execute(
+                f"SELECT * FROM collections WHERE id IN ({col_ph})",
+                restored_col_ids,
+            ).fetchall()
+        sources_map = fetch_collection_sources_map(conn) if restored_col_rows else {}
     updated = [serialize_asset(r) for r in rows]
     for a in updated:
         event_bus.publish("asset.updated", {"asset": a})
+    for c in restored_col_rows:
+        event_bus.publish(
+            "collection.updated",
+            {
+                "collection": serialize_collection(
+                    c, source_ids=sources_map.get(str(c["id"]), [])
+                )
+            },
+        )
     return {"assets": updated, "restoredCollectionIds": restored_col_ids}
 
 
@@ -221,6 +241,7 @@ def restore_all_trash() -> dict[str, Any]:
     with get_conn() as conn:
         conn.execute("UPDATE assets SET trashed = 0, trashed_at = NULL WHERE trashed = 1")
         conn.execute("UPDATE collections SET trashed = 0 WHERE trashed = 1")
+        clear_dangling_collection_parents(conn)
         rows = conn.execute("SELECT * FROM assets ORDER BY created_at DESC").fetchall()
         col_rows = conn.execute("SELECT * FROM collections ORDER BY created_at ASC").fetchall()
         sources_map = fetch_collection_sources_map(conn)
@@ -242,7 +263,9 @@ def empty_trash() -> dict[str, Any]:
         col_rows = conn.execute("SELECT id FROM collections WHERE trashed = 1").fetchall()
         col_ids = [r["id"] for r in col_rows]
         if col_ids:
+            reparent_children_of_deleted_collections(conn, {str(cid) for cid in col_ids})
             conn.execute("DELETE FROM collections WHERE trashed = 1")
+            clear_dangling_collection_parents(conn)
     for aid in ids:
         shutil.rmtree(blobs_dir() / aid, ignore_errors=True)
     return {"deletedIds": ids, "deletedCollectionIds": col_ids}
@@ -269,6 +292,9 @@ def permanent_delete(body: PermanentDeleteIn) -> dict[str, Any]:
                 body.collectionIds,
             ).fetchall()
             deleted_collection_ids = [r["id"] for r in col_rows]
+            reparent_children_of_deleted_collections(
+                conn, {str(cid) for cid in deleted_collection_ids}
+            )
             asset_rows = conn.execute(
                 f"SELECT id FROM assets WHERE collection_id IN ({placeholders})",
                 body.collectionIds,
@@ -282,6 +308,7 @@ def permanent_delete(body: PermanentDeleteIn) -> dict[str, Any]:
                 f"DELETE FROM collections WHERE id IN ({placeholders})",
                 body.collectionIds,
             )
+            clear_dangling_collection_parents(conn)
     all_blob_ids = set(deleted_asset_ids)
     for aid in all_blob_ids:
         shutil.rmtree(blobs_dir() / aid, ignore_errors=True)

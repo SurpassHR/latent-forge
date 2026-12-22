@@ -597,6 +597,7 @@ def _persist_job_log_state(job_id: str, st: dict[str, Any]) -> None:
         "etaText": str(st.get("etaText") or ""),
         "percent": float(st.get("percent") or 0.0),
         "lossHistory": list(st.get("lossHistory") or [])[-_MAX_LOSS_POINTS:],
+        "savedCheckpoints": list(st.get("savedCheckpoints") or []),
         "lastEpoch": int(st.get("lastEpoch") or 0),
         "systemStats": st.get("systemStats"),
         "updatedAt": int(st.get("updatedAt") or 0),
@@ -641,6 +642,7 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             "etaText": str(persisted.get("etaText") or ""),
             "percent": float(persisted.get("percent") or 0.0),
             "lossHistory": list(persisted.get("lossHistory") or [])[-_MAX_LOSS_POINTS:],
+            "savedCheckpoints": list(persisted.get("savedCheckpoints") or []),
             "lastEpoch": int(persisted.get("lastEpoch") or 0),
             "systemStats": (
                 persisted.get("systemStats")

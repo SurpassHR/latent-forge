@@ -19,13 +19,20 @@ export const TrainingHfBackupPanel: React.FC<TrainingHfBackupPanelProps> = ({
   setSelectedLoraFileByJob,
   onCopyCommand,
 }) => {
-  if (!job.hfBackup || job.phase === 'uploading') return null;
+  if (!job.hfBackup) return null;
+  const archivedLoraCount = hfBackupFiles(job).filter((f) => f.kind === 'lora').length;
+  const executorLabel =
+    job.hfBackup.executor === 'modal-cpu'
+      ? 'Modal CPU'
+      : job.hfBackup.executor === 'colab-auto'
+        ? 'Colab 自动归档'
+        : '训练机直传';
 
   return (
                   <div className="train-hf-backup-bar">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className="forge-micro-badge">
-                        {job.hfBackup.executor === 'modal-cpu' ? 'Modal CPU' : '训练机直传'}
+                        {executorLabel}
                       </span>
                       <span
                         style={{
@@ -42,7 +49,7 @@ export const TrainingHfBackupPanel: React.FC<TrainingHfBackupPanelProps> = ({
                       >
                         {job.hfBackup.state === 'done'
                           ? hasHfLora
-                            ? `HF 已归档${job.hfBackup.repo ? ` · ${job.hfBackup.repo}` : ''}`
+                            ? `HF 已归档${archivedLoraCount ? ` (${archivedLoraCount} 个 LoRA)` : ''}${job.hfBackup.repo ? ` · ${job.hfBackup.repo}` : ''}`
                             : `仅归档数据集（无 LoRA）${job.hfBackup.repo ? ` · ${job.hfBackup.repo}` : ''}`
                           : job.hfBackup.state === 'running'
                             ? `上传中${

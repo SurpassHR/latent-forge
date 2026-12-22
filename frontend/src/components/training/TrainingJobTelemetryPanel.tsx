@@ -6,7 +6,7 @@ import {
   formatTrainingSpeed,
   ResourceStatsBar,
 } from '../TrainingJobDetailModal';
-import { formatFullTimestamp, formatJobEta, formatTimestamp } from './trainingFormatters';
+import { formatFullTimestamp, formatJobEta, formatTimestamp, hfBackupFiles } from './trainingFormatters';
 
 interface TrainingJobTelemetryPanelProps {
   job: TrainingJob;
@@ -22,7 +22,22 @@ export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps>
   isRunning,
   startMs,
   durationText,
-}) => (
+}) => {
+  const hfLoraFiles = hfBackupFiles(job).filter((f) => f.kind === 'lora');
+  const latestHfLora = hfLoraFiles.length > 0 ? hfLoraFiles[hfLoraFiles.length - 1] : null;
+  const archivedFileName =
+    latestHfLora?.name ||
+    (job.hfBackup?.state === 'done' && job.loraName
+      ? `${job.loraName}.safetensors`
+      : job.loraName
+        ? `${job.loraName}.safetensors`
+        : job.loraFilename || '');
+  const showProductBox = Boolean(
+    job.loraFilename ||
+      latestHfLora ||
+      (job.hfBackup?.state === 'done' && job.loraName)
+  );
+  return (
   <>
                 {/* Progress Bar */}
                 <div>
@@ -75,11 +90,13 @@ export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps>
                       {formatJobEta(job)}
                     </div>
                   </div>
-                  {job.loraFilename && (
+                  {showProductBox && (
                     <div className="train-metric-box" style={{ gridColumn: 'span 2' }}>
                       <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>
                         {job.hfBackup?.state === 'done'
-                          ? 'HF 已归档产物'
+                          ? isRunning
+                            ? 'HF 已归档最新检查点'
+                            : 'HF 已归档产物'
                           : '产物名（仅在训练端，尚未归档 HF）'}
                       </div>
                       <div
@@ -92,12 +109,9 @@ export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps>
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
                         }}
+                        title={archivedFileName}
                       >
-                        {job.hfBackup?.state === 'done' && job.loraName
-                          ? `${job.loraName}.safetensors`
-                          : job.loraName
-                            ? `${job.loraName}.safetensors`
-                            : job.loraFilename}
+                        {archivedFileName}
                       </div>
                     </div>
                   )}
@@ -133,4 +147,5 @@ export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps>
                   </div>
                 )}
   </>
-);
+  );
+};

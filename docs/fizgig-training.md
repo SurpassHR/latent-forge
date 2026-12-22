@@ -121,6 +121,10 @@ Hugging Face 归档：备份完成后用下拉框选择 `.safetensors`。备份�
 启动时如果备份状态停在 `running` / `error` / `queued`，会直接从已有 Hugging Face 仓库读取
 LoRA 文件列表，恢复下拉框，不会重新上传。
 
+Colab Fizgig 训练期间每保存一个 epoch checkpoint 就会自动直传 Hugging Face；上传完成后会
+立即合并进任务的 `hfBackup` 状态并推送到训练卡片，因此训练进行中也能在卡片上打开 HF 面板、
+选择/下载最新已归档的 LoRA（不需要等整个训练结束）。
+
 Agent 也可以创建持久工作流，把数据准备、Modal 启动、训练、产物下载和资源释放串起来；
 状态与人工确认入口在 `#/workflows`，详见 [workflows.md](workflows.md)。
 

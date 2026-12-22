@@ -288,13 +288,15 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
           </button>
         )}
 
-        {job.phase === 'completed' && (
+        {(job.phase === 'completed' || hasHfLora) && (
           <a
             className="editor-primary-pill"
             style={{ height: 30, fontSize: 12, textDecoration: 'none' }}
             title={
               job.hfBackup?.finalDownloadUrl
-                ? '从 Hugging Face 直链下载'
+                ? job.phase === 'completed'
+                  ? '从 Hugging Face 直链下载'
+                  : '从 Hugging Face 直链下载最新自动归档的 LoRA'
                 : '当前未上传 HF，将从在线训练节点流式下载'
             }
             href={

@@ -17,6 +17,7 @@ from .routers import (
     collections,
     events,
     imports,
+    mask_desk,
     ops,
     pairing,
     privacy_detection,
@@ -84,6 +85,7 @@ app.include_router(imports.router)
 app.include_router(pairing.router)
 app.include_router(events.router)
 app.include_router(privacy_detection.router)
+app.include_router(mask_desk.router)
 
 frontend_dist = REPO_ROOT / "frontend" / "dist"
 if frontend_dist.exists():

@@ -22,6 +22,7 @@ diagnostics go to stderr.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import functools
 import json
@@ -99,6 +100,13 @@ INSTRUCTIONS = (
     "（异步，立即返回 job_id）→ 反复 studio_privacy_job_status 轮询到 completed / partial / "
     "canceled / failed → 审核后 studio_privacy_save_annotations 写入标注数据集；"
     "studio_privacy_list_jobs 查看历史任务。\n"
+    "   - 遮一下（Mask Desk）：studio_mask_desk_collections 列出可用集合 → "
+    "studio_mask_desk_open_collection / studio_mask_desk_open_asset / studio_mask_desk_open_image "
+    "打开只读打码会话（返回 sessionId、原图/预览尺寸与 session 坐标）→ "
+    "studio_mask_desk_apply_masks 按预览像素坐标叠加马赛克/模糊/条带/心形区域（inline=True 可看图）→ "
+    "studio_mask_desk_preview 随时生成最新预览 → studio_mask_desk_export_workspace "
+    "作为新资产导回已有集合（单会话 + target_collection_id）或新建集合（可传 operation_id 幂等重试、force_new 强制另建），"
+    "或 studio_mask_desk_export_image 导出到本地文件；结束调用 studio_mask_desk_close。\n"
     "   - 服务节点与训练队列：studio_servers_list / studio_server_create / studio_server_update / "
     "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
@@ -1337,6 +1345,192 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 if value:
                     body[key] = value
             return client.privacy_save(body)
+
+        # -- Mask Desk (遮一下) -------------------------------------------
+        def _strip_mask_previews(result: Any) -> Any:
+            if not isinstance(result, dict):
+                return result
+            clean = {k: v for k, v in result.items() if k != "previewBase64"}
+            images = clean.get("images")
+            if isinstance(images, list):
+                clean["images"] = [
+                    {k: v for k, v in image.items() if k != "previewBase64"}
+                    if isinstance(image, dict) else image
+                    for image in images
+                ]
+            return clean
+
+        def _mask_result_with_preview(
+            result: dict, *, inline: bool = False, preview_b64: str = ""
+        ):
+            clean = _strip_mask_previews(result)
+            if inline and preview_b64:
+                return [clean, MCPImage(data=base64.b64decode(preview_b64), format="png")]
+            return clean
+
+        @tool("遮一下（Mask Desk）列出当前活动工作区可用于只读导入的集合：id、路径 path、"
+              "直接图片数 imageCount 与解析后总数 resolvedImageCount（已过滤回收站与标注数据集）。")
+        def studio_mask_desk_collections() -> dict:
+            payload = client.mask_desk_collections()
+            rows = payload.get("collections") or []
+            return {"count": len(rows), **payload}
+
+        @tool("遮一下：只读打开工作区集合中的图片并创建打码会话（最多 max_images 张，默认 50）。"
+              "max_dimension 控制预览长边（默认 1600）；include_subcollections 默认包含子集合与合并来源。"
+              "返回集合信息与 images 数组（每项含 sessionId、assetId、title、original/preview 尺寸和 session 信息）。"
+              "区域坐标一律使用预览像素坐标（preview.width × preview.height，左上角原点）。"
+              "inline=True 时把第一张预览图作为 image content 一并返回。来源集合与资产不会被修改。")
+        def studio_mask_desk_open_collection(
+            collection_id: str,
+            max_dimension: int = 1600,
+            max_images: int = 50,
+            include_subcollections: bool = True,
+            variant: str = "current",
+            inline: bool = False,
+        ):
+            safe_images = max(1, min(100, int(max_images or 50)))
+            result = client.mask_desk_open_collection(
+                str(collection_id).strip(),
+                max_dimension=max(128, min(4096, int(max_dimension or 1600))),
+                max_images=safe_images,
+                include_subcollections=bool(include_subcollections),
+                variant=str(variant or "current").strip().lower(),
+            )
+            images = result.get("images") or []
+            first_preview = next(
+                (str(image.get("previewBase64") or "") for image in images
+                 if isinstance(image, dict) and image.get("previewBase64")),
+                "",
+            )
+            return _mask_result_with_preview(
+                result, inline=bool(inline), preview_b64=first_preview
+            )
+
+        @tool("遮一下：只读打开单张工作区素材并创建打码会话。variant 取 current（默认，当前裁剪/编辑图）或 orig（原图）。"
+              "返回 sessionId、original/preview 尺寸、source 信息；区域坐标使用预览像素坐标。"
+              "inline=True 时返回预览图。")
+        def studio_mask_desk_open_asset(
+            asset_id: str,
+            max_dimension: int = 1600,
+            variant: str = "current",
+            inline: bool = False,
+        ):
+            result = client.mask_desk_open_asset(
+                str(asset_id).strip(),
+                max_dimension=max(128, min(4096, int(max_dimension or 1600))),
+                variant=str(variant or "current").strip().lower(),
+            )
+            return _mask_result_with_preview(
+                result, inline=bool(inline),
+                preview_b64=str(result.get("previewBase64") or ""),
+            )
+
+        @tool("遮一下：只读打开本地图片路径并创建打码会话（本地路径，不依赖工作区）。"
+              "返回 sessionId、original/preview 尺寸；区域坐标使用预览像素坐标。inline=True 时返回预览图。")
+        def studio_mask_desk_open_image(
+            path: str,
+            max_dimension: int = 1600,
+            inline: bool = False,
+        ):
+            result = client.mask_desk_open_image(
+                str(path),
+                max_dimension=max(128, min(4096, int(max_dimension or 1600))),
+            )
+            return _mask_result_with_preview(
+                result, inline=bool(inline),
+                preview_b64=str(result.get("previewBase64") or ""),
+            )
+
+        @tool("遮一下：向会话叠加打码区域（replace=True 先清空旧区域）。regions 每项为："
+              "{mode:'mosaic'|'blur'|'bar'|'heart', shape:'rect'|'ellipse'|'polygon'（heart 固定 rect）, "
+              "x,y,width,height（polygon 改用 points:[[x,y],...] 至少 3 点）, "
+              "pixelSize（mosaic，预览像素 2..512，默认 10）, blurRadius（blur，0.5..512，默认 10）, "
+              "color（bar/heart，hex 如 #000000 / #ff0000）, label?}。"
+              "所有坐标都是预览像素坐标（左上角原点）。返回新增 maskId、完整 session 信息与预览；"
+              "inline=True 时返回预览图。可在导出前多次调用叠加区域。")
+        def studio_mask_desk_apply_masks(
+            session_id: str,
+            regions: list[dict],
+            replace: bool = False,
+            inline: bool = False,
+        ):
+            if not isinstance(regions, list) or not regions:
+                raise ValueError("regions 不能为空：至少提供一个打码区域")
+            result = client.mask_desk_apply_masks(
+                str(session_id).strip(), regions, replace=bool(replace)
+            )
+            return _mask_result_with_preview(
+                result, inline=bool(inline),
+                preview_b64=str(result.get("previewBase64") or ""),
+            )
+
+        @tool("遮一下：生成会话当前预览（包含全部已应用区域）。inline=True（默认）会把 PNG 预览图作为 image content 返回，"
+              "适合视觉核对打码效果；返回 maskCount 与当前 masks 列表。")
+        def studio_mask_desk_preview(session_id: str, inline: bool = True):
+            result = client.mask_desk_preview(str(session_id).strip())
+            return _mask_result_with_preview(
+                result, inline=bool(inline),
+                preview_b64=str(result.get("previewBase64") or ""),
+            )
+
+        @tool("遮一下：把会话导出为工作区新资产并验证落点，绝不覆盖原资产。"
+              "target_collection_id 非空时仅支持单会话（session_ids 一个），直接上传到该已有集合/未归类语义；"
+              "否则在 parent_id（或 parent_path，如 根/训练集）下新建集合（collection_name 留空自动生成 <来源>_masked_时间戳），"
+              "dataset_type 取 normal（默认）或 t2i，format 取 png/jpeg（或 png/jpg）。"
+              "可传 operation_id 做幂等重试：失败后用同一 operation_id 再次调用会复用已创建集合并只补传失败项；"
+              "force_new=True 且此前已全部成功时会另建新集合。返回 complete / collection / uploaded / failed / operationKey。")
+        def studio_mask_desk_export_workspace(
+            session_ids: list[str] | None = None,
+            session_id: str = "",
+            target_collection_id: str = "",
+            parent_id: str = "",
+            parent_path: str = "",
+            collection_name: str = "",
+            dataset_type: str = "normal",
+            format: str = "png",
+            quality: int = 90,
+            operation_id: str = "",
+            force_new: bool = False,
+        ) -> dict:
+            ids = [str(s).strip() for s in (session_ids or []) if str(s).strip()]
+            if str(session_id).strip():
+                ids.append(str(session_id).strip())
+            if not ids:
+                raise ValueError("必须提供 session_ids 或 session_id")
+            return client.mask_desk_export_workspace(
+                session_ids=list(dict.fromkeys(ids)),
+                target_collection_id=str(target_collection_id or "").strip(),
+                parent_id=str(parent_id).strip() or None,
+                parent_path=str(parent_path or "").strip(),
+                collection_name=str(collection_name or "").strip(),
+                dataset_type=str(dataset_type or "normal").strip().lower(),
+                format=str(format or "png").strip().lower(),
+                quality=int(quality),
+                operation_id=str(operation_id or "").strip(),
+                force_new=bool(force_new),
+            )
+
+        @tool("遮一下：把会话渲染成原图像素尺寸的本地文件（PNG/JPEG，默认 png）。"
+              "output_path 留空时写到工作区 artifacts 下的 mask-desk 目录；默认拒绝覆盖来源文件，除非 overwrite_source=True。"
+              "返回 outputPath、width/height、bytes 与 maskCount。仅导出到本地文件，不修改工作区资产。")
+        def studio_mask_desk_export_image(
+            session_id: str,
+            output_path: str = "",
+            format: str = "png",
+            quality: int = 90,
+            overwrite_source: bool = False,
+        ) -> dict:
+            return client.mask_desk_export_image(
+                str(session_id).strip(),
+                output_path=str(output_path).strip() or None,
+                format=str(format or "png").strip().lower(),
+                quality=int(quality),
+                overwrite_source=bool(overwrite_source),
+            )
+
+        @tool("遮一下：关闭打码会话并释放内存中的原图与区域。已导出的工作区资产不会受影响。")
+        def studio_mask_desk_close(session_id: str) -> dict:
+            return client.mask_desk_close(str(session_id).strip())
 
         @tool("列出全部 I2I 配对项目（含 startPoolCount / endPoolCount / pairCount）。")
         def studio_pairing_list() -> dict:

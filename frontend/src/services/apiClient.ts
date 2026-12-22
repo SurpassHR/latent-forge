@@ -195,14 +195,84 @@ export const apiClient = {
   getActiveWorkspaceId,
   setActiveWorkspaceId,
 
-  uploadAssets: (files: FileList | File[], collectionId: string | null) => {
+  uploadAssets: (
+    files: FileList | File[],
+    collectionId: string | null,
+    options?: { maskData?: unknown[]; maskBase?: Blob | File | null }
+  ) => {
     const fd = new FormData();
     Array.from(files).forEach((f) => fd.append('files', f));
     if (collectionId) fd.append('collectionId', collectionId);
+    if (options?.maskData !== undefined) {
+      fd.append('maskData', JSON.stringify(options.maskData));
+    }
+    if (options?.maskBase) {
+      const baseFile =
+        options.maskBase instanceof File
+          ? options.maskBase
+          : new File([options.maskBase], 'mask-base.png', {
+              type: options.maskBase.type || 'image/png',
+            });
+      fd.append('maskBase', baseFile, baseFile.name);
+    }
     return req<{ assets: MediaAsset[] }>('/api/assets/upload', {
       method: 'POST',
       body: fd,
     });
+  },
+  updateAssetMask: (
+    id: string,
+    image: File,
+    maskData: unknown[],
+    maskBase?: Blob | File | null
+  ) => {
+    const fd = new FormData();
+    fd.append('image', image, image.name);
+    fd.append('maskData', JSON.stringify(maskData));
+    if (maskBase) {
+      const baseFile =
+        maskBase instanceof File
+          ? maskBase
+          : new File([maskBase], 'mask-base.png', {
+              type: maskBase.type || 'image/png',
+            });
+      fd.append('maskBase', baseFile, baseFile.name);
+    }
+    return req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/mask`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  fetchAssetBlob: async (
+    assetId: string,
+    variant: 'current' | 'orig' | 'mask-base' = 'current'
+  ): Promise<{ blob: Blob; contentType: string }> => {
+    const route =
+      variant === 'orig'
+        ? `/media/${encodeURIComponent(assetId)}/orig`
+        : variant === 'mask-base'
+          ? `/media/${encodeURIComponent(assetId)}/mask-base`
+          : `/media/${encodeURIComponent(assetId)}`;
+    const headers = new Headers({ Accept: 'image/*,*/*;q=0.8' });
+    const wsId = getActiveWorkspaceId();
+    if (wsId) headers.set('X-Workspace-Id', wsId);
+    const resp = await fetch(route, { method: 'GET', headers });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try {
+        const data = await resp.json();
+        msg = formatDetail(data?.detail) ?? formatDetail(data?.error) ?? msg;
+      } catch {
+        // ignore non-json error
+      }
+      throw new ApiError(msg, resp.status);
+    }
+    const blob = await resp.blob();
+    return {
+      blob,
+      contentType:
+        blob.type || resp.headers.get('content-type') || 'application/octet-stream',
+    };
   },
   generateAssets: (body: {
     prompt: string;

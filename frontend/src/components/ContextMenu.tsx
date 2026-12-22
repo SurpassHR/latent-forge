@@ -33,6 +33,9 @@ interface ContextMenuProps {
   onExportDatasetZip: (col: CollectionItem) => void;
   onOpenTransferAssets?: (assetIds: string[]) => void;
   onOpenTransferCollection?: (col: CollectionItem) => void;
+  onOpenMaskDeskAsset?: (assetId: string) => void;
+  onOpenMaskDeskCollection?: (col: CollectionItem) => void;
+  onOpenMaskDeskAssets?: (assetIds: string[]) => void;
   onOpenPairing?: (collectionId: string) => void;
   onSendCollectionToPairing?: (collectionId: string, side: PairingSide) => void;
   onSendAssetsToPairing?: (assetIds: string[], side: PairingSide) => void;
@@ -80,6 +83,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onExportDatasetZip,
   onOpenTransferAssets,
   onOpenTransferCollection,
+  onOpenMaskDeskAsset,
+  onOpenMaskDeskCollection,
+  onOpenMaskDeskAssets,
   onOpenPairing,
   onSendCollectionToPairing,
   onSendAssetsToPairing,
@@ -585,6 +591,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             )}
           </div>
 
+          {onOpenMaskDeskAsset && asset.kind === 'image' && !isMulti && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              onClick={() => {
+                onOpenMaskDeskAsset(asset.id);
+                onClose();
+              }}
+            >
+              <MaterialIcon name="blur_on" size={18} style={{ color: '#a8c7fa' }} />
+              <span>用遮一下打码</span>
+            </button>
+          )}
+
           <button
             type="button"
             role="menuitem"
@@ -660,6 +681,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <MaterialIcon name="download" size={18} />
             <span>下载集合</span>
           </button>
+
+          {onOpenMaskDeskCollection && collection.datasetType !== 'annotation' && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              onClick={() => {
+                onOpenMaskDeskCollection(collection);
+                onClose();
+              }}
+            >
+              <MaterialIcon name="blur_on" size={18} style={{ color: '#a8c7fa' }} />
+              <span>用遮一下打开集合</span>
+            </button>
+          )}
 
           <hr className="menu-hr" aria-hidden="true" />
 
@@ -827,6 +863,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <MaterialIcon name="create_new_folder" size={18} />
             <span>新建集合</span>
           </button>
+
+          {onOpenMaskDeskAssets && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              onClick={() => {
+                onOpenMaskDeskAssets([]);
+                onClose();
+              }}
+            >
+              <MaterialIcon name="blur_on" size={18} style={{ color: '#a8c7fa' }} />
+              <span>用遮一下打码</span>
+            </button>
+          )}
 
           {canMergeSelectedCollections && onCreateMergedFromSelection && (
             <button

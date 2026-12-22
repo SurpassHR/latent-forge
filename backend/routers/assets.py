@@ -44,6 +44,8 @@ def list_assets() -> list[dict[str, Any]]:
 async def upload_assets(
     files: list[UploadFile] = File(...),
     collectionId: str | None = Form(None),
+    maskData: str | None = Form(None),
+    maskBase: UploadFile | None = File(None),
 ) -> dict[str, Any]:
     target_col = collectionId or None
     if target_col:
@@ -52,14 +54,28 @@ async def upload_assets(
                 assert_not_merged_collection(conn, target_col)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        parsed_mask_data = (
+            media_service.parse_mask_data(maskData) if maskData is not None else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    mask_base_bytes: bytes | None = None
+    mask_base_filename: str | None = None
+    if maskBase is not None:
+        mask_base_bytes = await maskBase.read()
+        mask_base_filename = maskBase.filename
     created: list[dict[str, Any]] = []
-    for f in files:
+    for index, f in enumerate(files):
         raw = await f.read()
         try:
             item = media_service.save_uploaded_file(
                 f.filename or "upload.png",
                 raw,
                 collection_id=collectionId or None,
+                mask_data=parsed_mask_data if index == 0 else None,
+                mask_base=mask_base_bytes if index == 0 else None,
+                mask_base_filename=mask_base_filename if index == 0 else None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -311,6 +327,39 @@ def patch_asset(asset_id: str, body: AssetPatchIn) -> dict[str, Any]:
     return serialized
 
 
+@router.post("/api/assets/{asset_id}/mask")
+async def update_asset_mask(
+    asset_id: str,
+    image: UploadFile = File(...),
+    maskData: str = Form("[]"),
+    maskBase: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        try:
+            assert_not_merged_collection(conn, row["collection_id"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        parsed_mask_data = media_service.parse_mask_data(maskData)
+        raw = await image.read()
+        base_raw = await maskBase.read() if maskBase is not None else None
+        return media_service.update_asset_mask(
+            asset_id,
+            image.filename or "masked.png",
+            raw,
+            mask_data=parsed_mask_data,
+            mask_base=base_raw,
+            mask_base_filename=maskBase.filename if maskBase is not None else None,
+        )
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/api/assets/{asset_id}/duplicate")
 def duplicate_asset(asset_id: str) -> dict[str, Any]:
     try:
@@ -358,6 +407,15 @@ def serve_media(asset_id: str):
 def serve_media_orig(asset_id: str):
     try:
         path = media_service.resolve_media_path(asset_id, "orig")
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(Path(path))
+
+
+@router.get("/media/{asset_id}/mask-base")
+def serve_media_mask_base(asset_id: str):
+    try:
+        path = media_service.resolve_media_path(asset_id, "mask-base")
     except (KeyError, FileNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return FileResponse(Path(path))

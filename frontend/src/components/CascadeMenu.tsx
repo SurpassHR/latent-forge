@@ -23,6 +23,10 @@ export interface CascadeMenuProps {
   ariaLabel?: string;
   disabled?: boolean;
   style?: React.CSSProperties;
+  /** Optional override for the trigger text; defaults to the item's label path. */
+  valueLabel?: string;
+  /** Allow branch items to be selected while still expanding to reveal children. */
+  selectableBranches?: boolean;
 }
 
 const PANEL_MARGIN = 8;
@@ -68,6 +72,8 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
   ariaLabel,
   disabled = false,
   style,
+  valueLabel,
+  selectableBranches = false,
 }) => {
   const rootRef = useRef<HTMLSpanElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -87,6 +93,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
     const path = findLabelPath(items, value);
     return path ? path.join(' / ') : '';
   }, [items, value]);
+  const displayLabel = valueLabel ?? selectedLabel;
 
   const rows = useMemo<FlatRow[]>(() => {
     const result: FlatRow[] = [];
@@ -206,14 +213,14 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
 
   const choose = useCallback(
     (row: FlatRow) => {
-      if (row.hasChildren) {
+      if (row.hasChildren && !selectableBranches) {
         toggleExpand(row.item.id);
         return;
       }
       onChange(row.item.id);
       close();
     },
-    [close, onChange, toggleExpand]
+    [close, onChange, selectableBranches, toggleExpand]
   );
 
   const moveActive = useCallback(
@@ -229,39 +236,59 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
     [rows.length]
   );
 
+  const handleOpenKeys = (event: React.KeyboardEvent) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveActive(1);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveActive(-1);
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      const row = rows[activeIndex];
+      if (row?.hasChildren && !row.expanded) {
+        event.preventDefault();
+        toggleExpand(row.item.id);
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      const row = rows[activeIndex];
+      if (row?.hasChildren && row.expanded) {
+        event.preventDefault();
+        toggleExpand(row.item.id);
+      }
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const row = rows[activeIndex];
+      if (row) choose(row);
+    }
+  };
+
   const onTriggerKeyDown = (event: React.KeyboardEvent) => {
     if (disabled) return;
     if (
       event.key === 'ArrowDown' ||
       event.key === 'ArrowUp' ||
       event.key === 'Enter' ||
-      event.key === ' '
+      event.key === ' ' ||
+      (open && (event.key === 'ArrowRight' || event.key === 'ArrowLeft'))
     ) {
       event.preventDefault();
       if (!open) {
         openPanel();
         return;
       }
-      if (event.key === 'ArrowDown') moveActive(1);
-      else if (event.key === 'ArrowUp') moveActive(-1);
-      else if (rows[activeIndex]) choose(rows[activeIndex]);
+      handleOpenKeys(event);
     }
   };
 
-  const onPanelKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      moveActive(1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      moveActive(-1);
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const row = rows[activeIndex];
-      if (row && !row.hasChildren) choose(row);
-      else if (row) toggleExpand(row.item.id);
-    }
-  };
+  const onPanelKeyDown = handleOpenKeys;
 
   const hasSelectableLeaves = useMemo(() => collectLeafIds(items).length > 0, [items]);
 
@@ -275,12 +302,12 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
         aria-haspopup="tree"
         aria-expanded={open}
         disabled={disabled}
-        title={selectedLabel || placeholder}
+        title={displayLabel || placeholder}
         onClick={() => (open ? close() : openPanel())}
         onKeyDown={onTriggerKeyDown}
       >
-        <span className={`cascade-menu-value ${selectedLabel ? '' : 'empty'}`}>
-          {selectedLabel || placeholder}
+        <span className={`cascade-menu-value ${displayLabel ? '' : 'empty'}`}>
+          {displayLabel || placeholder}
         </span>
         <MaterialIcon
           name="expand_more"
@@ -312,6 +339,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
           {rows.map((row, index) => {
             const isSelected = row.item.id === value;
             const isActive = index === activeIndex;
+            const branchSelectable = row.hasChildren && selectableBranches;
             return (
               <button
                 key={row.item.id}
@@ -321,24 +349,48 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
                 aria-expanded={row.hasChildren ? row.expanded : undefined}
                 className={`cascade-menu-row ${row.depth > 0 ? 'nested' : ''} ${
                   isSelected ? 'selected' : ''
-                } ${isActive ? 'active' : ''} ${row.hasChildren ? 'branch' : ''}`}
+                } ${isActive ? 'active' : ''} ${row.hasChildren ? 'branch' : ''} ${
+                  branchSelectable ? 'branch-selectable' : ''
+                }`}
                 style={{ paddingLeft: 10 + row.depth * 16 }}
                 onPointerEnter={() => setActiveIndex(index)}
-                onClick={() => choose(row)}
+                onClick={(event) => {
+                  if (branchSelectable) {
+                    const target = event.target as HTMLElement;
+                    if (target.closest('.cascade-menu-chevron-toggle')) {
+                      toggleExpand(row.item.id);
+                      return;
+                    }
+                  }
+                  choose(row);
+                }}
               >
                 {row.hasChildren ? (
-                  <MaterialIcon
-                    name={row.expanded ? 'expand_less' : 'chevron_right'}
-                    size={15}
-                    className="cascade-menu-chevron"
-                  />
+                  branchSelectable ? (
+                    <span
+                      className="cascade-menu-chevron-toggle"
+                      title={row.expanded ? '收起子目录' : '展开子目录'}
+                    >
+                      <MaterialIcon
+                        name={row.expanded ? 'expand_less' : 'chevron_right'}
+                        size={15}
+                        className="cascade-menu-chevron"
+                      />
+                    </span>
+                  ) : (
+                    <MaterialIcon
+                      name={row.expanded ? 'expand_less' : 'chevron_right'}
+                      size={15}
+                      className="cascade-menu-chevron"
+                    />
+                  )
                 ) : (
                   <span className="cascade-menu-leaf-dot" aria-hidden="true" />
                 )}
                 <span className="cascade-menu-row-label" title={row.path}>
                   {row.item.label}
                 </span>
-                {isSelected && !row.hasChildren && (
+                {isSelected && (!row.hasChildren || selectableBranches) && (
                   <MaterialIcon name="check" size={15} />
                 )}
               </button>

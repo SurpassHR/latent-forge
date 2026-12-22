@@ -305,6 +305,143 @@ class StudioClient:
         """Local privacy-model inventory: what is cached, verified and active."""
         return self.request("GET", "/api/privacy-detection/models")
 
+    # -- mask desk (遮一下) ------------------------------------------------
+    def mask_desk_collections(self) -> dict[str, Any]:
+        """List active workspace collections available to Mask Desk."""
+        return self.request("GET", "/api/mask-desk/collections")
+
+    def mask_desk_open_collection(
+        self,
+        collection_id: str,
+        *,
+        max_dimension: int | None = None,
+        max_images: int = 50,
+        include_subcollections: bool = True,
+        variant: str = "current",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "collectionId": str(collection_id).strip(),
+            "maxImages": int(max_images),
+            "includeSubcollections": bool(include_subcollections),
+            "variant": str(variant or "current"),
+        }
+        if max_dimension is not None:
+            body["maxDimension"] = int(max_dimension)
+        return self.request(
+            "POST",
+            "/api/mask-desk/sessions/open-collection",
+            json_body=body,
+            timeout=300.0,
+        )
+
+    def mask_desk_open_asset(
+        self,
+        asset_id: str,
+        *,
+        max_dimension: int | None = None,
+        variant: str = "current",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "assetId": str(asset_id).strip(),
+            "variant": str(variant or "current"),
+        }
+        if max_dimension is not None:
+            body["maxDimension"] = int(max_dimension)
+        return self.request(
+            "POST",
+            "/api/mask-desk/sessions/open-asset",
+            json_body=body,
+            timeout=300.0,
+        )
+
+    def mask_desk_open_image(
+        self, path: str, *, max_dimension: int | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"path": str(path)}
+        if max_dimension is not None:
+            body["maxDimension"] = int(max_dimension)
+        return self.request(
+            "POST",
+            "/api/mask-desk/sessions/open-image",
+            json_body=body,
+            timeout=300.0,
+        )
+
+    def mask_desk_apply_masks(
+        self,
+        session_id: str,
+        regions: list[dict[str, Any]],
+        *,
+        replace: bool = False,
+    ) -> dict[str, Any]:
+        return self.request(
+            "POST",
+            f"/api/mask-desk/sessions/{session_id}/masks",
+            json_body={"regions": list(regions or []), "replace": bool(replace)},
+            timeout=300.0,
+        )
+
+    def mask_desk_preview(self, session_id: str) -> dict[str, Any]:
+        return self.request(
+            "GET", f"/api/mask-desk/sessions/{session_id}/preview", timeout=300.0
+        )
+
+    def mask_desk_export_image(
+        self,
+        session_id: str,
+        *,
+        output_path: str | None = None,
+        format: str = "png",
+        quality: int = 90,
+        overwrite_source: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "format": str(format or "png"),
+            "quality": int(quality),
+            "overwriteSource": bool(overwrite_source),
+        }
+        if output_path:
+            body["outputPath"] = str(output_path)
+        return self.request(
+            "POST",
+            f"/api/mask-desk/sessions/{session_id}/export-image",
+            json_body=body,
+            timeout=300.0,
+        )
+
+    def mask_desk_export_workspace(
+        self,
+        *,
+        session_ids: list[str] | None = None,
+        target_collection_id: str = "",
+        parent_id: str | None = None,
+        parent_path: str = "",
+        collection_name: str = "",
+        dataset_type: str = "normal",
+        format: str = "png",
+        quality: int = 90,
+        operation_id: str = "",
+        force_new: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "sessionIds": [str(s).strip() for s in (session_ids or []) if str(s).strip()],
+            "targetCollectionId": str(target_collection_id or "").strip(),
+            "parentId": str(parent_id).strip() or None if parent_id else None,
+            "parentPath": str(parent_path or "").strip(),
+            "collectionName": str(collection_name or "").strip(),
+            "datasetType": str(dataset_type or "normal").strip().lower(),
+            "format": str(format or "png").strip().lower(),
+            "quality": int(quality),
+            "operationId": str(operation_id or "").strip(),
+            "forceNew": bool(force_new),
+        }
+        return self.request(
+            "POST", "/api/mask-desk/export", json_body=body, timeout=600.0
+        )
+
+    def mask_desk_close(self, session_id: str) -> dict[str, Any]:
+        return self.request("DELETE", f"/api/mask-desk/sessions/{session_id}")
+
     # -- i2i pairing -----------------------------------------------------
     def list_pairing_projects(self) -> list[dict[str, Any]]:
         return self.request("GET", "/api/pairing")

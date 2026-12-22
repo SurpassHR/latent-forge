@@ -38,6 +38,7 @@ import {
   type TrainingEnqueueInput,
   type TrainingJob,
   type UpscaleJobState,
+  type MaskDeskSeed,
   type WorkspaceItem,
   type WorkspaceSummary,
 } from '../types/flow';
@@ -47,6 +48,7 @@ const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = [
   'pairing',
   'trash',
   'privacy',
+  'mask',
 ];
 
 /** Default sidebar width in px; must match the `.project-sidenav` CSS width. */
@@ -66,10 +68,11 @@ const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'servers',
   'import',
   'privacy',
+  'mask',
   'trash',
   'edit',
 ]);
-const VALID_EDITOR_SUB_MODES = new Set<EditorSubMode>(['view', 'edit', 'crop']);
+const VALID_EDITOR_SUB_MODES = new Set<EditorSubMode>(['view', 'edit', 'crop', 'mask']);
 
 /** One navigable position. Back must return to the PREVIOUS page, not the
  * parent level, so every route change pushes a full position snapshot. */
@@ -202,6 +205,7 @@ function normalizeSidebarOrder(raw?: SidebarNavItemId[]): SidebarNavItemId[] {
     'pairing',
     'trash',
     'privacy',
+    'mask',
   ];
   const order: SidebarNavItemId[] = [];
   if (Array.isArray(raw)) {
@@ -353,6 +357,7 @@ interface FlowStoreState {
   upscaleJob: UpscaleJobState | null;
   agentSessions: AgentSession[];
   activeAgentSessionId: string;
+  maskDeskSeed: MaskDeskSeed | null;
   route: ActiveRoute;
   activeCollectionId: string | null;
   activePairingCollectionId: string | null;
@@ -408,6 +413,7 @@ function createStoreState(): FlowStoreState {
     upscaleJob: null,
     agentSessions: INITIAL_AGENT_SESSIONS,
     activeAgentSessionId: INITIAL_AGENT_SESSIONS[0]?.id || 'ses-default-1',
+    maskDeskSeed: null,
     route: initialNav.route,
     activeCollectionId: initialNav.activeCollectionId,
     activePairingCollectionId: initialNav.activePairingCollectionId,
@@ -437,6 +443,7 @@ function createStoreState(): FlowStoreState {
 }
 
 let singletonStore: FlowStoreState | null = null;
+let maskDeskSeedSeq = 0;
 
 function getSingleton(): FlowStoreState {
   if (!singletonStore) singletonStore = createStoreState();
@@ -498,6 +505,7 @@ export function useFlowStore() {
     upscaleJob,
     agentSessions,
     activeAgentSessionId,
+    maskDeskSeed,
     route,
     activeCollectionId,
     activePairingCollectionId,
@@ -1097,6 +1105,7 @@ export function useFlowStore() {
       // Reset transient navigation/selection so the new domain starts clean.
       setActiveCollectionId(null);
       setActivePairingCollectionId(null);
+      setField('maskDeskSeed', null);
       setSelectedIds([]);
       setPromptAttachments([]);
       try {
@@ -1515,6 +1524,23 @@ export function useFlowStore() {
     setRoute('library');
     clearSelection();
   }, [clearSelection]);
+
+  const openMaskDesk = useCallback(
+    (seed?: { collectionId?: string | null; assetIds?: string[] }) => {
+      maskDeskSeedSeq += 1;
+      if (seed && (seed.collectionId || (seed.assetIds && seed.assetIds.length > 0))) {
+        setField('maskDeskSeed', {
+          nonce: Date.now() + maskDeskSeedSeq,
+          collectionId: seed.collectionId ?? null,
+          assetIds: seed.assetIds ? [...seed.assetIds] : undefined,
+        });
+      } else {
+        setField('maskDeskSeed', null);
+      }
+      setRoute('mask');
+    },
+    [setRoute]
+  );
 
   // 返回上一页 walks the recorded history: it restores the previous POSITION
   // (route + collection + editor + workspace), which is what a browser back
@@ -2559,6 +2585,58 @@ export function useFlowStore() {
     [showToast]
   );
 
+  const applyAssetMask = useCallback(
+    async (
+      assetId: string,
+      image: File,
+      maskData: unknown[],
+      maskBase?: Blob | File | null
+    ): Promise<MediaAsset | null> => {
+      try {
+        const upd = await apiClient.updateAssetMask(
+          assetId,
+          image,
+          maskData,
+          maskBase
+        );
+        setAssets((prev) => upsertById(prev, upd));
+        setPairingRefreshTick((t) => t + 1);
+        showToast(`已保存“${upd.title}”的打码结果`);
+        return upd;
+      } catch (err) {
+        showToast(`保存打码失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const createMaskedAsset = useCallback(
+    async (
+      collectionId: string | null,
+      image: File,
+      maskData: unknown[],
+      maskBase?: Blob | File | null
+    ): Promise<MediaAsset | null> => {
+      try {
+        const payload = await apiClient.uploadAssets([image], collectionId, {
+          maskData,
+          maskBase,
+        });
+        const created = payload.assets?.[0] || null;
+        if (!created) throw new Error('上传未返回新资产');
+        setAssets((prev) => upsertById(prev, created, true));
+        setPairingRefreshTick((t) => t + 1);
+        showToast(`已生成打码资产“${created.title}”`);
+        return created;
+      } catch (err) {
+        showToast(`生成打码资产失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
   const autoCropAssets = useCallback(
     async (assetIds: string[]) => {
       const targets = assetIds.filter((id) =>
@@ -3138,6 +3216,8 @@ export function useFlowStore() {
     pairingRefreshTick,
     openCollection,
     openLibraryRoot,
+    openMaskDesk,
+    maskDeskSeed,
     openPairing,
     navigateBack,
     canNavigateBack,
@@ -3211,6 +3291,8 @@ export function useFlowStore() {
     captionAssets,
     updateAssetCaption,
     applyAssetCrop,
+    applyAssetMask,
+    createMaskedAsset,
     skipAssetCrop,
     restoreAssetCrop,
     autoCropAssets,

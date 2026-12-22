@@ -5,7 +5,7 @@
 | 层 | 工具前缀 | 需要什么 | 适合 |
 |---|---|---|---|
 | 离线引擎 | `ldp_fetch` 等 23 个 | 只需要本项目 venv；打标可选内置 JoyCaption，放大可选 ComfyUI | 全自动抓取、抽帧精筛、裁剪与离线组装，写入 `data/raw/` 与 `data/dataset/` |
-| Studio v2 工作区 | `studio_workspace_summary` 等 44 个 | 需要 `./start.sh` / `uvicorn backend.main:app` 在 `http://127.0.0.1:8000` 运行 | 操作 Web 工作区集合（T2I / I2I）、素材、批量放大/打标/裁切、I2I 配对、隐私部位检测、节点管理、训练队列与离线数据导入桥接 |
+| Studio v2 工作区 | `studio_workspace_summary` 等 52 个 | 需要 `./start.sh` / `uvicorn backend.main:app` 在 `http://127.0.0.1:8000` 运行 | 操作 Web 工作区集合（T2I / I2I）、素材、批量放大/打标/裁切、I2I 配对、隐私部位检测、遮一下打码、节点管理、训练队列与离线数据导入桥接 |
 
 启动时通过 `GET /api/health` 探测一次 Studio：不可达时**只注册 23 个 `ldp_*` 工具**（并保留说明原因的 `studio_status`），不会把用不了的工具塞给 agent。
 
@@ -70,7 +70,7 @@ Antigravity 不读 `.mcp.json`，只读 `~/.gemini/config/mcp_config.json`（全
 ```
 
 启用后在 **Additional Options (...) > MCP Servers** 里能看到 `latent-forge_ldp`，
-工具名为 `ldp_*`（23 个，离线）与 `studio_*`（44 个，需 8000 后端）。
+工具名为 `ldp_*`（23 个，离线）与 `studio_*`（52 个，需 8000 后端）。
 
 > [!IMPORTANT] `mcpServers` 的键名是**短后缀**，Antigravity 拼上插件目录名作前缀：
 > 键 `ldp` + 插件 `latent-forge` → 实际 server 名 `latent-forge_ldp`。键名再写一遍
@@ -162,7 +162,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `ldp_contact_sheet` | 生成 12 张/屏联系表（JPG + HTML；`inline=True` 直接返回图像给视觉模型看图） |
 | `ldp_curate` | 按构图/角度/背景配额精选到 `target` 张，废图入 `_rejected/`、备选入 `_reserve/` |
 
-### Studio v2 工作区（后端运行时注册，44 个）
+### Studio v2 工作区（后端运行时注册，52 个）
 
 #### 连接与工作区总览
 
@@ -209,6 +209,28 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_privacy_job_status` | 查询任务状态与逐图 `detections`；`include_items=False` 省略待检清单以减小返回体积 |
 | `studio_privacy_list_jobs` | 列出最近的检测任务摘要（不含逐图结果） |
 | `studio_privacy_save_annotations` | 把审核后的标注（`bbox` 归一化 `x/y/w/h` 或 `seg` 归一化 `points`）保存到新建（`name`）或已有（`dataset_id`）标注数据集 |
+
+#### 遮一下（Mask Desk）
+
+本地打码工作台：打开会话后按**预览像素坐标**叠加马赛克 / 高斯模糊 / 心形贴纸 / 直线条带，
+可返回 PNG 预览供视觉核对；导出始终上传为新资产，不覆盖原图或来源集合。
+界面入口是左侧栏「遮一下」，也支持右键素材 / 集合直接打开。
+
+| 工具 | 作用 |
+|---|---|
+| `studio_mask_desk_collections` | 列出当前工作区可用于只读导入的未回收非标注集合（路径、图片数） |
+| `studio_mask_desk_open_collection` | 只读打开集合并创建打码会话（`collection_id`、`max_dimension`、`max_images`、`inline`）；返回每个会话的 `sessionId`、`original` 与 `preview` 尺寸 |
+| `studio_mask_desk_open_asset` | 只读打开单张工作区素材创建会话（`variant` 取 `current` / `orig`） |
+| `studio_mask_desk_open_image` | 打开本地图片路径创建会话 |
+| `studio_mask_desk_apply_masks` | 向会话叠加或替换（`replace=True`）打码区域；每项含 `mode`、`shape`、`x/y/width/height`（或 `points`）、`pixelSize`/`blurRadius`/`color`；`inline=True` 返回预览图 |
+| `studio_mask_desk_preview` | 生成当前会话预览；默认 `inline=True` 返回 PNG image content |
+| `studio_mask_desk_export_workspace` | 导回工作区：单会话可传 `target_collection_id` 到已有集合；否则在 `parent_id`/`parent_path` 下新建集合（`dataset_type` 取 `normal`/`t2i`，`format` 取 `png`/`jpeg`）。`operation_id` 幂等重试、`force_new=True` 另建新集合；返回 `uploaded` / `failed` / `collection` / `complete` |
+| `studio_mask_desk_export_image` | 把会话渲染成原图像素尺寸的本地文件（默认拒绝覆盖来源文件） |
+| `studio_mask_desk_close` | 关闭会话并释放内存中的图像与区域 |
+
+区域坐标一律是预览像素坐标（左上角原点）。`mosaic` 参数为 `pixelSize`（2..512），
+`blur` 为 `blurRadius`（0.5..512），`bar` / `heart` 为 hex `color`；`heart` 固定 `rect`。
+完整区域格式、导出幂等语义与前端行为见 [docs/mask-desk.md](mask-desk.md)。
 
 #### I2I 图像配对工作台
 
@@ -273,7 +295,21 @@ studio_create_collection(name="style_edit_v1", dataset_type="i2i")
   → studio_train_enqueue(dataset_id=..., train_mode="auto")
 ```
 
-**3) Modal 费用门禁**
+**3) 工作区图片遮一下打码**
+
+```text
+studio_mask_desk_collections → studio_mask_desk_open_asset(asset_id=..., inline=True)
+  → studio_mask_desk_apply_masks(session_id=..., regions=[{mode:"mosaic", shape:"rect", x:..., y:..., width:..., height:..., pixelSize: 12}], inline=True)
+  → studio_mask_desk_preview(session_id=...)   # 视觉核对预览
+  → studio_mask_desk_export_workspace(session_id=..., collection_name="redacted_set", dataset_type="normal", operation_id="run-1")
+  → studio_mask_desk_close(session_id=...)
+```
+
+多张图可先 `studio_mask_desk_open_collection` 一次创建多个会话，再对返回的 `sessionIds`
+批量 `studio_mask_desk_export_workspace`。同一 `operation_id` 重试会复用已创建集合并只补传失败项；
+始终生成新资产，来源资产与来源集合保持不变。
+
+**4) Modal 费用门禁**
 
 - 唤醒离线 Modal GPU 节点前必须先向用户说明 GPU 费用并征得同意，然后调用 `studio_server_power(..., confirm_spend=true)`。
 - 训练入队后直接按正式参数执行。

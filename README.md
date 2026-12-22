@@ -47,6 +47,13 @@
   `unavailable` 状态并保留标注。导出默认只含标注文件与源图引用/哈希，显式
   `includeImages: true` 才携带源图；旧版克隆资产数据集只读兼容并支持 dry-run 迁移。详见
   [docs/annotation-datasets.md](docs/annotation-datasets.md)。
+- **遮一下（本地打码台）**：工作区级侧栏入口「遮一下」，以及素材/集合右键直接打开。
+  支持马赛克、高斯模糊、心形贴纸、直线条带，涂抹/框选/直线创建与选中后的移动、缩放、旋转；
+  预设/自定义/随机颜色、每图撤销重做、原尺寸 PNG/JPG 与 ZIP 导出；IndexedDB 按工作区本机恢复，
+  仅确认清空时删除。可从当前工作区集合只读导入原图，单图导回已有集合或未归类，全部导回新建
+  `normal`/`t2i` 集合；始终作为新资产上传、不覆盖来源，拒绝标注/合并只读/回收站集合。
+  后端提供同语义 `/api/mask-desk/*` 引擎与 MCP `studio_mask_desk_*` 工具，详见
+  [docs/mask-desk.md](docs/mask-desk.md)。
 - **采集**：按“采集什么 / 质量与数量 / 产出方式”组织表单，支持多源独立关键词、跨源去重、
   本地打标模式、触发词和自动放大。开始后同页切换为实时工作台，显示阶段轨道、进度和日志；
   素材到位时只提示，不会未经点击强行换页。
@@ -318,6 +325,24 @@ bbox 回退模型）；bbox 模型缺失时页面会给出下载入口与依赖�
 保留已完成结果并支持重新检测；标注数据集仅用于保存人工确认结果，不能加入训练队列或作为合并来源。
 来源选择会自动排除标注数据集中的引用副本，避免对已保存标注的图片重复检测。
 
+## 遮一下（Mask Desk 本地打码）
+
+工作区侧栏的 **遮一下** 页面把原 `fast-censoring` 的本地打码体验接入 Latent Forge：
+图片只在浏览器画布中处理，打码记录按工作区保存在本机 IndexedDB；工作区集合只读导入，
+导回时始终新建资产（`<stem>-masked.png|jpg`，保持原图像素尺寸），不覆盖原资产或来源集合。
+
+- 导入：本地图片 / 文件夹 / 拖拽 / 剪贴板粘贴 / 示例图；或从当前工作区的未回收非标注集合读取原图。
+- 工具：马赛克、高斯模糊、心形贴纸、直线条带；支持笔刷范围环、粗细（条带最小 1px）、力度、
+  颜色预设/自定义/每次随机，选中后移动/缩放/旋转（`Shift` 等比或 15° 步进），逐图撤销/重做。
+- 导出：当前图片 PNG/JPG、全部打包 ZIP（`masked-YYYY-MM-DD.zip`）；导回工作区时单图可进已有集合
+  或未归类，全部导回先创建新集合（`normal`/`t2i`），失败重试复用已创建集合；导回的新资产会保留
+  可编辑 mask 数据与底图，在数据集图像编辑器（AssetEditor）底部点击「打码」即可继续调整并应用。
+- 入口：左侧栏「遮一下」、资产右键「用遮一下打码」、多选右键「用遮一下打码」、集合右键
+  「用遮一下打开集合」。
+- 后端 / Agent：FastAPI `/api/mask-desk/*` 提供同一语义的打码会话、预览与工作区导出；
+  MCP 注册 9 个 `studio_mask_desk_*` 工具（见 [docs/mcp.md](docs/mcp.md)）。
+- 完整说明与 API 见 [docs/mask-desk.md](docs/mask-desk.md)。
+
 ## 命令行（同一引擎）
 
 ```bash
@@ -358,6 +383,11 @@ Web 界面默认带人工审核。
   `studio_workflow_*`），保留「人工审核 → 裁剪 → 打标」门禁；最终 approve 与
   crop-done 只在浏览器里完成，不暴露给 agent。后端没跑时这些工具不会被注册，
   agent 只会拿到可用的 `ldp_*`
+- **遮一下（Mask Desk）**：`studio_mask_desk_collections` 列出可用集合 → `studio_mask_desk_open_collection` /
+  `studio_mask_desk_open_asset` / `studio_mask_desk_open_image` 创建会话 → `studio_mask_desk_apply_masks`
+  叠加区域（`inline=True` 返回预览图）→ `studio_mask_desk_preview` 视觉核对 → `studio_mask_desk_export_workspace`
+  导回工作区（`operation_id` 幂等、`force_new` 另建新集合）或 `studio_mask_desk_export_image` 导出本地文件 →
+  `studio_mask_desk_close`。始终上传为新资产，不覆盖来源资产。
 - **采集默认走人工审核**：用户说「采集 / 抓取 / 收集 / 补图」时，agent 使用
   `studio_create_job` 并停在审核门；只有明确要求「全自动 / 跳过人工审核 / 无人值守」
   时才走 `ldp_fetch` 离线全流程。
@@ -641,6 +671,11 @@ latent-forge/
   模型 · `POST /api/privacy-detection/models/{id}/download` 重新下载修复 · `DELETE /api/privacy-detection/models/{id}`
   删除本地模型（活跃任务占用返回 409）；检测计划优先使用激活 seg 与 bbox，未激活时兼容内置 bbox
   与 seg 缓存（详见 [docs/privacy-detection.md](docs/privacy-detection.md)）
+- **遮一下（Mask Desk）**：`GET /api/mask-desk/collections` · `POST /api/mask-desk/sessions/open-collection|open-asset|open-image` ·
+  `POST /api/mask-desk/sessions/{id}/masks`（追加/替换马赛克、模糊、条带、心形区域）· `GET /api/mask-desk/sessions/{id}/preview` ·
+  `POST /api/mask-desk/sessions/{id}/export-image`（导出原尺寸本地文件）· `POST /api/mask-desk/export`
+  （工作区新资产导出：单图目标集合或新建集合、`operationId` 幂等重试、`forceNew` 另建）·
+  `DELETE /api/mask-desk/sessions/{id}`。区域使用预览像素坐标；拒绝覆盖原资产、标注与合并只读集合。
 - **Fizgig 进程启动器**：`GET/PUT /api/fizgig/process` · `POST /api/fizgig/process/start|stop`
   本机/SSH 命令、健康检查、日志与超时
 - **Fizgig 训练**：`GET/PUT /api/fizgig` 连接状态/保存 URL 与代理令牌

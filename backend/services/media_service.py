@@ -78,11 +78,43 @@ def generate_thumbnail(src_path: Path, asset_id: str, tag: str = "cur") -> Path 
     return out_path
 
 
+def _save_mask_base(asset_dir: Path, data: bytes, filename: str | None) -> Path:
+    ext = Path(filename or "base.png").suffix.lower() or ".png"
+    if ext not in IMAGE_EXTS:
+        ext = ".png"
+    path = asset_dir / f"mask-base{ext}"
+    atomic_write_bytes(path, data)
+    return path
+
+
+def parse_mask_data(raw: Any) -> list[dict[str, Any]]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError("maskData must be valid JSON") from exc
+    if not isinstance(raw, list):
+        raise ValueError("maskData must be a JSON array")
+    if len(raw) > 500:
+        raise ValueError("maskData supports at most 500 regions")
+    cleaned: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError("maskData entries must be objects")
+        cleaned.append(entry)
+    return cleaned
+
+
 def save_uploaded_file(
     filename: str,
     data: bytes,
     *,
     collection_id: str | None = None,
+    mask_data: list[dict[str, Any]] | None = None,
+    mask_base: bytes | None = None,
+    mask_base_filename: str | None = None,
 ) -> dict[str, Any]:
     if collection_id:
         with get_conn() as conn:
@@ -121,6 +153,10 @@ def save_uploaded_file(
     asset_dir = blobs_dir() / asset_id
     orig_path = asset_dir / f"orig{ext if ext in IMAGE_EXTS or is_video else '.png'}"
     atomic_write_bytes(orig_path, data)
+    mask_base_path: Path | None = None
+    if mask_base:
+        mask_base_path = _save_mask_base(asset_dir, mask_base, mask_base_filename)
+    mask_json = json.dumps(mask_data or [], ensure_ascii=False)
 
     thumb_path = generate_thumbnail(orig_path, asset_id, "orig")
 
@@ -131,8 +167,9 @@ def save_uploaded_file(
                 id, title, kind, origin, aspect_ratio, numeric_ratio, dimensions,
                 resolution, orig_path, current_path, thumb_path, sha256,
                 favorite, collection_id, date_group, created_at, trashed,
-                upscaled, crop_skipped, caption, caption_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, 0, 0, '', 'none')
+                upscaled, crop_skipped, caption, caption_status,
+                mask_data_json, mask_base_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, 0, 0, '', 'none', ?, ?)
             """,
             (
                 asset_id,
@@ -149,6 +186,8 @@ def save_uploaded_file(
                 sha256,
                 collection_id,
                 now_ms,
+                mask_json,
+                str(mask_base_path) if mask_base_path else None,
             ),
         )
         row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
@@ -277,6 +316,92 @@ def generate_prompt_assets(
         event_bus.publish("asset.created", {"asset": serialized})
         created.append(serialized)
     return created
+
+
+def update_asset_mask(
+    asset_id: str,
+    filename: str,
+    data: bytes,
+    *,
+    mask_data: list[dict[str, Any]] | None = None,
+    mask_base: bytes | None = None,
+    mask_base_filename: str | None = None,
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Asset not found: {asset_id}")
+        if row["kind"] != "image":
+            raise ValueError("Only image assets support mask editing")
+
+    raw_name = Path(filename or "masked.png").name
+    ext = Path(raw_name).suffix.lower() or ".png"
+    if ext not in IMAGE_EXTS:
+        ext = ".png"
+    try:
+        info = probe_image(data, name=raw_name, require_extension=False)
+    except ImageValidationError as exc:
+        raise ValueError(str(exc)) from exc
+    asset_dir = blobs_dir() / asset_id
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    out_path = asset_dir / f"masked_{int(time.time() * 1000)}{ext}"
+    atomic_write_bytes(out_path, data)
+    thumb_path = generate_thumbnail(out_path, asset_id, "mask")
+    base_path: Path | None = None
+    if mask_base:
+        base_path = _save_mask_base(asset_dir, mask_base, mask_base_filename)
+    mask_json = json.dumps(mask_data or [], ensure_ascii=False)
+    sha256 = hashlib.sha256(data).hexdigest()
+    ar_label, num_ratio = _aspect_label(info.width, info.height)
+
+    with get_conn() as conn:
+        if base_path is not None:
+            conn.execute(
+                """
+                UPDATE assets
+                SET current_path = ?, thumb_path = ?, sha256 = ?,
+                    dimensions = ?, aspect_ratio = ?, numeric_ratio = ?,
+                    mask_data_json = ?, mask_base_path = ?
+                WHERE id = ?
+                """,
+                (
+                    str(out_path),
+                    str(thumb_path) if thumb_path else str(out_path),
+                    sha256,
+                    f"{info.width}x{info.height}",
+                    ar_label,
+                    num_ratio,
+                    mask_json,
+                    str(base_path),
+                    asset_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE assets
+                SET current_path = ?, thumb_path = ?, sha256 = ?,
+                    dimensions = ?, aspect_ratio = ?, numeric_ratio = ?,
+                    mask_data_json = ?
+                WHERE id = ?
+                """,
+                (
+                    str(out_path),
+                    str(thumb_path) if thumb_path else str(out_path),
+                    sha256,
+                    f"{info.width}x{info.height}",
+                    ar_label,
+                    num_ratio,
+                    mask_json,
+                    asset_id,
+                ),
+            )
+        updated = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        touch_collections_updated_at(conn, [updated["collection_id"]])
+
+    serialized = serialize_asset(updated)
+    event_bus.publish("asset.updated", {"asset": serialized})
+    return serialized
 
 
 def apply_crop(asset_id: str, x: float, y: float, w: float, h: float) -> dict[str, Any]:
@@ -588,7 +713,7 @@ def resolve_asset_file(value: str | None) -> Path | None:
 def resolve_media_path(asset_id: str, variant: str = "current") -> Path:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT orig_path, current_path, hr_path, thumb_path FROM assets WHERE id = ?",
+            "SELECT orig_path, current_path, hr_path, thumb_path, mask_base_path FROM assets WHERE id = ?",
             (asset_id,),
         ).fetchone()
         if not row:
@@ -596,6 +721,8 @@ def resolve_media_path(asset_id: str, variant: str = "current") -> Path:
         root = _workspace_root()
         if variant == "orig":
             candidate = _relocate_stored_path(row["orig_path"], root)
+        elif variant == "mask-base":
+            candidate = _relocate_stored_path(row["mask_base_path"], root)
         elif variant == "thumb":
             candidate = _relocate_stored_path(row["thumb_path"], root)
             if candidate is None or not candidate.exists():

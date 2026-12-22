@@ -1030,6 +1030,134 @@ def test_studio_privacy_detection_flow(privacy_server, tmp_path):
     }
 
 
+def test_studio_mask_desk_flow(studio_server, tmp_path):
+    """MCP 遮一下闭环：列集合 → 打开素材 → 加区域并看预览 → 导回为新集合 → 幂等 → 关闭。"""
+    studio_server.connect()
+    names = studio_server.names()
+    assert {
+        "studio_mask_desk_collections",
+        "studio_mask_desk_open_asset",
+        "studio_mask_desk_apply_masks",
+        "studio_mask_desk_preview",
+        "studio_mask_desk_export_workspace",
+        "studio_mask_desk_close",
+    } <= set(names)
+
+    image_path = tmp_path / "mask_source.png"
+    image = Image.new("RGB", (240, 160))
+    pixels = image.load()
+    for y in range(160):
+        for x in range(240):
+            pixels[x, y] = ((x * 2) % 256, (y * 3) % 256, ((x + y) * 2) % 256)
+    image.save(image_path)
+
+    col = studio_server.call_ok("studio_create_collection", {"name": "mcp_mask_set"})
+    asset = studio_server.call_ok(
+        "studio_upload_assets",
+        {"files": [str(image_path)], "collection_id": col["id"]},
+    )["assets"][0]
+
+    listed = studio_server.call_ok("studio_mask_desk_collections")
+    assert any(row["id"] == col["id"] and row["imageCount"] == 1
+               for row in listed["collections"])
+
+    opened = studio_server.call_ok("studio_mask_desk_open_asset", {
+        "asset_id": asset["id"],
+        "max_dimension": 160,
+    })
+    session_id = opened["sessionId"]
+    assert "previewBase64" not in opened
+    assert opened["original"]["width"] == 240
+    assert opened["original"]["height"] == 160
+    assert opened["preview"]["width"] == 160
+    assert opened["preview"]["height"] == 107
+
+    applied = studio_server.call_ok("studio_mask_desk_apply_masks", {
+        "session_id": session_id,
+        "regions": [
+            {"mode": "mosaic", "shape": "rect", "x": 8, "y": 8,
+             "width": 30, "height": 24, "pixelSize": 10},
+            {"mode": "bar", "shape": "rect", "x": 50, "y": 10,
+             "width": 48, "height": 12, "color": "#123456"},
+            {"mode": "heart", "x": 100, "y": 30, "width": 36, "height": 36,
+             "color": "#ff0000"},
+        ],
+    })
+    assert len(applied["addedMasks"]) == 3
+    assert len(applied["addedMaskIds"]) == 3
+    assert applied["maskCount"] == 3
+    assert "previewBase64" not in applied
+
+    preview_resp = studio_server.call("studio_mask_desk_preview", {
+        "session_id": session_id,
+        "inline": True,
+    })
+    preview_result = preview_resp["result"]
+    assert not preview_result.get("isError"), preview_result
+    content_types = [block.get("type") for block in preview_result["content"]]
+    assert "image" in content_types
+    preview_payload = payload(preview_resp)
+    assert preview_payload["maskCount"] == 3
+    assert "previewBase64" not in preview_payload
+
+    exported = studio_server.call_ok("studio_mask_desk_export_workspace", {
+        "session_id": session_id,
+        "collection_name": "mcp_masked_set",
+        "dataset_type": "t2i",
+        "format": "png",
+        "operation_id": "mcp-mask-op-1",
+    })
+    assert exported["complete"] is True
+    assert exported["createdCollection"] is True
+    assert exported["collection"]["datasetType"] == "t2i"
+    assert exported["collectionPath"] == "根 / mcp_masked_set"
+    assert len(exported["uploaded"]) == 1
+    uploaded = exported["uploaded"][0]
+    assert uploaded["filename"] == "mask_source-masked.png"
+    assert uploaded["assetId"] != asset["id"]
+    assert not exported["failed"]
+
+    retried = studio_server.call_ok("studio_mask_desk_export_workspace", {
+        "session_id": session_id,
+        "collection_name": "mcp_masked_set",
+        "dataset_type": "t2i",
+        "format": "png",
+        "operation_id": "mcp-mask-op-1",
+    })
+    assert retried["alreadyCompleted"] is True
+    assert retried["collection"]["id"] == exported["collection"]["id"]
+    assert retried["uploaded"][0]["assetId"] == uploaded["assetId"]
+
+    single = studio_server.call_ok("studio_mask_desk_export_workspace", {
+        "session_id": session_id,
+        "target_collection_id": col["id"],
+        "format": "jpeg",
+        "operation_id": "mcp-mask-single-1",
+    })
+    assert single["complete"] is True
+    assert single["reusedExistingCollection"] is True
+    assert single["collection"]["id"] == col["id"]
+    assert single["uploaded"][0]["filename"] == "mask_source-masked.jpg"
+
+    local_out = tmp_path / "mcp_local_masked.png"
+    file_export = studio_server.call_ok("studio_mask_desk_export_image", {
+        "session_id": session_id,
+        "output_path": str(local_out),
+        "format": "png",
+    })
+    assert file_export["width"] == 240 and file_export["height"] == 160
+    assert local_out.exists()
+
+    closed = studio_server.call_ok("studio_mask_desk_close", {
+        "session_id": session_id,
+    })
+    assert closed["closed"] is True
+    missing = studio_server.call("studio_mask_desk_preview", {
+        "session_id": session_id,
+    })
+    assert missing["result"]["isError"] is True
+
+
 def test_studio_servers_and_modal_spend_gate(studio_server, tmp_path):
     studio_server.connect()
     listed = studio_server.call_ok("studio_servers_list", {"include_gpu_catalog": True})

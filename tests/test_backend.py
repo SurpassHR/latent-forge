@@ -66,6 +66,7 @@ def test_health_and_initial_workspace(client: TestClient):
         "pairing",
         "trash",
         "privacy",
+        "mask",
     ]
     assert len(body["servers"]) == 4
     assert len(body["agentSessions"]) == 1
@@ -330,6 +331,7 @@ def test_servers_agent_prefs_and_reset(client: TestClient, monkeypatch: pytest.M
         "pairing",
         "trash",
         "privacy",
+        "mask",
     ]
 
     # Reset restores defaults
@@ -341,6 +343,7 @@ def test_servers_agent_prefs_and_reset(client: TestClient, monkeypatch: pytest.M
         "pairing",
         "trash",
         "privacy",
+        "mask",
     ]
 
 
@@ -466,6 +469,7 @@ def test_legacy_sidebar_order_includes_pairing(client: TestClient):
         "pairing",
         "trash",
         "privacy",
+        "mask",
     ]
 
 

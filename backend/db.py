@@ -73,7 +73,7 @@ DEFAULT_AGENT_CONFIG: dict[str, Any] = {
 # Only workspace-domain nav items are part of the draggable sidebar order;
 # 训练队列 and 服务在线 are fixed global entries rendered right above the
 # collapse button, so they are excluded from the persisted order.
-DEFAULT_SIDEBAR_ORDER: list[str] = ["library", "pairing", "trash", "privacy"]
+DEFAULT_SIDEBAR_ORDER: list[str] = ["library", "pairing", "trash", "privacy", "mask"]
 
 DEFAULT_WORKSPACES: list[dict[str, Any]] = [
     {
@@ -324,7 +324,9 @@ def init_db(*, force: bool = False) -> None:
                     crop_skipped INTEGER NOT NULL DEFAULT 0,
                     caption TEXT NOT NULL DEFAULT '',
                     caption_status TEXT NOT NULL DEFAULT 'none',
-                    caption_model TEXT
+                    caption_model TEXT,
+                    mask_data_json TEXT NOT NULL DEFAULT '[]',
+                    mask_base_path TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS servers (
@@ -520,6 +522,16 @@ def init_db(*, force: bool = False) -> None:
             )
             _migrate_i2i_pairs_shared_end(conn)
             _migrate_annotation_schema(conn)
+            asset_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(assets)").fetchall()
+            }
+            if "mask_data_json" not in asset_cols:
+                conn.execute(
+                    "ALTER TABLE assets ADD COLUMN mask_data_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "mask_base_path" not in asset_cols:
+                conn.execute("ALTER TABLE assets ADD COLUMN mask_base_path TEXT")
             col_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(collections)").fetchall()
@@ -1041,7 +1053,19 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             ingredient_ids = json.loads(r["ingredient_ids_json"])
         except ValueError:
             ingredient_ids = None
-    ver = f"{r.get('created_at', 0)}_{len(r.get('current_path', '') or '')}_{1 if crop_box else 0}_{1 if r.get('upscaled') else 0}"
+    mask_data: list[Any] = []
+    if r.get("mask_data_json"):
+        try:
+            parsed_mask_data = json.loads(r["mask_data_json"])
+            if isinstance(parsed_mask_data, list):
+                mask_data = parsed_mask_data
+        except ValueError:
+            mask_data = []
+    current_name = str(r.get("current_path") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    ver = (
+        f"{r.get('created_at', 0)}_{current_name}_"
+        f"{1 if crop_box else 0}_{1 if r.get('upscaled') else 0}"
+    )
     scope = _media_scope_query()
     first_scope = _media_scope_query(first=True)
     return {
@@ -1078,6 +1102,12 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "caption": r.get("caption") or "",
         "captionStatus": r.get("caption_status") or "none",
         "captionModel": r.get("caption_model"),
+        "maskData": mask_data,
+        "maskBaseUrl": (
+            f"/media/{r['id']}/mask-base?v={ver}{scope}"
+            if r.get("mask_base_path")
+            else None
+        ),
     }
 
 

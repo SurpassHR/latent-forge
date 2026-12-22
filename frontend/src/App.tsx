@@ -17,6 +17,7 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { MaterialIcon } from './components/MaterialIcon';
 import { PairCompareModal } from './components/PairCompareModal';
 import { PairingView } from './components/PairingView';
+import { MaskDeskPage } from './components/mask-desk/MaskDeskPage';
 import { PrivacyDetectionPage } from './components/PrivacyDetectionPage';
 import { PromptComposer } from './components/PromptComposer';
 import { ServersView } from './components/ServersView';
@@ -412,6 +413,10 @@ export function App() {
       const modalOwner = activeEl?.closest?.('.flow-modal-card') ?? null;
       if (modalOwner) return;
 
+      // Mask Desk owns its own undo/redo, paste, add-file, and tool shortcuts.
+      // Do not reinterpret them as workspace selection/clipboard actions.
+      if (store.route === 'mask') return;
+
       if (mod && e.key.toLowerCase() === 'a') {
         // Handled by the capture-phase select-all effect above.
         return;
@@ -611,9 +616,11 @@ export function App() {
   const activeWorkspaceName =
     store.workspaces.find((w) => w.id === store.activeWorkspaceId)?.name || null;
   const headerTitle =
-    store.route === 'privacy'
-      ? '隐私检测'
-      : store.route === 'home'
+    store.route === 'mask'
+      ? '遮一下'
+      : store.route === 'privacy'
+        ? '隐私检测'
+        : store.route === 'home'
         ? '潜像工坊'
         : store.route === 'collection' && activeCollection
           ? activeCollection.name
@@ -625,7 +632,7 @@ export function App() {
   // setProjectTitle, which only writes the project-title preference — the
   // workspace registry kept the old name, so the header snapped right back.
   const handleHeaderTitleChange = (val: string) => {
-    if (store.route === 'privacy') return;
+    if (store.route === 'privacy' || store.route === 'mask') return;
     const trimmed = val.trim();
     if (!trimmed) return;
     if (store.route === 'collection' && activeCollection) {
@@ -713,6 +720,7 @@ export function App() {
           e.defaultPrevented ||
           store.route === 'pairing' ||
           store.route === 'privacy' ||
+          store.route === 'mask' ||
           store.route === 'home'
         ) {
           return;
@@ -837,6 +845,7 @@ export function App() {
           onOpenTraining={() => store.setRoute('training')}
           onOpenServers={() => store.setRoute('servers')}
           onOpenPrivacy={() => store.setRoute('privacy')}
+          onOpenMaskDesk={() => store.openMaskDesk()}
           onReorderSidebar={store.setSidebarOrder}
           onOpenTrash={() => store.setRoute('trash')}
           onCollectionContextMenu={(e, colId) =>
@@ -885,6 +894,19 @@ export function App() {
               onTogglePin={(workspaceId) => void store.toggleWorkspacePin(workspaceId)}
               onOpenTraining={() => store.setRoute('training')}
               onOpenServers={() => store.setRoute('servers')}
+            />
+          ) : store.route === 'mask' ? (
+            <MaskDeskPage
+              collections={store.collections}
+              assets={store.allActiveAssets}
+              activeWorkspaceId={store.activeWorkspaceId}
+              getResolvedCollectionAssets={store.getResolvedCollectionAssets}
+              createCollection={(name, parentId, datasetType) =>
+                store.createCollection(name, parentId, datasetType)
+              }
+              onAssetsUploaded={store.appendUploadedAssets}
+              onRefreshWorkspace={store.refreshWorkspace}
+              maskDeskSeed={store.maskDeskSeed}
             />
           ) : store.route === 'privacy' ? (
             <PrivacyDetectionPage
@@ -1258,7 +1280,7 @@ export function App() {
         </main>
 
         {/* Right Docked Agent Sidebar */}
-        {store.route !== 'trash' && store.route !== 'privacy' && (
+        {store.route !== 'trash' && store.route !== 'privacy' && store.route !== 'mask' && (
           <AgentSidebar
             config={store.agentConfig}
             sessions={store.agentSessions}
@@ -1370,6 +1392,20 @@ export function App() {
               return;
             }
             setCaptionModalAssetId(id);
+          }}
+          onApplyAssetMask={(id, file, maskData, maskBase) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('打码');
+              return Promise.resolve(null);
+            }
+            return store.applyAssetMask(id, file, maskData, maskBase);
+          }}
+          onCreateMaskedAsset={(collectionId, file, maskData, maskBase) => {
+            if (isActiveMergedReadOnly) {
+              blockMergedMutation('打码');
+              return Promise.resolve(null);
+            }
+            return store.createMaskedAsset(collectionId, file, maskData, maskBase);
           }}
         />
       )}
@@ -1537,6 +1573,12 @@ export function App() {
         onOpenTransferCollection={(col) =>
           setTransferModal({ kind: 'collection-push', collection: col })
         }
+        onOpenMaskDeskAsset={(id) => store.openMaskDesk({ assetIds: [id] })}
+        onOpenMaskDeskCollection={(col) => store.openMaskDesk({ collectionId: col.id })}
+        onOpenMaskDeskAssets={(ids) => {
+          const batch = store.selectedIds.length > 1 ? store.selectedIds : ids;
+          if (batch.length > 0) store.openMaskDesk({ assetIds: batch });
+        }}
         onOpenPairing={(colId) => store.openPairing(colId)}
         onSendCollectionToPairing={(colId, side) => store.sendCollectionToPairing(colId, side)}
         onSendAssetsToPairing={(ids, side) => {

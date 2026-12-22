@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
+import { AssetMaskEditor } from './AssetMaskEditor';
 import type { CropBox, CropPreset, EditorSubMode, MediaAsset } from '../types/flow';
 
 function fullMediaUrl(asset: MediaAsset): string {
@@ -30,6 +31,18 @@ interface AssetEditorProps {
   onRestoreCrop: (id: string) => void;
   onOpenCropModal?: (id: string) => void;
   onOpenCaptionModal?: (id: string) => void;
+  onApplyAssetMask?: (
+    assetId: string,
+    file: File,
+    maskData: unknown[],
+    maskBase: File | null
+  ) => Promise<MediaAsset | null>;
+  onCreateMaskedAsset?: (
+    collectionId: string | null,
+    file: File,
+    maskData: unknown[],
+    maskBase: File | null
+  ) => Promise<MediaAsset | null>;
 }
 
 export const AssetEditor: React.FC<AssetEditorProps> = ({
@@ -50,6 +63,8 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
   onRestoreCrop,
   onOpenCropModal,
   onOpenCaptionModal,
+  onApplyAssetMask,
+  onCreateMaskedAsset,
 }) => {
   const [title, setTitle] = useState(asset.title);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -294,6 +309,19 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
       </div>
 
       {/* Main Editor Body */}
+      {subMode === 'mask' ? (
+        <AssetMaskEditor
+          key={asset.id}
+          asset={asset}
+          onCancel={() => onSubModeChange('view')}
+          onSaved={(saved, mode) => {
+            if (mode === 'create') onSelectAsset(saved.id);
+            onSubModeChange('view');
+          }}
+          onApplyAssetMask={onApplyAssetMask}
+          onCreateMaskedAsset={onCreateMaskedAsset}
+        />
+      ) : (
       <div className="editor-body">
         <div className="editor-stage">
           {/* Left Floating Toolbar in Edit Mode */}
@@ -449,6 +477,18 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
               </button>
               {asset.kind === 'image' && (
                 <>
+                  <button
+                    type="button"
+                    className="editor-action-pill"
+                    onClick={() => onSubModeChange('mask')}
+                  >
+                    <MaterialIcon
+                      name="blur_on"
+                      size={17}
+                      style={{ color: '#a8c7fa' }}
+                    />
+                    <span>打码</span>
+                  </button>
                   <button
                     type="button"
                     className="editor-action-pill"
@@ -681,6 +721,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
           </aside>
         )}
       </div>
+      )}
     </div>
   );
 };

@@ -11,6 +11,7 @@ export type ActiveRoute =
   | 'servers'
   | 'import'
   | 'privacy'
+  | 'mask'
   | 'trash'
   | 'edit';
 export type SidebarNavItemId =
@@ -18,9 +19,10 @@ export type SidebarNavItemId =
   | 'pairing'
   | 'trash'
   | 'privacy'
+  | 'mask'
   | 'training'
   | 'servers';
-export type EditorSubMode = 'view' | 'edit' | 'crop';
+export type EditorSubMode = 'view' | 'edit' | 'crop' | 'mask';
 export type CropPreset = '16:9' | '9:16' | '1:1' | '2:3' | '3:4' | 'free';
 export type CollectionSortField = 'updated' | 'created' | 'name' | 'type' | 'count';
 export type SortDirection = 'asc' | 'desc';
@@ -491,6 +493,9 @@ export interface MediaAsset {
     availability: string;
   };
   annotationCollectionId?: string;
+  /** Editable Mask Desk effects saved with the asset. */
+  maskData?: unknown[];
+  maskBaseUrl?: string | null;
 }
 
 export interface CollectionItem {
@@ -522,6 +527,12 @@ export interface WorkspaceItem {
   name: string;
   coverAssetId?: string | null;
   pinned?: boolean;
+}
+
+export interface MaskDeskSeed {
+  nonce: number;
+  collectionId?: string | null;
+  assetIds?: string[];
 }
 
 /** Per-workspace storage summary used by the home page card grid. */

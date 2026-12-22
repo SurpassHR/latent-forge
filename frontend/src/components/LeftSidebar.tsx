@@ -56,6 +56,7 @@ interface LeftSidebarProps {
   onOpenTraining: () => void;
   onOpenServers: () => void;
   onOpenPrivacy: () => void;
+  onOpenMaskDesk: () => void;
   onReorderSidebar: (nextOrder: SidebarNavItemId[]) => void;
   onOpenTrash: () => void;
   onCollectionContextMenu: (e: React.MouseEvent, colId: string) => void;
@@ -93,6 +94,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onOpenTraining,
   onOpenServers,
   onOpenPrivacy,
+  onOpenMaskDesk,
   onReorderSidebar,
   onOpenTrash,
   onCollectionContextMenu,
@@ -135,7 +137,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     };
   }, [sortOpen]);
 
-  const rawRootCollections = collections.filter((c) => !c.trashed && c.parentId === null);
+  const activeCollections = collections.filter((c) => !c.trashed);
+  const activeCollectionIds = new Set(activeCollections.map((c) => c.id));
+  // Treat collections with a missing/trashed parent as roots so restored orphans
+  // never disappear from the tree.
+  const rawRootCollections = activeCollections.filter(
+    (c) => !c.parentId || !activeCollectionIds.has(c.parentId)
+  );
   const rootCollections = sortCollections ? sortCollections(rawRootCollections) : rawRootCollections;
   const onlineServers = servers.filter((s) => s.status === 'online').length;
   const anyServerStarting = servers.some((s) => s.status === 'starting' || s.status === 'stopping');
@@ -624,6 +632,38 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     {trashCount}
                   </span>
                 )}
+                <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (itemId === 'mask') {
+      return (
+        <div
+          key={itemId}
+          data-sidebar-item-id={itemId}
+          className={wrapperClass}
+          onPointerDown={(e) => handleNavPointerDown(itemId, e)}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            className={`nav-pill-row mask-nav-entry ${route === 'mask' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenMaskDesk();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenMaskDesk()}
+            title={collapsed ? '遮一下' : '拖拽可调整顺序'}
+            aria-label="遮一下"
+          >
+            <MaterialIcon name="blur_on" size={20} filled={route === 'mask'} />
+            {!collapsed && (
+              <>
+                <span className="nav-label">遮一下</span>
                 <MaterialIcon name="drag_indicator" size={14} className="nav-drag-grip" />
               </>
             )}

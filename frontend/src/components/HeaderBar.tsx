@@ -398,6 +398,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
             归档
           </span>
+        ) : route === 'mask' ? (
+          <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
+            遮一下
+          </span>
         ) : isHome ? (
           <span
             style={{

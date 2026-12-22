@@ -49,7 +49,7 @@ export interface MaskSourceInfo {
   originalFilename?: string;
   dimensions?: string | null;
   workspaceId?: string | null;
-  variant?: 'current' | 'orig';
+  variant?: 'current' | 'orig' | 'mask-base';
   localPath?: string;
 }
 
@@ -74,6 +74,7 @@ export interface MaskImageItem {
 export interface MaskInputFile extends File {
   maskSource?: MaskSourceInfo;
   maskRelativePath?: string;
+  maskEffects?: MaskEffect[];
 }
 
 export interface MaskViewport {

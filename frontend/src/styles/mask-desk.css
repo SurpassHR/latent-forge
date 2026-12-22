@@ -1068,6 +1068,10 @@
   color: var(--foreground-muted);
 }
 
+.mask-export-empty-hint {
+  color: #fdd663;
+}
+
 .mask-hint code,
 .mask-format-note code,
 .mask-result code {

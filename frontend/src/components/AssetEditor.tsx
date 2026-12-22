@@ -100,6 +100,10 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
   const ingredients = (asset.ingredientIds || [])
     .map((id) => allAssets.find((a) => a.id === id))
     .filter(Boolean) as MediaAsset[];
+  const hasEditableMask = Boolean(
+    asset.maskBaseUrl ||
+      (Array.isArray(asset.maskData) && asset.maskData.length > 0)
+  );
 
   const applyCropPreset = (preset: CropPreset) => {
     setCropPreset(preset);
@@ -309,7 +313,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
       </div>
 
       {/* Main Editor Body */}
-      {subMode === 'mask' ? (
+      {subMode === 'edit' && hasEditableMask ? (
         <AssetMaskEditor
           key={asset.id}
           asset={asset}
@@ -477,18 +481,6 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
               </button>
               {asset.kind === 'image' && (
                 <>
-                  <button
-                    type="button"
-                    className="editor-action-pill"
-                    onClick={() => onSubModeChange('mask')}
-                  >
-                    <MaterialIcon
-                      name="blur_on"
-                      size={17}
-                      style={{ color: '#a8c7fa' }}
-                    />
-                    <span>打码</span>
-                  </button>
                   <button
                     type="button"
                     className="editor-action-pill"

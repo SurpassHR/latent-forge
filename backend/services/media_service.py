@@ -78,10 +78,18 @@ def generate_thumbnail(src_path: Path, asset_id: str, tag: str = "cur") -> Path 
     return out_path
 
 
+def _mask_base_extension(data: bytes, filename: str | None) -> str:
+    try:
+        info = probe_image(
+            data, name=filename or "base.png", require_extension=False
+        )
+    except ImageValidationError as exc:
+        raise ValueError(f"maskBase 必须是有效的 JPG/PNG/WebP 图片：{exc}") from exc
+    return info.canonical_extension
+
+
 def _save_mask_base(asset_dir: Path, data: bytes, filename: str | None) -> Path:
-    ext = Path(filename or "base.png").suffix.lower() or ".png"
-    if ext not in IMAGE_EXTS:
-        ext = ".png"
+    ext = _mask_base_extension(data, filename)
     path = asset_dir / f"mask-base{ext}"
     atomic_write_bytes(path, data)
     return path
@@ -150,6 +158,8 @@ def save_uploaded_file(
         resolution = "2K" if max(width, height) >= 1600 else "1K"
 
     sha256 = hashlib.sha256(data).hexdigest()
+    if mask_base:
+        _mask_base_extension(mask_base, mask_base_filename)
     asset_dir = blobs_dir() / asset_id
     orig_path = asset_dir / f"orig{ext if ext in IMAGE_EXTS or is_video else '.png'}"
     atomic_write_bytes(orig_path, data)
@@ -342,6 +352,8 @@ def update_asset_mask(
         info = probe_image(data, name=raw_name, require_extension=False)
     except ImageValidationError as exc:
         raise ValueError(str(exc)) from exc
+    if mask_base:
+        _mask_base_extension(mask_base, mask_base_filename)
     asset_dir = blobs_dir() / asset_id
     asset_dir.mkdir(parents=True, exist_ok=True)
     out_path = asset_dir / f"masked_{int(time.time() * 1000)}{ext}"

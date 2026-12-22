@@ -35,6 +35,9 @@ def test_mask_desk_page_wiring_and_controls():
     storage = (ROOT / "frontend/src/components/mask-desk/storage.ts").read_text(
         encoding="utf-8"
     )
+    mask_types = (ROOT / "frontend/src/components/mask-desk/types.ts").read_text(
+        encoding="utf-8"
+    )
     styles = (ROOT / "frontend/src/styles/mask-desk.css").read_text(encoding="utf-8")
     main = (ROOT / "frontend/src/main.tsx").read_text(encoding="utf-8")
 
@@ -62,7 +65,11 @@ def test_mask_desk_page_wiring_and_controls():
     assert "MaskDeskPage" in app
     assert "maskDeskSeed={store.maskDeskSeed}" in app
     assert "onApplyAssetMask" in app and "onCreateMaskedAsset" in app
-    assert "AssetMaskEditor" in (ROOT / "frontend/src/components/AssetEditor.tsx").read_text(encoding="utf-8")
+    asset_editor = (ROOT / "frontend/src/components/AssetEditor.tsx").read_text(encoding="utf-8")
+    assert "AssetMaskEditor" in asset_editor
+    assert "hasEditableMask" in asset_editor
+    assert "subMode === 'edit' && hasEditableMask" in asset_editor
+    assert "onSubModeChange('mask')" not in asset_editor
     mask_editor = (ROOT / "frontend/src/components/AssetMaskEditor.tsx").read_text(encoding="utf-8")
     assert "打码" in mask_editor
     assert "应用打码修改" in mask_editor and "生成打码资产" in mask_editor
@@ -72,7 +79,7 @@ def test_mask_desk_page_wiring_and_controls():
     api_client = (ROOT / "frontend/src/services/apiClient.ts").read_text(encoding="utf-8")
     assert "updateAssetMask" in api_client and "mask-base" in api_client
     assert "maskData" in flow_types and "maskBaseUrl" in flow_types
-    assert "'view' | 'edit' | 'crop' | 'mask'" in flow_types
+    assert "export type EditorSubMode = 'view' | 'edit' | 'crop';" in flow_types
     assert "route === 'mask'" in header
     assert "遮一下" in header
     assert "route !== 'mask'" not in header
@@ -153,7 +160,12 @@ def test_mask_desk_page_wiring_and_controls():
     assert "singleUploads" in controller
     assert "exportRun" in controller
     assert "maskData: cloneEffects(item.effects)" in controller
-    assert "maskBase: item.file" in controller
+    assert "exportMaskBase" in controller
+    assert "mask-base" in controller
+    assert "maskEffects" in controller and "maskEffects?: MaskEffect[]" in mask_types
+    assert "demosByName" in controller
+    assert "当前图片没有打码记录" in page
+    assert "mask-export-empty-hint" in styles
     assert "getExportTargetCollections" in controller
     assert "getImportCollections" in controller
 

@@ -269,6 +269,11 @@ function fileSource(file: File): MaskSourceInfo | null {
   return source ? { ...source } : null;
 }
 
+function fileEffects(file: File): MaskEffect[] {
+  const candidate = file as MaskInputFile;
+  return restoredEffects(candidate.maskEffects || []);
+}
+
 function fileKey(file: File): string {
   const source = fileSource(file);
   if (source?.assetId) {
@@ -1022,6 +1027,7 @@ export class MaskDeskController {
         existing.add(key);
         const url = URL.createObjectURL(file);
         const source = fileSource(file);
+        const restored = fileEffects(file);
         const item: MaskImageItem = {
           id: uid('image'),
           key,
@@ -1035,7 +1041,7 @@ export class MaskDeskController {
           loaded: false,
           img: null,
           source,
-          effects: [],
+          effects: restored,
           history: { past: [], future: [] },
           order,
         };
@@ -1215,14 +1221,30 @@ export class MaskDeskController {
     const existingItems = this.state.images.slice();
     const existingIds = new Set(existingItems.map((item) => item.id));
     const existingKeys = new Set(existingItems.map((item) => item.key));
+    const demosByName = new Map(demoFiles().map((file) => [file.name, file]));
+    const repairedDemoIds = new Set<string>();
     const restoredItems: MaskImageItem[] = [];
     for (const record of result.records) {
+      const recordedType = String(
+        record.type || record.blob.type || ''
+      ).toLowerCase();
+      // An older experimental export baked demo SVGs into PNG blobs while
+      // keeping the .svg filename; restore the pristine built-in demo.
+      const staleDemo =
+        /\.svg$/i.test(record.name) && !recordedType.includes('svg')
+          ? demosByName.get(record.name) || null
+          : null;
       let file: File;
       try {
-        file = new File([record.blob], record.name, {
-          type: record.type || record.blob.type || 'application/octet-stream',
-          lastModified: record.lastModified,
-        });
+        file = staleDemo
+          ? new File([staleDemo], staleDemo.name, {
+              type: staleDemo.type || 'image/svg+xml',
+              lastModified: staleDemo.lastModified,
+            })
+          : new File([record.blob], record.name, {
+              type: record.type || record.blob.type || 'application/octet-stream',
+              lastModified: record.lastModified,
+            });
       } catch {
         continue;
       }
@@ -1249,7 +1271,7 @@ export class MaskDeskController {
         path: record.path,
         file,
         url,
-        size: record.blob.size,
+        size: file.size,
         width: 0,
         height: 0,
         loaded: false,
@@ -1259,6 +1281,7 @@ export class MaskDeskController {
         history: { past: [], future: [] },
         order: record.order,
       };
+      if (staleDemo) repairedDemoIds.add(item.id);
       if (existingIds.has(item.id) || existingKeys.has(item.key)) {
         URL.revokeObjectURL(item.url);
         continue;
@@ -1291,6 +1314,24 @@ export class MaskDeskController {
     this.state.selectedId =
       liveSelected || storedSelected || this.state.images[0]?.id || null;
     this.emit();
+    if (repairedDemoIds.size > 0 && this.persistence) {
+      const repairedItems = restoredItems.filter((item) =>
+        repairedDemoIds.has(item.id)
+      );
+      void this.persistence.persistImages(
+        repairedItems.map((item) => ({
+          id: item.id,
+          key: item.key,
+          name: item.name,
+          path: item.path,
+          file: item.file,
+          source: item.source,
+          order: item.order,
+          effects: cloneEffects(item.effects),
+        })),
+        this.snapshot()
+      );
+    }
     if (this.state.selectedId) {
       this.selectImage(this.state.selectedId, { scroll: false });
     } else {
@@ -1311,10 +1352,14 @@ export class MaskDeskController {
         (sum, item) => sum + item.effects.length,
         0
       );
+      const repairedNote =
+        repairedDemoIds.size > 0
+          ? `；已重置 ${repairedDemoIds.size} 张受旧版导出影响的示例图，请重新打码`
+          : '';
       this.toast(
-        regions > 0
+        (regions > 0
           ? `已恢复 ${restoredItems.length} 张图片和 ${regions} 处打码记录`
-          : `已恢复 ${restoredItems.length} 张图片`
+          : `已恢复 ${restoredItems.length} 张图片`) + repairedNote
       );
     }
   }
@@ -2930,20 +2975,34 @@ export class MaskDeskController {
     collection: CollectionItem | null,
     variant: 'current' | 'orig' = 'orig'
   ): Promise<MaskInputFile> {
-    let fetched: { blob: Blob; contentType: string };
-    let usedVariant: 'current' | 'orig' = variant;
-    try {
-      fetched = await apiClient.fetchAssetBlob(asset.id, variant);
-    } catch (error) {
-      if (variant === 'orig') {
-        fetched = await apiClient.fetchAssetBlob(asset.id, 'current');
-        usedVariant = 'current';
-      } else {
-        throw error;
+    const attempts: Array<'mask-base' | 'orig' | 'current'> = [];
+    const pushAttempt = (candidate: 'mask-base' | 'orig' | 'current') => {
+      if (!attempts.includes(candidate)) attempts.push(candidate);
+    };
+    // Masked exports keep the clean base in mask-base and editable regions in
+    // maskData; prefer those over the baked orig pixels when re-importing.
+    if (asset.maskBaseUrl) pushAttempt('mask-base');
+    pushAttempt(variant);
+    pushAttempt('current');
+    let fetched: { blob: Blob; contentType: string } | null = null;
+    let usedVariant: 'mask-base' | 'orig' | 'current' = attempts[0] ?? variant;
+    let lastError: unknown = null;
+    for (const attempt of attempts) {
+      try {
+        const result = await apiClient.fetchAssetBlob(asset.id, attempt);
+        if (!result.blob || result.blob.size === 0) {
+          lastError = new Error('原图内容为空');
+          continue;
+        }
+        fetched = result;
+        usedVariant = attempt;
+        break;
+      } catch (error) {
+        lastError = error;
       }
     }
-    if (!fetched.blob || fetched.blob.size === 0) {
-      throw new Error('原图内容为空');
+    if (!fetched) {
+      throw lastError instanceof Error ? lastError : new Error('原图内容为空');
     }
     const title = asset.title || `${asset.id}.png`;
     const filename = ensureImageFilename(title, fetched.contentType);
@@ -2968,6 +3027,7 @@ export class MaskDeskController {
     try {
       file.maskSource = source;
       file.maskRelativePath = `${source.collectionPath || '根'}/${filename}`;
+      file.maskEffects = restoredEffects(asset.maskData);
     } catch {
       // Non-extensible File still works; source metadata is optional.
     }
@@ -3038,8 +3098,15 @@ export class MaskDeskController {
         this.emit();
       }
     }
+    const restoredRegions = added.reduce(
+      (sum, item) => sum + item.effects.length,
+      0
+    );
     if (failures.length === 0) {
-      const message = `已导入 ${files.length} 张原图到遮一下。来源集合与原资产未被修改。`;
+      const message =
+        restoredRegions > 0
+          ? `已导入 ${files.length} 张原图到遮一下，恢复 ${restoredRegions} 处打码记录。来源集合与原资产未被修改。`
+          : `已导入 ${files.length} 张原图到遮一下。来源集合与原资产未被修改。`;
       if (this.state.importModal.open) {
         this.setModalStatus('import', message, 'success');
       } else if (options.silent && files.length > 0) {
@@ -3108,10 +3175,18 @@ export class MaskDeskController {
         this.emit();
       }
     }
+    const restoredRegions = added.reduce(
+      (sum, item) => sum + item.effects.length,
+      0
+    );
     if (failures.length > 0) {
       this.toast(`${failures.length} 张工作区图片读取失败`, true);
     } else if (!options.silent && files.length > 0) {
-      this.toast(`已从工作区读取 ${files.length} 张图片`);
+      this.toast(
+        restoredRegions > 0
+          ? `已从工作区读取 ${files.length} 张图片，恢复 ${restoredRegions} 处打码记录`
+          : `已从工作区读取 ${files.length} 张图片`
+      );
     }
     return added.length;
   }
@@ -3382,6 +3457,31 @@ export class MaskDeskController {
     );
   }
 
+  /**
+   * Build the unmasked base uploaded alongside maskData. Raster formats are
+   * sent as-is; SVG sources are rasterized to PNG so the backend (which only
+   * accepts raster image extensions) never stores SVG bytes under a .png name.
+   */
+  private async exportMaskBase(item: MaskImageItem): Promise<File | null> {
+    const fileType = (item.file.type || '').toLowerCase();
+    const supportedType =
+      !fileType ||
+      fileType === 'image/jpeg' ||
+      fileType === 'image/jpg' ||
+      fileType === 'image/png' ||
+      fileType === 'image/webp';
+    const supportedRaster =
+      supportedType && /\.(jpe?g|png|webp)$/i.test(item.file.name);
+    if (supportedRaster) return item.file;
+    const canvas = renderItemCanvas({ ...item, effects: [] }, 'image/png');
+    if (!canvas) return null;
+    const blob = await canvasToBlob(canvas, 'image/png');
+    const stem =
+      (item.name || 'image').replace(/\.[^.]+$/, '').replace(/-masked$/i, '') ||
+      'image';
+    return new File([blob], `${stem}.png`, { type: 'image/png' });
+  }
+
   async exportCurrentToWorkspace(): Promise<void> {
     const modal = this.state.exportModal;
     if (modal.exporting) return;
@@ -3465,10 +3565,11 @@ export class MaskDeskController {
       if (!canvas) throw new Error('图片还没有准备好');
       const blob = await canvasToBlob(canvas, format);
       const file = new File([blob], filename, { type: format });
+      const maskBase = await this.exportMaskBase(item);
       const payload = await apiClient.uploadAssets(
         [file],
         targetCollectionId || null,
-        { maskData: cloneEffects(item.effects), maskBase: item.file }
+        { maskData: cloneEffects(item.effects), maskBase }
       );
       const asset = payload?.assets?.[0];
       if (!asset || typeof asset.id !== 'string' || !asset.id) {
@@ -3675,9 +3776,10 @@ export class MaskDeskController {
           if (!canvas) throw new Error('图片还没有准备好');
           const blob = await canvasToBlob(canvas, format);
           const file = new File([blob], filename, { type: format });
+          const maskBase = await this.exportMaskBase(item);
           const payload = await apiClient.uploadAssets([file], run.collection.id, {
             maskData: cloneEffects(item.effects),
-            maskBase: item.file,
+            maskBase,
           });
           const asset = payload?.assets?.[0];
           if (!asset || typeof asset.id !== 'string' || !asset.id) {

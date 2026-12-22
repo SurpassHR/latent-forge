@@ -72,7 +72,7 @@ const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'trash',
   'edit',
 ]);
-const VALID_EDITOR_SUB_MODES = new Set<EditorSubMode>(['view', 'edit', 'crop', 'mask']);
+const VALID_EDITOR_SUB_MODES = new Set<EditorSubMode>(['view', 'edit', 'crop']);
 
 /** One navigable position. Back must return to the PREVIOUS page, not the
  * parent level, so every route change pushes a full position snapshot. */

@@ -22,7 +22,7 @@ export type SidebarNavItemId =
   | 'mask'
   | 'training'
   | 'servers';
-export type EditorSubMode = 'view' | 'edit' | 'crop' | 'mask';
+export type EditorSubMode = 'view' | 'edit' | 'crop';
 export type CropPreset = '16:9' | '9:16' | '1:1' | '2:3' | '3:4' | 'free';
 export type CollectionSortField = 'updated' | 'created' | 'name' | 'type' | 'count';
 export type SortDirection = 'asc' | 'desc';

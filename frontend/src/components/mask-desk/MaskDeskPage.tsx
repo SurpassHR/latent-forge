@@ -1184,6 +1184,14 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                   <p className="mask-hint">
                     默认选中当前图片的来源集合（若仍可写）；也可改选其他未回收集合或未归类。
                   </p>
+                  {selected && selected.loaded && selected.effects.length === 0 && (
+                    <p
+                      className="mask-hint mask-export-empty-hint"
+                      role="note"
+                    >
+                      当前图片没有打码记录：导回只会保存当前像素，不会包含可编辑的打码数据。
+                    </p>
+                  )}
                   <div className="mask-export-action-row">
                     <button
                       className="editor-primary-pill"

@@ -441,6 +441,42 @@ def test_asset_mask_data_upload_update_and_base_media(client: TestClient):
     )
     assert invalid.status_code == 400
 
+    # A raster base uploaded with a non-raster filename is saved by its real
+    # format, while SVG bytes are rejected instead of being stored as .png.
+    relabeled_base = client.post(
+        "/api/assets/upload",
+        files=[
+            ("files", ("relabeled-masked.png", masked_bytes, "image/png")),
+            ("maskBase", ("source.svg", base_bytes, "image/svg+xml")),
+        ],
+        data={"maskData": json.dumps(first_mask)},
+    )
+    assert relabeled_base.status_code == 200, relabeled_base.text
+    relabeled_asset = relabeled_base.json()["assets"][0]
+    relabeled_base_res = client.get(
+        f"/media/{relabeled_asset['id']}/mask-base"
+    )
+    assert relabeled_base_res.status_code == 200
+    assert relabeled_base_res.headers["content-type"].startswith("image/png")
+    assert relabeled_base_res.content == base_bytes
+
+    svg_base = client.post(
+        "/api/assets/upload",
+        files=[
+            ("files", ("svg-masked.png", masked_bytes, "image/png")),
+            (
+                "maskBase",
+                (
+                    "source.svg",
+                    b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+                    "image/svg+xml",
+                ),
+            ),
+        ],
+        data={"maskData": json.dumps(first_mask)},
+    )
+    assert svg_base.status_code == 400
+
 
 def test_mask_desk_local_image_export_image_and_overwrite_guard(
     client: TestClient, tmp_path: Path

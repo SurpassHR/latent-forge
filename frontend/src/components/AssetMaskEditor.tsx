@@ -46,7 +46,7 @@ interface AssetMaskEditorProps {
 const TOOL_ORDER: MaskToolId[] = ['mosaic', 'blur', 'heart', 'bar'];
 const TOOL_SHORTCUTS: Record<MaskToolId, string> = {
   mosaic: 'M',
-  blur: 'B',
+  blur: 'G',
   heart: 'H',
   bar: 'R',
 };
@@ -167,6 +167,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   const colorableSelected = controller.getSelectedColorableEffect(item);
   const supportsColor = controller.supportsColorTool();
   const toolMeta = TOOLS[state.tool];
+  const isCursorMode = state.mode === 'cursor';
   const currentColor = normalizeHexColor(controller.getCurrentStickerColor());
   const randomMode = Boolean(
     state.randomColorModes[state.tool as 'heart' | 'bar']
@@ -234,13 +235,58 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
     <div className="editor-body editor-mask-body">
       <div className="editor-stage editor-mask-stage">
         <div className="editor-mask-toolbar" role="toolbar" aria-label="打码工具">
+          <div
+            className="mask-mode-switch"
+            role="group"
+            aria-label="画笔与光标模式"
+          >
+            <button
+              type="button"
+              className={`mask-tool-btn mask-mode-btn ${
+                state.mode === 'brush' ? 'active' : ''
+              }`}
+              data-mode="brush"
+              title="画笔打码（B）：使用当前打码工具继续绘制"
+              aria-pressed={state.mode === 'brush'}
+              onClick={() => controller.setMode('brush')}
+            >
+              <MaterialIcon
+                name="brush"
+                size={16}
+                filled={state.mode === 'brush'}
+              />
+              <span>画笔</span>
+              <kbd>B</kbd>
+            </button>
+            <button
+              type="button"
+              className={`mask-tool-btn mask-mode-btn ${
+                state.mode === 'cursor' ? 'active' : ''
+              }`}
+              data-mode="cursor"
+              title="光标调整（V）：选择并移动、缩放或旋转打码区域"
+              aria-pressed={state.mode === 'cursor'}
+              onClick={() => controller.setMode('cursor')}
+            >
+              <MaterialIcon
+                name="open_with"
+                size={16}
+                filled={state.mode === 'cursor'}
+              />
+              <span>光标</span>
+              <kbd>V</kbd>
+            </button>
+          </div>
+          <span className="editor-mask-divider" aria-hidden="true" />
           {TOOL_ORDER.map((toolId) => (
             <button
               key={toolId}
               type="button"
-              className={`mask-tool-btn ${state.tool === toolId ? 'active' : ''}`}
+              className={`mask-tool-btn ${
+                state.mode === 'brush' && state.tool === toolId ? 'active' : ''
+              }`}
               title={`${TOOLS[toolId].name}（${TOOL_SHORTCUTS[toolId]}）`}
-              aria-pressed={state.tool === toolId}
+              aria-pressed={state.mode === 'brush' && state.tool === toolId}
               onClick={() => controller.setTool(toolId)}
             >
               <MaterialIcon name={TOOL_ICONS[toolId]} size={16} />
@@ -283,7 +329,12 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
           </button>
         </div>
 
-        <div className="mask-canvas-frame editor-mask-frame" ref={frameRef}>
+        <div
+          className={`mask-canvas-frame editor-mask-frame${
+            state.mode === 'cursor' ? ' is-cursor-mode' : ''
+          }`}
+          ref={frameRef}
+        >
           <div className="mask-canvas-stack">
             <canvas
               ref={editorCanvasRef}
@@ -389,7 +440,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
 
             <label
               className={`mask-range-control${
-                toolMeta.brush || toolMeta.line ? '' : ' is-hidden'
+                state.mode === 'brush' && (toolMeta.brush || toolMeta.line)
+                  ? ''
+                  : ' is-hidden'
               }`}
             >
               <span>{toolMeta.line ? '粗细' : '画笔'}</span>
@@ -399,6 +452,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
                 max={brushMax}
                 value={brushSize}
                 aria-label={toolMeta.line ? '条带粗细' : '画笔大小'}
+                title="按住 Alt 滚动鼠标滚轮调整"
                 onChange={(event) =>
                   controller.setBrushSize(Number(event.target.value))
                 }
@@ -413,7 +467,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
 
             <label
               className={`mask-range-control${
-                toolMeta.showStrength ? '' : ' is-hidden'
+                state.mode === 'brush' && toolMeta.showStrength
+                  ? ''
+                  : ' is-hidden'
               }`}
             >
               <span>{toolMeta.strengthLabel}</span>
@@ -430,12 +486,19 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
               <output>{state.strengths[state.tool]}</output>
             </label>
 
-            <div className="mask-controls-hint">{toolMeta.action}</div>
+            <div className="mask-controls-hint">
+              {isCursorMode
+                ? selectedEffect
+                  ? '移动 · 缩放 · 旋转'
+                  : '点击打码区域选中并调整'
+                : toolMeta.action}
+            </div>
           </div>
 
           <div className="editor-mask-actions">
             <div className="editor-mask-meta">
               <span>{item?.effects.length || 0} 处打码</span>
+              {isCursorMode && <span>光标调整</span>}
               {selectedEffect && (
                 <span>已选中：{TOOLS[selectedEffect.type].name}</span>
               )}
@@ -608,10 +671,16 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
             <kbd>⇧⌘Z</kbd> 撤销 / 重做
           </span>
           <span>
+            <kbd>B</kbd> 画笔 · <kbd>V</kbd> 光标
+          </span>
+          <span>
             <kbd>M</kbd>
-            <kbd>B</kbd>
+            <kbd>G</kbd>
             <kbd>H</kbd>
-            <kbd>R</kbd> 切换工具
+            <kbd>R</kbd> 打码工具
+          </span>
+          <span>
+            <kbd>Alt</kbd> + 滚轮 缩放画笔
           </span>
           <span>
             <kbd>Delete</kbd> 删除所选 · <kbd>Esc</kbd> 取消

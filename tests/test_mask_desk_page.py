@@ -111,6 +111,21 @@ def test_mask_desk_page_wiring_and_controls():
     assert "setActiveColor" in page and "toggleRandomColorMode" in page
     assert "setBrushSize" in page and "setStrength" in page
     assert "HEART_PALETTE" in page
+    assert "setMode" in controller and "mode: 'brush'" in controller
+    assert "MODE_KEYS" in controller and "MODE_KEYS" in engine
+    assert "b: 'brush'" in engine and "v: 'cursor'" in engine
+    assert "g: 'blur'" in engine
+    assert "blur: 'G'" in page and "blur: 'G'" in mask_editor
+    assert "mask-mode-btn" in page and "mask-mode-btn" in mask_editor
+    assert "画笔" in page and "光标" in page and "光标调整" in page
+    assert "画笔" in mask_editor and "光标" in mask_editor
+    assert "is-cursor-mode" in page and "is-cursor-mode" in mask_editor
+    assert "is-cursor-mode" in styles
+    assert "mask-mode-switch" in styles and "mask-tool-divider" in styles
+    assert "onWheel" in controller and "'wheel'" in controller
+    assert "adjustBrushSizeByWheel" in controller
+    assert "Alt" in page and "Alt" in mask_editor
+    assert "滚轮" in page and "滚轮" in mask_editor
     assert "mask-page" in page
     assert "mask-hero" in page
     assert "mask-layout" in page

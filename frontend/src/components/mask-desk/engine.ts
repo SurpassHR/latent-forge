@@ -1,4 +1,5 @@
 import type {
+  MaskEditMode,
   MaskEffect,
   MaskFormat,
   MaskImageItem,
@@ -72,12 +73,18 @@ export const HEART_PALETTE = [
 export const TOOL_KEYS: Record<string, MaskToolId> = {
   m: 'mosaic',
   1: 'mosaic',
-  b: 'blur',
+  g: 'blur',
   2: 'blur',
   h: 'heart',
   3: 'heart',
   r: 'bar',
   4: 'bar',
+};
+
+/** Photoshop-style mode shortcuts: B = brush, V = move/cursor. */
+export const MODE_KEYS: Record<string, MaskEditMode> = {
+  b: 'brush',
+  v: 'cursor',
 };
 
 export const MIN_REGION_PIXELS = 6;
@@ -1192,12 +1199,12 @@ export function findEditableEffectAtPoint(
   cssX: number,
   cssY: number,
   view: MaskViewport,
-  toolId: MaskToolId
+  toolId?: MaskToolId | null
 ): MaskEffect | null {
   for (let index = effects.length - 1; index >= 0; index -= 1) {
     const effect = effects[index];
     if (
-      effect.type === toolId &&
+      (!toolId || effect.type === toolId) &&
       isEditableEffect(effect) &&
       pointHitsEffect(effect, cssX, cssY, view)
     ) {

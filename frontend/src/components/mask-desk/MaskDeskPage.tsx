@@ -42,7 +42,7 @@ interface MaskDeskPageProps {
 const TOOL_ORDER: MaskToolId[] = ['mosaic', 'blur', 'heart', 'bar'];
 const TOOL_SHORTCUTS: Record<MaskToolId, string> = {
   mosaic: 'M',
-  blur: 'B',
+  blur: 'G',
   heart: 'H',
   bar: 'R',
 };
@@ -174,9 +174,14 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
   const supportsColor = controller.supportsColorTool();
   const currentColor = normalizeHexColor(controller.getCurrentStickerColor());
   const toolMeta = TOOLS[state.tool];
+  const isCursorMode = state.mode === 'cursor';
   const readyCount = controller.getReadyCount();
   const totalRegions = controller.getTotalRegionCount();
-  const badgeColor = supportsColor ? currentColor : toolMeta.color;
+  const badgeColor = isCursorMode
+    ? '#a8c7fa'
+    : supportsColor
+      ? currentColor
+      : toolMeta.color;
   const randomMode = Boolean(
     state.randomColorModes[state.tool as 'heart' | 'bar']
   );
@@ -247,16 +252,24 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
   const batchUploaded = exportRun ? Array.from(exportRun.uploaded.values()) : [];
   const batchFailures = exportRun ? Array.from(exportRun.failures.values()) : [];
 
-  const hintKey = selectedEffect
-    ? '变换'
-    : toolMeta.brush
-      ? '涂抹'
-      : toolMeta.line
-        ? '直线'
-        : '拖动';
-  const hintText = selectedEffect
-    ? '移动 · 缩放 · 旋转'
-    : toolMeta.action;
+  const hintKey = isCursorMode
+    ? selectedEffect
+      ? '变换'
+      : '光标'
+    : selectedEffect
+      ? '变换'
+      : toolMeta.brush
+        ? '涂抹'
+        : toolMeta.line
+          ? '直线'
+          : '拖动';
+  const hintText = isCursorMode
+    ? selectedEffect
+      ? '移动 · 缩放 · 旋转'
+      : '点击打码区域选中并调整'
+    : selectedEffect
+      ? '移动 · 缩放 · 旋转'
+      : toolMeta.action;
 
   const queueStatus =
     state.images.length === 0
@@ -554,7 +567,7 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                       className="mask-tool-dot"
                       style={{ background: badgeColor }}
                     />
-                    {toolMeta.name}
+                    {isCursorMode ? '光标调整' : toolMeta.name}
                   </span>
                   <strong
                     className="mask-file-name"
@@ -599,8 +612,51 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                 role="toolbar"
                 aria-label="打码工具"
               >
+                <div
+                  className="mask-mode-switch"
+                  role="group"
+                  aria-label="画笔与光标模式"
+                >
+                  <button
+                    className={`mask-tool-btn mask-mode-btn${
+                      state.mode === 'brush' ? ' active' : ''
+                    }`}
+                    data-mode="brush"
+                    type="button"
+                    aria-pressed={state.mode === 'brush'}
+                    title="画笔打码（B）：使用当前打码工具继续绘制"
+                    onClick={() => controller.setMode('brush')}
+                  >
+                    <MaterialIcon
+                      name="brush"
+                      size={16}
+                      filled={state.mode === 'brush'}
+                    />
+                    <span>画笔</span>
+                    <kbd>B</kbd>
+                  </button>
+                  <button
+                    className={`mask-tool-btn mask-mode-btn${
+                      state.mode === 'cursor' ? ' active' : ''
+                    }`}
+                    data-mode="cursor"
+                    type="button"
+                    aria-pressed={state.mode === 'cursor'}
+                    title="光标调整（V）：选择并移动、缩放或旋转打码区域"
+                    onClick={() => controller.setMode('cursor')}
+                  >
+                    <MaterialIcon
+                      name="open_with"
+                      size={16}
+                      filled={state.mode === 'cursor'}
+                    />
+                    <span>光标</span>
+                    <kbd>V</kbd>
+                  </button>
+                </div>
+                <span className="mask-tool-divider" aria-hidden="true" />
                 {TOOL_ORDER.map((toolId) => {
-                  const active = state.tool === toolId;
+                  const active = state.mode === 'brush' && state.tool === toolId;
                   return (
                     <button
                       key={toolId}
@@ -627,7 +683,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                 ref={canvasFrameRef}
                 className={`mask-canvas-frame${
                   selected && selected.loaded ? ' has-image' : ''
-                }${state.dragging ? ' is-dragging' : ''}`}
+                }${state.mode === 'cursor' ? ' is-cursor-mode' : ''}${
+                  state.dragging ? ' is-dragging' : ''
+                }`}
               >
                 <div className="mask-canvas-stack">
                   <canvas
@@ -788,7 +846,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
 
                 <label
                   className={`mask-range-control${
-                    toolMeta.brush || toolMeta.line ? '' : ' is-hidden'
+                    state.mode === 'brush' && (toolMeta.brush || toolMeta.line)
+                      ? ''
+                      : ' is-hidden'
                   }`}
                 >
                   <span>{toolMeta.line ? '粗细' : '画笔'}</span>
@@ -798,6 +858,7 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                     max={brushMax}
                     value={brushSize}
                     aria-label={toolMeta.line ? '条带粗细' : '画笔大小'}
+                    title="按住 Alt 滚动鼠标滚轮调整"
                     onChange={(event) =>
                       controller.setBrushSize(Number(event.target.value))
                     }
@@ -812,7 +873,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
 
                 <label
                   className={`mask-range-control${
-                    toolMeta.showStrength ? '' : ' is-hidden'
+                    state.mode === 'brush' && toolMeta.showStrength
+                      ? ''
+                      : ' is-hidden'
                   }`}
                 >
                   <span>{toolMeta.strengthLabel}</span>
@@ -976,10 +1039,16 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                   <kbd>⇧⌘Z</kbd> 撤销 / 重做
                 </span>
                 <span>
+                  <kbd>B</kbd> 画笔 · <kbd>V</kbd> 光标
+                </span>
+                <span>
                   <kbd>M</kbd>
-                  <kbd>B</kbd>
+                  <kbd>G</kbd>
                   <kbd>H</kbd>
-                  <kbd>R</kbd> 切换工具
+                  <kbd>R</kbd> 打码工具
+                </span>
+                <span>
+                  <kbd>Alt</kbd> + 滚轮 缩放画笔
                 </span>
                 <span>
                   <kbd>Esc</kbd> 取消选择

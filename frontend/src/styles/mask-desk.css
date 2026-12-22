@@ -580,6 +580,20 @@
   padding: 0 14px 10px;
 }
 
+.mask-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mask-tool-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .mask-tool-btn {
   height: 30px;
   padding: 0 10px;
@@ -657,8 +671,16 @@
   cursor: crosshair;
 }
 
+.mask-canvas-frame.has-image.is-cursor-mode .mask-overlay-canvas {
+  cursor: default;
+}
+
 .mask-canvas-frame.is-dragging .mask-overlay-canvas {
   cursor: crosshair;
+}
+
+.mask-canvas-frame.is-cursor-mode.is-dragging .mask-overlay-canvas {
+  cursor: move;
 }
 
 .mask-empty-state {

@@ -138,6 +138,15 @@ class StudioClient:
     def delete_collection(self, collection_id: str) -> dict[str, Any]:
         return self.request("DELETE", f"/api/collections/{collection_id}")
 
+    def duplicate_collection(
+        self, collection_id: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self.request(
+            "POST",
+            f"/api/collections/{collection_id}/duplicate",
+            json_body=body or {},
+        )
+
     def transfer_collection(self, collection_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.request(
             "POST", f"/api/collections/{collection_id}/transfer", json_body=body

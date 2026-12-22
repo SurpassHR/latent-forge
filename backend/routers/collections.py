@@ -28,12 +28,13 @@ from ..schemas import (
     AnnotationMigrationIn,
     AnnotationPatchIn,
     CollectionCreateIn,
+    CollectionDuplicateIn,
     CollectionExportIn,
     CollectionFromSelectionIn,
     CollectionPatchIn,
     CollectionTransferIn,
 )
-from ..services import annotation_service, dataset_service, media_service
+from ..services import annotation_service, collection_service, dataset_service, media_service
 
 router = APIRouter(prefix="/api", tags=["collections"])
 
@@ -299,6 +300,27 @@ def restore_collection(collection_id: str) -> dict[str, Any]:
         "restoredCollectionIds": restored_col_ids,
         "restoredAssetIds": restored_asset_ids,
     }
+
+
+@router.post("/collections/{collection_id}/duplicate")
+def duplicate_collection(
+    collection_id: str, body: CollectionDuplicateIn | None = None
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {}
+    if body is not None:
+        payload = body.model_dump(exclude_unset=True)
+        if "parentId" in payload:
+            kwargs["parent_id"] = payload["parentId"]
+        if "name" in payload and payload["name"] is not None:
+            kwargs["name"] = payload["name"]
+        if "includeSubcollections" in payload:
+            kwargs["include_subcollections"] = bool(payload["includeSubcollections"])
+    try:
+        return collection_service.duplicate_collection(collection_id, **kwargs)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/collections/{collection_id}/transfer")

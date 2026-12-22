@@ -207,6 +207,12 @@ class CollectionTransferIn(BaseModel):
     includeSubcollections: bool = True
 
 
+class CollectionDuplicateIn(BaseModel):
+    parentId: str | None = None
+    name: str | None = None
+    includeSubcollections: bool = True
+
+
 class UpscaleIn(BaseModel):
     assetIds: list[str] = Field(default_factory=list)
     scale: Literal["2x", "4x"] = "2x"

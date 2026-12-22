@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 集合原地复制粘贴（创建副本）
+
+- 库 / 集合视图选中集合后按 `Cmd/Ctrl+C` 再 `Cmd/Ctrl+V`，改为在当前目录原地复制一份相同的集合（不再提示「暂无副本语义」并错误移动）；集合右键菜单与选择操作栏新增「创建副本」入口。
+- 后端新增 `POST /api/collections/{collection_id}/duplicate`（`backend/services/collection_service.py`）：默认落在源集合同一父目录，支持显式 `parentId`（含 `null` 根目录）与 `includeSubcollections`，自动生成不重名副本名（`名称 副本`、`名称 副本 2`…）。
+- 副本会独立复制集合配置（类型、触发词、方案、打标模式）、递归复制未归档子集合、克隆全部未归档素材文件与元数据（原图/当前图/HR/缩略图/裁切/打标/打码底图与 `maskData`）、复制合并数据集的 `collection_sources` 引用，以及 I2I 配对池/配对与标注数据集的源图链接和标注文件；删除或修改原集合不影响副本。
+- 前端 `useFlowStore` 新增 `duplicateCollections`，同步写入集合、素材与 I2I 配对状态并刷新标注摘要；`tests/test_collection_duplicate.py` 覆盖普通集合/子树、合并集合、I2I 配对、标注数据集与校验错误。
+
 ### 遮一下（Mask Desk）本地打码工作台接入 Studio
 
 - 新增工作区级侧栏入口「遮一下」（`mask` 路由，可拖拽排序，随工作区偏好持久化），以及资产/多选/集合

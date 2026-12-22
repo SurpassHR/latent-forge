@@ -257,7 +257,14 @@ export function App() {
     (
       target: 'clipboard' | 'collection' | 'root' = 'clipboard'
     ) => {
-      const targetParentId = target === 'root' ? null : store.activeCollectionId || null;
+      const targetParentId =
+        target === 'root'
+          ? null
+          : target === 'collection'
+            ? store.activeCollectionId || null
+            : store.route === 'collection'
+              ? store.activeCollectionId || null
+              : null;
       const clip = internalClipboard.current;
       if (!clip || clip.ids.length === 0) return false;
       const { assetIds, collectionIds } = partitionSelection(
@@ -272,17 +279,11 @@ export function App() {
         else store.moveAssetsToCollection(assetIds, targetParentId);
       }
       if (collectionIds.length > 0) {
-        // A collection has no copy semantics: copying one only reparents it.
-        if (mode === 'copy' && target === 'clipboard') {
-          const targetName =
-            targetParentId === null
-              ? '根目录库'
-              : store.collections.find((c) => c.id === targetParentId)?.name || '集合';
-          store.showToast(
-            `集合暂无副本语义，${collectionIds.length} 个集合已移动到“${targetName}”`
-          );
+        if (mode === 'copy') {
+          void store.duplicateCollections(collectionIds, targetParentId);
+        } else {
+          void store.moveCollectionsToParent(collectionIds, targetParentId);
         }
-        void store.moveCollectionsToParent(collectionIds, targetParentId);
       }
       if (target === 'clipboard') internalClipboard.current = null;
       return true;
@@ -300,6 +301,21 @@ export function App() {
         return;
       }
       void store.moveCollectionsToParent(collectionIds, targetParentId);
+    },
+    [blockMergedMutation, isActiveMergedReadOnly, store]
+  );
+
+  // Duplicate collections in place (under the directory currently being viewed).
+  const duplicateCollectionsInPlace = useCallback(
+    (collectionIds: string[]) => {
+      if (collectionIds.length === 0) return;
+      if (isActiveMergedReadOnly) {
+        blockMergedMutation('复制集合');
+        return;
+      }
+      const targetParentId =
+        store.route === 'collection' ? store.activeCollectionId || null : null;
+      void store.duplicateCollections(collectionIds, targetParentId);
     },
     [blockMergedMutation, isActiveMergedReadOnly, store]
   );
@@ -444,8 +460,8 @@ export function App() {
         e.key.toLowerCase() === 'v' &&
         mod
       ) {
-        if (pasteSelection('clipboard')) return;
         e.preventDefault();
+        if (pasteSelection('clipboard')) return;
         if (typeof navigator.clipboard?.read === 'function') {
           navigator.clipboard
             .read()
@@ -1192,6 +1208,15 @@ export function App() {
                       )}
                       {collectionIds.length > 0 && (
                         <>
+                          <button
+                            type="button"
+                            className="pairing-btn"
+                            title="原地复制一份相同的集合"
+                            onClick={() => duplicateCollectionsInPlace(collectionIds)}
+                          >
+                            <MaterialIcon name="content_copy" size={15} />
+                            <span>创建副本</span>
+                          </button>
                           {store.route === 'collection' && (
                             <button
                               type="button"
@@ -1573,6 +1598,9 @@ export function App() {
         onOpenTransferCollection={(col) =>
           setTransferModal({ kind: 'collection-push', collection: col })
         }
+        onDuplicateCollection={(col) => {
+          void store.duplicateCollections([col.id]);
+        }}
         onOpenMaskDeskAsset={(id) => store.openMaskDesk({ assetIds: [id] })}
         onOpenMaskDeskCollection={(col) => store.openMaskDesk({ collectionId: col.id })}
         onOpenMaskDeskAssets={(ids) => {

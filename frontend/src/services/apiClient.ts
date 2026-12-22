@@ -415,6 +415,29 @@ export const apiClient = {
         body: JSON.stringify(body),
       }
     ),
+  duplicateCollection: (
+    id: string,
+    opts?: {
+      parentId?: string | null;
+      name?: string;
+      includeSubcollections?: boolean;
+    }
+  ) =>
+    req<{
+      collection: CollectionItem;
+      collections: CollectionItem[];
+      assets: MediaAsset[];
+      pairs: I2IPairRef[];
+    }>(`/api/collections/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(opts && 'parentId' in opts ? { parentId: opts.parentId } : {}),
+        ...(opts?.name ? { name: opts.name } : {}),
+        ...(opts?.includeSubcollections !== undefined
+          ? { includeSubcollections: opts.includeSubcollections }
+          : {}),
+      }),
+    }),
   exportCollectionZip: (id: string, prependTrigger: boolean) =>
     req<{
       filename: string;

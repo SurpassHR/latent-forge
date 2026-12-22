@@ -33,6 +33,7 @@ interface ContextMenuProps {
   onExportDatasetZip: (col: CollectionItem) => void;
   onOpenTransferAssets?: (assetIds: string[]) => void;
   onOpenTransferCollection?: (col: CollectionItem) => void;
+  onDuplicateCollection?: (col: CollectionItem) => void;
   onOpenMaskDeskAsset?: (assetId: string) => void;
   onOpenMaskDeskCollection?: (col: CollectionItem) => void;
   onOpenMaskDeskAssets?: (assetIds: string[]) => void;
@@ -83,6 +84,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onExportDatasetZip,
   onOpenTransferAssets,
   onOpenTransferCollection,
+  onDuplicateCollection,
   onOpenMaskDeskAsset,
   onOpenMaskDeskCollection,
   onOpenMaskDeskAssets,
@@ -681,6 +683,22 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <MaterialIcon name="download" size={18} />
             <span>下载集合</span>
           </button>
+
+          {onDuplicateCollection && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              title="原地复制一份相同的集合"
+              onClick={() => {
+                onDuplicateCollection(collection);
+                onClose();
+              }}
+            >
+              <MaterialIcon name="content_copy" size={18} />
+              <span>创建副本</span>
+            </button>
+          )}
 
           {onOpenMaskDeskCollection && collection.datasetType !== 'annotation' && (
             <button

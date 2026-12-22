@@ -1761,6 +1761,74 @@ export function useFlowStore() {
     [clearSelection, collections, getDescendantCollectionIds, showToast]
   );
 
+  const duplicateCollections = useCallback(
+    async (
+      collectionIds: string[],
+      targetParentId?: string | null
+    ): Promise<CollectionItem[]> => {
+      const seen = new Set<string>();
+      const validIds = collectionIds.filter((id) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return collections.some((c) => c.id === id && !c.trashed);
+      });
+      if (validIds.length === 0) return [];
+      try {
+        const results = await Promise.all(
+          validIds.map((id) =>
+            apiClient.duplicateCollection(
+              id,
+              targetParentId === undefined ? {} : { parentId: targetParentId }
+            )
+          )
+        );
+        const createdCollections = results.flatMap((res) => res.collections || []);
+        const createdAssets = results.flatMap((res) => res.assets || []);
+        const createdPairs = results.flatMap((res) => res.pairs || []);
+        const rootCopies = results
+          .map((res) => res.collection)
+          .filter(Boolean) as CollectionItem[];
+        if (createdCollections.length > 0) {
+          setCollections((prev) => {
+            let next = prev;
+            createdCollections.forEach((col) => {
+              next = upsertById(next, col, true);
+            });
+            return next;
+          });
+        }
+        if (createdAssets.length > 0) {
+          setAssets((prev) => {
+            let next = prev;
+            createdAssets.forEach((asset) => {
+              next = upsertById(next, asset, true);
+            });
+            return next;
+          });
+        }
+        if (createdPairs.length > 0) {
+          setI2IPairs((prev) => {
+            const nextIds = new Set(createdPairs.map((pair) => pair.id));
+            return [...prev.filter((pair) => !nextIds.has(pair.id)), ...createdPairs];
+          });
+        }
+        if (createdCollections.some((col) => col.datasetType === 'annotation')) {
+          void loadAnnotationSummaries();
+        }
+        if (rootCopies.length === 1) {
+          showToast(`已复制集合“${rootCopies[0].name}”`);
+        } else {
+          showToast(`已复制 ${rootCopies.length} 个集合`);
+        }
+        return rootCopies;
+      } catch (err) {
+        showToast(`复制集合失败：${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      }
+    },
+    [collections, loadAnnotationSummaries, showToast]
+  );
+
   const copyAssetsToCollection = useCallback(
     async (assetIds: string[], targetCollectionId: string | null) => {
       if (assetIds.length === 0) return;
@@ -3264,6 +3332,7 @@ export function useFlowStore() {
     duplicateAssets,
     moveAssetsToCollection,
     moveCollectionsToParent,
+    duplicateCollections,
     copyAssetsToCollection,
     transferCollectionAssets,
     trashAssets,

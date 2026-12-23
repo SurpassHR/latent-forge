@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
-  DATASET_TYPE_OPTIONS,
+  DATASET_CONFIG_TYPE_OPTIONS,
+  getDatasetConfigChoiceMeta,
   getDatasetTypeMeta,
   type CaptionMode,
   type CollectionItem,
+  type DatasetConfigChoice,
   type DatasetScheme,
   type DatasetType,
 } from '../../types/flow';
@@ -53,7 +55,8 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
   onOpenPushTrain,
 }) => {
   const [name, setName] = useState('');
-  const [datasetType, setDatasetType] = useState<DatasetType>('normal');
+  const [datasetChoice, setDatasetChoice] =
+    useState<DatasetConfigChoice>('normal');
   const [triggerWord, setTriggerWord] = useState('');
   const [scheme, setScheme] = useState<DatasetScheme>('style');
   const [captionMode, setCaptionMode] = useState<CaptionMode>('long');
@@ -62,12 +65,21 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
 
   useEffect(() => {
     if (!collection) return;
+    const nextType = (collection.datasetType || 'normal') as DatasetType;
+    const nextSourceIds = collection.sourceCollectionIds
+      ? [...collection.sourceCollectionIds]
+      : [];
+    const hasLinkedI2iSources =
+      nextType === 'i2i' &&
+      nextSourceIds.some((id) =>
+        allCollections.some((c) => c.id === id && c.datasetType === 'i2i')
+      );
     setName(collection.name);
-    setDatasetType(collection.datasetType || 'normal');
+    setDatasetChoice(hasLinkedI2iSources ? 'i2i_linked' : nextType);
     setTriggerWord(collection.triggerWord || '');
     setScheme(collection.scheme || 'style');
     setCaptionMode(collection.captionMode || 'long');
-    setSourceIds(collection.sourceCollectionIds ? [...collection.sourceCollectionIds] : []);
+    setSourceIds(nextSourceIds);
   }, [collection, open]);
 
   useEffect(() => {
@@ -84,7 +96,30 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
 
   if (!open || !collection) return null;
 
+  const datasetType: DatasetType =
+    datasetChoice === 'i2i_linked' ? 'i2i' : datasetChoice;
   const selectedMeta = getDatasetTypeMeta(datasetType);
+  const selectedChoiceMeta = getDatasetConfigChoiceMeta(datasetChoice);
+  const isLinkedI2iChoice = datasetChoice === 'i2i_linked';
+  const linkedI2iMissingSources = isLinkedI2iChoice && sourceIds.length === 0;
+
+  const handleSelectDatasetChoice = (choice: DatasetConfigChoice) => {
+    if (choice === datasetChoice) return;
+    setSourceIds((prev) =>
+      prev.filter((id) => {
+        const src = allCollections.find((c) => c.id === id);
+        const srcType = (src?.datasetType || 'normal') as DatasetType;
+        if (choice === 'i2i_linked') return srcType === 'i2i';
+        if (choice === 'i2i') return srcType === 'normal';
+        if (choice === 't2i') return srcType === 'normal' || srcType === 't2i';
+        if (choice === 'i2i_val') {
+          return srcType === 'normal' || srcType === 'i2i_val';
+        }
+        return false;
+      })
+    );
+    setDatasetChoice(choice);
+  };
 
   return (
     <div className="flow-modal-backdrop" onClick={onClose}>
@@ -167,23 +202,27 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
               集合类型
             </div>
             <div className="segmented-group" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-              {DATASET_TYPE_OPTIONS.map((opt) => (
+              {DATASET_CONFIG_TYPE_OPTIONS.map((opt) => (
                 <button
                   key={opt.type}
                   type="button"
-                  className={`segmented-btn ${datasetType === opt.type ? 'active' : ''}`}
-                  onClick={() => setDatasetType(opt.type)}
+                  className={`segmented-btn ${datasetChoice === opt.type ? 'active' : ''}`}
+                  onClick={() => handleSelectDatasetChoice(opt.type)}
                   disabled={
                     collection.datasetType === 'annotation'
-                      ? opt.type !== 'annotation'
-                      : opt.type === 'annotation'
+                      ? opt.datasetType !== 'annotation'
+                      : opt.datasetType === 'annotation'
                   }
                   title={
-                    opt.type === 'annotation' && collection.datasetType !== 'annotation'
+                    opt.datasetType === 'annotation' &&
+                    collection.datasetType !== 'annotation'
                       ? '标注数据集只能由检测结果创建'
-                      : collection.datasetType === 'annotation' && opt.type !== 'annotation'
+                      : collection.datasetType === 'annotation' &&
+                          opt.datasetType !== 'annotation'
                         ? '标注数据集不能直接切换为其他类型'
-                        : undefined
+                        : opt.type === 'i2i_linked'
+                          ? '关联多个普通 I2I 训练集，实时同步配对与编辑指令'
+                          : undefined
                   }
                 >
                   {opt.label}
@@ -191,7 +230,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
               ))}
             </div>
             <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.52)', marginTop: 6 }}>
-              {selectedMeta.description}
+              {selectedChoiceMeta.description}
             </div>
             {datasetType === 'annotation' && (
               <div
@@ -267,10 +306,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                   <MaterialIcon name="link" size={16} style={{ color: '#a8c7fa' }} />
                   <span style={{ fontSize: 12.5, fontWeight: 500, color: '#fff' }}>
                     {datasetType === 'i2i'
-                      ? sourceIds.some(
-                          (id) =>
-                            allCollections.find((c) => c.id === id)?.datasetType === 'i2i'
-                        )
+                      ? isLinkedI2iChoice
                         ? '动态关联普通 I2I 数据集（合并）'
                         : '关联 Start / End 普通数据集'
                       : '动态关联子数据集（合并）'}
@@ -278,12 +314,27 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                 </div>
                 <SourceDatasetsPicker
                   targetType={datasetType}
+                  i2iSourceMode={
+                    datasetType === 'i2i'
+                      ? isLinkedI2iChoice
+                        ? 'i2i'
+                        : 'normal'
+                      : 'auto'
+                  }
                   excludeCollectionId={collection.id}
                   allCollections={allCollections}
                   selectedIds={sourceIds}
                   onChange={setSourceIds}
                   getCollectionAssetCount={getCollectionAssetCount}
                 />
+                {linkedI2iMissingSources && (
+                  <div
+                    role="alert"
+                    style={{ fontSize: 11.5, color: '#fcd34d', marginTop: 6 }}
+                  >
+                    请至少关联一个普通 I2I 训练集，再保存为 I2I 关联数据集。
+                  </div>
+                )}
               </div>
             )}
 
@@ -349,6 +400,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                 type="button"
                 className="pairing-btn"
                 style={{ height: 34 }}
+                disabled={linkedI2iMissingSources}
                 onClick={() => {
                   onSave(collection.id, {
                     name: name.trim() || collection.name,
@@ -371,6 +423,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                 type="button"
                 className="pairing-btn"
                 style={{ height: 34 }}
+                disabled={linkedI2iMissingSources}
                 onClick={() => {
                   onSave(collection.id, {
                     name: name.trim() || collection.name,
@@ -399,6 +452,7 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
             <button
               type="button"
               className="editor-primary-pill"
+              disabled={linkedI2iMissingSources}
               onClick={() => {
                 onSave(collection.id, {
                   name: name.trim() || collection.name,

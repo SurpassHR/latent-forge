@@ -171,8 +171,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
 
   const state = controller.state;
   const selected = controller.getSelectedImage();
-  const selectedEffect = controller.getSelectedEffect();
-  const colorableSelected = controller.getSelectedColorableEffect();
+  const selectedEffects = controller.getSelectedEffects(selected);
+  const selectedEffect = controller.getSelectedEffect(selected);
+  const colorableSelected = controller.getSelectedColorableEffect(selected);
   const supportsColor = controller.supportsColorTool();
   const currentColor = normalizeHexColor(controller.getCurrentStickerColor());
   const toolMeta = TOOLS[state.tool];
@@ -187,14 +188,60 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
   const randomMode = Boolean(
     state.randomColorModes[state.tool as 'heart' | 'bar']
   );
-  const brushSize = toolMeta.line
-    ? state.barWidth
-    : toolMeta.brush
-      ? state.brushSizes[state.tool as 'mosaic' | 'blur' | 'eraser']
-      : 56;
-  const brushMin = toolMeta.line ? 1 : 10;
+  const hasSelection = selectedEffects.length > 0;
+  const selectedSizeEffects = controller.getSelectedSizeEffects(selected);
+  const selectedStrengthEffects = controller.getSelectedStrengthEffects(selected);
+  const selectedBrushSize = controller.getSelectedBrushSize(selected);
+  const selectedStrength = controller.getSelectedStrength(selected);
+  const sizeControlVisible =
+    selectedBrushSize !== null ||
+    (!hasSelection && state.mode === 'brush' && (toolMeta.brush || toolMeta.line));
+  const strengthControlVisible =
+    selectedStrength !== null ||
+    (!hasSelection && state.mode === 'brush' && toolMeta.showStrength);
+  const allSelectedBar =
+    selectedSizeEffects.length > 0 &&
+    selectedSizeEffects.every((effect) => effect.type === 'bar');
+  const allSelectedBrush =
+    selectedSizeEffects.length > 0 &&
+    selectedSizeEffects.every((effect) => effect.mode === 'brush');
+  const brushSize =
+    selectedBrushSize ??
+    (toolMeta.line
+      ? state.barWidth
+      : toolMeta.brush
+        ? state.brushSizes[state.tool as 'mosaic' | 'blur' | 'eraser']
+        : 56);
+  const brushMin = hasSelection ? (allSelectedBrush ? 10 : 1) : toolMeta.line ? 1 : 10;
   const brushMax = 140;
-  const selectedType = selectedEffect ? selectedEffect.type : state.tool;
+  const sizeLabel = hasSelection
+    ? allSelectedBar
+      ? '粗细'
+      : allSelectedBrush
+        ? '画笔'
+        : '大小'
+    : toolMeta.line
+      ? '粗细'
+      : '画笔';
+  const sizeAriaLabel = hasSelection
+    ? allSelectedBar
+      ? '条带粗细'
+      : allSelectedBrush
+        ? '画笔大小'
+        : '调整大小'
+    : toolMeta.line
+      ? '条带粗细'
+      : '画笔大小';
+  const strengthLabel =
+    selectedStrength !== null
+      ? selectedStrengthEffects.every((effect) => effect.type === 'mosaic')
+        ? TOOLS.mosaic.strengthLabel
+        : selectedStrengthEffects.every((effect) => effect.type === 'blur')
+          ? TOOLS.blur.strengthLabel
+          : '强度'
+      : toolMeta.strengthLabel;
+  const strengthValue = selectedStrength ?? state.strengths[state.tool];
+  const selectedType = colorableSelected ? colorableSelected.type : state.tool;
   const colorInputLabel =
     selectedType === 'bar' ? '自定义条带颜色' : '自定义心形贴纸颜色';
 
@@ -254,26 +301,32 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
   const batchUploaded = exportRun ? Array.from(exportRun.uploaded.values()) : [];
   const batchFailures = exportRun ? Array.from(exportRun.failures.values()) : [];
 
-  const hintKey = isCursorMode
-    ? selectedEffect
-      ? '变换'
-      : '光标'
-    : selectedEffect
-      ? '变换'
-      : toolMeta.brush
-        ? state.tool === 'eraser'
-          ? '擦除'
-          : '涂抹'
-        : toolMeta.line
-          ? '直线'
-          : '拖动';
-  const hintText = isCursorMode
-    ? selectedEffect
-      ? '移动 · 缩放 · 旋转'
-      : '点击打码区域选中并调整'
-    : selectedEffect
-      ? '移动 · 缩放 · 旋转'
-      : toolMeta.action;
+  const hintKey =
+    selectedEffects.length > 1
+      ? '多选'
+      : isCursorMode
+        ? selectedEffect
+          ? '变换'
+          : '光标'
+        : selectedEffect
+          ? '变换'
+          : toolMeta.brush
+            ? state.tool === 'eraser'
+              ? '擦除'
+              : '涂抹'
+            : toolMeta.line
+              ? '直线'
+              : '拖动';
+  const hintText =
+    selectedEffects.length > 1
+      ? `已选 ${selectedEffects.length} 处 · 可批量调整`
+      : isCursorMode
+        ? selectedEffect
+          ? '移动 · 缩放 · 旋转'
+          : '点击打码区域选中并调整'
+        : selectedEffect
+          ? '移动 · 缩放 · 旋转'
+          : toolMeta.action;
 
   const queueStatus =
     state.images.length === 0
@@ -646,7 +699,7 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                     data-mode="cursor"
                     type="button"
                     aria-pressed={state.mode === 'cursor'}
-                    title="光标调整（V）：选择并移动、缩放或旋转打码区域"
+                    title="光标调整（V）：选择并移动、缩放或旋转打码区域，空白拖动可框选多选"
                     onClick={() => controller.setMode('cursor')}
                   >
                     <MaterialIcon
@@ -850,18 +903,16 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
 
                 <label
                   className={`mask-range-control${
-                    state.mode === 'brush' && (toolMeta.brush || toolMeta.line)
-                      ? ''
-                      : ' is-hidden'
+                    sizeControlVisible ? '' : ' is-hidden'
                   }`}
                 >
-                  <span>{toolMeta.line ? '粗细' : '画笔'}</span>
+                  <span>{sizeLabel}</span>
                   <input
                     type="range"
                     min={brushMin}
                     max={brushMax}
                     value={brushSize}
-                    aria-label={toolMeta.line ? '条带粗细' : '画笔大小'}
+                    aria-label={sizeAriaLabel}
                     title="按住 Alt 滚动鼠标滚轮调整"
                     onChange={(event) =>
                       controller.setBrushSize(Number(event.target.value))
@@ -877,23 +928,24 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
 
                 <label
                   className={`mask-range-control${
-                    state.mode === 'brush' && toolMeta.showStrength
-                      ? ''
-                      : ' is-hidden'
+                    strengthControlVisible ? '' : ' is-hidden'
                   }`}
                 >
-                  <span>{toolMeta.strengthLabel}</span>
+                  <span>{strengthLabel}</span>
                   <input
                     type="range"
                     min={10}
                     max={100}
-                    value={state.strengths[state.tool]}
-                    aria-label={toolMeta.strengthLabel}
+                    value={strengthValue}
+                    aria-label={strengthLabel}
                     onChange={(event) =>
                       controller.setStrength(Number(event.target.value))
                     }
+                    onPointerUp={() => controller.commitColorInput()}
+                    onKeyUp={() => controller.commitColorInput()}
+                    onBlur={() => controller.commitColorInput()}
                   />
-                  <output>{state.strengths[state.tool]}</output>
+                  <output>{strengthValue}</output>
                 </label>
 
                 <div className="mask-controls-hint">
@@ -968,7 +1020,7 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                     const tool = TOOLS[effect.type];
                     const editable = isEditableEffect(effect);
                     const isSelected =
-                      editable && effect.id === state.selectedEffectId;
+                      editable && state.selectedEffectIds.includes(effect.id);
                     const swatchColor = effect.color || tool.color;
                     const widthPercent = Math.round((effect.w ?? 0) * 100);
                     const heightPercent = Math.round((effect.h ?? 0) * 100);
@@ -990,11 +1042,15 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                         tabIndex={editable ? 0 : undefined}
                         title={
                           editable
-                            ? '点击选择，在画布上移动、缩放或旋转'
+                            ? '点击选择；Ctrl / ⌘ + 点击可多选'
                             : undefined
                         }
-                        onClick={() => {
-                          if (editable) controller.setSelectedEffect(effect.id);
+                        onClick={(event) => {
+                          if (editable) {
+                            controller.setSelectedEffect(effect.id, {
+                              additive: event.ctrlKey || event.metaKey,
+                            });
+                          }
                         }}
                         onKeyDown={(event) => {
                           if (
@@ -1057,6 +1113,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                 </span>
                 <span>
                   <kbd>Space</kbd> + 左键 / <kbd>中键</kbd> 拖动画面
+                </span>
+                <span>
+                  <kbd>V</kbd> 空白拖动框选 · <kbd>Ctrl</kbd> + 点击多选
                 </span>
                 <span>
                   <kbd>Esc</kbd> 取消选择

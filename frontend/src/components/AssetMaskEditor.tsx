@@ -174,6 +174,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
 
   const state = controller.state;
   const item = controller.getSelectedImage();
+  const selectedEffects = controller.getSelectedEffects(item);
   const selectedEffect = controller.getSelectedEffect(item);
   const colorableSelected = controller.getSelectedColorableEffect(item);
   const supportsColor = controller.supportsColorTool();
@@ -183,15 +184,68 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   const randomMode = Boolean(
     state.randomColorModes[state.tool as 'heart' | 'bar']
   );
-  const brushSize = toolMeta.line
-    ? state.barWidth
-    : toolMeta.brush
-      ? state.brushSizes[state.tool as 'mosaic' | 'blur' | 'eraser']
-      : 56;
-  const brushMin = toolMeta.line ? BAR_WIDTH_MIN : BRUSH_SIZE_MIN;
-  const brushMax = toolMeta.line ? BAR_WIDTH_MAX : BRUSH_SIZE_MAX;
+  const hasSelection = selectedEffects.length > 0;
+  const selectedSizeEffects = controller.getSelectedSizeEffects(item);
+  const selectedStrengthEffects = controller.getSelectedStrengthEffects(item);
+  const selectedBrushSize = controller.getSelectedBrushSize(item);
+  const selectedStrength = controller.getSelectedStrength(item);
+  const sizeControlVisible =
+    selectedBrushSize !== null ||
+    (!hasSelection && state.mode === 'brush' && (toolMeta.brush || toolMeta.line));
+  const strengthControlVisible =
+    selectedStrength !== null ||
+    (!hasSelection && state.mode === 'brush' && toolMeta.showStrength);
+  const allSelectedBar =
+    selectedSizeEffects.length > 0 &&
+    selectedSizeEffects.every((effect) => effect.type === 'bar');
+  const allSelectedBrush =
+    selectedSizeEffects.length > 0 &&
+    selectedSizeEffects.every((effect) => effect.mode === 'brush');
+  const brushSize =
+    selectedBrushSize ??
+    (toolMeta.line
+      ? state.barWidth
+      : toolMeta.brush
+        ? state.brushSizes[state.tool as 'mosaic' | 'blur' | 'eraser']
+        : 56);
+  const brushMin = hasSelection
+    ? allSelectedBrush
+      ? BRUSH_SIZE_MIN
+      : BAR_WIDTH_MIN
+    : toolMeta.line
+      ? BAR_WIDTH_MIN
+      : BRUSH_SIZE_MIN;
+  const brushMax = BRUSH_SIZE_MAX;
+  const sizeLabel = hasSelection
+    ? allSelectedBar
+      ? '粗细'
+      : allSelectedBrush
+        ? '画笔'
+        : '大小'
+    : toolMeta.line
+      ? '粗细'
+      : '画笔';
+  const sizeAriaLabel = hasSelection
+    ? allSelectedBar
+      ? '条带粗细'
+      : allSelectedBrush
+        ? '画笔大小'
+        : '调整大小'
+    : toolMeta.line
+      ? '条带粗细'
+      : '画笔大小';
+  const strengthLabel =
+    selectedStrength !== null
+      ? selectedStrengthEffects.every((effect) => effect.type === 'mosaic')
+        ? TOOLS.mosaic.strengthLabel
+        : selectedStrengthEffects.every((effect) => effect.type === 'blur')
+          ? TOOLS.blur.strengthLabel
+          : '强度'
+      : toolMeta.strengthLabel;
+  const strengthValue = selectedStrength ?? state.strengths[state.tool];
+  const colorableType = colorableSelected ? colorableSelected.type : state.tool;
   const colorInputLabel =
-    state.tool === 'bar' ? '自定义条带颜色' : '自定义心形贴纸颜色';
+    colorableType === 'bar' ? '自定义条带颜色' : '自定义心形贴纸颜色';
   const inPlace = Boolean(onApplyAssetMask);
 
   useLayoutEffect(() => {
@@ -313,7 +367,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
                 state.mode === 'cursor' ? 'active' : ''
               }`}
               data-mode="cursor"
-              title="光标调整（V）：选择并移动、缩放或旋转打码区域"
+              title="光标调整（V）：选择并移动、缩放或旋转打码区域，空白拖动可框选多选"
               aria-pressed={state.mode === 'cursor'}
               onClick={() => controller.setMode('cursor')}
             >
@@ -369,9 +423,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
             className="mask-icon-btn danger"
             title="删除所选打码（Delete）"
             aria-label="删除所选打码"
-            disabled={!selectedEffect}
+            disabled={selectedEffects.length === 0}
             onClick={() => {
-              if (selectedEffect) controller.removeEffect(selectedEffect.id);
+              controller.removeSelectedEffects();
             }}
           >
             <MaterialIcon name="delete" size={17} />
@@ -489,18 +543,16 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
 
             <label
               className={`mask-range-control${
-                state.mode === 'brush' && (toolMeta.brush || toolMeta.line)
-                  ? ''
-                  : ' is-hidden'
+                sizeControlVisible ? '' : ' is-hidden'
               }`}
             >
-              <span>{toolMeta.line ? '粗细' : '画笔'}</span>
+              <span>{sizeLabel}</span>
               <input
                 type="range"
                 min={brushMin}
                 max={brushMax}
                 value={brushSize}
-                aria-label={toolMeta.line ? '条带粗细' : '画笔大小'}
+                aria-label={sizeAriaLabel}
                 title="按住 Alt 滚动鼠标滚轮调整"
                 onChange={(event) =>
                   controller.setBrushSize(Number(event.target.value))
@@ -516,30 +568,33 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
 
             <label
               className={`mask-range-control${
-                state.mode === 'brush' && toolMeta.showStrength
-                  ? ''
-                  : ' is-hidden'
+                strengthControlVisible ? '' : ' is-hidden'
               }`}
             >
-              <span>{toolMeta.strengthLabel}</span>
+              <span>{strengthLabel}</span>
               <input
                 type="range"
                 min={10}
                 max={100}
-                value={state.strengths[state.tool]}
-                aria-label={toolMeta.strengthLabel}
+                value={strengthValue}
+                aria-label={strengthLabel}
                 onChange={(event) =>
                   controller.setStrength(Number(event.target.value))
                 }
+                onPointerUp={() => controller.commitColorInput()}
+                onKeyUp={() => controller.commitColorInput()}
+                onBlur={() => controller.commitColorInput()}
               />
-              <output>{state.strengths[state.tool]}</output>
+              <output>{strengthValue}</output>
             </label>
 
             <div className="mask-controls-hint">
               {isCursorMode
-                ? selectedEffect
-                  ? '移动 · 缩放 · 旋转'
-                  : '点击打码区域选中并调整'
+                ? selectedEffects.length > 1
+                  ? `已选 ${selectedEffects.length} 处 · 可批量调整颜色 / 粗细 / 强度`
+                  : selectedEffect
+                    ? '移动 · 缩放 · 旋转 · 可调整属性'
+                    : '点击打码区域选中并调整'
                 : toolMeta.action}
             </div>
           </div>
@@ -548,8 +603,13 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
             <div className="editor-mask-meta">
               <span>{item?.effects.length || 0} 处打码</span>
               {isCursorMode && <span>光标调整</span>}
-              {selectedEffect && (
-                <span>已选中：{TOOLS[selectedEffect.type].name}</span>
+              {selectedEffects.length > 0 && (
+                <span>
+                  已选中：
+                  {selectedEffects.length > 1
+                    ? `${selectedEffects.length} 处`
+                    : TOOLS[selectedEffects[0].type].name}
+                </span>
               )}
               {error && (
                 <span className="editor-mask-error" role="alert">
@@ -648,7 +708,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
               const tool = TOOLS[effect.type];
               const editable = isEditableEffect(effect);
               const isSelected =
-                editable && effect.id === state.selectedEffectId;
+                editable && state.selectedEffectIds.includes(effect.id);
               const swatchColor = effect.color || tool.color;
               const widthPercent = Math.round((effect.w ?? 0) * 100);
               const heightPercent = Math.round((effect.h ?? 0) * 100);
@@ -668,11 +728,15 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
                   tabIndex={editable ? 0 : undefined}
                   title={
                     editable
-                      ? '点击选择，在画布上移动、缩放或旋转'
+                      ? '点击选择；Ctrl / ⌘ + 点击可多选'
                       : undefined
                   }
-                  onClick={() => {
-                    if (editable) controller.setSelectedEffect(effect.id);
+                  onClick={(event) => {
+                    if (editable) {
+                      controller.setSelectedEffect(effect.id, {
+                        additive: event.ctrlKey || event.metaKey,
+                      });
+                    }
                   }}
                   onKeyDown={(event) => {
                     if (
@@ -734,6 +798,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
           </span>
           <span>
             <kbd>Space</kbd> + 左键 / <kbd>中键</kbd> 拖动画面
+          </span>
+          <span>
+            <kbd>V</kbd> 空白拖动框选 · <kbd>Ctrl</kbd> + 点击多选
           </span>
           <span>
             <kbd>Delete</kbd> 删除所选 · <kbd>Esc</kbd> 取消

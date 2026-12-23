@@ -141,6 +141,24 @@ def test_mask_desk_page_wiring_and_controls():
     assert "event.button === 1" in controller
     assert "spacePressed" in controller
     assert "onWindowKeyUp" in controller
+    assert "selectedEffectIds" in controller
+    assert "event.ctrlKey || event.metaKey" in controller
+    assert "getSelectedEffects" in controller
+    assert "applySelectedSize" in controller
+    assert "applySelectedStrength" in controller
+    assert "removeSelectedEffects" in controller
+    assert "mode: 'marquee'" in controller
+    assert "MarqueeDrag" in controller
+    assert "startMarqueeDrag" in controller
+    assert "applyMarqueeSelection" in controller
+    assert "effectIntersectsMarquee" in controller
+    assert "MARQUEE_THRESHOLD_PX" in controller
+    assert "setLineDash([5, 4])" in controller
+    assert "空白拖动框选" in page and "空白拖动框选" in mask_editor
+    assert "selectedEffectIds.includes(effect.id)" in page
+    assert "selectedEffectIds.includes(effect.id)" in mask_editor
+    assert "additive: event.ctrlKey || event.metaKey" in page
+    assert "additive: event.ctrlKey || event.metaKey" in mask_editor
     assert "拖动画面" in page and "拖动画面" in mask_editor
     assert "Ctrl" in mask_editor and "缩放画布" in mask_editor
     assert "Alt" in page and "Alt" in mask_editor

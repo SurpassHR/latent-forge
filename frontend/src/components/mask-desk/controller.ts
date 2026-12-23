@@ -92,6 +92,7 @@ export type MaskDeskSeedValue = MaskDeskSeed | LocalMaskDeskSeed;
 const MIN_VIEW_ZOOM = 0.25;
 const MAX_VIEW_ZOOM = 8;
 const WHEEL_ZOOM_SPEED = 0.0015;
+const MARQUEE_THRESHOLD_PX = 3;
 
 export interface MaskDeskControllerOptions {
   /** Persist the queue/effects to IndexedDB (disabled for embedded editor use). */
@@ -165,6 +166,7 @@ export interface MaskDeskState {
   format: MaskFormat;
   hoverEffectId: string | null;
   selectedEffectId: string | null;
+  selectedEffectIds: string[];
   pointer: { cssX: number; cssY: number; inside: boolean; hasPosition: boolean };
   brushControlActive: boolean;
   surface: { width: number; height: number; dpr: number };
@@ -246,14 +248,29 @@ interface PanDrag {
   originPanY: number;
 }
 
-type MaskDrag = BrushDrag | LineDrag | RectDrag | TransformDrag | PanDrag;
+interface MarqueeDrag {
+  mode: 'marquee';
+  pointerId: number;
+  startCssX: number;
+  startCssY: number;
+  currentCssX: number;
+  currentCssY: number;
+  additive: boolean;
+  moved: boolean;
+  originIds: string[];
+  originPrimary: string | null;
+  baseIds: string[];
+}
 
-interface ColorEditSession {
+type MaskDrag = BrushDrag | LineDrag | RectDrag | TransformDrag | PanDrag | MarqueeDrag;
+
+interface SelectionEditSession {
+  kind: 'color' | 'size' | 'strength';
   imageId: string;
-  effectId: string;
+  effectIds: string[];
   before: MaskEffect[];
-  originalColor: string;
-  originalHadColor: boolean;
+  originals?: Array<{ id: string; color: string; hadColor: boolean }>;
+  changed: boolean;
 }
 
 interface FileSystemEntryLike {
@@ -426,7 +443,7 @@ export class MaskDeskController {
   private viewPanX = 0;
   private viewPanY = 0;
   private spacePressed = false;
-  private colorEditSession: ColorEditSession | null = null;
+  private colorEditSession: SelectionEditSession | null = null;
   private toastTimer = 0;
   private hintTimer = 0;
   private disposeTimer = 0;
@@ -461,6 +478,7 @@ export class MaskDeskController {
       format: 'image/png',
       hoverEffectId: null,
       selectedEffectId: null,
+      selectedEffectIds: [],
       pointer: { cssX: 0, cssY: 0, inside: false, hasPosition: false },
       brushControlActive: false,
       surface: { width: 0, height: 0, dpr: 1 },
@@ -549,7 +567,7 @@ export class MaskDeskController {
     this.state.images = [];
     this.state.selectedId = null;
     this.state.hoverEffectId = null;
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.applyToolSettings(loadMaskToolSettings());
     this.state.dragging = false;
     this.state.dragOverlay = false;
@@ -882,7 +900,7 @@ export class MaskDeskController {
     this.finishColorEdit();
     this.drag = null;
     this.state.dragging = false;
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.state.hoverEffectId = null;
     this.resetViewport();
     this.state.images.forEach((item) => {
@@ -948,26 +966,113 @@ export class MaskDeskController {
     );
   }
 
-  getSelectedEffect(item = this.getSelectedImage()): MaskEffect | null {
-    if (!item || this.state.mode !== 'cursor' || !this.state.selectedEffectId) {
-      return null;
+  getSelectedEffects(item = this.getSelectedImage()): MaskEffect[] {
+    if (!item || this.state.mode !== 'cursor') return [];
+    const byId = new Map(item.effects.map((effect) => [effect.id, effect]));
+    const seen = new Set<string>();
+    const selected: MaskEffect[] = [];
+    for (const id of this.state.selectedEffectIds) {
+      if (seen.has(id)) continue;
+      const effect = byId.get(id);
+      if (!effect || !isEditableEffect(effect)) continue;
+      seen.add(id);
+      selected.push(effect);
     }
+    return selected;
+  }
+
+  getSelectedEffect(item = this.getSelectedImage()): MaskEffect | null {
+    const selected = this.getSelectedEffects(item);
+    if (selected.length === 0) return null;
     return (
-      item.effects.find(
-        (effect) =>
-          effect.id === this.state.selectedEffectId && isEditableEffect(effect)
-      ) || null
+      selected.find((effect) => effect.id === this.state.selectedEffectId) ||
+      selected[selected.length - 1]
     );
   }
 
+  getSelectedColorableEffects(
+    item = this.getSelectedImage()
+  ): MaskEffect[] {
+    return this.getSelectedEffects(item).filter(isColorableEffect);
+  }
+
   getSelectedColorableEffect(item = this.getSelectedImage()): MaskEffect | null {
-    const selected = this.getSelectedEffect(item);
-    return selected && isColorableEffect(selected) ? selected : null;
+    const selected = this.getSelectedColorableEffects(item);
+    if (selected.length === 0) return null;
+    return (
+      selected.find((effect) => effect.id === this.state.selectedEffectId) ||
+      selected[0]
+    );
+  }
+
+  getSelectedSizeEffects(item = this.getSelectedImage()): MaskEffect[] {
+    return this.getSelectedEffects(item).filter(
+      (effect) =>
+        (effect.type === 'bar' && effect.mode === 'line') ||
+        isBrushEffect(effect)
+    );
+  }
+
+  getSelectedStrengthEffects(item = this.getSelectedImage()): MaskEffect[] {
+    return this.getSelectedEffects(item).filter(
+      (effect) => Boolean(TOOLS[effect.type]?.showStrength)
+    );
+  }
+
+  private selectionEffectSizePx(
+    effect: MaskEffect,
+    view = this.state.view
+  ): number {
+    const width = Math.max(1, view.width);
+    if (effect.type === 'bar' && effect.mode === 'line') {
+      const scaleY =
+        Number.isFinite(effect.transform?.scaleY) &&
+        (effect.transform?.scaleY ?? 0) > 0
+          ? effect.transform!.scaleY!
+          : 1;
+      return Math.max(1, Math.round((effect.width ?? 0) * width * scaleY));
+    }
+    if (isBrushEffect(effect)) {
+      const scaleX =
+        Number.isFinite(effect.transform?.scaleX) &&
+        (effect.transform?.scaleX ?? 0) > 0
+          ? effect.transform!.scaleX!
+          : 1;
+      const scaleY =
+        Number.isFinite(effect.transform?.scaleY) &&
+        (effect.transform?.scaleY ?? 0) > 0
+          ? effect.transform!.scaleY!
+          : 1;
+      const scale = Math.max(0.05, (scaleX + scaleY) / 2);
+      return Math.max(
+        1,
+        Math.round((effect.radius ?? 0) * 2 * width * scale)
+      );
+    }
+    return 0;
+  }
+
+  getSelectedBrushSize(item = this.getSelectedImage()): number | null {
+    const effects = this.getSelectedSizeEffects(item);
+    if (effects.length === 0) return null;
+    const primary =
+      effects.find((effect) => effect.id === this.state.selectedEffectId) ||
+      effects[effects.length - 1];
+    return this.selectionEffectSizePx(primary);
+  }
+
+  getSelectedStrength(item = this.getSelectedImage()): number | null {
+    const effects = this.getSelectedStrengthEffects(item);
+    if (effects.length === 0) return null;
+    const primary =
+      effects.find((effect) => effect.id === this.state.selectedEffectId) ||
+      effects[effects.length - 1];
+    return Math.round(primary.strength ?? 0);
   }
 
   supportsColorTool(): boolean {
-    const selected = this.getSelectedEffect();
-    if (selected) return isColorableEffect(selected);
+    const selected = this.getSelectedEffects();
+    if (selected.length > 0) return this.getSelectedColorableEffects().length > 0;
     if (this.state.mode === 'cursor') return false;
     return isColorableType(this.state.tool);
   }
@@ -1017,7 +1122,7 @@ export class MaskDeskController {
     this.state.selectedId = id;
     if (selectionChanged) this.resetViewport();
     this.state.hoverEffectId = null;
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.drag = null;
     this.resetBrushPointer();
     if (this.dom?.canvasFrame) {
@@ -1198,7 +1303,7 @@ export class MaskDeskController {
       this.resetBrushPointer();
     }
     this.state.hoverEffectId = null;
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.drag = null;
     this.state.dragging = false;
     this.setCanvasCursor('');
@@ -1241,7 +1346,7 @@ export class MaskDeskController {
     this.drag = null;
     this.state.dragging = false;
     this.state.hoverEffectId = null;
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.resetBrushPointer();
     this.setCanvasCursor('');
     this.emit();
@@ -1436,29 +1541,47 @@ export class MaskDeskController {
 
   // -- color / tool controls ----------------------------------------------
 
-  private beginColorEdit(item: MaskImageItem, effect: MaskEffect): ColorEditSession {
+  private beginSelectionEdit(
+    item: MaskImageItem,
+    kind: SelectionEditSession['kind'],
+    effects: MaskEffect[]
+  ): SelectionEditSession {
     return {
+      kind,
       imageId: item.id,
-      effectId: effect.id,
+      effectIds: effects.map((effect) => effect.id),
       before: cloneEffects(item.effects),
-      originalColor: this.getEffectColor(effect),
-      originalHadColor: Object.prototype.hasOwnProperty.call(effect, 'color'),
+      originals:
+        kind === 'color'
+          ? effects.map((effect) => ({
+              id: effect.id,
+              color: this.getEffectColor(effect),
+              hadColor: Object.prototype.hasOwnProperty.call(effect, 'color'),
+            }))
+          : undefined,
+      changed: false,
     };
+  }
+
+  private sessionMatchesEffects(
+    session: SelectionEditSession | null,
+    item: MaskImageItem,
+    kind: SelectionEditSession['kind'],
+    effects: MaskEffect[]
+  ): session is SelectionEditSession {
+    if (!session) return false;
+    if (session.kind !== kind || session.imageId !== item.id) return false;
+    if (session.effectIds.length !== effects.length) return false;
+    return effects.every((effect, index) => session.effectIds[index] === effect.id);
   }
 
   finishColorEdit(): void {
     const session = this.colorEditSession;
     if (!session) return;
     this.colorEditSession = null;
+    if (!session.changed) return;
     const item = this.state.images.find((entry) => entry.id === session.imageId);
-    const effect = item?.effects.find((entry) => entry.id === session.effectId);
-    if (
-      !item ||
-      !effect ||
-      this.getEffectColor(effect) === session.originalColor
-    ) {
-      return;
-    }
+    if (!item) return;
     this.pushHistory(item, session.before);
     this.scheduleEffectSave(item);
   }
@@ -1467,11 +1590,15 @@ export class MaskDeskController {
     const session = this.colorEditSession;
     if (!session) return;
     this.colorEditSession = null;
+    if (session.kind !== 'color' || !session.originals) return;
     const item = this.state.images.find((entry) => entry.id === session.imageId);
-    const effect = item?.effects.find((entry) => entry.id === session.effectId);
-    if (!item || !effect) return;
-    if (session.originalHadColor) effect.color = session.originalColor;
-    else delete effect.color;
+    if (!item) return;
+    for (const original of session.originals) {
+      const effect = item.effects.find((entry) => entry.id === original.id);
+      if (!effect) continue;
+      if (original.hadColor) effect.color = original.color;
+      else delete effect.color;
+    }
     this.refreshAfterColorChange(item);
   }
 
@@ -1485,28 +1612,35 @@ export class MaskDeskController {
 
   private applySelectedEffectColor(
     item: MaskImageItem,
-    effect: MaskEffect,
+    effects: MaskEffect[],
     color: string,
     coalesce: boolean
   ): void {
-    if (coalesce) {
-      if (
-        !this.colorEditSession ||
-        this.colorEditSession.imageId !== item.id ||
-        this.colorEditSession.effectId !== effect.id
-      ) {
-        this.finishColorEdit();
-        this.colorEditSession = this.beginColorEdit(item, effect);
-      }
-    } else {
+    if (effects.length === 0) return;
+    const hasChange = effects.some(
+      (effect) => this.getEffectColor(effect) !== color
+    );
+    const reuseSession =
+      coalesce && this.sessionMatchesEffects(this.colorEditSession, item, 'color', effects);
+    if (!reuseSession) {
       this.finishColorEdit();
-      if (this.getEffectColor(effect) === color) {
+      if (!hasChange) {
         this.emit();
         return;
       }
-      this.pushHistory(item, cloneEffects(item.effects));
+      if (coalesce) {
+        this.colorEditSession = this.beginSelectionEdit(item, 'color', effects);
+      } else {
+        this.pushHistory(item, cloneEffects(item.effects));
+      }
+    } else if (!hasChange) {
+      this.emit();
+      return;
     }
-    effect.color = color;
+    for (const effect of effects) {
+      if (this.getEffectColor(effect) !== color) effect.color = color;
+    }
+    if (this.colorEditSession) this.colorEditSession.changed = true;
     this.refreshAfterColorChange(item);
   }
 
@@ -1515,17 +1649,15 @@ export class MaskDeskController {
     options: { coalesce?: boolean } = {}
   ): void {
     const normalized = normalizeHexColor(color);
-    const selected = this.getSelectedColorableEffect();
-    if (selected) {
-      const item = this.getSelectedImage();
-      if (item) {
-        this.applySelectedEffectColor(
-          item,
-          selected,
-          normalized,
-          Boolean(options.coalesce)
-        );
-      }
+    const item = this.getSelectedImage();
+    const selected = this.getSelectedColorableEffects(item);
+    if (item && selected.length > 0) {
+      this.applySelectedEffectColor(
+        item,
+        selected,
+        normalized,
+        Boolean(options.coalesce)
+      );
       return;
     }
     if (this.getSelectedEffect() || this.state.mode === 'cursor') return;
@@ -1572,7 +1704,7 @@ export class MaskDeskController {
     this.cancelDrag();
     this.state.mode = 'brush';
     this.state.tool = toolId;
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.state.hoverEffectId = null;
     this.state.brushControlActive = false;
     this.setCanvasCursor('');
@@ -1589,7 +1721,7 @@ export class MaskDeskController {
     this.cancelDrag();
     this.state.mode = mode;
     if (mode === 'brush') {
-      this.state.selectedEffectId = null;
+      this.clearSelectionState();
       this.state.hoverEffectId = null;
     }
     this.state.brushControlActive = false;
@@ -1610,16 +1742,112 @@ export class MaskDeskController {
     }
   }
 
+  private applySelectedSize(
+    item: MaskImageItem,
+    effects: MaskEffect[],
+    value: number
+  ): void {
+    const width = Math.max(1, this.state.view.width);
+    const updates: Array<{ effect: MaskEffect; width?: number; radius?: number }> = [];
+    for (const effect of effects) {
+      if (effect.type === 'bar' && effect.mode === 'line') {
+        const scaleY =
+          Number.isFinite(effect.transform?.scaleY) &&
+          (effect.transform?.scaleY ?? 0) > 0
+            ? effect.transform!.scaleY!
+            : 1;
+        const nextWidth =
+          clamp(value, BAR_WIDTH_MIN, BAR_WIDTH_MAX) / (width * scaleY);
+        if (Math.abs((effect.width ?? 0) - nextWidth) > 0.00001) {
+          updates.push({ effect, width: nextWidth });
+        }
+      } else if (isBrushEffect(effect)) {
+        const scaleX =
+          Number.isFinite(effect.transform?.scaleX) &&
+          (effect.transform?.scaleX ?? 0) > 0
+            ? effect.transform!.scaleX!
+            : 1;
+        const scaleY =
+          Number.isFinite(effect.transform?.scaleY) &&
+          (effect.transform?.scaleY ?? 0) > 0
+            ? effect.transform!.scaleY!
+            : 1;
+        const scale = Math.max(0.05, (scaleX + scaleY) / 2);
+        const nextRadius =
+          clamp(value, BRUSH_SIZE_MIN, BRUSH_SIZE_MAX) / (2 * width * scale);
+        if (Math.abs((effect.radius ?? 0) - nextRadius) > 0.00001) {
+          updates.push({ effect, radius: nextRadius });
+        }
+      }
+    }
+    if (updates.length === 0) {
+      this.emit();
+      return;
+    }
+    if (!this.sessionMatchesEffects(this.colorEditSession, item, 'size', effects)) {
+      this.finishColorEdit();
+      this.colorEditSession = this.beginSelectionEdit(item, 'size', effects);
+    }
+    for (const update of updates) {
+      if (update.width !== undefined) update.effect.width = update.width;
+      if (update.radius !== undefined) update.effect.radius = update.radius;
+    }
+    this.colorEditSession.changed = true;
+    this.renderBase();
+    this.renderOverlay();
+    this.scheduleEffectSave(item);
+    this.emit();
+  }
+
+  private applySelectedStrength(
+    item: MaskImageItem,
+    effects: MaskEffect[],
+    value: number
+  ): void {
+    const parsed = clamp(Math.round(Number(value) || 0), 10, 100);
+    const changed = effects.filter(
+      (effect) => Math.round(effect.strength ?? 0) !== parsed
+    );
+    if (changed.length === 0) {
+      this.emit();
+      return;
+    }
+    if (!this.sessionMatchesEffects(this.colorEditSession, item, 'strength', effects)) {
+      this.finishColorEdit();
+      this.colorEditSession = this.beginSelectionEdit(item, 'strength', effects);
+    }
+    for (const effect of changed) effect.strength = parsed;
+    this.colorEditSession.changed = true;
+    this.renderBase();
+    this.renderOverlay();
+    this.scheduleEffectSave(item);
+    this.emit();
+  }
+
   setStrength(value: number): void {
+    const item = this.getSelectedImage();
+    const selected = item ? this.getSelectedStrengthEffects(item) : [];
+    if (item && selected.length > 0) {
+      this.applySelectedStrength(item, selected, Number(value) || 0);
+      return;
+    }
+    if (this.state.mode === 'cursor') return;
     const tool = TOOLS[this.state.tool];
     if (!tool) return;
-    const parsed = clamp(Number(value) || 0, 10, 100);
+    const parsed = clamp(Math.round(Number(value) || 0), 10, 100);
     this.state.strengths[this.state.tool] = parsed;
     this.persistToolSettings();
     this.emit();
   }
 
   setBrushSize(value: number): void {
+    const item = this.getSelectedImage();
+    const selected = item ? this.getSelectedSizeEffects(item) : [];
+    if (item && selected.length > 0) {
+      this.applySelectedSize(item, selected, Number(value) || 0);
+      return;
+    }
+    if (this.state.mode === 'cursor') return;
     const tool = TOOLS[this.state.tool];
     if (!tool.brush && !tool.line) return;
     const min = tool.line ? BAR_WIDTH_MIN : BRUSH_SIZE_MIN;
@@ -1660,6 +1888,7 @@ export class MaskDeskController {
   }
 
   setBrushControlActive(active: boolean): void {
+    if (!active) this.finishColorEdit();
     if (this.state.brushControlActive === active) return;
     this.state.brushControlActive = active;
     this.renderOverlay();
@@ -1687,7 +1916,7 @@ export class MaskDeskController {
     this.state.selectionHint = {
       text:
         this.state.mode === 'cursor'
-          ? '点击打码区域选中，拖动移动 · 缩放 · 旋转'
+          ? '点击打码区域选中，Ctrl / ⌘ + 点击可多选'
           : TOOLS[this.state.tool].action,
       visible: true,
     };
@@ -1708,28 +1937,49 @@ export class MaskDeskController {
     }
   }
 
-  setSelectedEffect(effectId: string): void {
+  setSelectedEffect(
+    effectId: string,
+    options: { additive?: boolean } = {}
+  ): void {
     this.finishColorEdit();
     const item = this.getSelectedImage();
     const target = item?.effects.find(
       (effect) => effect.id === effectId && isEditableEffect(effect)
     );
-    if (!target) return;
+    if (!item || !target) return;
     this.cancelDrag();
     this.state.mode = 'cursor';
-    this.state.selectedEffectId = effectId;
+    const currentIds = this.getSelectedEffects(item).map((effect) => effect.id);
+    if (options.additive) {
+      if (currentIds.includes(effectId)) {
+        const nextIds = currentIds.filter((id) => id !== effectId);
+        this.state.selectedEffectIds = nextIds;
+        this.state.selectedEffectId =
+          this.state.selectedEffectId === effectId
+            ? nextIds[nextIds.length - 1] || null
+            : this.state.selectedEffectId;
+        if (!nextIds.length) this.state.selectedEffectId = null;
+      } else {
+        this.state.selectedEffectIds = [...currentIds, effectId];
+        this.state.selectedEffectId = effectId;
+      }
+    } else {
+      this.state.selectedEffectIds = [effectId];
+      this.state.selectedEffectId = effectId;
+    }
     this.state.hoverEffectId = null;
     this.state.brushControlActive = false;
     this.setCanvasCursor('');
-    this.hideSelectionHint();
+    if (this.state.selectedEffectId) this.hideSelectionHint();
+    else this.showSelectionHint();
     this.emit();
     this.renderOverlay();
   }
 
   clearSelectedEffect(): void {
-    if (!this.state.selectedEffectId) return;
+    if (!this.state.selectedEffectId && this.state.selectedEffectIds.length === 0) return;
     this.finishColorEdit();
-    this.state.selectedEffectId = null;
+    this.clearSelectionState();
     this.emit();
     this.renderOverlay();
     if (this.state.mode === 'cursor') this.showSelectionHint();
@@ -1742,8 +1992,21 @@ export class MaskDeskController {
   }
 
   private syncSelectedEffect(item: MaskImageItem | null): void {
-    if (!this.state.selectedEffectId) return;
-    if (!this.getSelectedEffect(item)) this.state.selectedEffectId = null;
+    if (!item) {
+      this.clearSelectionState();
+      return;
+    }
+    const editableIds = new Set(
+      item.effects.filter(isEditableEffect).map((effect) => effect.id)
+    );
+    const nextIds = this.state.selectedEffectIds.filter((id) => editableIds.has(id));
+    this.state.selectedEffectIds = nextIds;
+    if (
+      !this.state.selectedEffectId ||
+      !nextIds.includes(this.state.selectedEffectId)
+    ) {
+      this.state.selectedEffectId = nextIds[nextIds.length - 1] || null;
+    }
   }
 
   private pushHistory(
@@ -1801,6 +2064,24 @@ export class MaskDeskController {
     this.toast(`已移除${TOOLS[effect.type].name}`);
   }
 
+  removeSelectedEffects(): void {
+    const item = this.getSelectedImage();
+    if (!item) return;
+    const selectedIds = new Set(
+      this.getSelectedEffects(item).map((effect) => effect.id)
+    );
+    if (selectedIds.size === 0) return;
+    this.finishColorEdit();
+    this.pushHistory(item);
+    item.effects = item.effects.filter((entry) => !selectedIds.has(entry.id));
+    if (this.state.hoverEffectId && selectedIds.has(this.state.hoverEffectId)) {
+      this.state.hoverEffectId = null;
+    }
+    this.clearSelectionState();
+    this.afterEffectsChanged(item);
+    this.toast(`已移除 ${selectedIds.size} 处打码`);
+  }
+
   clearEffects(): void {
     const item = this.getSelectedImage();
     if (!item || item.effects.length === 0) return;
@@ -1838,6 +2119,7 @@ export class MaskDeskController {
     item.effects.push(effect);
     if (this.state.mode === 'cursor' && isEditableEffect(effect)) {
       this.state.selectedEffectId = effect.id;
+      this.state.selectedEffectIds = [effect.id];
     }
     this.afterEffectsChanged(item);
     this.toast(`已添加${TOOLS[effect.type].name}`);
@@ -1886,6 +2168,11 @@ export class MaskDeskController {
     this.viewZoom = 1;
     this.viewPanX = 0;
     this.viewPanY = 0;
+  }
+
+  private clearSelectionState(): void {
+    this.state.selectedEffectId = null;
+    this.state.selectedEffectIds = [];
   }
 
   private renderBase(): void {
@@ -2136,10 +2423,12 @@ export class MaskDeskController {
     const item = this.getSelectedImage();
     if (!item || !item.loaded) return;
 
+    const selectedEffects = this.getSelectedEffects(item);
+    const selectedIds = new Set(selectedEffects.map((effect) => effect.id));
     const hoverEffect = this.state.hoverEffectId
       ? item.effects.find((effect) => effect.id === this.state.hoverEffectId)
       : null;
-    if (hoverEffect && hoverEffect.id !== this.state.selectedEffectId) {
+    if (hoverEffect && !selectedIds.has(hoverEffect.id)) {
       if (isBrushEffect(hoverEffect)) {
         drawBrushHighlight(ctx, hoverEffect, this.state.view);
       } else if (hoverEffect.type === 'bar' && hoverEffect.mode === 'line') {
@@ -2248,8 +2537,38 @@ export class MaskDeskController {
       this.drawBrushRange(ctx, this.state.pointer.cssX, this.state.pointer.cssY);
     }
 
+    if (this.drag?.mode === 'marquee' && this.drag.moved) {
+      const marquee = this.marqueeRect(this.drag);
+      ctx.save();
+      ctx.fillStyle = 'rgba(168, 199, 250, 0.14)';
+      ctx.strokeStyle = OVERLAY_ACCENT;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 4]);
+      ctx.fillRect(marquee.x, marquee.y, marquee.w, marquee.h);
+      ctx.strokeRect(
+        marquee.x + 0.65,
+        marquee.y + 0.65,
+        Math.max(0, marquee.w - 1.3),
+        Math.max(0, marquee.h - 1.3)
+      );
+      ctx.restore();
+    }
+
+    const marqueeDragging = this.drag?.mode === 'marquee';
     const selectedEffect = this.getSelectedEffect(item);
-    if (selectedEffect) this.drawTransformSelection(ctx, selectedEffect, view);
+    for (const effect of selectedEffects) {
+      if (effect.id === selectedEffect?.id && !marqueeDragging) continue;
+      if (isBrushEffect(effect)) {
+        drawBrushHighlight(ctx, effect, view);
+      } else if (effect.type === 'bar' && effect.mode === 'line') {
+        drawBarLineHighlight(ctx, effect, view);
+      } else {
+        drawRectHighlight(ctx, effect, view);
+      }
+    }
+    if (selectedEffect && !marqueeDragging) {
+      this.drawTransformSelection(ctx, selectedEffect, view);
+    }
   }
 
   // -- pointer interaction -------------------------------------------------
@@ -2279,6 +2598,109 @@ export class MaskDeskController {
       cssY: localY,
       inside: x >= 0 && x <= 1 && y >= 0 && y <= 1,
     };
+  }
+
+  private marqueeRect(drag: MarqueeDrag): {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } {
+    return {
+      x: Math.min(drag.startCssX, drag.currentCssX),
+      y: Math.min(drag.startCssY, drag.currentCssY),
+      w: Math.abs(drag.currentCssX - drag.startCssX),
+      h: Math.abs(drag.currentCssY - drag.startCssY),
+    };
+  }
+
+  private effectIntersectsMarquee(
+    effect: MaskEffect,
+    rect: { x: number; y: number; w: number; h: number }
+  ): boolean {
+    const frame = getTransformFrame(
+      effect,
+      this.state.view,
+      this.state.surface
+    );
+    if (!frame) return false;
+    const xs = frame.corners.map((corner) => corner.x);
+    const ys = frame.corners.map((corner) => corner.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    return (
+      maxX >= rect.x &&
+      minX <= rect.x + rect.w &&
+      maxY >= rect.y &&
+      minY <= rect.y + rect.h
+    );
+  }
+
+  private applyMarqueeSelection(
+    item: MaskImageItem,
+    drag: MarqueeDrag
+  ): void {
+    const rect = this.marqueeRect(drag);
+    const hits = item.effects
+      .filter(
+        (effect) =>
+          isEditableEffect(effect) && this.effectIntersectsMarquee(effect, rect)
+      )
+      .map((effect) => effect.id);
+    const nextIds = drag.additive ? [...drag.baseIds] : [];
+    for (const id of hits) {
+      if (!nextIds.includes(id)) nextIds.push(id);
+    }
+    const nextPrimary = nextIds[nextIds.length - 1] || null;
+    const changed =
+      nextPrimary !== this.state.selectedEffectId ||
+      nextIds.length !== this.state.selectedEffectIds.length ||
+      nextIds.some((id, index) => id !== this.state.selectedEffectIds[index]);
+    this.state.selectedEffectIds = nextIds;
+    this.state.selectedEffectId = nextPrimary;
+    if (changed) this.emit();
+  }
+
+  private startMarqueeDrag(
+    event: PointerEvent,
+    point: { cssX: number; cssY: number },
+    additive: boolean
+  ): void {
+    const item = this.getSelectedImage();
+    if (!item) return;
+    event.preventDefault();
+    try {
+      this.dom?.overlayCanvas?.setPointerCapture(event.pointerId);
+    } catch {
+      // ignore
+    }
+    this.finishColorEdit();
+    const originIds = this.getSelectedEffects(item).map((effect) => effect.id);
+    const originPrimary = this.state.selectedEffectId;
+    if (!additive) this.clearSelectionState();
+    this.state.hoverEffectId = null;
+    this.state.brushControlActive = false;
+    this.drag = {
+      mode: 'marquee',
+      pointerId: event.pointerId,
+      startCssX: point.cssX,
+      startCssY: point.cssY,
+      currentCssX: point.cssX,
+      currentCssY: point.cssY,
+      additive,
+      moved: false,
+      originIds,
+      originPrimary,
+      baseIds: additive ? originIds : [],
+    };
+    this.state.dragging = true;
+    this.dom?.canvasFrame?.classList.add('is-dragging');
+    this.hideSelectionHint();
+    this.setCanvasCursor('crosshair');
+    this.emit();
+    this.renderOverlay();
   }
 
   private transformsDiffer(next: MaskTransform, origin: MaskTransform): boolean {
@@ -2547,6 +2969,22 @@ export class MaskDeskController {
     const pointerChanged = this.updatePointerPosition(point);
 
     if (this.state.mode === 'cursor') {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) {
+        if (!point.inside) return;
+        const additiveHit = findEditableEffectAtPoint(
+          item.effects,
+          point.cssX,
+          point.cssY,
+          this.state.view
+        );
+        if (additiveHit) {
+          event.preventDefault();
+          this.setSelectedEffect(additiveHit.id, { additive: true });
+          return;
+        }
+        this.startMarqueeDrag(event, point, true);
+        return;
+      }
       const selected = this.getSelectedEffect(item);
       if (selected) {
         const hit = hitTestTransform(
@@ -2596,6 +3034,10 @@ export class MaskDeskController {
         );
         return;
       }
+      if (point.inside) {
+        this.startMarqueeDrag(event, point, false);
+        return;
+      }
       if (this.state.selectedEffectId) this.clearSelectedEffect();
       this.setCanvasCursor('');
       this.renderOverlay();
@@ -2606,7 +3048,7 @@ export class MaskDeskController {
       if (pointerChanged && TOOLS[this.state.tool].brush) this.renderOverlay();
       return;
     }
-    if (this.state.selectedEffectId) this.state.selectedEffectId = null;
+    if (this.state.selectedEffectId) this.clearSelectionState();
 
     event.preventDefault();
     try {
@@ -2686,6 +3128,27 @@ export class MaskDeskController {
       this.renderOverlay();
       return;
     }
+    if (this.drag.mode === 'marquee') {
+      const drag = this.drag;
+      drag.currentCssX = point.cssX;
+      drag.currentCssY = point.cssY;
+      if (
+        !drag.moved &&
+        Math.hypot(
+          drag.currentCssX - drag.startCssX,
+          drag.currentCssY - drag.startCssY
+        ) >= MARQUEE_THRESHOLD_PX
+      ) {
+        drag.moved = true;
+      }
+      this.updatePointerPosition(point);
+      if (drag.moved) {
+        const item = this.getSelectedImage();
+        if (item) this.applyMarqueeSelection(item, drag);
+      }
+      this.renderOverlay();
+      return;
+    }
     this.updatePointerPosition(point);
 
     if (this.drag.mode === 'transform') {
@@ -2729,6 +3192,28 @@ export class MaskDeskController {
       const item = this.getSelectedImage();
       if (item) this.updatePointerHover(item, endPoint);
       else this.setCanvasCursor('');
+      this.renderOverlay();
+      return;
+    }
+
+    if (drag.mode === 'marquee') {
+      const item = this.getSelectedImage();
+      drag.currentCssX = endPoint.cssX;
+      drag.currentCssY = endPoint.cssY;
+      if (item) {
+        if (drag.moved) {
+          this.applyMarqueeSelection(item, drag);
+        } else if (!drag.additive) {
+          this.clearSelectionState();
+        }
+        this.updatePointerHover(item, endPoint);
+      }
+      if (this.state.mode === 'cursor') {
+        if (this.state.selectedEffectId) this.hideSelectionHint();
+        else this.showSelectionHint();
+      }
+      this.refreshCanvasCursor();
+      this.emit();
       this.renderOverlay();
       return;
     }
@@ -2930,6 +3415,31 @@ export class MaskDeskController {
   cancelDrag(): void {
     if (!this.drag) return;
     const drag = this.drag;
+    if (drag.mode === 'marquee') {
+      const item = this.getSelectedImage();
+      const editable = new Set(
+        item
+          ? item.effects.filter(isEditableEffect).map((effect) => effect.id)
+          : []
+      );
+      const restored = drag.originIds.filter((id) => editable.has(id));
+      this.drag = null;
+      this.state.dragging = false;
+      this.dom?.canvasFrame?.classList.remove('is-dragging');
+      this.state.selectedEffectIds = restored;
+      this.state.selectedEffectId =
+        drag.originPrimary && restored.includes(drag.originPrimary)
+          ? drag.originPrimary
+          : restored[restored.length - 1] || null;
+      this.refreshCanvasCursor();
+      if (this.state.mode === 'cursor') {
+        if (this.state.selectedEffectId) this.hideSelectionHint();
+        else this.showSelectionHint();
+      }
+      this.emit();
+      this.renderOverlay();
+      return;
+    }
     if (drag.mode === 'transform') {
       const item = this.getSelectedImage();
       const effect = item?.effects.find((entry) => entry.id === drag.effectId);
@@ -3140,6 +3650,17 @@ export class MaskDeskController {
     }
 
     if (modalOpen) return;
+
+    if (
+      (key === 'delete' || key === 'backspace') &&
+      !isEditable &&
+      this.state.selectedEffectIds.length > 0
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.removeSelectedEffects();
+      return;
+    }
 
     if (event.code === 'Space' || event.key === ' ') {
       if (isEditable || event.metaKey || event.ctrlKey || event.altKey) return;

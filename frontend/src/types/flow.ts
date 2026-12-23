@@ -103,8 +103,48 @@ export const DATASET_TYPE_OPTIONS: DatasetTypeMeta[] = [
   },
 ];
 
+export type DatasetConfigChoice = DatasetType | 'i2i_linked';
+
+export interface DatasetConfigChoiceMeta {
+  type: DatasetConfigChoice;
+  label: string;
+  description: string;
+  /** Persisted collection.datasetType (linked I2I is stored as an i2i collection with i2i sources). */
+  datasetType: DatasetType;
+}
+
+export const DATASET_CONFIG_TYPE_OPTIONS: DatasetConfigChoiceMeta[] =
+  DATASET_TYPE_OPTIONS.flatMap((opt) => {
+    const base: DatasetConfigChoiceMeta = {
+      type: opt.type,
+      label: opt.label,
+      description: opt.description,
+      datasetType: opt.type,
+    };
+    if (opt.type !== 'i2i') return [base];
+    return [
+      base,
+      {
+        type: 'i2i_linked' as const,
+        label: 'I2I 关联数据集',
+        description:
+          '动态关联多个未合并的普通 I2I 训练集，实时合并配对与编辑指令，不复制源素材',
+        datasetType: 'i2i',
+      },
+    ];
+  });
+
 export function getDatasetTypeMeta(type?: string | null): DatasetTypeMeta {
   return DATASET_TYPE_OPTIONS.find((o) => o.type === type) || DATASET_TYPE_OPTIONS[0];
+}
+
+export function getDatasetConfigChoiceMeta(
+  choice?: string | null
+): DatasetConfigChoiceMeta {
+  return (
+    DATASET_CONFIG_TYPE_OPTIONS.find((o) => o.type === choice) ||
+    DATASET_CONFIG_TYPE_OPTIONS[0]
+  );
 }
 
 export interface AnnotationBBoxGeometry {

@@ -399,6 +399,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   viewMode: 'grid',
   gridSize: 'medium',
   showTileDetails: true,
+  showPromptComposer: true,
   clearPromptOnSubmit: false,
 };
 

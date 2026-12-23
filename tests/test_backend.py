@@ -5019,3 +5019,93 @@ def test_paste_i2i_pairs_into_i2i_collection(client: TestClient) -> None:
     )
     assert rejected.status_code == 400
     assert "I2I" in rejected.json()["detail"]
+
+
+def test_i2i_rejects_single_asset_insertion(client: TestClient) -> None:
+    normal = client.post(
+        "/api/collections",
+        json={"name": "Single Asset Source", "datasetType": "normal"},
+    ).json()
+    uploaded = client.post(
+        "/api/assets/upload",
+        data={"collectionId": normal["id"]},
+        files=[
+            (
+                "files",
+                ("single.png", _make_png_bytes(120, 120, (7, 8, 9)), "image/png"),
+            )
+        ],
+    )
+    assert uploaded.status_code == 200
+    asset_id = uploaded.json()["assets"][0]["id"]
+
+    i2i = client.post(
+        "/api/collections",
+        json={"name": "Pairing Only I2I", "datasetType": "i2i"},
+    ).json()
+
+    # Direct upload to an i2i collection is rejected.
+    direct_upload = client.post(
+        "/api/assets/upload",
+        data={"collectionId": i2i["id"]},
+        files=[
+            (
+                "files",
+                ("direct.png", _make_png_bytes(120, 120, (1, 2, 3)), "image/png"),
+            )
+        ],
+    )
+    assert direct_upload.status_code == 400
+    assert "I2I 数据集不允许直接放入单张图像" in direct_upload.json()["detail"]
+
+    # Copying or moving a single asset into an i2i collection is rejected.
+    copied = client.post(
+        "/api/assets/copy",
+        json={"assetIds": [asset_id], "collectionId": i2i["id"]},
+    )
+    assert copied.status_code == 400
+    assert "I2I 数据集不允许直接放入单张图像" in copied.json()["detail"]
+
+    moved = client.post(
+        "/api/assets/move",
+        json={"assetIds": [asset_id], "collectionId": i2i["id"]},
+    )
+    assert moved.status_code == 400
+    assert "I2I 数据集不允许直接放入单张图像" in moved.json()["detail"]
+
+    patched = client.patch(
+        f"/api/assets/{asset_id}", json={"collectionId": i2i["id"]}
+    )
+    assert patched.status_code == 400
+    assert "I2I 数据集不允许直接放入单张图像" in patched.json()["detail"]
+
+    transferred = client.post(
+        f"/api/collections/{normal['id']}/transfer",
+        json={"targetCollectionId": i2i["id"], "mode": "copy"},
+    )
+    assert transferred.status_code == 400
+    assert "I2I 数据集不允许直接放入单张图像" in transferred.json()["detail"]
+
+    from_selection = client.post(
+        "/api/collections/from-selection",
+        json={
+            "name": "Bad I2I From Selection",
+            "datasetType": "i2i",
+            "assetIds": [asset_id],
+        },
+    )
+    assert from_selection.status_code == 400
+    assert "I2I 数据集不允许直接放入单张图像" in from_selection.json()["detail"]
+
+    # Pairing pool upload into the i2i collection is still allowed.
+    pair_upload = client.post(
+        f"/api/pairing/{i2i['id']}/pool/upload",
+        data={"side": "start"},
+        files=[
+            (
+                "files",
+                ("pair_start.png", _make_png_bytes(120, 120, (9, 8, 7)), "image/png"),
+            )
+        ],
+    )
+    assert pair_upload.status_code == 200

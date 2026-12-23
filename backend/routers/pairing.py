@@ -84,6 +84,7 @@ async def upload_pool_files(
                 f.filename or "upload.png",
                 raw,
                 collection_id=collection_id,
+                allow_i2i=True,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

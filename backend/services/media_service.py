@@ -19,7 +19,12 @@ from ldp.crop import fraction_box, max_centered_aspect_fractions, nearest_aspect
 from ldp.media import IMAGE_EXTS, ImageValidationError, probe_image
 
 from ..config import _workspace_root, blobs_dir, thumbs_dir
-from ..db import get_conn, serialize_asset, touch_collections_updated_at
+from ..db import (
+    I2I_SINGLE_ASSET_ERROR,
+    get_conn,
+    serialize_asset,
+    touch_collections_updated_at,
+)
 from ..events import event_bus
 
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
@@ -123,6 +128,7 @@ def save_uploaded_file(
     mask_data: list[dict[str, Any]] | None = None,
     mask_base: bytes | None = None,
     mask_base_filename: str | None = None,
+    allow_i2i: bool = False,
 ) -> dict[str, Any]:
     if collection_id:
         with get_conn() as conn:
@@ -134,6 +140,8 @@ def save_uploaded_file(
             raise ValueError(
                 "标注数据集不支持直接上传素材，请通过检测结果接口创建源图引用"
             )
+        if col_row and (col_row["dataset_type"] or "") == "i2i" and not allow_i2i:
+            raise ValueError(I2I_SINGLE_ASSET_ERROR)
     raw_name = Path(filename or "upload.png").name
     ext = Path(raw_name).suffix.lower() or ".png"
     is_video = ext in VIDEO_EXTS
@@ -638,17 +646,22 @@ def duplicate_asset(asset_id: str) -> dict[str, Any]:
 
 
 def copy_assets_to_collection(
-    asset_ids: list[str], target_collection_id: str | None
+    asset_ids: list[str],
+    target_collection_id: str | None,
+    *,
+    allow_i2i: bool = False,
 ) -> dict[str, Any]:
     clean_ids = list(dict.fromkeys([aid for aid in asset_ids if aid]))
     with get_conn() as conn:
         if target_collection_id is not None:
             col = conn.execute(
-                "SELECT id FROM collections WHERE id = ? AND trashed = 0",
+                "SELECT id, dataset_type FROM collections WHERE id = ? AND trashed = 0",
                 (target_collection_id,),
             ).fetchone()
             if not col:
                 raise KeyError(f"Collection not found: {target_collection_id}")
+            if (col["dataset_type"] or "normal") == "i2i" and not allow_i2i:
+                raise ValueError(I2I_SINGLE_ASSET_ERROR)
             sha_rows = conn.execute(
                 "SELECT sha256 FROM assets WHERE trashed = 0 AND collection_id = ? AND sha256 IS NOT NULL",
                 (target_collection_id,),

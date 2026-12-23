@@ -43,6 +43,9 @@ import {
   type WorkspaceSummary,
 } from '../types/flow';
 
+const I2I_SINGLE_ASSET_ERROR =
+  'I2I 数据集不允许直接放入单张图像，请通过图像配对添加或拆开（删除）Pair';
+
 const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = [
   'library',
   'pairing',
@@ -1686,6 +1689,13 @@ export function useFlowStore() {
   const moveAssetsToCollection = useCallback(
     (assetIds: string[], targetCollectionId: string | null) => {
       if (assetIds.length === 0) return;
+      if (targetCollectionId) {
+        const targetCol = collections.find((c) => c.id === targetCollectionId);
+        if (targetCol?.datasetType === 'i2i') {
+          showToast(I2I_SINGLE_ASSET_ERROR);
+          return;
+        }
+      }
       const prevMap = new Map<string, string | null>();
       assets.forEach((a) => {
         if (assetIds.includes(a.id)) prevMap.set(a.id, a.collectionId);
@@ -1832,6 +1842,13 @@ export function useFlowStore() {
   const copyAssetsToCollection = useCallback(
     async (assetIds: string[], targetCollectionId: string | null) => {
       if (assetIds.length === 0) return;
+      if (targetCollectionId) {
+        const targetCol = collections.find((c) => c.id === targetCollectionId);
+        if (targetCol?.datasetType === 'i2i') {
+          showToast(I2I_SINGLE_ASSET_ERROR);
+          return;
+        }
+      }
       try {
         const { assets: created, skipped } = await apiClient.copyAssets(
           assetIds,
@@ -1872,6 +1889,13 @@ export function useFlowStore() {
       targetCollectionId: string | null,
       mode: 'copy' | 'move'
     ) => {
+      if (targetCollectionId) {
+        const targetCol = collections.find((c) => c.id === targetCollectionId);
+        if (targetCol?.datasetType === 'i2i') {
+          showToast(I2I_SINGLE_ASSET_ERROR);
+          return;
+        }
+      }
       const srcName =
         collections.find((c) => c.id === sourceCollectionId)?.name || '源集合';
       const targetName =
@@ -2423,6 +2447,13 @@ export function useFlowStore() {
   const addUploadedFiles = useCallback(
     async (files: FileList | File[]) => {
       const targetCol = route === 'collection' ? activeCollectionId : null;
+      if (targetCol) {
+        const targetColObj = collections.find((c) => c.id === targetCol);
+        if (targetColObj?.datasetType === 'i2i') {
+          showToast(I2I_SINGLE_ASSET_ERROR);
+          return;
+        }
+      }
       try {
         const { assets: uploaded } = await apiClient.uploadAssets(files, targetCol);
         setAssets((prev) => {
@@ -2436,11 +2467,18 @@ export function useFlowStore() {
         showToast(`上传失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [route, activeCollectionId, showToast]
+    [route, activeCollectionId, collections, showToast]
   );
 
   const submitPrompt = useCallback(
     async (overrideText?: string, overrideMode?: 'image' | 'video') => {
+      if (route === 'collection' && activeCollectionId) {
+        const targetCol = collections.find((c) => c.id === activeCollectionId);
+        if (targetCol?.datasetType === 'i2i') {
+          showToast(I2I_SINGLE_ASSET_ERROR);
+          return;
+        }
+      }
       const text = (overrideText ?? promptText).trim();
       if (!text && promptAttachments.length === 0 && !startFrameId) {
         showToast('请输入提示词或添加参考素材');
@@ -2493,6 +2531,7 @@ export function useFlowStore() {
       appSettings.clearPromptOnSubmit,
       route,
       activeCollectionId,
+      collections,
       showToast,
     ]
   );

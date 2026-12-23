@@ -310,6 +310,17 @@ export function App() {
         store.collections
       );
       if (assetIds.length === 0 && collectionIds.length === 0) return false;
+      if (assetIds.length > 0 && targetParentId) {
+        const targetCol = store.collections.find(
+          (c) => c.id === targetParentId && !c.trashed
+        );
+        if (targetCol?.datasetType === 'i2i') {
+          store.showToast(
+            'I2I 数据集不允许直接放入单张图像，请通过图像配对添加或拆开（删除）Pair'
+          );
+          return true;
+        }
+      }
       const mode = clip.mode === 'copy' ? 'copy' : 'move';
       if (assetIds.length > 0) {
         if (mode === 'copy') void store.copyAssetsToCollection(assetIds, targetParentId);
@@ -618,6 +629,13 @@ export function App() {
             : null;
           if (targetColObj && (targetColObj.sourceCollectionIds?.length ?? 0) > 0) {
             store.showToast('合并数据集为只读视图，不能拖入素材或子集合');
+          } else if (
+            targetColObj?.datasetType === 'i2i' &&
+            dragAssetIds.length > 0
+          ) {
+            store.showToast(
+              'I2I 数据集不允许直接放入单张图像，请通过图像配对添加或拆开（删除）Pair'
+            );
           } else {
             if (dragAssetIds.length > 0) {
               if (ev.altKey) {
@@ -1302,6 +1320,7 @@ export function App() {
                 );
               })()}
 
+              {store.appSettings.showPromptComposer && (
               <PromptComposer
                 promptText={store.promptText}
                 onPromptTextChange={store.setPromptText}
@@ -1337,6 +1356,7 @@ export function App() {
                 }}
                 onTriggerUpload={() => fileInputRef.current?.click()}
               />
+              )}
             </>
           )}
         </main>

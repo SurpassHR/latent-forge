@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 
 from ..config import blobs_dir
 from ..db import (
+    assert_collection_accepts_single_assets,
     assert_not_merged_collection,
     clear_dangling_collection_parents,
     fetch_collection_sources_map,
@@ -54,6 +55,7 @@ async def upload_assets(
         with get_conn() as conn:
             try:
                 assert_not_merged_collection(conn, target_col)
+                assert_collection_accepts_single_assets(conn, target_col)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
@@ -92,6 +94,7 @@ def generate_assets(body: PromptGenerateIn) -> dict[str, Any]:
         with get_conn() as conn:
             try:
                 assert_not_merged_collection(conn, body.collectionId)
+                assert_collection_accepts_single_assets(conn, body.collectionId)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
     created = media_service.generate_prompt_assets(
@@ -124,6 +127,7 @@ def move_assets(body: MoveAssetsIn) -> dict[str, Any]:
                 raise HTTPException(status_code=404, detail="Target collection not found")
             try:
                 assert_not_merged_collection(conn, body.collectionId)
+                assert_collection_accepts_single_assets(conn, body.collectionId)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         old_col_rows = conn.execute(
@@ -152,12 +156,15 @@ def copy_assets(body: MoveAssetsIn) -> dict[str, Any]:
         with get_conn() as conn:
             try:
                 assert_not_merged_collection(conn, body.collectionId)
+                assert_collection_accepts_single_assets(conn, body.collectionId)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         return media_service.copy_assets_to_collection(body.assetIds, body.collectionId)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/api/assets/trash")
@@ -341,6 +348,7 @@ def patch_asset(asset_id: str, body: AssetPatchIn) -> dict[str, Any]:
         if "collectionId" in payload and payload["collectionId"]:
             try:
                 assert_not_merged_collection(conn, payload["collectionId"])
+                assert_collection_accepts_single_assets(conn, payload["collectionId"])
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         if sets:

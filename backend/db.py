@@ -42,6 +42,7 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "viewMode": "grid",
     "gridSize": "medium",
     "showTileDetails": True,
+    "showPromptComposer": True,
     "clearPromptOnSubmit": False,
 }
 
@@ -1163,6 +1164,7 @@ def fetch_collection_source_ids(conn: sqlite3.Connection, collection_id: str) ->
 
 
 MERGED_READONLY_ERROR = "合并数据集为只读视图，不允许直接修改内容，请前往对应的源子数据集操作"
+I2I_SINGLE_ASSET_ERROR = "I2I 数据集不允许直接放入单张图像，请通过图像配对添加或拆开（删除）Pair"
 
 
 def is_merged_collection(conn: sqlite3.Connection, collection_id: str | None) -> bool:
@@ -1178,6 +1180,19 @@ def is_merged_collection(conn: sqlite3.Connection, collection_id: str | None) ->
 def assert_not_merged_collection(conn: sqlite3.Connection, collection_id: str | None) -> None:
     if is_merged_collection(conn, collection_id):
         raise ValueError(MERGED_READONLY_ERROR)
+
+
+def assert_collection_accepts_single_assets(
+    conn: sqlite3.Connection, collection_id: str | None
+) -> None:
+    if not collection_id:
+        return
+    row = conn.execute(
+        "SELECT dataset_type FROM collections WHERE id = ?",
+        (collection_id,),
+    ).fetchone()
+    if row and (row["dataset_type"] or "normal") == "i2i":
+        raise ValueError(I2I_SINGLE_ASSET_ERROR)
 
 
 def touch_collections_updated_at(

@@ -551,6 +551,7 @@ export interface AppSettings {
   viewMode: ViewMode;
   gridSize: GridSize;
   showTileDetails: boolean;
+  showPromptComposer: boolean;
   clearPromptOnSubmit: boolean;
   collectionSort?: CollectionSortConfig;
 }

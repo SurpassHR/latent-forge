@@ -11,6 +11,8 @@ from fastapi.responses import FileResponse
 
 from ..config import exports_dir
 from ..db import (
+    I2I_SINGLE_ASSET_ERROR,
+    assert_collection_accepts_single_assets,
     assert_not_merged_collection,
     clear_dangling_collection_parents,
     fetch_collection_source_ids,
@@ -94,6 +96,8 @@ def create_collection_from_selection(body: CollectionFromSelectionIn) -> dict[st
             status_code=400,
             detail="标注数据集不能直接移动既有素材，请通过标注数据集创建接口从检测结果创建",
         )
+    if body.datasetType == "i2i" and body.assetIds:
+        raise HTTPException(status_code=400, detail=I2I_SINGLE_ASSET_ERROR)
     col_id = f"col-{uuid.uuid4().hex[:10]}"
     now_ms = int(time.time() * 1000)
     with get_conn() as conn:
@@ -355,6 +359,8 @@ def transfer_collection_assets(
                     status_code=400,
                     detail="标注数据集不支持直接移入或复制素材，请通过标注接口维护源图引用",
                 )
+            if (dst_col["dataset_type"] or "") == "i2i":
+                raise HTTPException(status_code=400, detail=I2I_SINGLE_ASSET_ERROR)
             try:
                 assert_not_merged_collection(conn, body.targetCollectionId)
             except ValueError as exc:

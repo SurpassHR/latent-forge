@@ -588,6 +588,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           <div className="section-header-actions">
             {onOpenPullFromCollection &&
               activeCollection.datasetType !== 'annotation' &&
+              activeCollection.datasetType !== 'i2i' &&
               (activeCollection.sourceCollectionIds?.length ?? 0) === 0 && (
               <button
                 type="button"

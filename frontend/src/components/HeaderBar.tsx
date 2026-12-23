@@ -669,6 +669,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               {(
                 [
                   { key: 'showTileDetails', label: '显示功能块详细信息' },
+                  { key: 'showPromptComposer', label: '显示底部创作对话框' },
                   { key: 'clearPromptOnSubmit', label: '提交后清除提示' },
                 ] as const
               ).map((sw) => {

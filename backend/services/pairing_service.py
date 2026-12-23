@@ -544,7 +544,7 @@ def paste_pairs(collection_id: str, pairs: list[dict[str, Any]]) -> dict[str, An
     created_assets: list[dict[str, Any]] = []
     if missing_ids:
         copy_result = media_service.copy_assets_to_collection(
-            missing_ids, collection_id
+            missing_ids, collection_id, allow_i2i=True
         )
         created_assets = copy_result.get("assets", [])
         for asset in created_assets:

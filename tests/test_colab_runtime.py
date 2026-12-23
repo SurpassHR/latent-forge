@@ -82,6 +82,81 @@ def test_command_builders_match_colab_cli_v081(tmp_path: Path) -> None:
         colab_runtime.build_new_command({**base, "session_name": "bad name!"})
 
 
+def test_ssh_command_builders_and_busy_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = _make_fake_cli(tmp_path)
+    key = tmp_path / "id_ed25519"
+    key.write_text("dummy-key", encoding="utf-8")
+    base = {
+        "cli_resolved": str(cli),
+        "session_name": "dev-gpu",
+        "auth_mode": "oauth2",
+        "ssh_identity": str(key),
+    }
+    assert colab_runtime.build_ssh_exec_command(base, "echo hi") == [
+        str(cli), "--auth", "oauth2", "ssh", "-s", "dev-gpu",
+        "-i", str(key), "--", "bash", "-lc", "echo hi",
+    ]
+    forced = colab_runtime.build_ssh_exec_command(base, "echo hi", force=True)
+    assert forced[:7] == [
+        str(cli), "--auth", "oauth2", "ssh", "-s", "dev-gpu", "--force"
+    ]
+    assert forced[-4:] == ["--", "bash", "-lc", "echo hi"]
+
+    monkeypatch.setattr(colab_runtime.shutil, "which", lambda _name: "/usr/bin/ssh")
+    tunnel = colab_runtime.build_ssh_tunnel_command(base, force=True)
+    proxy_arg = next(arg for arg in tunnel if arg.startswith("ProxyCommand="))
+    assert "--force" in proxy_arg
+    assert "--force" not in " ".join(
+        next(arg for arg in colab_runtime.build_ssh_tunnel_command(base) if arg.startswith("ProxyCommand="))
+    )
+
+    busy = (
+        "[colab] Already-active SSH session (HTTP 429): another `colab ssh` "
+        "is connected to this runtime. Disconnect it and retry. If the previous "
+        "client died, retry with `--force`."
+    )
+    assert colab_runtime.looks_ssh_busy(busy)
+    assert colab_runtime.looks_ssh_busy(
+        "SSH session limit reached (HTTP 429): 5 of 5 SSH sessions in use"
+    )
+    assert not colab_runtime.looks_ssh_busy("Allocation refused (precondition failed)")
+
+    state_dir = tmp_path / "rt-ssh"
+    state_dir.mkdir()
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: base,
+        autostart=False,
+    )
+
+    class _NoWait:
+        def is_set(self) -> bool:
+            return False
+
+        def wait(self, _timeout: float) -> bool:
+            return False
+
+    rt._cancel = _NoWait()  # type: ignore[assignment]
+    seen: list[list[str]] = []
+    responses = [(1, busy), (1, busy), (0, "ok")]
+
+    def fake_stream(command, *, on_line, timeout, **_kwargs):
+        seen.append(list(command))
+        code, out = responses.pop(0)
+        if out:
+            on_line(out)
+        return code, out
+
+    rt._stream_command = fake_stream  # type: ignore[method-assign]
+    code, out = rt._stream_ssh_exec(base, "echo hi", timeout=30)
+    assert (code, out) == (0, "ok")
+    assert len(seen) == 3
+    assert all("--force" not in cmd for cmd in seen[:2])
+    assert "--force" in seen[2]
+
+
 def test_secret_redaction_and_parsers() -> None:
     raw = (
         "\x1b[32mAuth\x1b[0m ya29.secretToken123 1//refreshTok456 "

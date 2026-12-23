@@ -558,16 +558,20 @@ def build_upload_command(
     ]
 
 
-def build_ssh_exec_command(config: dict[str, Any], remote_cmd: str) -> list[str]:
+def build_ssh_exec_command(
+    config: dict[str, Any], remote_cmd: str, *, force: bool = False
+) -> list[str]:
     identity = resolve_ssh_identity(str(config.get("ssh_identity") or ""))
     cmd = [*_cli_prefix(config), "ssh", "-s", _session_name_or_raise(config)]
+    if force:
+        cmd.append("--force")
     if identity is not None:
         cmd.extend(["-i", str(identity)])
     cmd.extend(["--", "bash", "-lc", remote_cmd])
     return cmd
 
 
-def build_ssh_tunnel_command(config: dict[str, Any]) -> list[str]:
+def build_ssh_tunnel_command(config: dict[str, Any], *, force: bool = False) -> list[str]:
     """Build local OpenSSH port-forward command via `colab ssh --proxy-mode`."""
     ssh_bin = shutil.which("ssh")
     if not ssh_bin:
@@ -579,7 +583,16 @@ def build_ssh_tunnel_command(config: dict[str, Any]) -> list[str]:
         )
     local_port = _as_int(config.get("local_port"), DEFAULT_LOCAL_PORT, minimum=1024, maximum=65535)
     remote_port = _as_int(config.get("remote_port"), DEFAULT_REMOTE_PORT, minimum=1024, maximum=65535)
-    proxy_parts = [*_cli_prefix(config), "ssh", "-s", _session_name_or_raise(config), "--proxy-mode", "-i", str(identity)]
+    proxy_parts = [
+        *_cli_prefix(config),
+        "ssh",
+        "-s",
+        _session_name_or_raise(config),
+        *(["--force"] if force else []),
+        "--proxy-mode",
+        "-i",
+        str(identity),
+    ]
     proxy_cmd = shlex.join(proxy_parts)
     return [
         ssh_bin,
@@ -613,6 +626,14 @@ def looks_unauthenticated(output: str) -> bool:
         "401",
     )
     return any(p in lowered for p in patterns)
+
+
+def looks_ssh_busy(output: str) -> bool:
+    lowered = ANSI_RE.sub("", output or "").lower()
+    return (
+        "already-active ssh session" in lowered
+        or "ssh session limit reached" in lowered
+    )
 
 
 def looks_session_missing(output: str) -> bool:
@@ -1845,23 +1866,17 @@ class ColabRuntime:
     ) -> bool | None:
         """Check whether /content/drive/MyDrive exists without crashing on slow kernels."""
         try:
-            ssh_res = subprocess.run(
-                build_ssh_exec_command(
-                    config, "test -d /content/drive/MyDrive && echo DRIVE_OK || echo DRIVE_NO"
-                ),
-                stdin=subprocess.DEVNULL,
-                env=_colab_env(),
-                capture_output=True,
-                text=True,
+            ssh_code, ssh_out = self._stream_ssh_exec(
+                config,
+                "test -d /content/drive/MyDrive && echo DRIVE_OK || echo DRIVE_NO",
                 timeout=20,
             )
-            if ssh_res.returncode == 0:
-                out = ssh_res.stdout or ""
-                if "DRIVE_OK" in out:
+            if ssh_code == 0:
+                if "DRIVE_OK" in ssh_out:
                     return True
-                if "DRIVE_NO" in out:
+                if "DRIVE_NO" in ssh_out:
                     return False
-        except (subprocess.TimeoutExpired, OSError) as exc:
+        except (subprocess.TimeoutExpired, OSError, ColabRuntimeError) as exc:
             if on_line is not None:
                 on_line(f"SSH 检测 Drive 挂载状态超时/跳过：{exc}")
 
@@ -1946,16 +1961,11 @@ class ColabRuntime:
                         (patch_path, f"{REMOTE_FIZGIG_BUNDLE_DIR}/patches/{name}")
                     )
 
-        mk = subprocess.run(
-            build_ssh_exec_command(config, prep_cmd),
-            stdin=subprocess.DEVNULL,
-            env=_colab_env(),
-            capture_output=True,
-            text=True,
-            timeout=60,
+        mk_code, mk_out = self._stream_ssh_exec(
+            config, prep_cmd, on_line=on_line, timeout=60
         )
-        if mk.returncode != 0:
-            return mk.returncode, (mk.stderr or mk.stdout or "")
+        if mk_code != 0:
+            return mk_code, mk_out
 
         for local_f, remote_f in uploads:
             if not local_f.is_file():
@@ -1978,10 +1988,8 @@ class ColabRuntime:
         )
         if patch_names:
             setup_cmd += f" --patches-dir {REMOTE_FIZGIG_BUNDLE_DIR}/patches"
-        code, out = self._stream_command(
-            build_ssh_exec_command(config, setup_cmd),
-            on_line=on_line,
-            timeout=600,
+        code, out = self._stream_ssh_exec(
+            config, setup_cmd, on_line=on_line, timeout=600
         )
         if code != 0:
             return code, out
@@ -2000,10 +2008,8 @@ class ColabRuntime:
                 f"--drive-cache-dir {shlex.quote(dl_drive_dir)}"
             )
             on_line(f"预拉取模型族至缓存：{config['model_families']}")
-            dl_code, dl_out = self._stream_command(
-                build_ssh_exec_command(config, dl_cmd),
-                on_line=on_line,
-                timeout=3600,
+            dl_code, dl_out = self._stream_ssh_exec(
+                config, dl_cmd, on_line=on_line, timeout=3600
             )
             if dl_code != 0:
                 return dl_code, dl_out
@@ -2042,10 +2048,8 @@ class ColabRuntime:
         )
         remote_cmd = shlex.join(["python3", "-c", launcher_code, log_path, *serve_argv])
         on_line(f"启动远端 Fizgig 服务 (127.0.0.1:{remote_port})")
-        code, out = self._stream_command(
-            build_ssh_exec_command(config, remote_cmd),
-            on_line=on_line,
-            timeout=60,
+        code, out = self._stream_ssh_exec(
+            config, remote_cmd, on_line=on_line, timeout=60
         )
         if code != 0:
             on_line(f"远端启动命令退出码 {code}")
@@ -2054,7 +2058,7 @@ class ColabRuntime:
     def _run_open_tunnel(
         self, config: dict[str, Any], on_line: Callable[[str], None]
     ) -> subprocess.Popen[str]:
-        cmd = build_ssh_tunnel_command(config)
+        cmd = build_ssh_tunnel_command(config, force=True)
         on_line(f"建立 SSH 隧道 127.0.0.1:{config['local_port']} -> Colab:127.0.0.1:{config['remote_port']}")
         try:
             return subprocess.Popen(
@@ -2086,16 +2090,13 @@ class ColabRuntime:
             os.chmod(tmp_path, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(token.strip() + "\n")
-            mk = subprocess.run(
-                build_ssh_exec_command(config, "mkdir -p /root/.huggingface && chmod 700 /root/.huggingface"),
-                stdin=subprocess.DEVNULL,
-                env=_colab_env(),
-                capture_output=True,
-                text=True,
+            mk_code, mk_out = self._stream_ssh_exec(
+                config,
+                "mkdir -p /root/.huggingface && chmod 700 /root/.huggingface",
                 timeout=30,
             )
-            if mk.returncode != 0:
-                return mk.returncode, (mk.stderr or mk.stdout or "")
+            if mk_code != 0:
+                return mk_code, mk_out
             up = subprocess.run(
                 build_upload_command(config, tmp_path, "/root/.huggingface/token"),
                 stdin=subprocess.DEVNULL,
@@ -2106,15 +2107,10 @@ class ColabRuntime:
             )
             if up.returncode != 0:
                 return up.returncode, (up.stderr or up.stdout or "")
-            ch = subprocess.run(
-                build_ssh_exec_command(config, "chmod 600 /root/.huggingface/token"),
-                stdin=subprocess.DEVNULL,
-                env=_colab_env(),
-                capture_output=True,
-                text=True,
-                timeout=30,
+            ch_code, ch_out = self._stream_ssh_exec(
+                config, "chmod 600 /root/.huggingface/token", timeout=30
             )
-            return ch.returncode, (ch.stderr or ch.stdout or "")
+            return ch_code, ch_out
         finally:
             if tmp_path:
                 try:
@@ -2213,6 +2209,40 @@ class ColabRuntime:
             return 1, ""
         return result.returncode, "\n".join(
             part for part in (result.stdout, result.stderr) if part
+        )
+
+    def _stream_ssh_exec(
+        self,
+        config: dict[str, Any],
+        remote_cmd: str,
+        *,
+        on_line: Callable[[str], None] | None = None,
+        timeout: float,
+    ) -> tuple[int, str]:
+        """Run a remote command over `colab ssh`, recovering from stale sessions."""
+        sink = on_line or (lambda _line: None)
+        code, out = self._stream_command(
+            build_ssh_exec_command(config, remote_cmd),
+            on_line=sink,
+            timeout=timeout,
+        )
+        if code == 0 or not looks_ssh_busy(out):
+            return code, out
+        sink("检测到 Colab SSH 会话占用，等待后重试…")
+        if self._cancel.wait(1.0):
+            return code, out
+        code, out = self._stream_command(
+            build_ssh_exec_command(config, remote_cmd),
+            on_line=sink,
+            timeout=timeout,
+        )
+        if code == 0 or not looks_ssh_busy(out):
+            return code, out
+        sink("清理残留 SSH 会话后重试…")
+        return self._stream_command(
+            build_ssh_exec_command(config, remote_cmd, force=True),
+            on_line=sink,
+            timeout=timeout,
         )
 
     def _stream_command(

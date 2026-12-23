@@ -16,7 +16,7 @@ from ..db import (
     touch_collections_updated_at,
 )
 from ..events import event_bus
-from . import dataset_service
+from . import dataset_service, media_service
 
 SIDES = ("start", "end")
 ASPECT_TOLERANCE = 0.02
@@ -470,3 +470,199 @@ def delete_pair(collection_id: str, pair_id: str) -> dict[str, Any]:
 
     event_bus.publish("pairing.updated", {"collectionId": collection_id, "pairs": pair_refs})
     return state
+
+
+def paste_pairs(collection_id: str, pairs: list[dict[str, Any]]) -> dict[str, Any]:
+    clean_pairs: list[dict[str, str]] = []
+    for item in pairs or []:
+        start_id = str(item.get("startAssetId") or "").strip()
+        end_id = str(item.get("endAssetId") or "").strip()
+        if not start_id or not end_id:
+            continue
+        clean_pairs.append(
+            {
+                "startAssetId": start_id,
+                "endAssetId": end_id,
+                "instruction": str(item.get("instruction") or "").strip(),
+            }
+        )
+    if not clean_pairs:
+        raise ValueError("没有可粘贴的配对")
+
+    with get_conn() as conn:
+        col = conn.execute(
+            "SELECT * FROM collections WHERE id = ? AND trashed = 0",
+            (collection_id,),
+        ).fetchone()
+        if not col:
+            raise KeyError(f"Collection not found: {collection_id}")
+        assert_not_merged_collection(conn, collection_id)
+        if (col["dataset_type"] or "normal") != "i2i":
+            raise ValueError("只有 I2I 数据集可以粘贴配对")
+
+        source_ids = list(
+            dict.fromkeys(
+                asset_id
+                for pair in clean_pairs
+                for asset_id in (pair["startAssetId"], pair["endAssetId"])
+            )
+        )
+        placeholders = ",".join("?" for _ in source_ids)
+        rows = conn.execute(
+            f"""
+            SELECT * FROM assets
+            WHERE trashed = 0 AND kind = 'image' AND id IN ({placeholders})
+            """,
+            source_ids,
+        ).fetchall()
+        source_by_id = {r["id"]: dict(r) for r in rows}
+        target_rows = conn.execute(
+            "SELECT id, sha256 FROM assets WHERE trashed = 0 AND collection_id = ?",
+            (collection_id,),
+        ).fetchall()
+        sha_to_id = {
+            str(r["sha256"]): r["id"] for r in target_rows if r["sha256"]
+        }
+
+    missing_ids: list[str] = []
+    missing_shas: set[str] = set()
+    for pair in clean_pairs:
+        for asset_id in (pair["startAssetId"], pair["endAssetId"]):
+            row = source_by_id.get(asset_id)
+            if not row:
+                continue
+            sha = str(row.get("sha256") or "")
+            if sha and sha in sha_to_id:
+                continue
+            if sha and sha in missing_shas:
+                continue
+            if sha:
+                missing_shas.add(sha)
+            if asset_id not in missing_ids:
+                missing_ids.append(asset_id)
+
+    created_assets: list[dict[str, Any]] = []
+    if missing_ids:
+        copy_result = media_service.copy_assets_to_collection(
+            missing_ids, collection_id
+        )
+        created_assets = copy_result.get("assets", [])
+        for asset in created_assets:
+            sha = str(asset.get("sha256") or "")
+            if sha:
+                sha_to_id[sha] = asset["id"]
+
+    now_ms = int(time.time() * 1000)
+    created_pair_ids: list[str] = []
+    skipped = 0
+    failures: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        existing_pairs = conn.execute(
+            "SELECT start_asset_id, end_asset_id FROM i2i_pairs WHERE collection_id = ?",
+            (collection_id,),
+        ).fetchall()
+        pair_by_start = {
+            r["start_asset_id"]: r["end_asset_id"] for r in existing_pairs
+        }
+        max_row = conn.execute(
+            "SELECT COALESCE(MAX(pair_index), 0) AS max_idx FROM i2i_pairs WHERE collection_id = ?",
+            (collection_id,),
+        ).fetchone()
+        next_index = int(max_row["max_idx"] or 0)
+
+        for index, pair in enumerate(clean_pairs, start=1):
+            start_row = source_by_id.get(pair["startAssetId"])
+            end_row = source_by_id.get(pair["endAssetId"])
+            if not start_row or not end_row:
+                failures.append(
+                    {"index": index, "message": "Start 或 End 图片不存在或已进入回收站"}
+                )
+                continue
+            start_sha = str(start_row.get("sha256") or "")
+            end_sha = str(end_row.get("sha256") or "")
+            target_start_id = sha_to_id.get(start_sha) if start_sha else None
+            target_end_id = sha_to_id.get(end_sha) if end_sha else None
+            if not target_start_id or not target_end_id:
+                failures.append({"index": index, "message": "复制配对图片失败"})
+                continue
+            if target_start_id == target_end_id:
+                failures.append(
+                    {"index": index, "message": "Start 和 End 不能是同一张图片"}
+                )
+                continue
+            if target_start_id in pair_by_start:
+                if pair_by_start[target_start_id] == target_end_id:
+                    skipped += 1
+                else:
+                    failures.append(
+                        {
+                            "index": index,
+                            "message": "目标集合中该 Start 已配对到其他 End",
+                        }
+                    )
+                continue
+            ratio_diff = _ratio_diff_pct(start_row, end_row)
+            if ratio_diff > ASPECT_TOLERANCE * 100.0:
+                failures.append(
+                    {
+                        "index": index,
+                        "message": f"长宽比相差超过 2%（{ratio_diff:.1f}%）",
+                    }
+                )
+                continue
+
+            for side, asset_id in (
+                ("start", target_start_id),
+                ("end", target_end_id),
+            ):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO i2i_pool_items (
+                        id, collection_id, side, asset_id, added_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"pool_{uuid.uuid4().hex[:10]}",
+                        collection_id,
+                        side,
+                        asset_id,
+                        now_ms + index,
+                    ),
+                )
+            next_index += 1
+            pair_id = f"pair_{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                """
+                INSERT INTO i2i_pairs (
+                    id, collection_id, pair_index, start_asset_id, end_asset_id,
+                    instruction, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pair_id,
+                    collection_id,
+                    next_index,
+                    target_start_id,
+                    target_end_id,
+                    pair["instruction"],
+                    now_ms + index,
+                ),
+            )
+            pair_by_start[target_start_id] = target_end_id
+            created_pair_ids.append(pair_id)
+
+        if created_pair_ids or skipped:
+            touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
+        pair_refs = list_pair_refs(conn, collection_id)
+
+    if created_pair_ids:
+        event_bus.publish(
+            "pairing.updated", {"collectionId": collection_id, "pairs": pair_refs}
+        )
+    return {
+        "created": len(created_pair_ids),
+        "skipped": skipped,
+        "failures": failures,
+        "createdAssets": created_assets,
+        "pairRefs": pair_refs,
+    }

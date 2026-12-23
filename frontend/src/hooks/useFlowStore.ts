@@ -2321,6 +2321,56 @@ export function useFlowStore() {
     [assets, resolveOrCreatePairingTarget, showToast]
   );
 
+  const pastePairingPairs = useCallback(
+    async (
+      collectionId: string,
+      pairs: Array<{
+        startAssetId: string;
+        endAssetId: string;
+        instruction: string;
+      }>
+    ) => {
+      try {
+        const res = await apiClient.pastePairingPairs(collectionId, pairs);
+        if (res.createdAssets.length > 0) {
+          setAssets((prev) => {
+            let next = prev;
+            res.createdAssets.forEach((asset) => {
+              next = upsertById(next, asset, true);
+            });
+            return next;
+          });
+        }
+        if (Array.isArray(res.pairRefs)) {
+          setI2IPairs((prev) => [
+            ...prev.filter((r) => r.collectionId !== collectionId),
+            ...res.pairRefs,
+          ]);
+        }
+        setPairingRefreshTick((t) => t + 1);
+        if (res.failures.length > 0) {
+          const first = res.failures[0]?.message || '部分配对失败';
+          showToast(
+            res.created > 0
+              ? `已粘贴 ${res.created} 对（跳过 ${res.skipped}，失败 ${res.failures.length}：${first}）`
+              : `粘贴配对失败：${first}`
+          );
+        } else if (res.created === 0 && res.skipped > 0) {
+          showToast(`目标集合已包含这 ${res.skipped} 对配对`);
+        } else if (res.skipped > 0) {
+          showToast(`已粘贴 ${res.created} 对（跳过 ${res.skipped} 对重复）`);
+        } else {
+          showToast(`已粘贴 ${res.created} 对配对`);
+        }
+        return res;
+      } catch (err) {
+        showToast(`粘贴配对失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
   const appendUploadedAssets = useCallback((uploaded: MediaAsset[]) => {
     if (!uploaded.length) return;
     setAssets((prev) => {
@@ -3347,6 +3397,7 @@ export function useFlowStore() {
     createPairingProject,
     sendCollectionToPairing,
     sendAssetsToPairing,
+    pastePairingPairs,
     appendUploadedAssets,
     createCollectionFromSelection,
     toggleCollectionExpanded,

@@ -4907,3 +4907,115 @@ def test_incremental_log_pull_drops_stale_previous_run_lines(
     assert texts[0].startswith("=== Fizgig run,")
     assert all("old-000001" not in t for t in texts)
     assert st["savedCheckpoints"] == ["/content/fizgig/output_loras/new-000001.safetensors"]
+
+
+def test_paste_i2i_pairs_into_i2i_collection(client: TestClient) -> None:
+    src = client.post(
+        "/api/collections",
+        json={"name": "Paste Source I2I", "datasetType": "i2i"},
+    ).json()
+    start_up = client.post(
+        f"/api/pairing/{src['id']}/pool/upload",
+        data={"side": "start"},
+        files=[
+            (
+                "files",
+                ("paste_start.png", _make_png_bytes(160, 120, (11, 22, 33)), "image/png"),
+            )
+        ],
+    )
+    assert start_up.status_code == 200
+    start_id = start_up.json()["uploaded"][0]["id"]
+    end_up = client.post(
+        f"/api/pairing/{src['id']}/pool/upload",
+        data={"side": "end"},
+        files=[
+            (
+                "files",
+                ("paste_end.png", _make_png_bytes(160, 120, (44, 55, 66)), "image/png"),
+            )
+        ],
+    )
+    assert end_up.status_code == 200
+    end_id = end_up.json()["uploaded"][0]["id"]
+    created = client.post(
+        f"/api/pairing/{src['id']}/pairs",
+        json={
+            "startAssetId": start_id,
+            "endAssetId": end_id,
+            "instruction": "paste this pair",
+        },
+    )
+    assert created.status_code == 200
+
+    dst = client.post(
+        "/api/collections",
+        json={"name": "Paste Target I2I", "datasetType": "i2i"},
+    ).json()
+    pasted = client.post(
+        f"/api/pairing/{dst['id']}/paste-pairs",
+        json={
+            "pairs": [
+                {
+                    "startAssetId": start_id,
+                    "endAssetId": end_id,
+                    "instruction": "paste this pair",
+                }
+            ]
+        },
+    )
+    assert pasted.status_code == 200
+    body = pasted.json()
+    assert body["created"] == 1
+    assert body["skipped"] == 0
+    assert body["failures"] == []
+    assert len(body["createdAssets"]) == 2
+    assert len(body["pairRefs"]) == 1
+
+    state = client.get(f"/api/pairing/{dst['id']}").json()
+    assert state["counts"]["paired"] == 1
+    assert state["pairs"][0]["instruction"] == "paste this pair"
+    target_pair = state["pairs"][0]
+    assert target_pair["startAsset"]["id"] != start_id
+    assert target_pair["endAsset"]["id"] != end_id
+    assert target_pair["startAsset"]["collectionId"] == dst["id"]
+    assert target_pair["endAsset"]["collectionId"] == dst["id"]
+
+    # Pasting the same pair again reuses the cloned assets and skips the duplicate pair.
+    again = client.post(
+        f"/api/pairing/{dst['id']}/paste-pairs",
+        json={
+            "pairs": [
+                {
+                    "startAssetId": start_id,
+                    "endAssetId": end_id,
+                    "instruction": "paste this pair",
+                }
+            ]
+        },
+    )
+    assert again.status_code == 200
+    again_body = again.json()
+    assert again_body["created"] == 0
+    assert again_body["skipped"] == 1
+    assert again_body["createdAssets"] == []
+    assert len(client.get(f"/api/pairing/{dst['id']}").json()["pairs"]) == 1
+
+    normal = client.post(
+        "/api/collections",
+        json={"name": "Paste Target Normal", "datasetType": "normal"},
+    ).json()
+    rejected = client.post(
+        f"/api/pairing/{normal['id']}/paste-pairs",
+        json={
+            "pairs": [
+                {
+                    "startAssetId": start_id,
+                    "endAssetId": end_id,
+                    "instruction": "paste this pair",
+                }
+            ]
+        },
+    )
+    assert rejected.status_code == 400
+    assert "I2I" in rejected.json()["detail"]

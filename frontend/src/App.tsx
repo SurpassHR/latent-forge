@@ -3,7 +3,7 @@ import { CollectionTransferModal, RenameModal } from './components/ActionModals'
 import { AgentSidebar } from './components/AgentSidebar';
 import { AssetEditor } from './components/AssetEditor';
 import { CaptionModal } from './components/CaptionModal';
-import { ContextMenu } from './components/ContextMenu';
+import { ContextMenu, type I2iCopySelection } from './components/ContextMenu';
 import { CropModal } from './components/CropModal';
 import {
   DatasetConfigModal,
@@ -90,6 +90,18 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
+type InternalClipboard =
+  | { kind: 'items'; ids: string[]; mode: 'copy' | 'cut' }
+  | {
+      kind: 'i2i-pairs';
+      pairs: Array<{
+        startAssetId: string;
+        endAssetId: string;
+        instruction: string;
+      }>;
+      mode: 'copy';
+    };
+
 export function App() {
   const store = useFlowStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -147,7 +159,7 @@ export function App() {
   } | null>(null);
   const [comparingBusy, setComparingBusy] = useState(false);
 
-  const internalClipboard = useRef<{ ids: string[]; mode: 'copy' | 'cut' } | null>(null);
+  const internalClipboard = useRef<InternalClipboard | null>(null);
   const undoStackRef = useRef<Array<() => void>>([]);
   // [FIX] Latest store snapshot for the capture-phase select-all handler, so
   // the listener never depends on a stale closure.
@@ -266,7 +278,32 @@ export function App() {
               ? store.activeCollectionId || null
               : null;
       const clip = internalClipboard.current;
-      if (!clip || clip.ids.length === 0) return false;
+      if (!clip) return false;
+      if (clip.kind === 'i2i-pairs') {
+        const targetId =
+          target === 'root'
+            ? null
+            : target === 'collection'
+              ? store.activeCollectionId || null
+              : store.route === 'collection'
+                ? store.activeCollectionId || null
+                : null;
+        const targetCol = targetId
+          ? store.collections.find((c) => c.id === targetId && !c.trashed) || null
+          : null;
+        if (!targetCol || targetCol.datasetType !== 'i2i') {
+          store.showToast('只有 I2I 数据集可以粘贴 Pair');
+          return true;
+        }
+        if ((targetCol.sourceCollectionIds?.length ?? 0) > 0) {
+          store.showToast('合并数据集为只读视图，不能粘贴 Pair');
+          return true;
+        }
+        void store.pastePairingPairs(targetCol.id, clip.pairs);
+        if (target === 'clipboard') internalClipboard.current = null;
+        return true;
+      }
+      if (clip.ids.length === 0) return false;
       const { assetIds, collectionIds } = partitionSelection(
         clip.ids,
         store.allActiveAssets,
@@ -446,13 +483,13 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
         if (store.selectedIds.length > 0) {
           e.preventDefault();
-          internalClipboard.current = { ids: [...store.selectedIds], mode: 'copy' };
+          internalClipboard.current = { kind: 'items', ids: [...store.selectedIds], mode: 'copy' };
           store.showToast(`已复制 ${store.selectedIds.length} 项`);
         }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x') {
         if (store.selectedIds.length > 0) {
           e.preventDefault();
-          internalClipboard.current = { ids: [...store.selectedIds], mode: 'cut' };
+          internalClipboard.current = { kind: 'items', ids: [...store.selectedIds], mode: 'cut' };
           store.showToast(`已剪切 ${store.selectedIds.length} 项`);
         }
       } else if (
@@ -1528,6 +1565,58 @@ export function App() {
           const bothIds = Array.from(new Set([...startIds, ...endIds]));
           return { startIds, endIds, bothIds };
         })()}
+        i2iCopySelection={(() => {
+          if (
+            store.route !== 'collection' ||
+            activeCollection?.datasetType !== 'i2i' ||
+            store.selectedIds.length <= 1
+          ) {
+            return null;
+          }
+          const selSet = new Set(store.selectedIds);
+          const touched = store.activeCollectionPairs.filter(
+            (p) => selSet.has(p.startAsset.id) || selSet.has(p.endAsset.id)
+          );
+          const startIds = Array.from(new Set(touched.map((p) => p.startAsset.id)));
+          const endIds = Array.from(new Set(touched.map((p) => p.endAsset.id)));
+          const allIds = Array.from(new Set([...store.selectedIds, ...startIds, ...endIds]));
+          const selection: I2iCopySelection = {
+            startIds,
+            endIds,
+            allIds,
+            pairs: touched.map((p) => ({
+              startAssetId: p.startAsset.id,
+              endAssetId: p.endAsset.id,
+              instruction: p.instruction || '',
+            })),
+          };
+          return selection;
+        })()}
+        onCopyI2iSelection={(kind, selection) => {
+          if (kind === 'pair') {
+            internalClipboard.current = {
+              kind: 'i2i-pairs',
+              pairs: selection.pairs,
+              mode: 'copy',
+            };
+            store.showToast(`已复制 ${selection.pairs.length} 对 Pair`);
+            return;
+          }
+          const ids =
+            kind === 'start'
+              ? selection.startIds
+              : kind === 'end'
+                ? selection.endIds
+                : selection.allIds;
+          internalClipboard.current = {
+            kind: 'items',
+            ids: [...ids],
+            mode: 'copy',
+          };
+          const label =
+            kind === 'start' ? 'Start' : kind === 'end' ? 'End' : '单张图片';
+          store.showToast(`已复制 ${ids.length} 张${label}`);
+        }}
         onClose={() => setContextMenu((prev) => ({ ...prev, open: false }))}
         onFavoriteAsset={store.toggleFavoriteAsset}
         onFavoriteCollection={store.toggleFavoriteCollection}

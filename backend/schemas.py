@@ -364,6 +364,16 @@ class PairingPairPatchIn(BaseModel):
     instruction: str = ""
 
 
+class PairingPairPasteItemIn(BaseModel):
+    startAssetId: str
+    endAssetId: str
+    instruction: str = ""
+
+
+class PairingPairsPasteIn(BaseModel):
+    pairs: list[PairingPairPasteItemIn] = Field(default_factory=list)
+
+
 class ImportSourcePickIn(BaseModel):
     kind: Literal["raw", "dataset"]
     name: str

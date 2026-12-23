@@ -744,6 +744,20 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ startAssetId, endAssetId, instruction }),
     }),
+  pastePairingPairs: (
+    collectionId: string,
+    pairs: Array<{ startAssetId: string; endAssetId: string; instruction: string }>
+  ) =>
+    req<{
+      created: number;
+      skipped: number;
+      failures: Array<{ index: number; message: string }>;
+      createdAssets: MediaAsset[];
+      pairRefs: I2IPairRef[];
+    }>(`/api/pairing/${encodeURIComponent(collectionId)}/paste-pairs`, {
+      method: 'POST',
+      body: JSON.stringify({ pairs }),
+    }),
   updatePairingPair: (collectionId: string, pairId: string, instruction: string) =>
     req<PairingState>(
       `/api/pairing/${encodeURIComponent(collectionId)}/pairs/${encodeURIComponent(pairId)}`,

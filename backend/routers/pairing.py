@@ -10,6 +10,7 @@ from ..db import assert_not_merged_collection, get_conn
 from ..schemas import (
     PairingPairCreateIn,
     PairingPairPatchIn,
+    PairingPairsPasteIn,
     PairingPoolAssetsIn,
     PairingPoolCollectionIn,
 )
@@ -114,6 +115,18 @@ def create_pair(collection_id: str, body: PairingPairCreateIn) -> dict[str, Any]
             body.startAssetId,
             body.endAssetId,
             instruction=body.instruction,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{collection_id}/paste-pairs")
+def paste_pairs(collection_id: str, body: PairingPairsPasteIn) -> dict[str, Any]:
+    try:
+        return pairing_service.paste_pairs(
+            collection_id, [p.model_dump() for p in body.pairs]
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

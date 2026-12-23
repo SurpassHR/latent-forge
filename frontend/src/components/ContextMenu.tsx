@@ -9,12 +9,25 @@ import {
   type PairingSide,
 } from '../types/flow';
 
+export interface I2iCopySelection {
+  startIds: string[];
+  endIds: string[];
+  allIds: string[];
+  pairs: Array<{
+    startAssetId: string;
+    endAssetId: string;
+    instruction: string;
+  }>;
+}
+
 interface ContextMenuProps {
   menu: ContextMenuState;
   asset?: MediaAsset;
   collection?: CollectionItem;
   selectedCount: number;
   pairUpscaleTargets?: { startIds: string[]; endIds: string[]; bothIds: string[] } | null;
+  i2iCopySelection?: I2iCopySelection | null;
+  onCopyI2iSelection?: (kind: 'start' | 'end' | 'pair' | 'all', selection: I2iCopySelection) => void;
   onClose: () => void;
   onFavoriteAsset: (id: string) => void;
   onFavoriteCollection: (id: string) => void;
@@ -66,6 +79,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   collection,
   selectedCount,
   pairUpscaleTargets,
+  i2iCopySelection,
+  onCopyI2iSelection,
   onClose,
   onFavoriteAsset,
   onFavoriteCollection,
@@ -117,6 +132,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const [cropSubOpen, setCropSubOpen] = useState(false);
   const [pairingSubOpen, setPairingSubOpen] = useState(false);
   const [upscaleSubOpen, setUpscaleSubOpen] = useState(false);
+  const [copySubOpen, setCopySubOpen] = useState(false);
   const [cropHolding, setCropHolding] = useState(false);
   const [dragHoverSubAction, setDragHoverSubAction] = useState<string | null>(null);
 
@@ -138,6 +154,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       setCropSubOpen(false);
       setPairingSubOpen(false);
       setUpscaleSubOpen(false);
+      setCopySubOpen(false);
       setCropHolding(false);
       setDragHoverSubAction(null);
       if (holdTimerRef.current) {
@@ -1120,18 +1137,96 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <span>下载</span>
           </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item-btn"
-            onClick={() => {
-              onBatchDuplicateSelection();
-              onClose();
-            }}
-          >
-            <MaterialIcon name="content_copy" size={18} />
-            <span>复制</span>
-          </button>
+          {i2iCopySelection && onCopyI2iSelection ? (
+            <div
+              style={{ position: 'relative' }}
+              onMouseEnter={() => {
+                setCropSubOpen(false);
+                setPairingSubOpen(false);
+                setUpscaleSubOpen(false);
+                setCopySubOpen(true);
+              }}
+              onMouseLeave={() => setCopySubOpen(false)}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item-btn"
+                aria-haspopup="menu"
+                aria-expanded={copySubOpen}
+                onClick={() => setCopySubOpen((v) => !v)}
+              >
+                <MaterialIcon name="content_copy" size={18} />
+                <span>复制</span>
+                <span className="menu-item-trailing">▸</span>
+              </button>
+              {copySubOpen && (
+                <div className="flow-context-menu" role="menu" style={submenuPosStyle}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item-btn"
+                    disabled={i2iCopySelection.startIds.length === 0}
+                    onClick={() => {
+                      onCopyI2iSelection('start', i2iCopySelection);
+                      onClose();
+                    }}
+                  >
+                    <span>复制 Start ({i2iCopySelection.startIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item-btn"
+                    disabled={i2iCopySelection.endIds.length === 0}
+                    onClick={() => {
+                      onCopyI2iSelection('end', i2iCopySelection);
+                      onClose();
+                    }}
+                  >
+                    <span>复制 End ({i2iCopySelection.endIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item-btn"
+                    disabled={i2iCopySelection.pairs.length === 0}
+                    onClick={() => {
+                      onCopyI2iSelection('pair', i2iCopySelection);
+                      onClose();
+                    }}
+                  >
+                    <span>复制 Pair ({i2iCopySelection.pairs.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item-btn"
+                    disabled={i2iCopySelection.allIds.length === 0}
+                    onClick={() => {
+                      onCopyI2iSelection('all', i2iCopySelection);
+                      onClose();
+                    }}
+                  >
+                    <span>复制所有单张图片 ({i2iCopySelection.allIds.length})</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item-btn"
+              onClick={() => {
+                onBatchDuplicateSelection();
+                onClose();
+              }}
+            >
+              <MaterialIcon name="content_copy" size={18} />
+              <span>复制</span>
+            </button>
+          )}
 
           <button
             type="button"

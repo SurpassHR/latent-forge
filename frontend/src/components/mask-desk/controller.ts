@@ -237,7 +237,16 @@ interface TransformDrag {
   changed: boolean;
 }
 
-type MaskDrag = BrushDrag | LineDrag | RectDrag | TransformDrag;
+interface PanDrag {
+  mode: 'pan';
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  originPanX: number;
+  originPanY: number;
+}
+
+type MaskDrag = BrushDrag | LineDrag | RectDrag | TransformDrag | PanDrag;
 
 interface ColorEditSession {
   imageId: string;
@@ -416,6 +425,7 @@ export class MaskDeskController {
   private viewZoom = 1;
   private viewPanX = 0;
   private viewPanY = 0;
+  private spacePressed = false;
   private colorEditSession: ColorEditSession | null = null;
   private toastTimer = 0;
   private hintTimer = 0;
@@ -615,11 +625,13 @@ export class MaskDeskController {
       overlay.addEventListener('pointercancel', this.onPointerCancel);
       overlay.addEventListener('pointerleave', this.onPointerLeave);
       overlay.addEventListener('wheel', this.onWheel, { passive: false });
+      overlay.addEventListener('mousedown', this.onMouseDown);
     }
     dom.fileInput?.addEventListener('change', this.onFileInputChange);
     dom.folderInput?.addEventListener('change', this.onFolderInputChange);
 
     window.addEventListener('keydown', this.onWindowKeyDown, true);
+    window.addEventListener('keyup', this.onWindowKeyUp, true);
     if (this.allowFileImport) {
       window.addEventListener('paste', this.onWindowPaste);
       window.addEventListener('dragenter', this.onDragEnter);
@@ -670,11 +682,14 @@ export class MaskDeskController {
         overlay.removeEventListener('pointercancel', this.onPointerCancel);
         overlay.removeEventListener('pointerleave', this.onPointerLeave);
         overlay.removeEventListener('wheel', this.onWheel);
+        overlay.removeEventListener('mousedown', this.onMouseDown);
       }
       dom.fileInput?.removeEventListener('change', this.onFileInputChange);
       dom.folderInput?.removeEventListener('change', this.onFolderInputChange);
     }
     window.removeEventListener('keydown', this.onWindowKeyDown, true);
+    window.removeEventListener('keyup', this.onWindowKeyUp, true);
+    this.spacePressed = false;
     window.removeEventListener('paste', this.onWindowPaste);
     window.removeEventListener('dragenter', this.onDragEnter);
     window.removeEventListener('dragover', this.onDragOver);
@@ -2447,10 +2462,32 @@ export class MaskDeskController {
     this.renderOverlay();
   }
 
+  private refreshCanvasCursor(): void {
+    const item = this.getSelectedImage();
+    if (!item || !item.loaded) {
+      this.setCanvasCursor('');
+      return;
+    }
+    const pointer = this.state.pointer;
+    this.updatePointerHover(item, {
+      cssX: pointer.cssX,
+      cssY: pointer.cssY,
+      inside: pointer.inside,
+    });
+  }
+
   private updatePointerHover(
     item: MaskImageItem,
     point: { cssX: number; cssY: number; inside: boolean }
   ): void {
+    if (this.drag?.mode === 'pan') {
+      this.setCanvasCursor('grabbing');
+      return;
+    }
+    if (this.spacePressed) {
+      this.setCanvasCursor('grab');
+      return;
+    }
     if (this.state.mode !== 'cursor') {
       this.setCanvasCursor('');
       return;
@@ -2480,9 +2517,32 @@ export class MaskDeskController {
   }
 
   private onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0) return;
+    const isPanGesture =
+      event.button === 1 || (event.button === 0 && this.spacePressed);
+    if (!isPanGesture && event.button !== 0) return;
     const item = this.getSelectedImage();
     if (!item || !item.loaded) return;
+    if (isPanGesture) {
+      event.preventDefault();
+      try {
+        this.dom?.overlayCanvas?.setPointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+      this.drag = {
+        mode: 'pan',
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        originPanX: this.viewPanX,
+        originPanY: this.viewPanY,
+      };
+      this.state.dragging = true;
+      this.dom?.canvasFrame?.classList.add('is-dragging');
+      this.setCanvasCursor('grabbing');
+      this.emit();
+      return;
+    }
     const point = this.pointToImage(event);
     const pointerChanged = this.updatePointerPosition(point);
 
@@ -2617,6 +2677,15 @@ export class MaskDeskController {
     }
     if (this.drag.pointerId !== event.pointerId) return;
     event.preventDefault();
+    if (this.drag.mode === 'pan') {
+      this.viewPanX =
+        this.drag.originPanX + (event.clientX - this.drag.startClientX);
+      this.viewPanY =
+        this.drag.originPanY + (event.clientY - this.drag.startClientY);
+      this.renderBase();
+      this.renderOverlay();
+      return;
+    }
     this.updatePointerPosition(point);
 
     if (this.drag.mode === 'transform') {
@@ -2655,6 +2724,14 @@ export class MaskDeskController {
     this.updatePointerPosition(endPoint);
     this.dom?.canvasFrame?.classList.remove('is-dragging');
     this.emit();
+
+    if (drag.mode === 'pan') {
+      const item = this.getSelectedImage();
+      if (item) this.updatePointerHover(item, endPoint);
+      else this.setCanvasCursor('');
+      this.renderOverlay();
+      return;
+    }
 
     if (drag.mode === 'transform') {
       const item = this.getSelectedImage();
@@ -2871,6 +2948,7 @@ export class MaskDeskController {
     this.drag = null;
     this.state.dragging = false;
     this.dom?.canvasFrame?.classList.remove('is-dragging');
+    this.refreshCanvasCursor();
     this.emit();
     this.renderOverlay();
   }
@@ -2991,6 +3069,7 @@ export class MaskDeskController {
   };
 
   private onWindowBlur = (): void => {
+    this.spacePressed = false;
     const hadPreview = this.clearBrushPointer();
     if (this.drag) this.cancelDrag();
     else if (
@@ -2999,6 +3078,8 @@ export class MaskDeskController {
       TOOLS[this.state.tool].brush
     ) {
       this.renderOverlay();
+    } else {
+      this.refreshCanvasCursor();
     }
   };
 
@@ -3060,6 +3141,16 @@ export class MaskDeskController {
 
     if (modalOpen) return;
 
+    if (event.code === 'Space' || event.key === ' ') {
+      if (isEditable || event.metaKey || event.ctrlKey || event.altKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.repeat || this.spacePressed) return;
+      this.spacePressed = true;
+      this.refreshCanvasCursor();
+      return;
+    }
+
     if (meta && key === 'z' && !isEditable) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -3090,6 +3181,20 @@ export class MaskDeskController {
       event.preventDefault();
       event.stopImmediatePropagation();
       this.setTool(TOOL_KEYS[key]);
+    }
+  };
+
+  private onMouseDown = (event: MouseEvent): void => {
+    if (event.button === 1) event.preventDefault();
+  };
+
+  private onWindowKeyUp = (event: KeyboardEvent): void => {
+    if (event.code !== 'Space' && event.key !== ' ') return;
+    if (!this.spacePressed) return;
+    event.preventDefault();
+    this.spacePressed = false;
+    if (!this.drag || this.drag.mode === 'pan') {
+      this.refreshCanvasCursor();
     }
   };
 

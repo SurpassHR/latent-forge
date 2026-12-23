@@ -172,7 +172,11 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
       const targetIds =
         selectedIds.length > 0
           ? selectedIds
-          : allAssets.filter((a) => a.kind === 'image' && a.captionStatus !== 'done').map((a) => a.id);
+          : allAssets.filter(
+              (a) =>
+                a.kind === 'image' &&
+                !Boolean((a.description || '').trim())
+            ).map((a) => a.id);
       toolCall = {
         id: `tc-${Date.now()}`,
         tool: 'ldp_caption_batch',
@@ -211,7 +215,9 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         '已为你准备好 `test` 数据集的训练就绪度检查并打开「推送训练」确认面板，确认 LoRA 参数与 0.25 MP 测试开关后即可入队。';
     } else if (lower.includes('状态') || lower.includes('服务器') || lower.includes('检查') || lower.includes('status')) {
       const hrCount = allAssets.filter((a) => a.upscaled).length;
-      const capCount = allAssets.filter((a) => a.captionStatus === 'done').length;
+      const capCount = allAssets.filter((a) =>
+        Boolean((a.description || '').trim())
+      ).length;
       const onlineCount = servers.filter((s) => s.status === 'online').length;
       const activeJobs = trainingJobs.filter(
         (j) => j.phase !== 'completed' && j.phase !== 'stopped'

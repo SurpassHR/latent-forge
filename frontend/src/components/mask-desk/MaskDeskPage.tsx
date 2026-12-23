@@ -1056,6 +1056,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                   <kbd>Alt</kbd> + 滚轮 缩放画笔 · <kbd>Ctrl</kbd> + 滚轮 缩放画布
                 </span>
                 <span>
+                  <kbd>Space</kbd> + 左键 / <kbd>中键</kbd> 拖动画面
+                </span>
+                <span>
                   <kbd>Esc</kbd> 取消选择
                 </span>
               </div>

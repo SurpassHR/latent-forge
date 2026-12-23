@@ -165,12 +165,14 @@ def test_dataset_instruction_drives_pairing_export_and_clears_to_caption(
     assert _export_end_texts(client, i2i["id"]) == ["remove mosaic bars"]
     state = client.get(f"/api/pairing/{i2i['id']}").json()
     assert state["pairs"][0]["instruction"] == "remove mosaic bars"
+    assert state["endInstructions"][end["id"]] == "remove mosaic bars"
 
     _save_instruction(client, end["id"], i2i["id"], "remove black bars")
     assert _export_end_texts(client, i2i["id"]) == ["remove black bars"]
 
     _save_instruction(client, end["id"], i2i["id"], "")
     assert _export_end_texts(client, i2i["id"]) == ["descriptive end caption"]
+    assert client.get(f"/api/pairing/{i2i['id']}").json()["endInstructions"][end["id"]] == ""
 
     updated = client.patch(
         f"/api/pairing/{i2i['id']}/pairs/{pair_id}",
@@ -276,3 +278,22 @@ def test_description_tagging_is_separate_from_caption_and_used_for_t2i_export(
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["description"] == ""
     assert cleared.json()["caption"] == "legacy instruction"
+
+
+def test_frontend_tag_badges_follow_description_not_legacy_caption_status():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    canvas = (root / "frontend/src/components/WorkspaceCanvas.tsx").read_text(
+        encoding="utf-8"
+    )
+    editor = (root / "frontend/src/components/AssetEditor.tsx").read_text(
+        encoding="utf-8"
+    )
+    caption_modal = (root / "frontend/src/components/CaptionModal.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "Boolean((asset.description || '').trim())" in canvas
+    assert "asset.captionStatus === 'done'" not in canvas
+    assert "hasDescriptionTag = Boolean((asset.description || '').trim())" in editor
+    assert "hasTagContent = Boolean(fieldValue.trim())" in caption_modal

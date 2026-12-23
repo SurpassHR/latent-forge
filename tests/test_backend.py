@@ -994,6 +994,52 @@ def test_i2i_pairing_shared_end_reuse_delete_and_export(
     assert rm_ok.json()["endPool"] == []
 
 
+def test_i2i_pairing_replaces_pair_when_previous_end_is_trashed(
+    client: TestClient,
+) -> None:
+    i2i_id = client.post(
+        "/api/collections",
+        json={"name": "trashed_end_reuse", "datasetType": "i2i"},
+    ).json()["id"]
+    start_up = client.post(
+        f"/api/pairing/{i2i_id}/pool/upload",
+        data={"side": "start"},
+        files=[("files", ("start.png", _make_png_bytes(160, 120, (10, 20, 30)), "image/png"))],
+    )
+    assert start_up.status_code == 200
+    start_id = start_up.json()["uploaded"][0]["id"]
+    end_up = client.post(
+        f"/api/pairing/{i2i_id}/pool/upload",
+        data={"side": "end"},
+        files=[
+            ("files", ("end_a.png", _make_png_bytes(160, 120, (200, 10, 10)), "image/png")),
+            ("files", ("end_b.png", _make_png_bytes(160, 120, (10, 200, 10)), "image/png")),
+        ],
+    )
+    assert end_up.status_code == 200
+    end_a_id, end_b_id = [a["id"] for a in end_up.json()["uploaded"]]
+
+    first = client.post(
+        f"/api/pairing/{i2i_id}/pairs",
+        json={"startAssetId": start_id, "endAssetId": end_a_id},
+    )
+    assert first.status_code == 200
+    trashed = client.post("/api/assets/trash", json={"assetIds": [end_a_id]})
+    assert trashed.status_code == 200
+    state = client.get(f"/api/pairing/{i2i_id}").json()
+    assert state["pairs"] == []
+    assert [a["id"] for a in state["startPool"]] == [start_id]
+
+    replace = client.post(
+        f"/api/pairing/{i2i_id}/pairs",
+        json={"startAssetId": start_id, "endAssetId": end_b_id},
+    )
+    assert replace.status_code == 200, replace.text
+    body = replace.json()
+    assert len(body["pairs"]) == 1
+    assert body["pairs"][0]["endAsset"]["id"] == end_b_id
+
+
 def test_copy_assets_and_transfer_collection_between_collections(client: TestClient):
     col_a = client.post("/api/collections", json={"name": "Source A"}).json()["id"]
     col_b = client.post("/api/collections", json={"name": "Target B"}).json()["id"]

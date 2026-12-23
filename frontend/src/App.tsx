@@ -2029,9 +2029,13 @@ export function App() {
           : cfgResolvedAssets.filter((a) => a.upscaled).length;
         const captionedCount = isI2iMode
           ? cfgPairs.filter(
-              (p) => Boolean(p.instruction.trim()) || p.endAsset.captionStatus === 'done'
+              (p) =>
+                Boolean(p.instruction.trim()) ||
+                Boolean((p.endAsset.description || '').trim())
             ).length
-          : cfgResolvedAssets.filter((a) => a.captionStatus === 'done').length;
+          : cfgResolvedAssets.filter((a) =>
+              Boolean((a.description || '').trim())
+            ).length;
         return (
           <DatasetConfigModal
             open={!!datasetConfigColId}

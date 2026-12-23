@@ -225,6 +225,13 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
     end_used = sum(1 for row in end_pool if end_pair_counts.get(row["id"], 0) > 0)
     end_unused = len(end_pool) - end_used
     inherited_count = sum(1 for pr in pairs if pr["isInherited"])
+    end_instructions = {
+        str(r["asset_id"]): str(r["instruction"] or "")
+        for r in conn.execute(
+            "SELECT asset_id, instruction FROM i2i_end_instructions WHERE collection_id = ?",
+            (collection_id,),
+        ).fetchall()
+    }
 
     return {
         "collection": serialize_collection(col, source_ids=source_ids),
@@ -233,6 +240,7 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
         "startPoolCollectionId": source_ids[0] if is_paired_pool_i2i else None,
         "endPoolCollectionId": source_ids[1] if is_paired_pool_i2i else None,
         "sourceCollectionIds": source_ids,
+        "endInstructions": end_instructions,
         "startPool": start_pool,
         "endPool": end_pool,
         "pairs": pairs,
@@ -366,7 +374,14 @@ def remove_pool_asset(collection_id: str, side: str, asset_id: str) -> dict[str,
             raise KeyError(f"Collection not found: {collection_id}")
         assert_not_merged_collection(conn, collection_id)
         in_pair = conn.execute(
-            f"SELECT id FROM i2i_pairs WHERE collection_id = ? AND {col_name} = ?",
+            f"""
+            SELECT ip.id FROM i2i_pairs ip
+            JOIN assets sa ON sa.id = ip.start_asset_id
+            JOIN assets ea ON ea.id = ip.end_asset_id
+            WHERE ip.collection_id = ? AND ip.{col_name} = ?
+              AND sa.trashed = 0 AND sa.kind = 'image'
+              AND ea.trashed = 0 AND ea.kind = 'image'
+            """,
             (collection_id, asset_id),
         ).fetchone()
         if in_pair:
@@ -404,15 +419,23 @@ def create_pair(
         if not start_row or not end_row:
             raise KeyError("Start 或 End 图片不存在或已进入回收站")
 
-        dup = conn.execute(
+        dup_rows = conn.execute(
             """
-            SELECT id FROM i2i_pairs
-            WHERE collection_id = ? AND start_asset_id = ?
+            SELECT ip.id,
+                   CASE
+                     WHEN ea.id IS NOT NULL AND ea.trashed = 0 AND ea.kind = 'image'
+                     THEN 1 ELSE 0
+                   END AS end_active
+            FROM i2i_pairs ip
+            LEFT JOIN assets ea ON ea.id = ip.end_asset_id
+            WHERE ip.collection_id = ? AND ip.start_asset_id = ?
             """,
             (collection_id, start_asset_id),
-        ).fetchone()
-        if dup:
-            raise ValueError("该 Start 已经配对，同一集合内每张 Start 只能使用一次")
+        ).fetchall()
+        for dup in dup_rows:
+            if int(dup["end_active"] or 0):
+                raise ValueError("该 Start 已经配对，同一集合内每张 Start 只能使用一次")
+            conn.execute("DELETE FROM i2i_pairs WHERE id = ?", (dup["id"],))
 
         source_ids = fetch_collection_source_ids(conn, collection_id)
         if len(source_ids) == 2:
@@ -625,8 +648,31 @@ def paste_pairs(collection_id: str, pairs: list[dict[str, Any]]) -> dict[str, An
     skipped = 0
     failures: list[dict[str, Any]] = []
     with get_conn() as conn:
+        conn.execute(
+            """
+            DELETE FROM i2i_pairs
+            WHERE collection_id = ?
+              AND id NOT IN (
+                SELECT ip.id FROM i2i_pairs ip
+                JOIN assets sa ON sa.id = ip.start_asset_id
+                JOIN assets ea ON ea.id = ip.end_asset_id
+                WHERE ip.collection_id = ?
+                  AND sa.trashed = 0 AND sa.kind = 'image'
+                  AND ea.trashed = 0 AND ea.kind = 'image'
+              )
+            """,
+            (collection_id, collection_id),
+        )
         existing_pairs = conn.execute(
-            "SELECT start_asset_id, end_asset_id FROM i2i_pairs WHERE collection_id = ?",
+            """
+            SELECT ip.start_asset_id, ip.end_asset_id
+            FROM i2i_pairs ip
+            JOIN assets sa ON sa.id = ip.start_asset_id
+            JOIN assets ea ON ea.id = ip.end_asset_id
+            WHERE ip.collection_id = ?
+              AND sa.trashed = 0 AND sa.kind = 'image'
+              AND ea.trashed = 0 AND ea.kind = 'image'
+            """,
             (collection_id,),
         ).fetchall()
         pair_by_start = {

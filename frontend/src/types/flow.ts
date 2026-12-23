@@ -1269,6 +1269,7 @@ export interface PairingState {
   startPoolCollectionId?: string | null;
   endPoolCollectionId?: string | null;
   sourceCollectionIds?: string[];
+  endInstructions?: Record<string, string>;
   startPool: MediaAsset[];
   endPool: MediaAsset[];
   pairs: PairingPairItem[];

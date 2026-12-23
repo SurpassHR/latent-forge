@@ -276,7 +276,11 @@ export const PairingView: React.FC<PairingViewProps> = ({
 
       setDraggedStartId(null);
       setDragOverEndId(null);
-      setModalInstruction(endAsset.caption || '');
+      setModalInstruction(
+        pairingState?.endInstructions?.[endAsset.id]?.trim() ||
+          endAsset.caption ||
+          ''
+      );
       setSliderPct(50);
       setFlashStart(false);
       setCompareModal({
@@ -293,7 +297,8 @@ export const PairingView: React.FC<PairingViewProps> = ({
     if (!activeCollectionId || busy || compareModal?.kind !== 'pending') return;
     const { startAsset, endAsset } = compareModal;
     const inst = modalInstruction.trim();
-    const defaultInst = (endAsset.caption || '').trim();
+    const datasetInst = (pairingState?.endInstructions?.[endAsset.id] || '').trim();
+    const defaultInst = datasetInst || (endAsset.caption || '').trim();
     const pairInstruction = inst === defaultInst ? '' : inst;
     setBusy(true);
     try {

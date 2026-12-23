@@ -733,6 +733,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
             <kbd>Alt</kbd> + 滚轮 缩放画笔 · <kbd>Ctrl</kbd> + 滚轮 缩放画布
           </span>
           <span>
+            <kbd>Space</kbd> + 左键 / <kbd>中键</kbd> 拖动画面
+          </span>
+          <span>
             <kbd>Delete</kbd> 删除所选 · <kbd>Esc</kbd> 取消
           </span>
         </div>

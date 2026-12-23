@@ -115,7 +115,16 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
     ? `/media/${asset.id}`
     : asset.thumbnailUrl;
   const isRunning = asset.captionStatus === 'running';
-  const statusLabel = isRunning ? '推理中…' : asset.captionStatus === 'done' ? '已打标' : '未打标';
+  const fieldValue =
+    field === 'description'
+      ? asset.description || ''
+      : asset.caption || '';
+  const hasTagContent = Boolean(fieldValue.trim());
+  const statusLabel = isRunning
+    ? '推理中…'
+    : hasTagContent
+      ? '已打标'
+      : '未打标';
 
   return (
     <div className="flow-modal-backdrop" onClick={onClose}>
@@ -144,7 +153,7 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
             >
               {asset.title}
             </span>
-            <span className={`forge-micro-badge ${asset.captionStatus === 'done' ? 'captioned' : ''}`}>
+            <span className={`forge-micro-badge ${hasTagContent ? 'captioned' : ''}`}>
               {statusLabel}
             </span>
             {asset.dimensions && (

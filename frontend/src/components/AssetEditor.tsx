@@ -150,6 +150,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
   }, [asset.id, onLoadI2iInstructions]);
 
   const descriptionDirty = descriptionDraft !== (asset.description || '');
+  const hasDescriptionTag = Boolean((asset.description || '').trim());
 
   const saveDescriptionTag = async (): Promise<void> => {
     if (!onSaveDescription || !descriptionDirty || tagSaving) return;
@@ -654,7 +655,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
                   <button
                     type="button"
                     className={`editor-action-pill ${
-                      asset.captionStatus === 'done' ? 'is-captioned' : ''
+                      hasDescriptionTag ? 'is-captioned' : ''
                     }`}
                     onClick={() => onOpenCaptionModal?.(asset.id)}
                   >
@@ -662,7 +663,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
                     <span>
                       {asset.captionStatus === 'running'
                         ? '打标中…'
-                        : asset.captionStatus === 'done'
+                        : hasDescriptionTag
                         ? '已打标'
                         : '打标'}
                     </span>

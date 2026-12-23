@@ -88,7 +88,7 @@ export const MergeDatasetModal: React.FC<MergeDatasetModalProps> = ({
           if (sk) seenSha.add(sk);
           deduped += 1;
           if (p.endAsset.upscaled) hr += 1;
-          if (p.instruction.trim() || p.endAsset.captionStatus === 'done') captioned += 1;
+          if (p.instruction.trim() || Boolean((p.endAsset.description || '').trim())) captioned += 1;
         }
       }
       return { raw, deduped, hr, captioned };
@@ -110,7 +110,7 @@ export const MergeDatasetModal: React.FC<MergeDatasetModalProps> = ({
         if (sha) seenShas.add(sha);
         deduped += 1;
         if (a.upscaled) hr += 1;
-        if (a.captionStatus === 'done') captioned += 1;
+        if (Boolean((a.description || '').trim())) captioned += 1;
       }
     }
     return { raw, deduped, hr, captioned };

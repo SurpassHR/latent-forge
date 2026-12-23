@@ -137,6 +137,11 @@ def test_mask_desk_page_wiring_and_controls():
     assert "event.ctrlKey" in controller and "event.metaKey" in controller
     assert "MIN_VIEW_ZOOM" in controller and "MAX_VIEW_ZOOM" in controller
     assert "resetViewport" in controller
+    assert "mode: 'pan'" in controller
+    assert "event.button === 1" in controller
+    assert "spacePressed" in controller
+    assert "onWindowKeyUp" in controller
+    assert "拖动画面" in page and "拖动画面" in mask_editor
     assert "Ctrl" in mask_editor and "缩放画布" in mask_editor
     assert "Alt" in page and "Alt" in mask_editor
     assert "滚轮" in page and "滚轮" in mask_editor

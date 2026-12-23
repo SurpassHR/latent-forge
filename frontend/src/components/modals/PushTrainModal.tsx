@@ -664,7 +664,13 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
 
   const totalCount = datasetAssets.length;
   const hrCount = datasetAssets.filter((a) => a.upscaled).length;
-  const capCount = datasetAssets.filter((a) => a.captionStatus === 'done').length;
+  const capCount = activePairs.length
+    ? activePairs.filter(
+        (p) =>
+          Boolean(p.instruction.trim()) ||
+          Boolean((p.endAsset.description || '').trim())
+      ).length
+    : datasetAssets.filter((a) => Boolean((a.description || '').trim())).length;
   const valConfiguredPrompts = selectedValImages.filter((a) => Boolean((a.caption || '').trim()));
 
   return (

@@ -1677,11 +1677,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     </div>
                   )}
 
-                  {!asset.generating && (asset.upscaled || asset.cropBox || asset.captionStatus === 'done') && (
+                  {!asset.generating && (asset.upscaled || asset.cropBox || Boolean((asset.description || '').trim())) && (
                     <div className="tile-status-badges">
                       {asset.upscaled && <span className="forge-micro-badge hr">HR</span>}
                       {asset.cropBox && <span className="forge-micro-badge cropped">已裁切</span>}
-                      {asset.captionStatus === 'done' && (
+                      {Boolean((asset.description || '').trim()) && (
                         <span className="forge-micro-badge captioned">已打标</span>
                       )}
                     </div>

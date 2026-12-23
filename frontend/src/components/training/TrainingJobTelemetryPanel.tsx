@@ -7,6 +7,7 @@ import {
   ResourceStatsBar,
 } from '../TrainingJobDetailModal';
 import { formatFullTimestamp, formatJobEta, formatTimestamp, hfBackupFiles } from './trainingFormatters';
+import { RollingNumber } from './RollingNumber';
 
 interface TrainingJobTelemetryPanelProps {
   job: TrainingJob;
@@ -44,17 +45,32 @@ export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps>
                   <div
                     style={{
                       display: 'flex',
+                      alignItems: 'center',
                       justifyContent: 'space-between',
+                      gap: 12,
                       fontSize: 12,
                       color: 'rgba(255,255,255,0.68)',
                       marginBottom: 6,
                     }}
                   >
-                    <span>
+                    <span
+                      style={{
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
                       节点：{job.serverName} · {job.systemStats?.deviceName || job.gpu}
                     </span>
-                    <span>
-                      Epoch {job.currentEpoch}/{job.epochs} · Step {job.step}/{job.totalSteps} ({pct}%)
+                    <span
+                      style={{
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      Step {job.step}/{job.totalSteps} ({pct}%)
                     </span>
                   </div>
                   <div className="train-progress-track">
@@ -65,29 +81,39 @@ export const TrainingJobTelemetryPanel: React.FC<TrainingJobTelemetryPanelProps>
                 {/* Telemetry Grid */}
                 <div className="train-metric-grid">
                   <div className="train-metric-box">
+                    <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Epoch</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      <RollingNumber value={`${job.currentEpoch}/${job.epochs}`} />
+                    </div>
+                  </div>
+                  <div className="train-metric-box">
                     <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Loss</div>
-                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{job.loss}</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      <RollingNumber value={job.loss} />
+                    </div>
                   </div>
                   <div className="train-metric-box">
                     <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>学习率 LR</div>
-                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{job.lr}</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                      <RollingNumber value={job.lr} />
+                    </div>
                   </div>
                   <div className="train-metric-box">
                     <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>训练速度</div>
                     <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                      {formatTrainingSpeed(job.speedItPerSec)}
+                      <RollingNumber value={formatTrainingSpeed(job.speedItPerSec)} />
                     </div>
                   </div>
                   <div className="train-metric-box">
                     <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>本轮剩余步数</div>
                     <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                      {formatEpochRemainingSteps(job)}
+                      <RollingNumber value={formatEpochRemainingSteps(job)} />
                     </div>
                   </div>
                   <div className="train-metric-box">
                     <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>预计剩余 ETA</div>
                     <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                      {formatJobEta(job)}
+                      <RollingNumber value={formatJobEta(job)} />
                     </div>
                   </div>
                   {showProductBox && (

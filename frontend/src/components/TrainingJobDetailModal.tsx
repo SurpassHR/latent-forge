@@ -9,6 +9,7 @@ import type {
   TrainingSystemStats,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { RollingNumber } from './training/RollingNumber';
 
 interface TrainingJobDetailModalProps {
   job: TrainingJob | null;
@@ -630,16 +631,18 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
             <div
               style={{
                 display: 'flex',
+                alignItems: 'center',
                 justifyContent: 'space-between',
+                gap: 12,
                 fontSize: 12,
                 color: 'rgba(255,255,255,0.72)',
                 marginBottom: 6,
               }}
             >
-              <span>
-                Epoch {job.currentEpoch}/{job.epochs} · Step {job.step}/{job.totalSteps} ({pct}%)
+              <span style={{ flexShrink: 0, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                Step {job.step}/{job.totalSteps} ({pct}%)
               </span>
-              <span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 开始 {fmtTs(startMs)} · 结束 {activeRunTime ? '进行中' : fmtTs(job.endedAt)} ·{' '}
                 {activeRunTime ? '已运行' : '总时长'}{' '}
                 {fmtDuration(startMs, activeRunTime ? null : job.endedAt, nowMs)}
@@ -650,29 +653,48 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
             </div>
             <div className="train-metric-grid" style={{ marginTop: 10 }}>
               <div className="train-metric-box">
+                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Epoch</div>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                  <RollingNumber value={`${job.currentEpoch}/${job.epochs}`} />
+                </div>
+              </div>
+              <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Loss</div>
-                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{job.loss}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                  <RollingNumber value={job.loss} />
+                </div>
               </div>
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>学习率 LR</div>
-                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{job.lr}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                  <RollingNumber value={job.lr} />
+                </div>
               </div>
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>训练速度</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  {formatTrainingSpeed(job.speedItPerSec, telemetry?.speedText)}
+                  <RollingNumber value={formatTrainingSpeed(job.speedItPerSec, telemetry?.speedText)} />
                 </div>
               </div>
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>本轮剩余步数</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  {formatEpochRemainingSteps(job)}
+                  <RollingNumber value={formatEpochRemainingSteps(job)} />
                 </div>
               </div>
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>预计剩余 ETA</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  {telemetry?.etaText || (job.etaSec > 0 ? `${Math.floor(job.etaSec / 60)}m ${job.etaSec % 60}s` : job.phase === 'completed' ? '已完成' : '—')}
+                  <RollingNumber
+                    value={
+                      telemetry?.etaText ||
+                      (job.etaSec > 0
+                        ? `${Math.floor(job.etaSec / 60)}m ${job.etaSec % 60}s`
+                        : job.phase === 'completed'
+                          ? '已完成'
+                          : '—')
+                    }
+                  />
                 </div>
               </div>
             </div>

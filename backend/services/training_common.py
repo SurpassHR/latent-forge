@@ -56,7 +56,7 @@ _LOG_STEP_SIMPLE_RE = re.compile(
 )
 _LOG_EPOCH_RE = re.compile(r"\bepoch\s+(?P<epoch>\d+)(?:/\d+)?\b", re.IGNORECASE)
 _ENABLE_LIVE_DISPATCH = True
-_POLL_INTERVAL = 4.0
+_POLL_INTERVAL = 1.0
 
 def _release_modal_if_idle(server_id: str | None) -> bool:
     """Stop the associated Modal app immediately when no active Modal jobs remain."""

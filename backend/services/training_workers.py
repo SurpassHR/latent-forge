@@ -104,6 +104,8 @@ def _poll_fizgig_run(
 ) -> None:
     last_output_dir = output_dir.strip()
     last_values: dict[str, Any] = {}
+    last_heavy_at = 0.0
+    last_heavy_epoch: int | None = None
     while not stop_ev.is_set():
         try:
             run = client.run()
@@ -124,8 +126,18 @@ def _poll_fizgig_run(
         metrics = _parse_fizgig_run_metrics(run)
         _record_job_telemetry(job_id, run, metrics)
         patch: dict[str, Any] = {}
-        if state not in {"idle"}:
-            _pull_job_logs_incremental(job_id, client, wait=0.8)
+        now_mono = time.monotonic()
+        epoch_now = metrics.get("epoch")
+        heavy_due = (
+            now_mono - last_heavy_at >= 4.0
+            or epoch_now != last_heavy_epoch
+            or state in {"completed", "done", "finished", "idle", "stopped", "canceled", "error", "failed"}
+        )
+        if heavy_due:
+            last_heavy_at = now_mono
+            last_heavy_epoch = epoch_now
+        if state not in {"idle"} and heavy_due:
+            _pull_job_logs_incremental(job_id, client, wait=0.3)
             _sync_job_loss_from_fizgig(
                 job_id,
                 client,
@@ -174,29 +186,30 @@ def _poll_fizgig_run(
         if metrics.get("eta_sec") is not None:
             patch["eta_sec"] = max(0, int(metrics["eta_sec"]))
 
-        _maybe_upload_colab_checkpoints_to_hf(
-            job_id,
-            server_id,
-            client,
-            lora_name=lora_name,
-            cur_epoch=int(patch.get("current_epoch") or 0),
-            run=run,
-        )
+        if heavy_due:
+            _maybe_upload_colab_checkpoints_to_hf(
+                job_id,
+                server_id,
+                client,
+                lora_name=lora_name,
+                cur_epoch=int(patch.get("current_epoch") or 0),
+                run=run,
+            )
 
-        formatted_samples = _fetch_fizgig_samples(
-            client,
-            server_id=server_id,
-            output_dir=cur_out or last_output_dir,
-            lora_name=str(run.get("lora") or lora_name),
-            fallback_folder=remote_dataset_path,
-            run_id=str(run.get("history_id") or ""),
-            current_epoch=int(patch.get("current_epoch") or 0),
-            sample_ref_dir=str(effective_values.get("SAMPLE_REFERENCE_DIR") or ""),
-            sample_ref_file=str(effective_values.get("SAMPLE_REFERENCE") or ""),
-            sample_pairing=str(effective_values.get("SAMPLE_PAIRING") or "one_to_one"),
-        )
-        if formatted_samples:
-            patch["samples_json"] = json.dumps(formatted_samples, ensure_ascii=False)
+            formatted_samples = _fetch_fizgig_samples(
+                client,
+                server_id=server_id,
+                output_dir=cur_out or last_output_dir,
+                lora_name=str(run.get("lora") or lora_name),
+                fallback_folder=remote_dataset_path,
+                run_id=str(run.get("history_id") or ""),
+                current_epoch=int(patch.get("current_epoch") or 0),
+                sample_ref_dir=str(effective_values.get("SAMPLE_REFERENCE_DIR") or ""),
+                sample_ref_file=str(effective_values.get("SAMPLE_REFERENCE") or ""),
+                sample_pairing=str(effective_values.get("SAMPLE_PAIRING") or "one_to_one"),
+            )
+            if formatted_samples:
+                patch["samples_json"] = json.dumps(formatted_samples, ensure_ascii=False)
 
         if state in {"completed", "done", "finished", "idle"}:
             ended_ms = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)

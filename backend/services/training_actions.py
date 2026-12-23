@@ -24,6 +24,7 @@ from ..events import event_bus
 from .dataset_service import (
     _ascii_slug,
     _compose_caption,
+    effective_pair_instruction,
     export_collection_zip,
     get_descendant_collection_ids,
     get_effective_collection_ids,
@@ -122,7 +123,11 @@ def enqueue_job(
         if effective_train_mode == "i2i":
             resolved_pairs = resolve_i2i_pair_rows(conn, dataset_id)
             first_inst = next(
-                (str(p["instruction"] or "").strip() for p in resolved_pairs if str(p["instruction"] or "").strip()),
+                (
+                    effective_pair_instruction(p)
+                    for p in resolved_pairs
+                    if effective_pair_instruction(p)
+                ),
                 "",
             )
             if first_inst:
@@ -206,9 +211,9 @@ def enqueue_job(
                 if not raw_prompts:
                     resolved_pairs = resolve_i2i_pair_rows(conn, dataset_id)
                     raw_prompts = [
-                        str(p["instruction"]).strip()
+                        effective_pair_instruction(p)
                         for p in resolved_pairs
-                        if str(p["instruction"] or "").strip()
+                        if effective_pair_instruction(p)
                     ][:4]
                 clean_prompts = [
                     ensure_trigger(p, trigger) for p in raw_prompts if p.strip()
@@ -242,9 +247,9 @@ def enqueue_job(
                     conn, dataset_id, kind="image"
                 )
                 raw_prompts = [
-                    str(r["caption"]).strip()
+                    str(r["description"] or r["caption"] or "").strip()
                     for r in resolved_assets
-                    if str(r["caption"] or "").strip()
+                    if str(r["description"] or r["caption"] or "").strip()
                 ][:4]
             clean_prompts = [ensure_trigger(p, trigger) for p in raw_prompts if p.strip()]
             if not clean_prompts:
@@ -258,18 +263,46 @@ def enqueue_job(
             if effective_train_mode == "i2i":
                 pair_rows = conn.execute(
                     """
-                    SELECT ip.id, ip.instruction, ea.caption AS end_caption
+                    SELECT ip.id, ip.instruction, ip.end_asset_id,
+                           ea.caption AS end_caption,
+                           ei.instruction AS dataset_instruction,
+                           CASE WHEN ei.collection_id IS NULL THEN 0 ELSE 1 END AS has_dataset_instruction
                     FROM i2i_pairs ip
                     JOIN assets sa ON sa.id = ip.start_asset_id
                     JOIN assets ea ON ea.id = ip.end_asset_id
+                    LEFT JOIN i2i_end_instructions ei
+                      ON ei.collection_id = ip.collection_id AND ei.asset_id = ip.end_asset_id
                     WHERE ip.collection_id = ? AND sa.trashed = 0 AND ea.trashed = 0
                     """,
                     (dataset_id,),
                 ).fetchall()
                 for pr in pair_rows:
-                    orig = str(pr["instruction"] or pr["end_caption"] or "").strip()
+                    has_dataset = bool(pr["has_dataset_instruction"])
+                    base_text = (
+                        pr["dataset_instruction"] if has_dataset else pr["instruction"]
+                    ) or ""
+                    orig = str(base_text or pr["end_caption"] or "").strip()
                     patched = _compose_caption(orig, raw_col_trigger, True)
-                    if patched != str(pr["instruction"] or "").strip() and patched != orig:
+                    if has_dataset:
+                        if patched != str(pr["dataset_instruction"] or "").strip():
+                            conn.execute(
+                                """
+                                INSERT INTO i2i_end_instructions (
+                                    collection_id, asset_id, instruction, updated_at
+                                ) VALUES (?, ?, ?, ?)
+                                ON CONFLICT(collection_id, asset_id) DO UPDATE SET
+                                    instruction = excluded.instruction,
+                                    updated_at = excluded.updated_at
+                                """,
+                                (
+                                    dataset_id,
+                                    pr["end_asset_id"],
+                                    patched,
+                                    int(time.time() * 1000),
+                                ),
+                            )
+                            trigger_patched_count += 1
+                    elif patched != str(pr["instruction"] or "").strip() and patched != orig:
                         conn.execute(
                             "UPDATE i2i_pairs SET instruction = ? WHERE id = ?",
                             (patched, pr["id"]),
@@ -280,17 +313,21 @@ def enqueue_job(
                 ph_chk = ",".join("?" for _ in ds_ids_chk)
                 asset_rows = conn.execute(
                     f"""
-                    SELECT id, caption FROM assets
+                    SELECT id, caption, description FROM assets
                     WHERE trashed = 0 AND kind = 'image' AND collection_id IN ({ph_chk})
                     """,
                     ds_ids_chk,
                 ).fetchall()
                 for ar in asset_rows:
-                    orig = str(ar["caption"] or "").strip()
+                    has_description = bool(str(ar["description"] or "").strip())
+                    orig = str(
+                        (ar["description"] if has_description else ar["caption"])
+                        or ""
+                    ).strip()
                     patched = _compose_caption(orig, raw_col_trigger, True)
                     if patched != orig:
                         conn.execute(
-                            "UPDATE assets SET caption = ? WHERE id = ?",
+                            f"UPDATE assets SET {'description' if has_description else 'caption'} = ? WHERE id = ?",
                             (patched, ar["id"]),
                         )
                         trigger_patched_count += 1

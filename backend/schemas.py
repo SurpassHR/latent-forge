@@ -18,6 +18,12 @@ class AssetPatchIn(BaseModel):
     favorite: bool | None = None
     collectionId: str | None = None
     caption: str | None = None
+    description: str | None = None
+
+
+class AssetI2iInstructionIn(BaseModel):
+    collectionId: str
+    instruction: str = ""
 
 
 class BatchAssetIdsIn(BaseModel):

@@ -8,6 +8,7 @@ interface CaptionModalProps {
   siblingAssets: MediaAsset[];
   triggerWord?: string;
   defaultMode?: CaptionMode;
+  field?: 'caption' | 'description';
   onClose: () => void;
   onSelectAsset: (id: string) => void;
   onSaveCaption: (id: string, caption: string) => Promise<void> | void;
@@ -25,6 +26,7 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
   siblingAssets,
   triggerWord,
   defaultMode = 'long',
+  field = 'caption',
   onClose,
   onSelectAsset,
   onSaveCaption,
@@ -37,24 +39,33 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
 
   useEffect(() => {
     if (!asset) return;
-    setCaptionDraft(asset.caption || '');
+    setCaptionDraft(
+      field === 'description'
+        ? asset.description || ''
+        : asset.caption || ''
+    );
     setCaptionModel(asset.captionModel || 'JoyCaption Beta One');
     setCaptionMode(defaultMode || 'long');
     setSaving(false);
-  }, [asset?.id, asset?.caption, asset?.captionModel, defaultMode]);
+  }, [asset?.id, asset?.caption, asset?.description, asset?.captionModel, defaultMode, field]);
 
   const currentIdx = asset ? siblingAssets.findIndex((a) => a.id === asset.id) : -1;
+  const assetFieldValue = asset
+    ? field === 'description'
+      ? asset.description || ''
+      : asset.caption || ''
+    : '';
 
   const switchRelative = useCallback(
     (delta: number) => {
       if (!asset || siblingAssets.length <= 1 || currentIdx === -1) return;
-      if (captionDraft !== (asset.caption || '')) {
+      if (captionDraft !== assetFieldValue) {
         void onSaveCaption(asset.id, captionDraft);
       }
       const next = siblingAssets[(currentIdx + delta + siblingAssets.length) % siblingAssets.length];
       if (next) onSelectAsset(next.id);
     },
-    [asset, captionDraft, currentIdx, onSaveCaption, onSelectAsset, siblingAssets]
+    [asset, assetFieldValue, captionDraft, currentIdx, onSaveCaption, onSelectAsset, siblingAssets]
   );
 
   const handleSaveAndClose = useCallback(async () => {
@@ -218,7 +229,9 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
                   flexWrap: 'wrap',
                 }}
               >
-                <span className="caption-modal-label">训练打标描述</span>
+                <span className="caption-modal-label">
+                  {field === 'description' ? '描述性打标' : '编辑指令'}
+                </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.48)' }}>
                     {captionDraft.length} 字符
@@ -255,7 +268,11 @@ export const CaptionModal: React.FC<CaptionModalProps> = ({
                 className="caption-modal-textarea"
                 value={captionDraft}
                 onChange={(e) => setCaptionDraft(e.target.value)}
-                placeholder="输入训练打标描述，或点击下方 AI 生成打标…"
+                placeholder={
+                  field === 'description'
+                    ? '输入描述性打标，或点击下方 AI 生成打标…'
+                    : '输入编辑指令…'
+                }
               />
             </div>
           </div>

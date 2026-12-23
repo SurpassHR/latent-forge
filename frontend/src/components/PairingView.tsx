@@ -247,7 +247,11 @@ export const PairingView: React.FC<PairingViewProps> = ({
 
   useEffect(() => {
     if (compareModal?.kind === 'existing' && existingComparePair) {
-      setModalInstruction(existingComparePair.instruction || '');
+      setModalInstruction(
+        existingComparePair.instruction ||
+          existingComparePair.endAsset.caption ||
+          ''
+      );
       setSliderPct(50);
       setFlashStart(false);
     }
@@ -289,13 +293,15 @@ export const PairingView: React.FC<PairingViewProps> = ({
     if (!activeCollectionId || busy || compareModal?.kind !== 'pending') return;
     const { startAsset, endAsset } = compareModal;
     const inst = modalInstruction.trim();
+    const defaultInst = (endAsset.caption || '').trim();
+    const pairInstruction = inst === defaultInst ? '' : inst;
     setBusy(true);
     try {
       const res = await apiClient.createPairingPair(
         activeCollectionId,
         startAsset.id,
         endAsset.id,
-        inst
+        pairInstruction
       );
       setPairingState(res);
       onPairsSynced?.(activeCollectionId, res.pairs);
@@ -311,7 +317,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
             pairId: res.createdPairId!,
             startAssetId: startAsset.id,
             endAssetId: endAsset.id,
-            instruction: inst,
+            instruction: pairInstruction,
           },
         ]);
       }
@@ -820,8 +826,17 @@ export const PairingView: React.FC<PairingViewProps> = ({
                         )}
                       </div>
                     )}
-                    <div className="pairing-pair-inst" title={pair.instruction || '未填写编辑指令'}>
-                      {pair.instruction || pair.endAsset.caption || '点击对比填写编辑指令…'}
+                    <div
+                      className="pairing-pair-inst"
+                      title={
+                        pair.instruction ||
+                        pair.endAsset.caption ||
+                        '未填写编辑指令'
+                      }
+                    >
+                      {pair.instruction ||
+                        pair.endAsset.caption ||
+                        '点击对比填写编辑指令…'}
                     </div>
                     <div className="pairing-pair-actions">
                       <button
@@ -1332,7 +1347,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                     placeholder={
                       !modalView.isPending && (isMergedActive || modalView.pair?.isInherited)
                         ? '只读视图，请前往对应源子数据集修改指令'
-                        : '输入编辑指令（留空则导出时回退到 End 图打标内容）…'
+                        : '输入编辑指令（留空则使用 End 图指令性打标）…'
                     }
                   />
                   {modalView.isPending && (

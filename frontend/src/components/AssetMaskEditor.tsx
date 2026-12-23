@@ -43,18 +43,20 @@ interface AssetMaskEditorProps {
   ) => Promise<MediaAsset | null>;
 }
 
-const TOOL_ORDER: MaskToolId[] = ['mosaic', 'blur', 'heart', 'bar'];
+const TOOL_ORDER: MaskToolId[] = ['mosaic', 'blur', 'heart', 'bar', 'eraser'];
 const TOOL_SHORTCUTS: Record<MaskToolId, string> = {
   mosaic: 'M',
   blur: 'G',
   heart: 'H',
   bar: 'R',
+  eraser: 'E',
 };
 const TOOL_ICONS: Record<MaskToolId, string> = {
   mosaic: 'grid_on',
   blur: 'blur_on',
   heart: 'favorite',
   bar: 'horizontal_rule',
+  eraser: 'ink_eraser',
 };
 
 export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
@@ -175,7 +177,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   const brushSize = toolMeta.line
     ? state.barWidth
     : toolMeta.brush
-      ? state.brushSizes[state.tool as 'mosaic' | 'blur']
+      ? state.brushSizes[state.tool as 'mosaic' | 'blur' | 'eraser']
       : 56;
   const brushMin = toolMeta.line ? BAR_WIDTH_MIN : BRUSH_SIZE_MIN;
   const brushMax = toolMeta.line ? BAR_WIDTH_MAX : BRUSH_SIZE_MAX;
@@ -677,7 +679,8 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
             <kbd>M</kbd>
             <kbd>G</kbd>
             <kbd>H</kbd>
-            <kbd>R</kbd> 打码工具
+            <kbd>R</kbd>
+            <kbd>E</kbd> 打码工具
           </span>
           <span>
             <kbd>Alt</kbd> + 滚轮 缩放画笔

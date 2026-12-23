@@ -39,18 +39,20 @@ interface MaskDeskPageProps {
   maskDeskSeed: MaskDeskSeed | null;
 }
 
-const TOOL_ORDER: MaskToolId[] = ['mosaic', 'blur', 'heart', 'bar'];
+const TOOL_ORDER: MaskToolId[] = ['mosaic', 'blur', 'heart', 'bar', 'eraser'];
 const TOOL_SHORTCUTS: Record<MaskToolId, string> = {
   mosaic: 'M',
   blur: 'G',
   heart: 'H',
   bar: 'R',
+  eraser: 'E',
 };
 const TOOL_ICONS: Record<MaskToolId, string> = {
   mosaic: 'grid_on',
   blur: 'blur_on',
   heart: 'favorite',
   bar: 'horizontal_rule',
+  eraser: 'ink_eraser',
 };
 
 function statusAlertClass(tone: MaskStatusTone): string {
@@ -188,7 +190,7 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
   const brushSize = toolMeta.line
     ? state.barWidth
     : toolMeta.brush
-      ? state.brushSizes[state.tool as 'mosaic' | 'blur']
+      ? state.brushSizes[state.tool as 'mosaic' | 'blur' | 'eraser']
       : 56;
   const brushMin = toolMeta.line ? 1 : 10;
   const brushMax = 140;
@@ -259,7 +261,9 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
     : selectedEffect
       ? '变换'
       : toolMeta.brush
-        ? '涂抹'
+        ? state.tool === 'eraser'
+          ? '擦除'
+          : '涂抹'
         : toolMeta.line
           ? '直线'
           : '拖动';
@@ -1045,7 +1049,8 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                   <kbd>M</kbd>
                   <kbd>G</kbd>
                   <kbd>H</kbd>
-                  <kbd>R</kbd> 打码工具
+                  <kbd>R</kbd>
+                  <kbd>E</kbd> 打码工具
                 </span>
                 <span>
                   <kbd>Alt</kbd> + 滚轮 缩放画笔

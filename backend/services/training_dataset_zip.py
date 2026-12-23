@@ -23,6 +23,7 @@ from ..events import event_bus
 from .dataset_service import (
     _ascii_slug,
     _compose_caption,
+    effective_pair_instruction,
     resolve_dataset_asset_rows,
     resolve_i2i_pair_rows,
 )
@@ -129,7 +130,7 @@ def _build_fizgig_dataset_zips(
                 stem = f"{count:04d}"
                 _write_image_as_hq_jpg(zf_start, s_path, stem)
                 _write_image_as_hq_jpg(zf_end, e_path, stem)
-                raw_txt = r["instruction"] or r["end_caption"] or r["end_title"] or ""
+                raw_txt = effective_pair_instruction(r)
                 txt = _compose_caption(raw_txt, trigger, prepend_trigger)
                 if not sample_instruction and txt:
                     sample_instruction = txt
@@ -147,7 +148,11 @@ def _build_fizgig_dataset_zips(
                 continue
             stem = f"{count:04d}"
             _write_image_as_hq_jpg(zf, src, stem)
-            txt = _compose_caption(r["caption"] or r["title"] or "", trigger, prepend_trigger)
+            txt = _compose_caption(
+                r["description"] or r["caption"] or r["title"] or "",
+                trigger,
+                prepend_trigger,
+            )
             zf.writestr(f"{stem}.txt", txt.encode("utf-8"))
             count += 1
     if count == 0:

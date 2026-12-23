@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import { AssetMaskEditor } from './AssetMaskEditor';
-import type { CropBox, CropPreset, EditorSubMode, MediaAsset } from '../types/flow';
+import type { AssetI2iInstruction, CaptionMode, CropBox, CropPreset, EditorSubMode, MediaAsset } from '../types/flow';
 
 function fullMediaUrl(asset: MediaAsset): string {
   const raw = asset.thumbnailUrl || '';
@@ -24,13 +24,26 @@ interface AssetEditorProps {
   onToggleFavorite: (id: string) => void;
   onDownload: (asset: MediaAsset) => void;
   onTrash: (id: string) => void;
-  onReusePrompt: (asset: MediaAsset) => void;
   onRunEdit: (prompt: string) => void;
   onUpscaleAsset: (id: string) => void;
   onApplyCrop: (id: string, box: CropBox) => void;
   onRestoreCrop: (id: string) => void;
   onOpenCropModal?: (id: string) => void;
   onOpenCaptionModal?: (id: string) => void;
+  onSaveDescription?: (id: string, description: string) => Promise<void> | void;
+  onLoadI2iInstructions?: (
+    assetId: string
+  ) => Promise<AssetI2iInstruction[]>;
+  onSaveI2iInstruction?: (
+    assetId: string,
+    collectionId: string,
+    instruction: string
+  ) => Promise<AssetI2iInstruction[] | null>;
+  onGenerateCaption?: (
+    id: string,
+    modelName: string,
+    mode: CaptionMode
+  ) => Promise<void> | void;
   onApplyAssetMask?: (
     assetId: string,
     file: File,
@@ -56,19 +69,37 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
   onToggleFavorite,
   onDownload,
   onTrash,
-  onReusePrompt,
   onRunEdit,
   onUpscaleAsset,
   onApplyCrop,
   onRestoreCrop,
   onOpenCropModal,
   onOpenCaptionModal,
+  onSaveDescription,
+  onLoadI2iInstructions,
+  onSaveI2iInstruction,
+  onGenerateCaption,
   onApplyAssetMask,
   onCreateMaskedAsset,
 }) => {
   const [title, setTitle] = useState(asset.title);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [historyVisible, setHistoryVisible] = useState(true);
+  const [descriptionDraft, setDescriptionDraft] = useState(
+    asset.description || ''
+  );
+  const [i2iInstructions, setI2iInstructions] = useState<AssetI2iInstruction[]>(
+    []
+  );
+  const [instructionDrafts, setInstructionDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [i2iLoading, setI2iLoading] = useState(false);
+  const [savingInstructionId, setSavingInstructionId] = useState<string | null>(
+    null
+  );
+  const [tagSaving, setTagSaving] = useState<'description' | 'generate' | null>(
+    null
+  );
   const [editPrompt, setEditPrompt] = useState('');
   const [cropPreset, setCropPreset] = useState<CropPreset>('free');
   const [cropRect, setCropRect] = useState<CropBox>({ x: 10, y: 10, w: 80, h: 80 });
@@ -76,6 +107,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
   const drawingRef = useRef(false);
   const currentPathRef = useRef('');
   const canvasFrameRef = useRef<HTMLDivElement>(null);
+  const activeFilmstripRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setTitle(asset.title);
@@ -83,6 +115,98 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
     if (asset.cropBox) setCropRect(asset.cropBox);
     else setCropRect({ x: 10, y: 10, w: 80, h: 80 });
   }, [asset.id, asset.title, asset.cropBox]);
+
+  useEffect(() => {
+    setDescriptionDraft(asset.description || '');
+  }, [asset.id, asset.description]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setI2iInstructions([]);
+    setInstructionDrafts({});
+    setSavingInstructionId(null);
+    if (!onLoadI2iInstructions) {
+      setI2iLoading(false);
+      return;
+    }
+    setI2iLoading(true);
+    void (async () => {
+      try {
+        const items = await onLoadI2iInstructions(asset.id);
+        if (cancelled) return;
+        setI2iInstructions(items);
+        setInstructionDrafts(
+          Object.fromEntries(
+            items.map((item) => [item.collectionId, item.instruction])
+          )
+        );
+      } finally {
+        if (!cancelled) setI2iLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [asset.id, onLoadI2iInstructions]);
+
+  const descriptionDirty = descriptionDraft !== (asset.description || '');
+
+  const saveDescriptionTag = async (): Promise<void> => {
+    if (!onSaveDescription || !descriptionDirty || tagSaving) return;
+    setTagSaving('description');
+    try {
+      await onSaveDescription(asset.id, descriptionDraft);
+    } finally {
+      setTagSaving(null);
+    }
+  };
+
+  const saveI2iInstructionTag = async (
+    item: AssetI2iInstruction
+  ): Promise<void> => {
+    if (!onSaveI2iInstruction || savingInstructionId) return;
+    const draft = instructionDrafts[item.collectionId] ?? item.instruction;
+    if (draft === item.instruction) return;
+    setSavingInstructionId(item.collectionId);
+    try {
+      const items = await onSaveI2iInstruction(
+        asset.id,
+        item.collectionId,
+        draft
+      );
+      if (items) {
+        setI2iInstructions(items);
+        setInstructionDrafts(
+          Object.fromEntries(
+            items.map((entry) => [entry.collectionId, entry.instruction])
+          )
+        );
+      }
+    } finally {
+      setSavingInstructionId(null);
+    }
+  };
+
+  const generateDescriptiveTag = async (): Promise<void> => {
+    if (!onGenerateCaption || tagSaving) return;
+    if (descriptionDirty && onSaveDescription) {
+      try {
+        await onSaveDescription(asset.id, descriptionDraft);
+      } catch {
+        // The store reports save failures via toast.
+      }
+    }
+    setTagSaving('generate');
+    try {
+      await onGenerateCaption(
+        asset.id,
+        asset.captionModel || 'JoyCaption Beta One',
+        'long'
+      );
+    } finally {
+      setTagSaving(null);
+    }
+  };
 
   useEffect(() => {
     if (!infoOpen) return;
@@ -96,15 +220,55 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [infoOpen]);
 
-  const filmstrip = allAssets.filter((a) => !a.trashed && !a.generating).slice(0, 12);
-  const ingredients = (asset.ingredientIds || [])
-    .map((id) => allAssets.find((a) => a.id === id))
-    .filter(Boolean) as MediaAsset[];
   const hasEditableMask = Boolean(
     asset.maskBaseUrl ||
       (Array.isArray(asset.maskData) && asset.maskData.length > 0)
   );
 
+  const filmstrip = useMemo(() => {
+    const sameDirectory = allAssets.filter(
+      (a) =>
+        !a.trashed &&
+        !a.generating &&
+        a.kind === 'image' &&
+        (a.collectionId ?? null) === (asset.collectionId ?? null)
+    );
+    if (sameDirectory.some((a) => a.id === asset.id)) return sameDirectory;
+    return [asset, ...sameDirectory];
+  }, [allAssets, asset]);
+  const filmstripIndex = filmstrip.findIndex((a) => a.id === asset.id);
+
+  useEffect(() => {
+    activeFilmstripRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [asset.id]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (infoOpen) return;
+      if (subMode === 'edit' && hasEditableMask) return;
+      if (filmstrip.length < 2 || filmstripIndex < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.key === 'ArrowLeft' ? -1 : 1;
+      const nextIndex = (filmstripIndex + delta + filmstrip.length) % filmstrip.length;
+      onSelectAsset(filmstrip[nextIndex].id);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [filmstrip, filmstripIndex, hasEditableMask, infoOpen, onSelectAsset, subMode]);
   const applyCropPreset = (preset: CropPreset) => {
     setCropPreset(preset);
     if (preset === '16:9') setCropRect({ x: 5, y: 26, w: 90, h: 48 });
@@ -253,10 +417,15 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
         </div>
 
         {/* Centered Filmstrip Switcher */}
-        <div className="editor-filmstrip" aria-label="项目媒体切换条">
+        <div
+          className="editor-filmstrip"
+          aria-label="项目媒体切换条"
+          title="同目录图像 · 左右方向键切换上一张 / 下一张"
+        >
           {filmstrip.map((item) => (
             <button
               key={item.id}
+              ref={item.id === asset.id ? activeFilmstripRef : undefined}
               type="button"
               className={`filmstrip-thumb ${item.id === asset.id ? 'active' : ''}`}
               onClick={() => onSelectAsset(item.id)}
@@ -297,14 +466,6 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
             onClick={() => onDownload(asset)}
           >
             <MaterialIcon name="download" size={18} />
-          </button>
-          <button
-            type="button"
-            className="editor-header-btn"
-            onClick={() => setHistoryVisible((v) => !v)}
-          >
-            <MaterialIcon name="history" size={16} />
-            <span>{historyVisible ? '隐藏历史记录' : '显示历史记录'}</span>
           </button>
           <button type="button" className="editor-primary-pill" onClick={onBack}>
             完成
@@ -649,69 +810,207 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
           )}
         </div>
 
-        {/* Right History Drawer */}
-        {historyVisible && (
-          <aside className="editor-history-drawer" aria-label="历史记录">
-            <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 500 }}>
-              历史记录
+        {/* Right Tagging Sidebar */}
+        <aside className="editor-tag-drawer" aria-label="图像打标">
+          <div className="editor-tag-head">
+            <div className="editor-tag-heading">图像打标</div>
+            <div className="editor-tag-subtitle">
+              描述性打标与指令性打标相互独立，可以同时保留。
             </div>
-            <div
-              style={{
-                borderRadius: 12,
-                overflow: 'hidden',
-                border: '1px solid rgba(255,255,255,0.16)',
-              }}
-            >
-              <img
-                src={asset.thumbnailUrl}
-                alt={asset.title}
-                style={{ width: '100%', maxHeight: 170, objectFit: 'cover', display: 'block' }}
-              />
-            </div>
+          </div>
 
-            {ingredients.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.55)' }}>参考素材</div>
-                {ingredients.map((ing) => (
+          <section className="editor-tag-section" aria-label="描述性打标">
+            <div className="editor-tag-section-head">
+              <span className="editor-tag-label">
+                <MaterialIcon
+                  name="subtitles"
+                  size={15}
+                  style={{ color: '#a8c7fa' }}
+                />
+                <span>描述性打标</span>
+              </span>
+              <span
+                className={`editor-tag-state${
+                  asset.captionStatus === 'running' || descriptionDraft.trim()
+                    ? ' is-done'
+                    : ''
+                }`}
+              >
+                {asset.captionStatus === 'running'
+                  ? '打标中…'
+                  : descriptionDraft.trim()
+                    ? '已填写'
+                    : '未填写'}
+              </span>
+            </div>
+            <p className="editor-tag-help">
+              客观描述素材画面内容，每张图像都可以填写；不会当作编辑指令使用。
+            </p>
+            <textarea
+              className="editor-tag-textarea"
+              aria-label="描述性打标"
+              value={descriptionDraft}
+              onChange={(e) => setDescriptionDraft(e.target.value)}
+              onBlur={() => void saveDescriptionTag()}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void saveDescriptionTag();
+                }
+              }}
+              placeholder="描述图像中的人物、场景、风格与细节…"
+              spellCheck={false}
+            />
+            <div className="editor-tag-foot">
+              <span className="editor-tag-count">
+                {descriptionDraft.length} 字符
+              </span>
+              <div className="editor-tag-actions">
+                {asset.kind === 'image' && onGenerateCaption && (
                   <button
-                    key={ing.id}
                     type="button"
-                    className="ingredient-chip"
-                    onClick={() => onSelectAsset(ing.id)}
+                    className="editor-tag-btn"
+                    disabled={
+                      tagSaving !== null || asset.captionStatus === 'running'
+                    }
+                    onClick={() => void generateDescriptiveTag()}
+                    title="使用打标模型生成描述性打标"
                   >
-                    <img src={ing.thumbnailUrl} alt="" />
-                    <span>{ing.title}</span>
+                    <MaterialIcon name="auto_fix_high" size={14} />
+                    <span>
+                      {tagSaving === 'generate' ||
+                      asset.captionStatus === 'running'
+                        ? '生成中…'
+                        : 'AI 生成'}
+                    </span>
                   </button>
-                ))}
+                )}
+                <button
+                  type="button"
+                  className="editor-tag-btn primary"
+                  disabled={
+                    !onSaveDescription || !descriptionDirty || tagSaving !== null
+                  }
+                  onClick={() => void saveDescriptionTag()}
+                >
+                  {tagSaving === 'description' ? '保存中…' : '保存'}
+                </button>
               </div>
-            )}
-
-            <div style={{ fontSize: 12.5, lineHeight: '18px', color: 'rgba(255,255,255,0.82)' }}>
-              {asset.prompt || '已上传的原始素材文件。'}
             </div>
+          </section>
 
-            <button
-              type="button"
-              style={{
-                height: 32,
-                borderRadius: 999,
-                background: 'rgba(255,255,255,0.1)',
-                fontSize: 12,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-              onClick={() => {
-                onReusePrompt(asset);
-                onBack();
-              }}
-            >
-              <MaterialIcon name="keyboard_return" size={15} />
-              <span>重复使用提示</span>
-            </button>
-          </aside>
-        )}
+          <section className="editor-tag-section" aria-label="指令性打标">
+            <div className="editor-tag-section-head">
+              <span className="editor-tag-label">
+                <MaterialIcon
+                  name="edit"
+                  size={15}
+                  style={{ color: '#fdd663' }}
+                />
+                <span>指令性打标</span>
+              </span>
+              <span
+                className={`editor-tag-state${
+                  i2iInstructions.some((item) =>
+                    (
+                      instructionDrafts[item.collectionId] ?? item.instruction
+                    ).trim()
+                  )
+                    ? ' is-done'
+                    : ''
+                }`}
+              >
+                {i2iLoading
+                  ? '读取中…'
+                  : i2iInstructions.length > 0
+                    ? `${i2iInstructions.length} 个数据集`
+                    : '未关联'}
+              </span>
+            </div>
+            <p className="editor-tag-help">
+              这张图像作为 End 目标图关联的 I2I 数据集；每个数据集可分别填写引导 Start 源图的编辑指令。
+            </p>
+            {i2iLoading ? (
+              <div className="editor-tag-empty">正在读取关联的 I2I 数据集…</div>
+            ) : i2iInstructions.length === 0 ? (
+              <div className="editor-tag-empty">
+                该图像尚未关联为任何 I2I 数据集的 End 目标图。
+              </div>
+            ) : (
+              i2iInstructions.map((item) => {
+                const draft =
+                  instructionDrafts[item.collectionId] ?? item.instruction;
+                const dirty = draft !== item.instruction;
+                const saving = savingInstructionId === item.collectionId;
+                return (
+                  <div
+                    key={item.collectionId}
+                    className="editor-tag-dataset"
+                    data-collection-id={item.collectionId}
+                  >
+                    <div className="editor-tag-dataset-head">
+                      <span
+                        className="editor-tag-dataset-name"
+                        title={item.collectionName}
+                      >
+                        <MaterialIcon
+                          name="hub"
+                          size={13}
+                          style={{ color: '#fdd663' }}
+                        />
+                        <span>{item.collectionName}</span>
+                      </span>
+                      <span
+                        className={`editor-tag-state${
+                          draft.trim() ? ' is-done' : ''
+                        }`}
+                      >
+                        {draft.trim() ? '已填写' : '未填写'}
+                      </span>
+                    </div>
+                    <textarea
+                      className="editor-tag-textarea editor-tag-textarea-sm"
+                      aria-label={`指令性打标 · ${item.collectionName}`}
+                      value={draft}
+                      onChange={(e) =>
+                        setInstructionDrafts((prev) => ({
+                          ...prev,
+                          [item.collectionId]: e.target.value,
+                        }))
+                      }
+                      onBlur={() => void saveI2iInstructionTag(item)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          void saveI2iInstructionTag(item);
+                        }
+                      }}
+                      placeholder="例如：去除马赛克，保留原始光影与皮肤细节…"
+                      spellCheck={false}
+                    />
+                    <div className="editor-tag-foot">
+                      <span className="editor-tag-count">{draft.length} 字符</span>
+                      <div className="editor-tag-actions">
+                        <button
+                          type="button"
+                          className="editor-tag-btn primary"
+                          disabled={
+                            !onSaveI2iInstruction ||
+                            !dirty ||
+                            savingInstructionId !== null
+                          }
+                          onClick={() => void saveI2iInstructionTag(item)}
+                        >
+                          {saving ? '保存中…' : '保存'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </section>
+        </aside>
       </div>
       )}
     </div>

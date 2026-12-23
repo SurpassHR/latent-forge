@@ -1,6 +1,6 @@
 import type { CollectionItem } from '../../types/flow';
 
-export type MaskToolId = 'mosaic' | 'blur' | 'heart' | 'bar';
+export type MaskToolId = 'mosaic' | 'blur' | 'heart' | 'bar' | 'eraser';
 export type MaskEditMode = 'brush' | 'cursor';
 export type MaskFormat = 'image/png' | 'image/jpeg';
 export type MaskEffectMode = 'brush' | 'line' | 'rect';

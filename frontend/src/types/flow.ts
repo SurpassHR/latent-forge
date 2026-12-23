@@ -424,6 +424,12 @@ export interface PrivacyDetectionSaveResult {
 export type DatasetScheme = 'anime_character' | 'real_person' | 'style' | 'scenery';
 export type CaptionMode = 'long' | 'short' | 'tags';
 
+export interface AssetI2iInstruction {
+  collectionId: string;
+  collectionName: string;
+  instruction: string;
+}
+
 export interface CropBox {
   x: number; // 0..100 percentage
   y: number;
@@ -469,6 +475,8 @@ export interface MediaAsset {
   caption?: string;
   captionStatus?: 'none' | 'running' | 'done';
   captionModel?: string;
+  /** 描述性打标：客观描述素材画面内容。 */
+  description?: string;
 
   // Annotation dataset linked-source fields (never a copied image)
   linked?: boolean;

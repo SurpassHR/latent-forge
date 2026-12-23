@@ -60,6 +60,12 @@ import {
   persistenceErrorMessage,
   type PersistedSnapshot,
 } from './storage';
+import {
+  loadMaskToolSettings,
+  saveMaskToolSettings,
+  subscribeMaskToolSettings,
+  type MaskToolSettings,
+} from './toolSettings';
 import type {
   MaskDeskSeed as LocalMaskDeskSeed,
   MaskEditMode,
@@ -146,7 +152,7 @@ export interface MaskDeskState {
   mode: MaskEditMode;
   tool: MaskToolId;
   strengths: Record<MaskToolId, number>;
-  brushSizes: { mosaic: number; blur: number };
+  brushSizes: { mosaic: number; blur: number; eraser: number };
   barWidth: number;
   heartColor: string;
   barColor: string;
@@ -415,28 +421,25 @@ export class MaskDeskController {
   private messageSeq = 0;
   private persistenceEnabled = true;
   private allowFileImport = true;
+  private unsubscribeSettings: (() => void) | null = null;
 
   constructor(host: MaskDeskHost, options: MaskDeskControllerOptions = {}) {
     this.host = host;
     this.activeWorkspaceId = host.workspaceId;
     this.persistenceEnabled = options.persistence !== false;
     this.allowFileImport = options.allowFileImport !== false;
+    const initialSettings = loadMaskToolSettings();
     this.state = {
       images: [],
       selectedId: null,
-      mode: 'brush',
-      tool: 'mosaic',
-      strengths: {
-        mosaic: TOOLS.mosaic.defaultStrength,
-        blur: TOOLS.blur.defaultStrength,
-        heart: TOOLS.heart.defaultStrength,
-        bar: TOOLS.bar.defaultStrength,
-      },
-      brushSizes: { mosaic: 56, blur: 72 },
-      barWidth: 28,
-      heartColor: '#ff0000',
-      barColor: '#000000',
-      randomColorModes: { heart: false, bar: false },
+      mode: initialSettings.mode,
+      tool: initialSettings.tool,
+      strengths: { ...initialSettings.strengths },
+      brushSizes: { ...initialSettings.brushSizes },
+      barWidth: initialSettings.barWidth,
+      heartColor: initialSettings.heartColor,
+      barColor: initialSettings.barColor,
+      randomColorModes: { ...initialSettings.randomColorModes },
       lastRandomHues: { heart: null, bar: null },
       format: 'image/png',
       hoverEffectId: null,
@@ -529,7 +532,7 @@ export class MaskDeskController {
     this.state.selectedId = null;
     this.state.hoverEffectId = null;
     this.state.selectedEffectId = null;
-    this.state.mode = 'brush';
+    this.applyToolSettings(loadMaskToolSettings());
     this.state.dragging = false;
     this.state.dragOverlay = false;
     this.state.exporting = false;
@@ -687,6 +690,19 @@ export class MaskDeskController {
       this.disposeTimer = 0;
     }
     this.ensurePersistence();
+    if (!this.unsubscribeSettings) {
+      this.unsubscribeSettings = subscribeMaskToolSettings((settings, origin) => {
+        if (origin === this || !this.started) return;
+        const modeChanged = this.state.mode !== settings.mode;
+        this.applyToolSettings(settings);
+        if (modeChanged) {
+          this.state.brushControlActive = false;
+          this.setCanvasCursor('');
+        }
+        this.renderOverlay();
+        this.emit();
+      });
+    }
     if (this.persistenceEnabled) {
       this.restoring = this.restorePersistedWorkspace();
       if (this.pendingSeed) {
@@ -698,6 +714,10 @@ export class MaskDeskController {
   }
 
   stop(): void {
+    if (this.unsubscribeSettings) {
+      this.unsubscribeSettings();
+      this.unsubscribeSettings = null;
+    }
     if (!this.started) {
       this.detachDom();
       return;
@@ -1488,6 +1508,7 @@ export class MaskDeskController {
     if (this.state.tool === 'bar') this.state.barColor = normalized;
     else this.state.heartColor = normalized;
     this.state.randomColorModes[this.state.tool as 'heart' | 'bar'] = false;
+    this.persistToolSettings();
     this.emit();
   }
 
@@ -1499,6 +1520,7 @@ export class MaskDeskController {
     if (this.getSelectedColorableEffect() || !this.supportsColorTool()) return;
     const colorTool = this.state.tool as 'heart' | 'bar';
     this.state.randomColorModes[colorTool] = !this.state.randomColorModes[colorTool];
+    this.persistToolSettings();
     this.emit();
     this.toast(
       this.state.randomColorModes[colorTool]
@@ -1528,6 +1550,7 @@ export class MaskDeskController {
     this.state.hoverEffectId = null;
     this.state.brushControlActive = false;
     this.setCanvasCursor('');
+    this.persistToolSettings();
     this.emit();
     this.renderOverlay();
     this.showSelectionHint();
@@ -1545,6 +1568,7 @@ export class MaskDeskController {
     }
     this.state.brushControlActive = false;
     this.setCanvasCursor('');
+    this.persistToolSettings();
     this.emit();
     this.renderOverlay();
     this.showSelectionHint();
@@ -1565,6 +1589,7 @@ export class MaskDeskController {
     if (!tool) return;
     const parsed = clamp(Number(value) || 0, 10, 100);
     this.state.strengths[this.state.tool] = parsed;
+    this.persistToolSettings();
     this.emit();
   }
 
@@ -1575,9 +1600,37 @@ export class MaskDeskController {
     const max = tool.line ? BAR_WIDTH_MAX : BRUSH_SIZE_MAX;
     const parsed = clamp(Number(value) || min, min, max);
     if (tool.line) this.state.barWidth = parsed;
-    else if (tool.brush) this.state.brushSizes[this.state.tool as 'mosaic' | 'blur'] = parsed;
+    else if (tool.brush) this.state.brushSizes[this.state.tool as 'mosaic' | 'blur' | 'eraser'] = parsed;
+    this.persistToolSettings();
     this.emit();
     this.renderOverlay();
+  }
+
+  private applyToolSettings(settings: MaskToolSettings): void {
+    this.state.mode = settings.mode;
+    this.state.tool = settings.tool;
+    this.state.strengths = { ...settings.strengths };
+    this.state.brushSizes = { ...settings.brushSizes };
+    this.state.barWidth = settings.barWidth;
+    this.state.heartColor = settings.heartColor;
+    this.state.barColor = settings.barColor;
+    this.state.randomColorModes = { ...settings.randomColorModes };
+  }
+
+  private persistToolSettings(): void {
+    saveMaskToolSettings(
+      {
+        mode: this.state.mode,
+        tool: this.state.tool,
+        strengths: this.state.strengths,
+        brushSizes: this.state.brushSizes,
+        barWidth: this.state.barWidth,
+        heartColor: this.state.heartColor,
+        barColor: this.state.barColor,
+        randomColorModes: this.state.randomColorModes,
+      },
+      this
+    );
   }
 
   setBrushControlActive(active: boolean): void {
@@ -1903,8 +1956,8 @@ export class MaskDeskController {
     cssY: number
   ): void {
     const tool = this.state.tool;
-    if (tool !== 'mosaic' && tool !== 'blur') return;
-    const size = this.state.brushSizes[tool];
+    if (!TOOLS[tool].brush) return;
+    const size = this.state.brushSizes[tool as 'mosaic' | 'blur' | 'eraser'];
     if (!Number.isFinite(size) || size <= 0) return;
     const radius = size / 2;
     const strokeOuter = 2.6;
@@ -2481,7 +2534,7 @@ export class MaskDeskController {
         tool: this.state.tool,
         points: [{ x: point.x, y: point.y }],
         radius:
-          this.state.brushSizes[this.state.tool as 'mosaic' | 'blur'] /
+          this.state.brushSizes[this.state.tool as 'mosaic' | 'blur' | 'eraser'] /
           2 /
           Math.max(1, this.state.view.width),
         strength: this.state.strengths[this.state.tool],
@@ -2703,7 +2756,7 @@ export class MaskDeskController {
     const max = tool.line ? BAR_WIDTH_MAX : BRUSH_SIZE_MAX;
     const current = tool.line
       ? this.state.barWidth
-      : this.state.brushSizes[this.state.tool as 'mosaic' | 'blur'];
+      : this.state.brushSizes[this.state.tool as 'mosaic' | 'blur' | 'eraser'];
     const direction = deltaY < 0 ? 1 : -1;
     const step = Math.max(1, Math.round(current * 0.1));
     const next = clamp(current + direction * step, min, max);
@@ -4018,6 +4071,7 @@ export function maskSourceTooltip(source: MaskSourceInfo | null): string {
 }
 
 export function effectStrengthText(effect: MaskEffect): string {
+  if (effect.type === 'eraser') return '橡皮擦除';
   if (effect.mode === 'brush') {
     return `画笔 · 力度 ${effect.strength}`;
   }

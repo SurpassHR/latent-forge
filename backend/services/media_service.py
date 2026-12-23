@@ -599,8 +599,8 @@ def _clone_asset_row(
                 orig_path, current_path, hr_path, thumb_path, sha256,
                 favorite, collection_id, date_group, created_at, trashed,
                 upscaled, upscale_scale, crop_box_json, crop_skipped,
-                caption, caption_status, caption_model, mask_data_json, mask_base_path
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                caption, caption_status, caption_model, description, mask_data_json, mask_base_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_id,
@@ -630,6 +630,7 @@ def _clone_asset_row(
                 r.get("caption") or "",
                 r.get("caption_status") or "none",
                 r.get("caption_model"),
+                r.get("description") or "",
                 r.get("mask_data_json") or "[]",
                 new_mask_base,
             ),

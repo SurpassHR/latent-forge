@@ -1454,7 +1454,6 @@ export function App() {
             }
             store.trashAssets([id]);
           }}
-          onReusePrompt={store.reusePromptFromAsset}
           onRunEdit={(prompt) => {
             if (isActiveMergedReadOnly) {
               blockMergedMutation('生成内容');
@@ -1497,16 +1496,20 @@ export function App() {
             }
             setCaptionModalAssetId(id);
           }}
+          onSaveDescription={store.updateAssetDescription}
+          onLoadI2iInstructions={store.loadAssetI2iInstructions}
+          onSaveI2iInstruction={store.saveAssetI2iInstruction}
+          onGenerateCaption={async (id, modelName, mode) => {
+            await store.captionAssets([id], modelName, mode);
+          }}
           onApplyAssetMask={(id, file, maskData, maskBase) => {
-            if (isActiveMergedReadOnly) {
-              blockMergedMutation('打码');
-              return Promise.resolve(null);
-            }
+            // Merged datasets may edit the mask of existing images in place,
+            // but still cannot add or remove images.
             return store.applyAssetMask(id, file, maskData, maskBase);
           }}
           onCreateMaskedAsset={(collectionId, file, maskData, maskBase) => {
             if (isActiveMergedReadOnly) {
-              blockMergedMutation('打码');
+              store.showToast('合并数据集不能新增或删除图像，仅可修改现有图像的打码');
               return Promise.resolve(null);
             }
             return store.createMaskedAsset(collectionId, file, maskData, maskBase);
@@ -1846,9 +1849,18 @@ export function App() {
         siblingAssets={cropSiblingAssets}
         triggerWord={captionCollection?.triggerWord || ''}
         defaultMode={captionCollection?.captionMode || 'long'}
+        field={
+          captionCollection?.datasetType === 'i2i_val'
+            ? 'caption'
+            : 'description'
+        }
         onClose={() => setCaptionModalAssetId(null)}
         onSelectAsset={(id) => setCaptionModalAssetId(id)}
-        onSaveCaption={store.updateAssetCaption}
+        onSaveCaption={(id, value) =>
+          captionCollection?.datasetType === 'i2i_val'
+            ? store.updateAssetCaption(id, value)
+            : store.updateAssetDescription(id, value)
+        }
         onGenerateCaption={async (id, modelName, mode) => {
           await store.captionAssets([id], modelName, mode);
         }}

@@ -326,6 +326,7 @@ def init_db(*, force: bool = False) -> None:
                     caption TEXT NOT NULL DEFAULT '',
                     caption_status TEXT NOT NULL DEFAULT 'none',
                     caption_model TEXT,
+                    description TEXT NOT NULL DEFAULT '',
                     mask_data_json TEXT NOT NULL DEFAULT '[]',
                     mask_base_path TEXT
                 );
@@ -430,6 +431,19 @@ def init_db(*, force: bool = False) -> None:
                 CREATE INDEX IF NOT EXISTS idx_i2i_pairs_collection_end
                     ON i2i_pairs(collection_id, end_asset_id);
 
+                CREATE TABLE IF NOT EXISTS i2i_end_instructions (
+                    collection_id TEXT NOT NULL,
+                    asset_id TEXT NOT NULL,
+                    instruction TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (collection_id, asset_id),
+                    FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+                    FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_i2i_end_instructions_asset
+                    ON i2i_end_instructions(asset_id);
+
                 CREATE TABLE IF NOT EXISTS kv_store (
                     key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL
@@ -533,6 +547,10 @@ def init_db(*, force: bool = False) -> None:
                 )
             if "mask_base_path" not in asset_cols:
                 conn.execute("ALTER TABLE assets ADD COLUMN mask_base_path TEXT")
+            if "description" not in asset_cols:
+                conn.execute(
+                    "ALTER TABLE assets ADD COLUMN description TEXT NOT NULL DEFAULT ''"
+                )
             col_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(collections)").fetchall()
@@ -1103,6 +1121,7 @@ def serialize_asset(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "caption": r.get("caption") or "",
         "captionStatus": r.get("caption_status") or "none",
         "captionModel": r.get("caption_model"),
+        "description": r.get("description") or "",
         "maskData": mask_data,
         "maskBaseUrl": (
             f"/media/{r['id']}/mask-base?v={ver}{scope}"

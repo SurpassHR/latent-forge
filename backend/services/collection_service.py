@@ -188,6 +188,7 @@ def _prepare_asset_row(
             "caption": row.get("caption") or "",
             "caption_status": row.get("caption_status") or "none",
             "caption_model": row.get("caption_model"),
+            "description": row.get("description") or "",
             "mask_data_json": row.get("mask_data_json") or "[]",
             "mask_base_path": new_mask_base,
         }
@@ -208,14 +209,14 @@ def _insert_prepared_asset(
             orig_path, current_path, hr_path, thumb_path, sha256,
             favorite, collection_id, date_group, created_at, trashed, trashed_at,
             upscaled, upscale_scale, crop_box_json, crop_skipped,
-            caption, caption_status, caption_model,
+            caption, caption_status, caption_model, description,
             mask_data_json, mask_base_path
         ) VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
-            ?, ?, ?,
+            ?, ?, ?, ?,
             ?, ?
         )
         """,
@@ -251,6 +252,7 @@ def _insert_prepared_asset(
             row.get("caption") or "",
             row.get("caption_status") or "none",
             row.get("caption_model"),
+            row.get("description") or "",
             row.get("mask_data_json") or "[]",
             row.get("mask_base_path"),
         ),

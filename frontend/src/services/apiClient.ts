@@ -9,6 +9,7 @@ import type {
   AnnotationPatchInput,
   AnnotationRecord,
   AppSettings,
+  AssetI2iInstruction,
   CaptionMode,
   ColabAcceleratorOption,
   CollectionItem,
@@ -291,12 +292,28 @@ export const apiClient = {
     }),
   patchAsset: (
     id: string,
-    patch: { title?: string; favorite?: boolean; collectionId?: string | null; caption?: string }
+    patch: { title?: string; favorite?: boolean; collectionId?: string | null; caption?: string; description?: string }
   ) =>
     req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  getAssetI2iInstructions: (id: string) =>
+    req<{ items: AssetI2iInstruction[] }>(
+      `/api/assets/${encodeURIComponent(id)}/i2i-instructions`
+    ),
+  updateAssetI2iInstruction: (
+    id: string,
+    collectionId: string,
+    instruction: string
+  ) =>
+    req<{ items: AssetI2iInstruction[] }>(
+      `/api/assets/${encodeURIComponent(id)}/i2i-instructions`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ collectionId, instruction }),
+      }
+    ),
   duplicateAsset: (id: string) =>
     req<MediaAsset>(`/api/assets/${encodeURIComponent(id)}/duplicate`, { method: 'POST' }),
   moveAssets: (assetIds: string[], collectionId: string | null) =>

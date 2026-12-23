@@ -630,7 +630,7 @@ def caption_assets(
             conn.execute(
                 """
                 UPDATE assets
-                SET caption = ?, caption_status = 'done', caption_model = ?
+                SET description = ?, caption_status = 'done', caption_model = ?
                 WHERE id = ?
                 """,
                 (caption_text, resolved_model, aid),

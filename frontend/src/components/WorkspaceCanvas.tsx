@@ -1359,7 +1359,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
                   {asset.prompt && <div className="batch-prompt-text">{asset.prompt}</div>}
 
-                  {asset.caption && (
+                  {asset.description && (
                     <div
                       style={{
                         padding: '8px 10px',
@@ -1372,9 +1372,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       }}
                     >
                       <span style={{ color: '#a8c7fa', fontWeight: 600, marginRight: 6 }}>
-                        打标 · {asset.captionModel || 'JoyCaption'}:
+                        描述性打标 · {asset.captionModel || 'JoyCaption'}:
                       </span>
-                      {asset.caption}
+                      {asset.description}
                     </div>
                   )}
 

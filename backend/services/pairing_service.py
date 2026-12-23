@@ -10,6 +10,7 @@ import uuid
 from ..db import (
     assert_not_merged_collection,
     fetch_collection_source_ids,
+    fetch_collection_sources_map,
     get_conn,
     serialize_asset,
     serialize_collection,
@@ -199,6 +200,11 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
         if not s_row or not e_row:
             continue
         diff = _ratio_diff_pct(dict(s_row), dict(e_row))
+        effective_instruction = (
+            pr.get("dataset_instruction", "")
+            if pr.get("dataset_instruction_set")
+            else (pr["instruction"] or "")
+        )
         pairs.append(
             {
                 "id": pr["pair_id"],
@@ -206,7 +212,7 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
                 "pairIndex": int(pr["display_index"]),
                 "startAsset": serialize_asset(s_row),
                 "endAsset": serialize_asset(e_row),
-                "instruction": pr["instruction"] or "",
+                "instruction": effective_instruction or "",
                 "ratioDiffPct": round(diff, 2),
                 "ratioCompatible": diff <= ASPECT_TOLERANCE * 100.0,
                 "createdAt": int(pr["pair_created_at"]),
@@ -484,16 +490,28 @@ def update_pair(collection_id: str, pair_id: str, instruction: str) -> dict[str,
     with get_conn() as conn:
         assert_not_merged_collection(conn, collection_id)
         row = conn.execute(
-            "SELECT id FROM i2i_pairs WHERE id = ? AND collection_id = ?",
+            "SELECT id, end_asset_id FROM i2i_pairs WHERE id = ? AND collection_id = ?",
             (pair_id, collection_id),
         ).fetchone()
         if not row:
             raise KeyError(f"Pair not found: {pair_id}")
+        clean_instruction = str(instruction or "").strip()
+        now_ms = int(time.time() * 1000)
         conn.execute(
             "UPDATE i2i_pairs SET instruction = ? WHERE id = ? AND collection_id = ?",
-            (str(instruction or "").strip(), pair_id, collection_id),
+            (clean_instruction, pair_id, collection_id),
         )
-        touch_collections_updated_at(conn, [collection_id])
+        conn.execute(
+            """
+            INSERT INTO i2i_end_instructions (collection_id, asset_id, instruction, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(collection_id, asset_id) DO UPDATE SET
+                instruction = excluded.instruction,
+                updated_at = excluded.updated_at
+            """,
+            (collection_id, str(row["end_asset_id"]), clean_instruction, now_ms),
+        )
+        touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
 
@@ -716,3 +734,107 @@ def paste_pairs(collection_id: str, pairs: list[dict[str, Any]]) -> dict[str, An
         "createdAssets": created_assets,
         "pairRefs": pair_refs,
     }
+
+
+def _list_asset_i2i_associations(
+    conn, asset_id: str
+) -> list[dict[str, Any]]:
+    asset = conn.execute(
+        "SELECT id, collection_id FROM assets WHERE id = ? AND trashed = 0",
+        (asset_id,),
+    ).fetchone()
+    if not asset:
+        raise KeyError(f"Asset not found: {asset_id}")
+    asset_col_id = str(asset["collection_id"] or "")
+    all_cols = conn.execute(
+        "SELECT id, name, dataset_type, trashed, created_at FROM collections"
+    ).fetchall()
+    col_by_id = {str(r["id"]): dict(r) for r in all_cols}
+    i2i_cols = [
+        r
+        for r in all_cols
+        if not r["trashed"] and (r["dataset_type"] or "") == "i2i"
+    ]
+    sources_map = fetch_collection_sources_map(conn)
+    own_end_pool_ids = {
+        str(r["collection_id"])
+        for r in conn.execute(
+            "SELECT collection_id FROM i2i_pool_items WHERE asset_id = ? AND side = 'end'",
+            (asset_id,),
+        ).fetchall()
+    }
+    own_tags = {
+        str(r["collection_id"]): str(r["instruction"] or "")
+        for r in conn.execute(
+            "SELECT collection_id, instruction FROM i2i_end_instructions WHERE asset_id = ?",
+            (asset_id,),
+        ).fetchall()
+    }
+    items: list[dict[str, Any]] = []
+    for col in sorted(
+        i2i_cols, key=lambda r: (int(r["created_at"] or 0), str(r["id"]))
+    ):
+        cid = str(col["id"])
+        source_ids = sources_map.get(cid, [])
+        is_paired_pool = len(source_ids) == 2 and all(
+            sid in col_by_id
+            and (col_by_id[sid].get("dataset_type") or "normal") == "normal"
+            for sid in source_ids
+        )
+        pool_end = (
+            asset_col_id == source_ids[1]
+            if is_paired_pool
+            else cid in own_end_pool_ids
+        )
+        pairs = dataset_service.resolve_i2i_pair_rows(conn, cid)
+        end_pairs = [
+            p for p in pairs if str(p["end_asset_id"]) == asset_id
+        ]
+        if not end_pairs and not pool_end:
+            continue
+        if cid in own_tags:
+            instruction = own_tags[cid]
+        else:
+            instruction = ""
+            for pair in end_pairs:
+                candidate = str(pair.get("instruction") or "")
+                if candidate.strip():
+                    instruction = candidate
+                    break
+        items.append(
+            {
+                "collectionId": cid,
+                "collectionName": str(col["name"] or ""),
+                "instruction": instruction,
+            }
+        )
+    return items
+
+
+def list_asset_i2i_instructions(asset_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        return {"items": _list_asset_i2i_associations(conn, asset_id)}
+
+
+def update_asset_i2i_instruction(
+    asset_id: str, collection_id: str, instruction: str
+) -> dict[str, Any]:
+    clean = str(instruction or "")
+    now_ms = int(time.time() * 1000)
+    with get_conn() as conn:
+        items = _list_asset_i2i_associations(conn, asset_id)
+        if not any(item["collectionId"] == collection_id for item in items):
+            raise ValueError("该图像不是该 I2I 数据集的 End 目标图")
+        conn.execute(
+            """
+            INSERT INTO i2i_end_instructions (collection_id, asset_id, instruction, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(collection_id, asset_id) DO UPDATE SET
+                instruction = excluded.instruction,
+                updated_at = excluded.updated_at
+            """,
+            (collection_id, asset_id, clean, now_ms),
+        )
+        touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
+        updated_items = _list_asset_i2i_associations(conn, asset_id)
+    return {"items": updated_items, "collectionId": collection_id}

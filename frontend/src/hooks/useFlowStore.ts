@@ -16,6 +16,7 @@ import {
   type AnnotationDatasetDetail,
   type AnnotationDatasetSummary,
   type AppSettings,
+  type AssetI2iInstruction,
   type CaptionMode,
   type CollectionItem,
   type CollectionSortConfig,
@@ -1656,7 +1657,21 @@ export function useFlowStore() {
   const navigateBack = useCallback(() => {
     const history = S.navHistory;
     if (history.length > 1) {
-      const nextHistory = history.slice(0, -1);
+      let targetIndex = history.length - 2;
+      if (route === 'edit') {
+        // Browsing images inside the viewer pushes edit positions; back exits
+        // the viewer to the page before browsing instead of walking images.
+        while (targetIndex > 0 && history[targetIndex].route === 'edit') {
+          targetIndex -= 1;
+        }
+        if (history[targetIndex].route === 'edit') {
+          setField('navHistory', []);
+          setRoute('library');
+          setActiveCollectionId(null);
+          return;
+        }
+      }
+      const nextHistory = history.slice(0, targetIndex + 1);
       const target = nextHistory[nextHistory.length - 1];
       setField('navHistory', nextHistory);
       applyNavPosition(target);
@@ -2766,7 +2781,7 @@ export function useFlowStore() {
           setAssets((prev) =>
             prev.map((a) =>
               targets.includes(a.id)
-                ? { ...a, captionStatus: a.caption ? 'done' : 'none' }
+                ? { ...a, captionStatus: a.description ? 'done' : 'none' }
                 : a
             )
           );
@@ -2782,7 +2797,7 @@ export function useFlowStore() {
       } catch (err) {
         setAssets((prev) =>
           prev.map((a) =>
-            targets.includes(a.id) ? { ...a, captionStatus: a.caption ? 'done' : 'none' } : a
+            targets.includes(a.id) ? { ...a, captionStatus: a.description ? 'done' : 'none' } : a
           )
         );
         showToast(`打标失败：${err instanceof Error ? err.message : String(err)}`);
@@ -2796,9 +2811,59 @@ export function useFlowStore() {
       try {
         const upd = await apiClient.patchAsset(assetId, { caption });
         setAssets((prev) => upsertById(prev, upd));
-        showToast('已保存打标描述');
+        showToast('已保存打标内容');
       } catch (err) {
         showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const updateAssetDescription = useCallback(
+    async (assetId: string, description: string) => {
+      try {
+        const upd = await apiClient.patchAsset(assetId, { description });
+        setAssets((prev) => upsertById(prev, upd));
+        showToast('已保存描述性打标');
+      } catch (err) {
+        showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const loadAssetI2iInstructions = useCallback(
+    async (assetId: string): Promise<AssetI2iInstruction[]> => {
+      try {
+        const res = await apiClient.getAssetI2iInstructions(assetId);
+        return res.items;
+      } catch (err) {
+        showToast(
+          `读取指令性打标失败：${err instanceof Error ? err.message : String(err)}`
+        );
+        return [];
+      }
+    },
+    [showToast]
+  );
+
+  const saveAssetI2iInstruction = useCallback(
+    async (
+      assetId: string,
+      collectionId: string,
+      instruction: string
+    ): Promise<AssetI2iInstruction[] | null> => {
+      try {
+        const res = await apiClient.updateAssetI2iInstruction(
+          assetId,
+          collectionId,
+          instruction
+        );
+        showToast('已保存指令性打标');
+        return res.items;
+      } catch (err) {
+        showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
       }
     },
     [showToast]
@@ -3581,6 +3646,9 @@ export function useFlowStore() {
     dismissUpscaleJob,
     captionAssets,
     updateAssetCaption,
+    updateAssetDescription,
+    loadAssetI2iInstructions,
+    saveAssetI2iInstruction,
     applyAssetCrop,
     applyAssetMask,
     createMaskedAsset,

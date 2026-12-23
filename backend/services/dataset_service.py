@@ -381,6 +381,26 @@ def resolve_i2i_pair_rows(
         )
     )
 
+    end_ids = {str(r["end_asset_id"]) for r in raw_rows}
+    context_ids = set(ordered_ids) | {
+        str(r["owner_collection_id"]) for r in raw_rows
+    }
+    end_tags: dict[tuple[str, str], str] = {}
+    if end_ids and context_ids:
+        end_ph = ",".join("?" for _ in end_ids)
+        ctx_ph = ",".join("?" for _ in context_ids)
+        for tag_row in conn.execute(
+            f"""
+            SELECT collection_id, asset_id, instruction
+            FROM i2i_end_instructions
+            WHERE asset_id IN ({end_ph}) AND collection_id IN ({ctx_ph})
+            """,
+            [*end_ids, *context_ids],
+        ).fetchall():
+            end_tags[(str(tag_row["collection_id"]), str(tag_row["asset_id"]))] = str(
+                tag_row["instruction"] or ""
+            )
+
     out: list[dict[str, Any]] = []
     should_dedup = (len(ordered_ids) > 1) if deduplicate is None else deduplicate
     seen_id_pairs: set[tuple[str, str]] = set()
@@ -400,6 +420,13 @@ def resolve_i2i_pair_rows(
                 seen_sha_pairs.add((s_sha, e_sha))
         owner_id = str(r["owner_collection_id"])
         display_idx = len(out) + 1
+        own_tag = (collection_id, eid)
+        if own_tag in end_tags:
+            dataset_instruction = end_tags[own_tag]
+            dataset_instruction_set = True
+        else:
+            dataset_instruction = ""
+            dataset_instruction_set = False
         out.append(
             {
                 "pair_id": str(r["pair_id"]),
@@ -414,12 +441,24 @@ def resolve_i2i_pair_rows(
                 "start_path": str(r["start_path"]),
                 "end_path": str(r["end_path"]),
                 "instruction": str(r["instruction"] or ""),
+                "dataset_instruction": dataset_instruction,
+                "dataset_instruction_set": dataset_instruction_set,
                 "end_caption": str(r["end_caption"] or ""),
                 "end_title": str(r["end_title"] or ""),
                 "pair_created_at": int(r["pair_created_at"]),
             }
         )
     return out
+
+
+def effective_pair_instruction(pair: dict[str, Any]) -> str:
+    if pair.get("dataset_instruction_set"):
+        raw = str(pair.get("dataset_instruction") or "").strip()
+    else:
+        raw = str(pair.get("instruction") or "").strip()
+    if raw:
+        return raw
+    return str(pair.get("end_caption") or pair.get("end_title") or "").strip()
 
 
 def _ascii_slug(name: str) -> str:
@@ -551,9 +590,7 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
                     _write_archive_entry(
                         zf, f"end/{stem}{end_ext}", end_src.read_bytes(), manifest_entries
                     )
-                    raw_text = (
-                        pair["instruction"] or pair["end_caption"] or pair["end_title"] or ""
-                    )
+                    raw_text = effective_pair_instruction(pair)
                     txt_content = _compose_caption(raw_text, trigger, prepend_trigger)
                     _write_archive_entry(
                         zf,
@@ -575,7 +612,10 @@ def export_collection_zip(collection_id: str, *, prepend_trigger: bool = True) -
                         zf, f"{stem}{ext}", src.read_bytes(), manifest_entries
                     )
                     txt_content = _compose_caption(
-                        asset["caption"] or asset["title"] or "",
+                        asset["description"]
+                        or asset["caption"]
+                        or asset["title"]
+                        or "",
                         trigger,
                         prepend_trigger,
                     )

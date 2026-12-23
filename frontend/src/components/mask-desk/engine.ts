@@ -56,6 +56,15 @@ export const TOOLS: Record<MaskToolId, ToolMeta> = {
     showStrength: false,
     line: true,
   },
+  eraser: {
+    name: '橡皮',
+    color: '#f4f6f3',
+    defaultStrength: 100,
+    strengthLabel: '擦除强度',
+    action: '按住擦除已有打码',
+    showStrength: false,
+    brush: true,
+  },
 };
 
 export const HEART_PALETTE = [
@@ -79,6 +88,8 @@ export const TOOL_KEYS: Record<string, MaskToolId> = {
   3: 'heart',
   r: 'bar',
   4: 'bar',
+  e: 'eraser',
+  5: 'eraser',
 };
 
 /** Photoshop-style mode shortcuts: B = brush, V = move/cursor. */
@@ -225,7 +236,9 @@ export function isColorableEffect(effect: MaskEffect | null | undefined): boolea
 export function isBrushEffect(effect: MaskEffect | null | undefined): boolean {
   return Boolean(
     effect &&
-      (effect.type === 'mosaic' || effect.type === 'blur') &&
+      (effect.type === 'mosaic' ||
+        effect.type === 'blur' ||
+        effect.type === 'eraser') &&
       effect.mode === 'brush' &&
       Array.isArray(effect.points) &&
       effect.points.length > 0
@@ -1261,7 +1274,19 @@ export function renderBrushEffect(
   const sourceWidth = (width / view.width) * item.width;
   const sourceHeight = (height / view.height) * item.height;
 
-  if (effect.type === 'mosaic') {
+  if (effect.type === 'eraser') {
+    layerCtx.drawImage(
+      item.img,
+      sourceX,
+      sourceY,
+      sourceWidth,
+      sourceHeight,
+      0,
+      0,
+      width,
+      height
+    );
+  } else if (effect.type === 'mosaic') {
     const block = Math.max(
       2,
       Math.min(view.width, view.height) *

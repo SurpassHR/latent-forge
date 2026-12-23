@@ -24,6 +24,7 @@ from ..db import (
 )
 from ..events import event_bus
 from ..schemas import (
+    AssetI2iInstructionIn,
     AssetPatchIn,
     BatchAssetIdsIn,
     CropBoxIn,
@@ -31,7 +32,7 @@ from ..schemas import (
     PromptGenerateIn,
 )
 from ..schemas import PermanentDeleteIn
-from ..services import media_service
+from ..services import media_service, pairing_service
 
 router = APIRouter(tags=["assets"])
 
@@ -340,6 +341,10 @@ def patch_asset(asset_id: str, body: AssetPatchIn) -> dict[str, Any]:
         cap = payload["caption"] or ""
         sets.extend(["caption = ?", "caption_status = ?", "caption_model = COALESCE(caption_model, '人工编辑')"])
         params.extend([cap, "done" if cap.strip() else "none"])
+    if "description" in payload:
+        desc = payload["description"] or ""
+        sets.extend(["description = ?", "caption_status = ?", "caption_model = COALESCE(caption_model, '人工编辑')"])
+        params.extend([desc, "done" if desc.strip() else "none"])
 
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
@@ -355,11 +360,33 @@ def patch_asset(asset_id: str, body: AssetPatchIn) -> dict[str, Any]:
             params.append(asset_id)
             conn.execute(f"UPDATE assets SET {', '.join(sets)} WHERE id = ?", params)
         upd = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
-        if any(k in payload for k in ("title", "collectionId", "caption")):
+        if any(k in payload for k in ("title", "collectionId", "caption", "description")):
             touch_collections_updated_at(conn, [row["collection_id"], upd["collection_id"]])
     serialized = serialize_asset(upd)
     event_bus.publish("asset.updated", {"asset": serialized})
     return serialized
+
+
+@router.get("/api/assets/{asset_id}/i2i-instructions")
+def get_asset_i2i_instructions(asset_id: str) -> dict[str, Any]:
+    try:
+        return pairing_service.list_asset_i2i_instructions(asset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.patch("/api/assets/{asset_id}/i2i-instructions")
+def update_asset_i2i_instruction(
+    asset_id: str, body: AssetI2iInstructionIn
+) -> dict[str, Any]:
+    try:
+        return pairing_service.update_asset_i2i_instruction(
+            asset_id, body.collectionId, body.instruction
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/api/assets/{asset_id}/mask")

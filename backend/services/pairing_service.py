@@ -781,6 +781,9 @@ def _list_asset_i2i_associations(
             and (col_by_id[sid].get("dataset_type") or "normal") == "normal"
             for sid in source_ids
         )
+        # 动态关联/合并的 I2I 数据集只继承子数据集配对，不持有自己的打标数据。
+        if source_ids and not is_paired_pool:
+            continue
         pool_end = (
             asset_col_id == source_ids[1]
             if is_paired_pool

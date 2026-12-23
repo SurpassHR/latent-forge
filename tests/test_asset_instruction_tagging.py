@@ -182,7 +182,7 @@ def test_dataset_instruction_drives_pairing_export_and_clears_to_caption(
     assert items[0]["instruction"] == "pair override"
 
 
-def test_merged_i2i_lists_each_dataset_with_independent_instruction(
+def test_merged_i2i_is_hidden_and_inherits_source_instruction(
     client: TestClient,
 ):
     src = client.post(
@@ -215,28 +215,25 @@ def test_merged_i2i_lists_each_dataset_with_independent_instruction(
     items = _end_associations(client, end["id"])
     assert {i["collectionId"]: i["collectionName"] for i in items} == {
         src["id"]: "src_i2i",
-        merged_id: "merged_i2i",
     }
 
     _save_instruction(client, end["id"], src["id"], "source instruction")
     assert {i["collectionId"]: i["instruction"] for i in _end_associations(client, end["id"])} == {
         src["id"]: "source instruction",
-        merged_id: "",
     }
     assert _export_end_texts(client, src["id"]) == ["source instruction"]
-    assert _export_end_texts(client, merged_id) == ["end caption"]
+    assert _export_end_texts(client, merged_id) == ["source instruction"]
 
-    _save_instruction(client, end["id"], merged_id, "merged instruction")
-    assert {i["collectionId"]: i["instruction"] for i in _end_associations(client, end["id"])} == {
-        src["id"]: "source instruction",
-        merged_id: "merged instruction",
-    }
-    assert _export_end_texts(client, src["id"]) == ["source instruction"]
-    assert _export_end_texts(client, merged_id) == ["merged instruction"]
+    merged_save = client.patch(
+        f"/api/assets/{end['id']}/i2i-instructions",
+        json={"collectionId": merged_id, "instruction": "merged instruction"},
+    )
+    assert merged_save.status_code == 400
+    assert _export_end_texts(client, merged_id) == ["source instruction"]
 
-    _save_instruction(client, end["id"], merged_id, "")
+    _save_instruction(client, end["id"], src["id"], "")
     assert _export_end_texts(client, merged_id) == ["end caption"]
-    assert _export_end_texts(client, src["id"]) == ["source instruction"]
+    assert _export_end_texts(client, src["id"]) == ["end caption"]
 
 
 def test_description_tagging_is_separate_from_caption_and_used_for_t2i_export(

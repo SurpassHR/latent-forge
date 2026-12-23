@@ -421,8 +421,12 @@ def resolve_i2i_pair_rows(
         owner_id = str(r["owner_collection_id"])
         display_idx = len(out) + 1
         own_tag = (collection_id, eid)
+        owner_tag = (owner_id, eid)
         if own_tag in end_tags:
             dataset_instruction = end_tags[own_tag]
+            dataset_instruction_set = True
+        elif owner_id != collection_id and owner_tag in end_tags:
+            dataset_instruction = end_tags[owner_tag]
             dataset_instruction_set = True
         else:
             dataset_instruction = ""

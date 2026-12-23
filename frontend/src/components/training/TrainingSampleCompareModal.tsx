@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { PairCompareModal } from '../PairCompareModal';
 import {
   toFullRefMediaUrl,
@@ -68,8 +69,9 @@ export const TrainingSampleCompareModal: React.FC<TrainingSampleCompareModalProp
   );
   const totalSamples = sampleCompare.samples.length;
 
-  return (
+  return createPortal(
     <PairCompareModal
+      backdropClassName="flow-modal-backdrop--stacked"
       title={`采样对比与指令 · ${sampleCompare.title} · Epoch ${activeSample.epoch}`}
       subtitle={
         singleImageOnly
@@ -136,6 +138,7 @@ export const TrainingSampleCompareModal: React.FC<TrainingSampleCompareModalProp
           onToast('当前环境不支持剪贴板写入');
         }
       }}
-    />
+    />,
+    document.body
   );
 };

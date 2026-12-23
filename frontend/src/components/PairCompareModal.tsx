@@ -23,6 +23,7 @@ function computeRatioDiffPct(startAsset: MediaAsset, endAsset: MediaAsset): numb
 
 export interface PairCompareModalProps {
   isPending?: boolean;
+  backdropClassName?: string;
   pairNumber?: string;
   title?: string;
   subtitle?: string;
@@ -50,6 +51,7 @@ export interface PairCompareModalProps {
 
 export const PairCompareModal: React.FC<PairCompareModalProps> = ({
   isPending = false,
+  backdropClassName = '',
   pairNumber = '',
   title,
   subtitle,
@@ -155,7 +157,10 @@ export const PairCompareModal: React.FC<PairCompareModalProps> = ({
   const resolvedDiffPct = ratioDiffPct ?? computeRatioDiffPct(startAsset, endAsset);
 
   return (
-    <div className="flow-modal-backdrop" onClick={onClose}>
+    <div
+      className={`flow-modal-backdrop${backdropClassName ? ` ${backdropClassName}` : ''}`}
+      onClick={onClose}
+    >
       <div
         className="flow-modal-card pairing-compare-modal"
         onClick={(e) => e.stopPropagation()}

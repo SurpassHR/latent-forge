@@ -271,3 +271,9 @@ Closes #...
 - 无回滚方案地改数据格式、归档路径、训练队列或配置结构；
 - 用 force-push 改写已经 review 的分支而不说明原因；
 - 把生成式大段总结当 PR 描述，缺少影响面、验证和风险。
+
+## 10. 训练状态查询
+
+- 汇报训练任务执行状态时，只通过 `latent-forge_ldp` MCP 工具获取数据（如 `studio_train_queue`、`studio_status`、`studio_servers_list`）。
+- 禁止用本地 `sqlite3` 查询 `data/train_queue.sqlite3`，也禁止用 shell/Python 脚本解析 MCP 返回文件或本地状态文件来拼凑训练状态。
+- 若 MCP 返回内容较长，直接在回复中提炼关键字段汇报，不依赖额外脚本。

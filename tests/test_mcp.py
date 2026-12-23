@@ -649,6 +649,7 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
         "studio_server_power",
         "studio_server_delete",
         "studio_train_queue",
+        "studio_train_job",
         "studio_train_enqueue",
         "studio_train_continue",
         "studio_train_control",
@@ -1297,6 +1298,81 @@ def test_studio_training_queue_flow(studio_server, tmp_path):
         "action": "delete",
     })
     assert deleted == {"deleted": job["id"]}
+
+
+def test_studio_training_job_detail_and_template_clone(studio_server, tmp_path):
+    studio_server.connect()
+    img = tmp_path / "clone_sample.png"
+    Image.new("RGB", (256, 256), (30, 120, 90)).save(img)
+    col = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_clone_set",
+        "dataset_type": "t2i",
+    })
+    studio_server.call_ok("studio_upload_assets", {
+        "files": [str(img)],
+        "collection_id": col["id"],
+    })
+    servers = studio_server.call_ok("studio_servers_list", {"kind": "fizgig"})["servers"]
+    offline = next(s for s in servers if s["status"] == "offline")
+    tmpl = studio_server.call_ok("studio_train_enqueue", {
+        "dataset_id": col["id"],
+        "server_id": offline["id"],
+        "family": "krea2",
+        "lora_name": "mcp_clone_v1",
+        "target_lora": "mcp_clone",
+        "rank": 32,
+        "epochs": 9,
+        "megapixels": "0.5",
+        "preset": "custom-preset",
+        "overrides": {"LEARNING_RATE": 0.0001},
+        "sample_prompts": ["p1"],
+        "sample_every_n_epochs": 0,
+        "sample_max_outputs": 3,
+        "shutdown_after_train": False,
+    })
+    assert tmpl["loraName"] == "mcp_clone_v1"
+    assert tmpl["targetLora"] == "mcp_clone"
+    assert tmpl["family"] == "krea2"
+    assert tmpl["rank"] == 32 and tmpl["epochs"] == 9
+
+    detail = studio_server.call_ok("studio_train_job", {
+        "dataset_name": "mcp_clone_set",
+    })
+    job = detail["job"]
+    assert job["id"] == tmpl["id"]
+    assert job["sampleConfig"]["preset"] == "custom-preset"
+    assert job["sampleConfig"]["overrides"]["LEARNING_RATE"] == 0.0001
+
+    img2 = tmp_path / "clone_sample2.png"
+    Image.new("RGB", (256, 256), (200, 80, 40)).save(img2)
+    col2 = studio_server.call_ok("studio_create_collection", {
+        "name": "mcp_clone_target",
+        "dataset_type": "t2i",
+    })
+    studio_server.call_ok("studio_upload_assets", {
+        "files": [str(img2)],
+        "collection_id": col2["id"],
+    })
+    cloned = studio_server.call_ok("studio_train_enqueue", {
+        "dataset_id": col2["id"],
+        "template_job_id": tmpl["id"],
+        "sample_enabled": False,
+    })
+    assert cloned["datasetName"] == "mcp_clone_target"
+    assert cloned["loraName"] == "mcp_clone_target_v1"
+    assert cloned["targetLora"] == "mcp_clone_target"
+    assert cloned["rank"] == 32 and cloned["epochs"] == 9
+    assert cloned["family"] == "krea2"
+    assert cloned["serverId"] == offline["id"]
+    sc = cloned["sampleConfig"]
+    assert sc["megapixels"] == "0.5"
+    assert sc["preset"] == "custom-preset"
+    assert sc["everyNEpochs"] == 0
+    assert sc["sampleAtFirst"] is False
+    assert sc["overrides"]["LEARNING_RATE"] == 0.0001
+    assert sc["overrides"]["SAMPLE_ENABLED"] is False
+    assert sc["overrides"]["SAMPLE_EVERY_N_EPOCHS"] == 0
+    assert sc["overrides"]["SAMPLE_AT_FIRST"] is False
 
 
 def test_studio_import_bridge_from_offline_ldp_collection(studio_server, studio):

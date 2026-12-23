@@ -27,6 +27,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import sys
 
 from pathlib import Path
@@ -110,7 +111,8 @@ INSTRUCTIONS = (
     "   - 服务节点与训练队列：studio_servers_list / studio_server_create / studio_server_update / "
     "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
-    "studio_train_queue / studio_train_enqueue / studio_train_continue / studio_train_control 管理训练队列；"
+    "studio_train_queue / studio_train_job / studio_train_enqueue / studio_train_continue / studio_train_control 管理训练队列；"
+    "需要参考历史任务参数时先用 studio_train_job 读取，再用 studio_train_enqueue 的 template_job_id 复用；"
     "开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动。\n"
     "3) 安全边界：破坏性的工作区全库重置与清空回收站仅保留在浏览器界面，不向 agent 暴露。"
 )
@@ -214,6 +216,70 @@ def _check_sources(sources: list[str]) -> list[str]:
     if unknown:
         raise ValueError(f"未知数据源 {unknown}；可用：{', '.join(sorted(SOURCES))}")
     return names
+
+
+def _versioned_lora_name(name: str) -> tuple[str, int]:
+    """Split ``base_v2`` / ``base-v2`` into (base, version); version 0 = none."""
+    clean = str(name or "").strip()
+    match = re.match(r"^(.*?)[_-]v(\d+)$", clean, re.I)
+    if match:
+        return match.group(1).strip(), int(match.group(2))
+    return clean, 0
+
+
+def _latest_training_job(
+    jobs: list[dict[str, Any]], *, job_id: str = "", dataset_name: str = ""
+) -> dict[str, Any] | None:
+    jid = str(job_id or "").strip()
+    if jid:
+        return next((j for j in jobs if str(j.get("id") or "") == jid), None)
+    dname = str(dataset_name or "").strip().casefold()
+    if not dname:
+        return None
+    matches = [
+        j for j in jobs
+        if str(j.get("datasetName") or "").strip().casefold() == dname
+    ]
+
+    def _created(job: dict[str, Any]) -> float:
+        try:
+            return float(job.get("createdAt") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    matches.sort(key=_created, reverse=True)
+    return matches[0] if matches else None
+
+
+def _next_lora_identity(
+    client: StudioClient,
+    dataset_id: str,
+    jobs: list[dict[str, Any]],
+    *,
+    fallback_base: str = "",
+) -> tuple[str, str]:
+    """Derive the next ``<dataset>_vN`` LoRA name and target repo for a dataset."""
+    col_name = ""
+    try:
+        cols = client.list_collections()
+        col = next((c for c in cols if str(c.get("id") or "") == dataset_id), None)
+        if col:
+            col_name = str(col.get("name") or "").strip()
+    except StudioError:
+        col_name = ""
+    base, start_ver = _versioned_lora_name(col_name) if col_name else ("", 0)
+    if not base:
+        base, _ = _versioned_lora_name(fallback_base)
+    if not base:
+        base = dataset_id
+    start_ver = max(1, start_ver)
+    max_ver = start_ver - 1
+    pattern = re.compile(rf"^{re.escape(base)}[_-]v(\d+)$", re.I)
+    for job in jobs:
+        match = pattern.match(str(job.get("loraName") or "").strip())
+        if match:
+            max_ver = max(max_ver, int(match.group(1)))
+    return f"{base}_v{max(start_ver, max_ver + 1)}", base
 
 
 # ------------------------------------------------------- the stdio server
@@ -1804,24 +1870,83 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             jobs = client.list_training_jobs()
             return {"count": len(jobs), "jobs": jobs}
 
+        @tool("读取指定训练任务的完整配置与状态（用于复刻上次参数）；"
+              "可传 job_id，或传 dataset_name 取该数据集最新任务。")
+        def studio_train_job(job_id: str = "", dataset_name: str = "") -> dict:
+            jid = str(job_id or "").strip()
+            dname = str(dataset_name or "").strip()
+            if not jid and not dname:
+                raise ValueError("需要提供 job_id 或 dataset_name")
+            jobs = client.list_training_jobs()
+            job = _latest_training_job(jobs, job_id=jid, dataset_name=dname)
+            if job is None:
+                raise ValueError(
+                    f"未找到匹配的训练任务（job_id={jid or '-'}, dataset_name={dname or '-'}）"
+                )
+            return {"job": job}
+
         @tool("打包集合（含 I2I start/end 自动校验）并推入训练队列。"
-              "T2I 使用 sample_prompts 纯文本提示词（每行一条，留空按训练集打标自动采样）；"
-              "I2I 可传 val_collection_id 关联 i2i_val 图像验证集。"
-              "server_id 留空时自动选择当前激活的 Fizgig/Modal 节点。")
+              "支持完整训练参数：family/lora_name/target_lora/preset/overrides/"
+              "sample_every_n_epochs/sample_ref_collection_id/sample_ref_asset_ids/"
+              "sample_pairing/sample_max_outputs/shutdown_after_train。"
+              "传入 template_job_id 可复用历史任务的训练参数：未显式传入的参数继承模板，"
+              "数据集变化时默认按新数据集生成 <dataset>_vN 的 LoRA 名与仓库组（可用 lora_name/target_lora 覆盖）。"
+              "sample_enabled=false 会强制关闭采样（SAMPLE_ENABLED/SAMPLE_EVERY_N_EPOCHS/SAMPLE_AT_FIRST）。"
+              "server_id 留空时优先继承模板节点，否则自动选择当前激活的 Fizgig/Modal 节点。")
         def studio_train_enqueue(
             dataset_id: str,
-            server_id: str = "",
-            train_mode: str = "auto",
-            rank: int = 16,
-            epochs: int = 20,
-            megapixels: str = "1.0",
-            sample_at_first: bool = False,
+            server_id: str | None = None,
+            train_mode: str | None = None,
+            family: str | None = None,
+            lora_name: str | None = None,
+            target_lora: str | None = None,
+            rank: int | None = None,
+            epochs: int | None = None,
+            megapixels: str | None = None,
+            sample_at_first: bool | None = None,
             val_collection_id: str | None = None,
             sample_prompts: list[str] | None = None,
+            sample_ref_collection_id: str | None = None,
+            sample_ref_asset_ids: list[str] | None = None,
+            sample_pairing: str | None = None,
+            sample_max_outputs: int | None = None,
+            sample_every_n_epochs: int | None = None,
+            preset: str | None = None,
+            overrides: dict[str, Any] | None = None,
+            shutdown_after_train: bool | None = None,
+            template_job_id: str = "",
+            sample_enabled: bool | None = None,
         ) -> dict:
-            if train_mode not in {"auto", "t2i", "i2i"}:
+            tid = str(template_job_id or "").strip()
+            jobs: list[dict[str, Any]] | None = None
+            template: dict[str, Any] | None = None
+            if tid:
+                jobs = client.list_training_jobs()
+                template = _latest_training_job(jobs, job_id=tid)
+                if template is None:
+                    raise ValueError(f"未找到模板训练任务：{tid}")
+            t_cfg = (
+                template.get("sampleConfig")
+                if template and isinstance(template.get("sampleConfig"), dict)
+                else {}
+            )
+            t_overrides = (
+                t_cfg.get("overrides")
+                if isinstance(t_cfg.get("overrides"), dict)
+                else {}
+            )
+
+            effective_mode = (
+                str(train_mode or "").strip()
+                or (str(template.get("trainMode") or "").strip() if template else "")
+                or "auto"
+            )
+            if effective_mode not in {"auto", "t2i", "i2i"}:
                 raise ValueError("train_mode 只能是 auto / t2i / i2i")
-            chosen_server = server_id.strip()
+
+            chosen_server = str(server_id or "").strip()
+            if not chosen_server and template:
+                chosen_server = str(template.get("serverId") or "").strip()
             if not chosen_server:
                 servers = client.list_servers()
                 candidates = [
@@ -1835,17 +1960,161 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                         "未找到可用的 Fizgig 或 Modal 训练节点，请先通过 studio_server_create 添加"
                     )
                 chosen_server = str(preferred["id"])
-            return client.enqueue_training_job({
+
+            eff_rank = int(rank) if rank is not None else int(
+                (template or {}).get("rank") or 16
+            )
+            eff_epochs = int(epochs) if epochs is not None else int(
+                (template or {}).get("epochs") or 20
+            )
+            if megapixels is not None:
+                eff_megapixels = str(megapixels or "1.0").strip() or "1.0"
+            elif template:
+                eff_megapixels = str(
+                    t_cfg.get("megapixels") or template.get("megapixels") or "1.0"
+                ).strip() or "1.0"
+            else:
+                eff_megapixels = "1.0"
+            eff_family = (
+                str(family).strip()
+                if family is not None
+                else str((template or {}).get("family") or "").strip()
+            )
+            if sample_at_first is not None:
+                eff_sample_at_first = bool(sample_at_first)
+            elif template:
+                eff_sample_at_first = bool(
+                    t_cfg.get(
+                        "sampleAtFirst",
+                        template.get("sampleAtFirst", False),
+                    )
+                )
+            else:
+                eff_sample_at_first = False
+            if val_collection_id is not None:
+                eff_val_id = str(val_collection_id).strip() or None
+            elif template:
+                eff_val_id = str(t_cfg.get("valCollectionId") or "").strip() or None
+            else:
+                eff_val_id = None
+            if sample_prompts is not None:
+                eff_prompts = [str(p) for p in sample_prompts]
+            elif template:
+                eff_prompts = [str(p) for p in (template.get("samplePrompts") or [])]
+            else:
+                eff_prompts = []
+            if sample_ref_collection_id is not None:
+                eff_ref_col_id = str(sample_ref_collection_id).strip() or None
+            elif template:
+                eff_ref_col_id = str(
+                    t_cfg.get("refCollectionId")
+                    or t_cfg.get("valCollectionId")
+                    or ""
+                ).strip() or None
+            else:
+                eff_ref_col_id = None
+            if sample_ref_asset_ids is not None:
+                eff_ref_ids = [str(a) for a in sample_ref_asset_ids]
+            elif template:
+                eff_ref_ids = [str(a) for a in (t_cfg.get("refAssetIds") or [])]
+            else:
+                eff_ref_ids = []
+            eff_pairing = (
+                str(sample_pairing).strip()
+                if sample_pairing is not None
+                else str(t_cfg.get("pairing") or "one_to_one")
+            )
+            if eff_pairing not in {"one_to_one", "matrix", "first_only"}:
+                raise ValueError(
+                    "sample_pairing 只能是 one_to_one / matrix / first_only"
+                )
+            eff_max_outputs = (
+                int(sample_max_outputs)
+                if sample_max_outputs is not None
+                else int(t_cfg.get("maxOutputs") or 6)
+            )
+            eff_every = (
+                int(sample_every_n_epochs)
+                if sample_every_n_epochs is not None
+                else int(t_cfg.get("everyNEpochs") or 0)
+            )
+            eff_preset = (
+                str(preset)
+                if preset is not None
+                else str(t_cfg.get("preset") or "")
+            )
+            eff_shutdown = (
+                bool(shutdown_after_train)
+                if shutdown_after_train is not None
+                else bool(t_cfg.get("shutdownAfterTrain", False))
+            )
+            explicit_override_keys = (
+                set(overrides.keys()) if isinstance(overrides, dict) else set()
+            )
+            eff_overrides: dict[str, Any] = dict(t_overrides)
+            if isinstance(overrides, dict):
+                eff_overrides.update(overrides)
+            if sample_enabled is False:
+                eff_sample_at_first = False
+                eff_every = 0
+                eff_overrides["SAMPLE_ENABLED"] = False
+                eff_overrides["SAMPLE_EVERY_N_EPOCHS"] = 0
+                eff_overrides["SAMPLE_AT_FIRST"] = False
+            elif sample_enabled is True:
+                eff_overrides["SAMPLE_ENABLED"] = True
+                eff_overrides["SAMPLE_EVERY_N_EPOCHS"] = eff_every
+                eff_overrides["SAMPLE_AT_FIRST"] = eff_sample_at_first
+            elif "SAMPLE_ENABLED" not in explicit_override_keys and (
+                (sample_every_n_epochs is not None and int(sample_every_n_epochs) > 0)
+                or sample_at_first is True
+            ):
+                eff_overrides["SAMPLE_ENABLED"] = True
+                eff_overrides["SAMPLE_EVERY_N_EPOCHS"] = eff_every
+                eff_overrides["SAMPLE_AT_FIRST"] = eff_sample_at_first
+
+            eff_lora_name = str(lora_name or "").strip()
+            eff_target_lora = str(target_lora or "").strip()
+            if not eff_lora_name and template:
+                if jobs is None:
+                    jobs = client.list_training_jobs()
+                eff_lora_name, derived_target = _next_lora_identity(
+                    client,
+                    dataset_id,
+                    jobs,
+                    fallback_base=str(template.get("targetLora") or ""),
+                )
+                if not eff_target_lora:
+                    eff_target_lora = derived_target
+            if eff_lora_name and not eff_target_lora:
+                base, version = _versioned_lora_name(eff_lora_name)
+                eff_target_lora = base if version else eff_lora_name
+
+            body: dict[str, Any] = {
                 "datasetId": dataset_id,
-                "trainMode": train_mode,
+                "trainMode": effective_mode,
                 "serverId": chosen_server,
-                "rank": int(rank),
-                "epochs": int(epochs),
-                "megapixels": str(megapixels or "1.0").strip() or "1.0",
-                "sampleAtFirst": bool(sample_at_first),
-                "valCollectionId": val_collection_id,
-                "samplePrompts": list(sample_prompts or []),
-            })
+                "rank": eff_rank,
+                "epochs": eff_epochs,
+                "megapixels": eff_megapixels,
+                "sampleAtFirst": eff_sample_at_first,
+                "valCollectionId": eff_val_id,
+                "samplePrompts": eff_prompts,
+                "sampleRefCollectionId": eff_ref_col_id,
+                "sampleRefAssetIds": eff_ref_ids,
+                "samplePairing": eff_pairing,
+                "sampleMaxOutputs": eff_max_outputs,
+                "sampleEveryNEpochs": eff_every,
+                "preset": eff_preset,
+                "overrides": eff_overrides,
+                "shutdownAfterTrain": eff_shutdown,
+            }
+            if eff_family:
+                body["family"] = eff_family
+            if eff_lora_name:
+                body["loraName"] = eff_lora_name
+            if eff_target_lora:
+                body["targetLora"] = eff_target_lora
+            return client.enqueue_training_job(body)
 
         @tool("为已有训练任务追加 epochs 并继续训练。")
         def studio_train_continue(job_id: str, extra_epochs: int = 10) -> dict:

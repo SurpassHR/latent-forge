@@ -1053,7 +1053,7 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                   <kbd>E</kbd> 打码工具
                 </span>
                 <span>
-                  <kbd>Alt</kbd> + 滚轮 缩放画笔
+                  <kbd>Alt</kbd> + 滚轮 缩放画笔 · <kbd>Ctrl</kbd> + 滚轮 缩放画布
                 </span>
                 <span>
                   <kbd>Esc</kbd> 取消选择

@@ -2122,14 +2122,17 @@ button:disabled {
 }
 
 .editor-mask-stage {
-  padding: 64px 32px 150px;
+  align-items: stretch;
+  padding: 64px 16px 128px;
 }
 
 .mask-canvas-frame.editor-mask-frame {
   margin: 0;
-  width: min(100%, 980px);
-  height: min(58vh, 620px);
-  min-height: 260px;
+  flex: 1 1 0;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 150px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
 
@@ -2167,6 +2170,28 @@ button:disabled {
   white-space: nowrap;
   background: transparent;
   border-color: transparent;
+}
+
+.editor-mask-toolbar.is-compact {
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.editor-mask-toolbar.is-compact .mask-tool-btn {
+  padding: 0 8px;
+}
+
+.editor-mask-toolbar.is-compact .mask-mode-switch {
+  gap: 2px;
+}
+
+.editor-mask-toolbar.is-compact .mask-tool-btn > span:not(.mat-symbol),
+.editor-mask-toolbar.is-compact .mask-tool-btn > kbd {
+  display: none;
+}
+
+.editor-mask-toolbar.is-compact .editor-mask-divider {
+  margin: 0 1px;
 }
 
 .editor-mask-toolbar .mask-tool-btn:hover {
@@ -2288,7 +2313,7 @@ button:disabled {
     display: none;
   }
   .editor-mask-stage {
-    padding: 64px 18px 150px;
+    padding: 64px 12px 156px;
   }
 }
 

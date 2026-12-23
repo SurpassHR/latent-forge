@@ -89,6 +89,10 @@ import type {
 
 export type MaskDeskSeedValue = MaskDeskSeed | LocalMaskDeskSeed;
 
+const MIN_VIEW_ZOOM = 0.25;
+const MAX_VIEW_ZOOM = 8;
+const WHEEL_ZOOM_SPEED = 0.0015;
+
 export interface MaskDeskControllerOptions {
   /** Persist the queue/effects to IndexedDB (disabled for embedded editor use). */
   persistence?: boolean;
@@ -409,6 +413,9 @@ export class MaskDeskController {
   private resizeObserver: ResizeObserver | null = null;
   private resizeFrame = 0;
   private drag: MaskDrag | null = null;
+  private viewZoom = 1;
+  private viewPanX = 0;
+  private viewPanY = 0;
   private colorEditSession: ColorEditSession | null = null;
   private toastTimer = 0;
   private hintTimer = 0;
@@ -519,6 +526,7 @@ export class MaskDeskController {
     this.colorEditSession = null;
     this.drag = null;
     this.dragDepth = 0;
+    this.resetViewport();
     this.lastSeedNonce = null;
     this.pendingSeed = null;
     this.state.images.forEach((item) => {
@@ -861,6 +869,7 @@ export class MaskDeskController {
     this.state.dragging = false;
     this.state.selectedEffectId = null;
     this.state.hoverEffectId = null;
+    this.resetViewport();
     this.state.images.forEach((item) => {
       try {
         URL.revokeObjectURL(item.url);
@@ -988,8 +997,10 @@ export class MaskDeskController {
     options: { scroll?: boolean; persist?: boolean } = {}
   ): void {
     if (!this.state.images.some((item) => item.id === id)) return;
+    const selectionChanged = this.state.selectedId !== id;
     this.finishColorEdit();
     this.state.selectedId = id;
+    if (selectionChanged) this.resetViewport();
     this.state.hoverEffectId = null;
     this.state.selectedEffectId = null;
     this.drag = null;
@@ -1856,6 +1867,12 @@ export class MaskDeskController {
     ctx.restore();
   }
 
+  private resetViewport(): void {
+    this.viewZoom = 1;
+    this.viewPanX = 0;
+    this.viewPanY = 0;
+  }
+
   private renderBase(): void {
     if (!this.editorCtx) return;
     this.syncCanvasSize();
@@ -1871,15 +1888,27 @@ export class MaskDeskController {
     const padding = Math.max(18, Math.min(58, Math.min(width, height) * 0.066));
     const availableWidth = Math.max(1, width - padding * 2);
     const availableHeight = Math.max(1, height - padding * 2);
-    const scale = Math.min(
+    const fitScale = Math.min(
       availableWidth / item.width,
       availableHeight / item.height
     );
-    const drawWidth = item.width * scale;
-    const drawHeight = item.height * scale;
-    const x = (width - drawWidth) / 2;
-    const y = (height - drawHeight) / 2;
-    this.state.view = { x, y, width: drawWidth, height: drawHeight, scale };
+    const fitWidth = item.width * fitScale;
+    const fitHeight = item.height * fitScale;
+    const zoom = clamp(this.viewZoom, MIN_VIEW_ZOOM, MAX_VIEW_ZOOM);
+    this.viewZoom = zoom;
+    const drawWidth = fitWidth * zoom;
+    const drawHeight = fitHeight * zoom;
+    const fitX = (width - fitWidth) / 2;
+    const fitY = (height - fitHeight) / 2;
+    const x = fitX + this.viewPanX;
+    const y = fitY + this.viewPanY;
+    this.state.view = {
+      x,
+      y,
+      width: drawWidth,
+      height: drawHeight,
+      scale: fitScale * zoom,
+    };
 
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
@@ -2737,9 +2766,24 @@ export class MaskDeskController {
     }
   };
 
-  /** Photoshop-style Alt + wheel resizes the active brush or bar width. */
+  /**
+   * Photoshop-style Alt + wheel resizes the active brush or bar width.
+   * Ctrl/Cmd + wheel zooms the canvas around the cursor.
+   */
   private onWheel = (event: WheelEvent): void => {
-    if (!event.altKey || !event.deltaY) return;
+    if (!event.deltaY) return;
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.zoomCanvasAt(
+        event.clientX,
+        event.clientY,
+        event.deltaY,
+        event.deltaMode
+      );
+      return;
+    }
+    if (!event.altKey) return;
     if (this.state.mode !== 'brush') return;
     const tool = TOOLS[this.state.tool];
     if (!tool.brush && !tool.line) return;
@@ -2747,6 +2791,47 @@ export class MaskDeskController {
     event.stopPropagation();
     this.adjustBrushSizeByWheel(event.deltaY);
   };
+
+  zoomCanvasAt(
+    clientX: number,
+    clientY: number,
+    deltaY: number,
+    deltaMode = 0
+  ): boolean {
+    const item = this.getSelectedImage();
+    const canvas = this.dom?.overlayCanvas;
+    if (!item?.loaded || !canvas || !deltaY || this.drag) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const normalizedDelta =
+      deltaMode === 1
+        ? deltaY * 16
+        : deltaMode === 2
+          ? deltaY * Math.max(1, this.state.surface.height)
+          : deltaY;
+    const nextZoom = clamp(
+      this.viewZoom * Math.exp(-normalizedDelta * WHEEL_ZOOM_SPEED),
+      MIN_VIEW_ZOOM,
+      MAX_VIEW_ZOOM
+    );
+    if (Math.abs(nextZoom - this.viewZoom) < 0.0001) return false;
+    const old = this.state.view;
+    if (old.width <= 0 || old.height <= 0) return false;
+    const ratio = nextZoom / this.viewZoom;
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const fitX = old.x - this.viewPanX;
+    const fitY = old.y - this.viewPanY;
+    const nextX = px - (px - old.x) * ratio;
+    const nextY = py - (py - old.y) * ratio;
+    this.viewZoom = nextZoom;
+    this.viewPanX = nextX - fitX;
+    this.viewPanY = nextY - fitY;
+    this.renderBase();
+    this.renderOverlay();
+    this.emit();
+    return true;
+  }
 
   adjustBrushSizeByWheel(deltaY: number): boolean {
     if (this.state.mode !== 'brush' || !deltaY) return false;

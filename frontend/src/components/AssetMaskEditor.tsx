@@ -1,4 +1,10 @@
-import React, { useEffect, useReducer, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { apiClient } from '../services/apiClient';
 import type { MediaAsset } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
@@ -72,6 +78,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const toolbarFullWidthRef = useRef(0);
+  const [toolbarCompact, setToolbarCompact] = useState(false);
   const editorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseBlobRef = useRef<Blob | null>(null);
@@ -183,10 +192,41 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   const brushMax = toolMeta.line ? BAR_WIDTH_MAX : BRUSH_SIZE_MAX;
   const colorInputLabel =
     state.tool === 'bar' ? '自定义条带颜色' : '自定义心形贴纸颜色';
-  const inPlace = Boolean(
-    asset.maskBaseUrl ||
-      (Array.isArray(asset.maskData) && asset.maskData.length > 0)
-  );
+  const inPlace = Boolean(onApplyAssetMask);
+
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    const stage = toolbar?.parentElement;
+    if (!toolbar || !stage) return;
+    let cancelled = false;
+    const update = () => {
+      if (cancelled) return;
+      const available = stage.clientWidth - 24;
+      if (!toolbarCompact) {
+        const naturalWidth =
+          toolbar.scrollWidth + (toolbar.offsetWidth - toolbar.clientWidth);
+        toolbarFullWidthRef.current = naturalWidth;
+        if (naturalWidth > available + 1) {
+          setToolbarCompact(true);
+        }
+      } else {
+        const naturalWidth = toolbarFullWidthRef.current;
+        if (naturalWidth > 0 && naturalWidth <= available) {
+          setToolbarCompact(false);
+        }
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(stage);
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(update).catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [toolbarCompact]);
 
   const handleApply = async () => {
     if (!controller || saving || loading) return;
@@ -236,7 +276,14 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   return (
     <div className="editor-body editor-mask-body">
       <div className="editor-stage editor-mask-stage">
-        <div className="editor-mask-toolbar" role="toolbar" aria-label="打码工具">
+        <div
+          ref={toolbarRef}
+          className={`editor-mask-toolbar${
+            toolbarCompact ? ' is-compact' : ''
+          }`}
+          role="toolbar"
+          aria-label="打码工具"
+        >
           <div
             className="mask-mode-switch"
             role="group"
@@ -683,7 +730,7 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
             <kbd>E</kbd> 打码工具
           </span>
           <span>
-            <kbd>Alt</kbd> + 滚轮 缩放画笔
+            <kbd>Alt</kbd> + 滚轮 缩放画笔 · <kbd>Ctrl</kbd> + 滚轮 缩放画布
           </span>
           <span>
             <kbd>Delete</kbd> 删除所选 · <kbd>Esc</kbd> 取消

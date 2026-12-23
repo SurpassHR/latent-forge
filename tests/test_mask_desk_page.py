@@ -67,12 +67,21 @@ def test_mask_desk_page_wiring_and_controls():
     assert "onApplyAssetMask" in app and "onCreateMaskedAsset" in app
     asset_editor = (ROOT / "frontend/src/components/AssetEditor.tsx").read_text(encoding="utf-8")
     assert "AssetMaskEditor" in asset_editor
-    assert "hasEditableMask" in asset_editor
-    assert "subMode === 'edit' && hasEditableMask" in asset_editor
+    assert "hasEditableMask" not in asset_editor
+    assert "subMode === 'edit' && asset.kind === 'image'" in asset_editor
     assert "onSubModeChange('mask')" not in asset_editor
     mask_editor = (ROOT / "frontend/src/components/AssetMaskEditor.tsx").read_text(encoding="utf-8")
     assert "打码" in mask_editor
     assert "应用打码修改" in mask_editor and "生成打码资产" in mask_editor
+    assert "is-compact" in mask_editor
+    assert "ResizeObserver" in mask_editor
+    flow_styles = (ROOT / "frontend/src/styles/flow.css").read_text(encoding="utf-8")
+    assert ".editor-mask-toolbar.is-compact" in flow_styles
+    assert "span:not(.mat-symbol)" in flow_styles
+    assert ".mask-canvas-frame.editor-mask-frame" in flow_styles
+    assert "flex: 1 1 0" in flow_styles
+    assert "width: min(100%, 980px)" not in flow_styles
+    assert "height: min(58vh, 620px)" not in flow_styles
     assert "loadEmbeddedAsset" in controller
     assert "persistence: false" in mask_editor
     assert "maskData" in mask_editor and "maskBase" in mask_editor
@@ -124,6 +133,11 @@ def test_mask_desk_page_wiring_and_controls():
     assert "mask-mode-switch" in styles and "mask-tool-divider" in styles
     assert "onWheel" in controller and "'wheel'" in controller
     assert "adjustBrushSizeByWheel" in controller
+    assert "zoomCanvasAt" in controller
+    assert "event.ctrlKey" in controller and "event.metaKey" in controller
+    assert "MIN_VIEW_ZOOM" in controller and "MAX_VIEW_ZOOM" in controller
+    assert "resetViewport" in controller
+    assert "Ctrl" in mask_editor and "缩放画布" in mask_editor
     assert "Alt" in page and "Alt" in mask_editor
     assert "滚轮" in page and "滚轮" in mask_editor
     assert "mask-page" in page

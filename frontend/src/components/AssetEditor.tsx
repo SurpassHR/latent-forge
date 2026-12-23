@@ -220,11 +220,6 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [infoOpen]);
 
-  const hasEditableMask = Boolean(
-    asset.maskBaseUrl ||
-      (Array.isArray(asset.maskData) && asset.maskData.length > 0)
-  );
-
   const filmstrip = useMemo(() => {
     const sameDirectory = allAssets.filter(
       (a) =>
@@ -258,7 +253,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
         return;
       }
       if (infoOpen) return;
-      if (subMode === 'edit' && hasEditableMask) return;
+      if (subMode === 'edit' && asset.kind === 'image') return;
       if (filmstrip.length < 2 || filmstripIndex < 0) return;
       e.preventDefault();
       e.stopPropagation();
@@ -268,7 +263,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [filmstrip, filmstripIndex, hasEditableMask, infoOpen, onSelectAsset, subMode]);
+  }, [asset.kind, filmstrip, filmstripIndex, infoOpen, onSelectAsset, subMode]);
   const applyCropPreset = (preset: CropPreset) => {
     setCropPreset(preset);
     if (preset === '16:9') setCropRect({ x: 5, y: 26, w: 90, h: 48 });
@@ -474,7 +469,7 @@ export const AssetEditor: React.FC<AssetEditorProps> = ({
       </div>
 
       {/* Main Editor Body */}
-      {subMode === 'edit' && hasEditableMask ? (
+      {subMode === 'edit' && asset.kind === 'image' ? (
         <AssetMaskEditor
           key={asset.id}
           asset={asset}

@@ -259,7 +259,7 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
             changed = True
         if len(buf) > _MAX_LOG_LINES:
             del buf[:-_MAX_LOG_LINES]
-        if next_cursor > int(st.get("next") or 0):
+        if next_cursor > int(st.get("next") or 0) and (raw_lines or not buf):
             st["next"] = next_cursor
             changed = True
         st["updatedAt"] = int(time.time() * 1000)

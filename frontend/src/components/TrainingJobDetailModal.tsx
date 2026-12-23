@@ -769,7 +769,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
                       type="button"
                       className="train-hf-link-pill"
                       disabled={syncing}
-                      onClick={() => void pullLogs(false, true)}
+                      onClick={() => void pullLogs(true, true)}
                     >
                       <MaterialIcon name="refresh" size={13} />
                       <span>{syncing ? '同步中…' : '立即拉取'}</span>

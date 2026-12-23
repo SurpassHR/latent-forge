@@ -25,6 +25,7 @@ from ldp.fizgig import (
     edit_kind_label,
     form_row,
     normalize_known_override,
+    sample_size_for_megapixels,
 )
 from ldp.sample_prompts import ensure_trigger, normalise_prompts
 
@@ -372,6 +373,7 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
                 return
 
             active_run_id = run_id
+            post_run: dict[str, Any] = {}
             try:
                 post_run = client.run()
                 if post_run.get("history_id"):
@@ -392,7 +394,40 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
             sample_prompts = json.loads(job_row["sample_prompts_json"] or "[]")
             if isinstance(sample_prompts, list) and sample_prompts:
                 try:
-                    client.set_sample_override([str(p) for p in sample_prompts if str(p).strip()])
+                    sample_cfg = json.loads(job_row["sample_config_json"] or "{}")
+                except (TypeError, ValueError):
+                    sample_cfg = {}
+                if not isinstance(sample_cfg, dict):
+                    sample_cfg = {}
+                saved_overrides = (
+                    sample_cfg.get("overrides")
+                    if isinstance(sample_cfg.get("overrides"), dict)
+                    else {}
+                )
+                run_values = post_run.get("values") if isinstance(post_run.get("values"), dict) else {}
+                opts: dict[str, Any] = {}
+                side = str(saved_overrides.get("SAMPLE_WIDTH") or "").strip() or sample_size_for_megapixels(
+                    str(sample_cfg.get("megapixels") or run_values.get("DATASET_MEGAPIXELS") or "")
+                )
+                height = str(saved_overrides.get("SAMPLE_HEIGHT") or "").strip() or side
+                if side:
+                    opts["width"] = side
+                if height:
+                    opts["height"] = height
+                for key, opt_key in (
+                    ("SAMPLE_SEED", "seed"),
+                    ("SAMPLE_STEPS", "steps"),
+                    ("SAMPLE_CFG_SCALE", "cfg"),
+                ):
+                    val = saved_overrides.get(key, run_values.get(key))
+                    if val not in (None, ""):
+                        opts[opt_key] = val
+                if str(run_values.get("FAMILY_TURBO_ON") or "").lower() in {"1", "true"}:
+                    turbo = saved_overrides.get("FAMILY_TURBO_STRENGTH", run_values.get("FAMILY_TURBO_STRENGTH"))
+                    if turbo not in (None, ""):
+                        opts["turbo"] = turbo
+                try:
+                    client.set_sample_override([str(p) for p in sample_prompts if str(p).strip()], **opts)
                 except FizgigError:
                     pass
 
@@ -653,6 +688,10 @@ def _start_cross_machine_continue_worker(
             restore_values["MAX_TRAIN_EPOCHS"] = str(target_epochs)
             if sample_cfg.get("megapixels"):
                 restore_values["DATASET_MEGAPIXELS"] = str(sample_cfg["megapixels"])
+                restore_side = sample_size_for_megapixels(str(sample_cfg["megapixels"]))
+                if restore_side:
+                    restore_values.setdefault("SAMPLE_WIDTH", restore_side)
+                    restore_values.setdefault("SAMPLE_HEIGHT", restore_side)
 
             client = _resolve_fizgig_client(srv, timeout=30.0, reason="dispatch")
             client._bootstrap()

@@ -14,6 +14,7 @@ server zips a built dataset and passes the archive here.
 from __future__ import annotations
 
 import json
+import math
 import re
 import tempfile
 import time
@@ -560,8 +561,8 @@ class FizgigClient:
         """Read a short slice of Fizgig's SSE console stream (non-blocking-ish)."""
         out: list[dict] = []
         last = int(since or 0)
+        event_id = last
         slice_sec = max(0.5, wait)
-        deadline = time.monotonic() + slice_sec
         try:
             response = self._request(
                 "GET",
@@ -571,18 +572,25 @@ class FizgigClient:
                 timeout=(8, max(3.0, slice_sec + 1.5)),
             )
             try:
-                for raw in response.iter_lines(chunk_size=1, decode_unicode=True):
+                # Start the read budget after the response arrives: a slow Colab
+                # tunnel otherwise consumes the whole slice before the first
+                # data line is parsed.
+                deadline = time.monotonic() + slice_sec
+                for raw in response.iter_lines(chunk_size=512, decode_unicode=True):
                     if raw is not None:
                         if raw.startswith("id: "):
                             try:
-                                last = int(raw[4:].strip())
+                                event_id = int(raw[4:].strip())
                             except ValueError:
                                 pass
                         elif raw.startswith("data: "):
+                            payload = raw[6:]
                             try:
-                                out.append({"line": last, "text": json.loads(raw[6:])})
+                                text = json.loads(payload)
                             except ValueError:
-                                out.append({"line": last, "text": raw[6:]})
+                                text = payload
+                            out.append({"line": event_id, "text": text})
+                            last = event_id
                     if time.monotonic() >= deadline:
                         break
             finally:
@@ -651,6 +659,35 @@ def form_row(family: dict, key: str) -> dict:
             if row.get("key") == key:
                 return row
     return {}
+
+
+def sample_size_for_megapixels(megapixels: str | float | None, family: dict | None = None) -> str:
+    """Pick the preview long side closest to the chosen training megapixels.
+
+    Fizgig previews otherwise keep their own default (1024 px) even when the
+    dataset is trained at 0.25 MP.  Returning an empty string means the
+    megapixels value is unusable and callers should keep the schema default.
+    """
+    try:
+        mp = float(str(megapixels or "").strip())
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(mp) or mp <= 0:
+        return ""
+    target = math.sqrt(mp * 1_000_000)
+    choices: list[tuple[float, str]] = []
+    row = form_row(family, "SAMPLE_WIDTH") if family else {}
+    for choice in row.get("choices") or []:
+        text = str(choice).strip()
+        try:
+            val = float(text)
+        except ValueError:
+            continue
+        if val > 0:
+            choices.append((val, text))
+    if not choices:
+        choices = [(float(v), str(v)) for v in (512, 640, 768, 1024, 1280, 1536, 2048)]
+    return min(choices, key=lambda item: abs(item[0] - target))[1]
 
 
 def _family_value_keys(family: dict) -> set[str]:
@@ -1010,6 +1047,11 @@ def build_train_values(schema: dict, family_key: str, *, lora_name: str,
             values["FAMILY_EDIT_PICTURES"] = "The photo only"
     if megapixels:
         values["DATASET_MEGAPIXELS"] = str(megapixels)
+        sample_side = sample_size_for_megapixels(megapixels, family)
+        if sample_side and (form_row(family, "SAMPLE_WIDTH") or "SAMPLE_WIDTH" in values):
+            values["SAMPLE_WIDTH"] = sample_side
+            if form_row(family, "SAMPLE_HEIGHT") or "SAMPLE_HEIGHT" in values:
+                values["SAMPLE_HEIGHT"] = sample_side
     prompts = normalise_prompts(sample_prompt, dedupe=(train_mode != "i2i"))
     if prompts:
         values["SAMPLE_PROMPT"] = "\n".join(prompts)

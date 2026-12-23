@@ -32,6 +32,8 @@ from .training_common import (
     _LOG_STEP_RE,
     _LOG_STEP_SIMPLE_RE,
     _LOG_EPOCH_RE,
+    _SAMPLE_LOG_RE,
+    _TRAIN_LOG_RE,
     _MAX_LOG_LINES,
     _MAX_LOSS_POINTS,
     _persist_job_log_state,
@@ -50,6 +52,7 @@ def _reset_job_log_state(job_id: str) -> None:
         "lossHistory": [],
         "savedCheckpoints": [],
         "stage": "",
+        "logPhase": "",
         "speedText": "",
         "etaText": "",
         "percent": 0.0,
@@ -98,7 +101,12 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
         st["lossHistory"] = []
         st["lastEpoch"] = 0
         st["savedCheckpoints"] = []
+        st["logPhase"] = ""
         return True
+    if _SAMPLE_LOG_RE.search(text):
+        st["logPhase"] = "sampling"
+    elif _TRAIN_LOG_RE.search(text):
+        st["logPhase"] = "training"
     save_match = _LOG_SAVE_RE.search(text)
     if save_match:
         ckpt_path = save_match.group(1).strip()

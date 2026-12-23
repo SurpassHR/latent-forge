@@ -55,6 +55,15 @@ _LOG_STEP_SIMPLE_RE = re.compile(
     re.IGNORECASE,
 )
 _LOG_EPOCH_RE = re.compile(r"\bepoch\s+(?P<epoch>\d+)(?:/\d+)?\b", re.IGNORECASE)
+_SAMPLE_LOG_RE = re.compile(
+    r"\[(?:sample(?:\s+override)?|preview-vram|thumbnail)\]", re.IGNORECASE
+)
+_TRAIN_LOG_RE = re.compile(
+    r"(?:^steps:\s|epoch incremented:|\bepoch\s+\d+/\d+\b|"
+    r"\[(?:warm-up|resume|save|state|ema|precision|compile)\]|"
+    r"^LoRA rank |^optimizer:|^Loading |MOSS-Image:)",
+    re.IGNORECASE,
+)
 _ENABLE_LIVE_DISPATCH = True
 _POLL_INTERVAL = 1.0
 
@@ -593,6 +602,7 @@ def _persist_job_log_state(job_id: str, st: dict[str, Any]) -> None:
         "lines": list(st.get("lines") or [])[-_MAX_LOG_LINES:],
         "next": int(st.get("next") or 0),
         "stage": str(st.get("stage") or ""),
+        "logPhase": str(st.get("logPhase") or ""),
         "speedText": str(st.get("speedText") or ""),
         "etaText": str(st.get("etaText") or ""),
         "percent": float(st.get("percent") or 0.0),
@@ -638,6 +648,7 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             "lines": list(persisted.get("lines") or [])[-_MAX_LOG_LINES:],
             "next": int(persisted.get("next") or 0),
             "stage": str(persisted.get("stage") or ""),
+            "logPhase": str(persisted.get("logPhase") or ""),
             "speedText": str(persisted.get("speedText") or ""),
             "etaText": str(persisted.get("etaText") or ""),
             "percent": float(persisted.get("percent") or 0.0),

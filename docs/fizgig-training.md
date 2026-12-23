@@ -253,3 +253,12 @@ studio_train_enqueue(
 - `POST /api/train/queue/{id}/approve`：`{epochs?, megapixels?, on_conflict?}`，测试通过后创建正式队列项；`on_conflict` 使用同一套 fail / suffix / overwrite 语义。`continue` 直接续接原 Fizgig run，不分配新的输出名，因此不接收 `on_conflict`。
 - `POST /api/train/queue/{id}/stop` / `retry` / `DELETE`：停止、重试或移除。
 - `GET /api/train/queue/{id}/samples` 与 `.../sample?path=`：样例清单与图片代理。
+
+### Fizgig 运行中采样热更新（`POST /api/run/sample_override`）
+
+Fizgig 运行中可以直接改下一轮预览的采样设置，无需重启训练；Studio 客户端封装为 `FizgigClient.set_sample_override(prompts, **options)`：
+
+- 请求字段：`on`、`prompts`（换行拼接）、`seed`、`width`、`height`、`steps`、`cfg`、`turbo`（Turbo strength）、`every`（每 N epoch 采样）、`until` / `after`（可选的后段 cadence）、`look`、`checkpoint`。
+- `on: false` 只是撤销 override，让当前 run 回到它启动时的 prompt/cadence，**不会关闭采样**。
+- 要取消当前 run 后续采样：保持 `on: true`，把 `every` 设成大于剩余 epoch 的值（例如 `9999`）；剩余 epoch 不再触发预览。
+- 返回 `{"ok": true, "on": true}`；Fizgig 日志会出现 `[sample override] active - ...`。

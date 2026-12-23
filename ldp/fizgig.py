@@ -497,7 +497,18 @@ class FizgigClient:
         })
 
     def set_sample_override(self, prompts: list[str], **options) -> dict:
-        """Set the live preview prompts for the run that is training now."""
+        """Set the live preview prompts/settings for the run training now.
+
+        POST /api/run/sample_override accepts: ``on`` (true applies the
+        override; false reverts the run to its own prompts/cadence),
+        ``prompts`` (newline-joined), ``seed``, ``width``, ``height``,
+        ``steps``, ``cfg``, ``turbo`` (Turbo strength), ``every`` (preview
+        cadence in epochs), ``until`` / ``after`` (optional later cadence),
+        ``look`` (SFT look LoRA) and ``checkpoint``.  To cancel previews for
+        the rest of a run, keep ``on: true`` and set ``every`` to a value
+        larger than the remaining epochs (e.g. 9999); ``on: false`` alone
+        only restores the run's original sampling settings.
+        """
         body = {
             "on": True,
             "prompts": "\n".join(str(prompt).strip() for prompt in prompts if str(prompt).strip()),

@@ -544,6 +544,9 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
   const remoteDatasetPath = String(sampleCfg.remoteDatasetPath || '');
   const remoteControlPath = String(sampleCfg.remoteControlPath || '');
   const remoteRefsDir = String(sampleCfg.remoteRefsDir || '');
+  const samplingActive = job.phase === 'training' && telemetry?.stage === '采样';
+  const headerPhaseLabel = samplingActive ? '采样中' : phaseLabel;
+  const headerPhaseColor = samplingActive ? '#fdd663' : phaseColor;
 
   const handleCopyLogs = async () => {
     const text = lines.map((l) => l.text).join('\n');
@@ -581,15 +584,10 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
               )}
               <span
                 className="forge-micro-badge"
-                style={{ color: phaseColor, borderColor: `${phaseColor}55` }}
+                style={{ color: headerPhaseColor, borderColor: `${headerPhaseColor}55` }}
               >
-                {phaseLabel}
+                {headerPhaseLabel}
               </span>
-              {telemetry?.stage && (
-                <span className="forge-micro-badge" style={{ color: '#34d399' }}>
-                  阶段：{telemetry.stage}
-                </span>
-              )}
             </div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.58)' }}>
               训练集：{job.datasetName} · 节点：{job.serverName} ·{' '}

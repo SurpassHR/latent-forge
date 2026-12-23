@@ -182,7 +182,15 @@ def get_job_logs(
         all_lines = list(st["lines"])
         cur_next = int(st.get("next") or 0)
         telemetry = {
-            "stage": str(st.get("stage") or ""),
+            "stage": (
+                "采样"
+                if str(st.get("logPhase") or "") == "sampling"
+                else "训练"
+                if str(st.get("logPhase") or "") == "training"
+                else "训练"
+                if str(st.get("stage") or "").strip().lower() == "training"
+                else str(st.get("stage") or "")
+            ),
             "speedText": str(st.get("speedText") or ""),
             "etaText": str(st.get("etaText") or ""),
             "percent": float(st.get("percent") or 0.0),

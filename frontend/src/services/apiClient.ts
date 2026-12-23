@@ -918,6 +918,7 @@ export function subscribeWorkspaceEvents(
     'pairing.updated',
     'server.updated',
     'training.updated',
+    'training.log_updated',
     'training.deleted',
     'upscale.progress',
     'privacy_detection.progress',

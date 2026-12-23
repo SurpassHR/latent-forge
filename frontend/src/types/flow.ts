@@ -1075,6 +1075,14 @@ export interface TrainingJobTelemetry {
   lossHistory: TrainingLossPoint[];
   systemStats?: TrainingSystemStats | null;
   updatedAt: number;
+  step?: number;
+  totalSteps?: number;
+  epoch?: number;
+  epochs?: number;
+  loss?: number;
+  lr?: string;
+  speedItPerSec?: number;
+  etaSec?: number;
 }
 
 export interface TrainingJobLogsResponse {

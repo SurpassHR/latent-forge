@@ -26,8 +26,10 @@ from .training_common import (
     _resolve_fizgig_client,
 )
 from .training_telemetry import (
-    _pull_job_logs_incremental,
-    _sync_job_loss_from_fizgig,
+    _fetch_and_store_system_stats,
+    _log_telemetry_snapshot,
+    _publish_log_update,
+    _pull_job_logs_incremental_ex,
 )
 
 def list_jobs(*, all_workspaces: bool = False) -> list[dict[str, Any]]:
@@ -161,43 +163,17 @@ def get_job_logs(
     if refresh and srv and str(srv["status"]) == "online":
         client = _resolve_fizgig_client(srv, timeout=8.0, reason="logs")
         if is_running:
-            fetch_error = _pull_job_logs_incremental(job_id, client, wait=wait)
-        _sync_job_loss_from_fizgig(
-            job_id,
-            client,
-            run_id=fizgig_run_id,
-            is_running=is_running,
-        )
+            fetch_error, new_lines = _pull_job_logs_incremental_ex(job_id, client, wait=wait)
+            if new_lines:
+                _fetch_and_store_system_stats(job_id, client)
+                _publish_log_update(job_id, new_lines, row=row)
     elif refresh and is_running:
         fetch_error = "训练节点当前离线，暂无法拉取实时日志"
-    elif not st.get("lossHistory") and srv and str(srv["status"]) == "online" and (fizgig_run_id or is_running):
-        _sync_job_loss_from_fizgig(
-            job_id,
-            _resolve_fizgig_client(srv, timeout=8.0, reason="logs"),
-            run_id=fizgig_run_id,
-            is_running=is_running,
-        )
 
+    telemetry = _log_telemetry_snapshot(job_id, row)
     with _DISPATCH_LOCK:
         all_lines = list(st["lines"])
         cur_next = int(st.get("next") or 0)
-        telemetry = {
-            "stage": (
-                "采样"
-                if str(st.get("logPhase") or "") == "sampling"
-                else "训练"
-                if str(st.get("logPhase") or "") == "training"
-                else "训练"
-                if str(st.get("stage") or "").strip().lower() == "training"
-                else str(st.get("stage") or "")
-            ),
-            "speedText": str(st.get("speedText") or ""),
-            "etaText": str(st.get("etaText") or ""),
-            "percent": float(st.get("percent") or 0.0),
-            "lossHistory": list(st.get("lossHistory") or []),
-            "systemStats": st.get("systemStats"),
-            "updatedAt": int(st.get("updatedAt") or 0),
-        }
 
     out_lines = [item for item in all_lines if int(item.get("line") or 0) > req_since] if req_since > 0 else all_lines
     return {

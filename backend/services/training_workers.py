@@ -61,7 +61,6 @@ from .training_common import (
     _maybe_shutdown_linux_host_after_train,
     _parse_fizgig_run_metrics,
     _parse_int,
-    _persist_job_log_state,
     _pick_training_server,
     _release_colab_if_idle,
     _release_modal_if_idle,
@@ -72,12 +71,11 @@ from .training_schema import (
     _sanitize_training_overrides,
 )
 from .training_telemetry import (
-    _normalize_system_stats,
-    _pull_job_logs_incremental,
+    _fetch_and_store_system_stats,
+    _publish_log_update,
+    _pull_job_logs_incremental_ex,
     _record_job_telemetry,
     _reset_job_log_state,
-    _sync_job_loss_from_fizgig,
-    _latest_log_point,
 )
 from .training_dataset_zip import (
     _build_fizgig_dataset_zips,
@@ -138,58 +136,56 @@ def _poll_fizgig_run(
         if heavy_due:
             last_heavy_at = now_mono
             last_heavy_epoch = epoch_now
-        if state not in {"idle"} and heavy_due:
-            _pull_job_logs_incremental(job_id, client, wait=0.3)
-            _sync_job_loss_from_fizgig(
-                job_id,
-                client,
-                run_id=str(run.get("history_id") or ""),
-                is_running=True,
-            )
-            stats_fn = getattr(client, "stats", None)
-            if callable(stats_fn):
-                try:
-                    norm_stats = _normalize_system_stats(stats_fn())
-                    if norm_stats:
-                        st = _ensure_job_log_state(job_id)
-                        with _DISPATCH_LOCK:
-                            st["systemStats"] = norm_stats
-                        _persist_job_log_state(job_id, st)
-                        dev_name = str(norm_stats.get("deviceName") or "").strip()
-                        if dev_name:
-                            patch["gpu"] = dev_name
-                            try:
-                                with get_server_conn() as sconn:
-                                    sconn.execute(
-                                        "UPDATE servers SET gpu = ? WHERE id = ? AND kind = 'fizgig' AND (gpu IS NULL OR gpu = '' OR gpu != ?)",
-                                        (dev_name, server_id, dev_name),
-                                    )
-                            except Exception:  # noqa: BLE001
-                                pass
-                except FizgigError:
-                    pass
+
+        log_st = _ensure_job_log_state(job_id)
+        new_log_lines: list[dict[str, Any]] = []
+        if state not in {"idle"}:
+            _log_err, new_log_lines = _pull_job_logs_incremental_ex(job_id, client, wait=0.35)
+            if new_log_lines:
+                norm_stats = _fetch_and_store_system_stats(job_id, client)
+                if norm_stats:
+                    dev_name = str(norm_stats.get("deviceName") or "").strip()
+                    if dev_name:
+                        patch["gpu"] = dev_name
+                        try:
+                            with get_server_conn() as sconn:
+                                sconn.execute(
+                                    "UPDATE servers SET gpu = ? WHERE id = ? AND kind = 'fizgig' AND (gpu IS NULL OR gpu = '' OR gpu != ?)",
+                                    (dev_name, server_id, dev_name),
+                                )
+                        except Exception:  # noqa: BLE001
+                            pass
+                # One refresh moment for training metrics + loss curve + logs.
+                _publish_log_update(job_id, new_log_lines)
+
         if run.get("history_id"):
             patch["fizgig_run_id"] = str(run["history_id"])
         run_started_ms = _epoch_sec_to_ms(run.get("started_at"))
         if run_started_ms:
             patch["started_at"] = run_started_ms
-        if metrics.get("epoch") is not None:
+        with _DISPATCH_LOCK:
+            lp = log_st.get("latestLogPoint") if isinstance(log_st.get("latestLogPoint"), dict) else None
+            log_epoch = int(log_st.get("lastEpoch") or 0)
+            log_total = int(log_st.get("logTotalSteps") or 0)
+            log_lr = str(log_st.get("lr") or "").strip()
+            log_speed = str(log_st.get("speedText") or "").strip()
+            log_eta = str(log_st.get("etaText") or "").strip()
+        effective_epoch = int(patch.get("current_epoch") or log_epoch or metrics.get("epoch") or 0)
+        # Run API only seeds missing/zero fields before logs provide them; once a
+        # log line carries a value, the log stream stays the single source.
+        if metrics.get("epoch") is not None and log_epoch <= 0:
             patch["current_epoch"] = int(metrics["epoch"])
-        if metrics.get("step") is not None:
+        if metrics.get("step") is not None and lp is None:
             patch["step"] = int(metrics["step"])
-        if metrics.get("total_steps") and metrics["total_steps"] > 0:
+        if metrics.get("total_steps") and metrics["total_steps"] > 0 and log_total <= 0:
             patch["total_steps"] = int(metrics["total_steps"])
-        if metrics.get("loss") is not None:
+        if metrics.get("loss") is not None and lp is None:
             patch["loss"] = float(metrics["loss"])
-        log_point = _latest_log_point(job_id)
-        if log_point is not None:
-            patch["step"] = int(log_point["step"])
-            patch["loss"] = float(log_point["loss"])
-        if metrics.get("lr"):
+        if metrics.get("lr") and not log_lr:
             patch["lr"] = str(metrics["lr"])
-        if metrics.get("speed_it_per_sec") is not None:
+        if metrics.get("speed_it_per_sec") is not None and not log_speed:
             patch["speed_it_per_sec"] = float(metrics["speed_it_per_sec"])
-        if metrics.get("eta_sec") is not None:
+        if metrics.get("eta_sec") is not None and not log_eta:
             patch["eta_sec"] = max(0, int(metrics["eta_sec"]))
 
         if heavy_due:
@@ -198,7 +194,7 @@ def _poll_fizgig_run(
                 server_id,
                 client,
                 lora_name=lora_name,
-                cur_epoch=int(patch.get("current_epoch") or 0),
+                cur_epoch=effective_epoch,
                 run=run,
             )
 
@@ -209,7 +205,7 @@ def _poll_fizgig_run(
                 lora_name=str(run.get("lora") or lora_name),
                 fallback_folder=remote_dataset_path,
                 run_id=str(run.get("history_id") or ""),
-                current_epoch=int(patch.get("current_epoch") or 0),
+                current_epoch=effective_epoch,
                 sample_ref_dir=str(effective_values.get("SAMPLE_REFERENCE_DIR") or ""),
                 sample_ref_file=str(effective_values.get("SAMPLE_REFERENCE") or ""),
                 sample_pairing=str(effective_values.get("SAMPLE_PAIRING") or "one_to_one"),
@@ -235,9 +231,9 @@ def _poll_fizgig_run(
                     except FizgigError:
                         pass
 
-                cur_ep = int(patch.get("current_epoch") or 0)
-                cur_step = int(patch.get("step") or 0)
-                cur_total = int(patch.get("total_steps") or 0)
+                cur_ep = int(patch.get("current_epoch") or log_epoch or 0)
+                cur_step = int(patch.get("step") or (int(lp["step"]) if lp else 0) or 0)
+                cur_total = int(patch.get("total_steps") or log_total or 0)
                 reached_goal = (
                     (target_epochs > 0 and cur_ep >= target_epochs)
                     or (cur_total > 0 and cur_step >= cur_total)
@@ -266,8 +262,9 @@ def _poll_fizgig_run(
             patch["phase"] = "completed"
             patch["eta_sec"] = 0
             patch["ended_at"] = ended_ms
-            if patch.get("total_steps"):
-                patch["step"] = patch["total_steps"]
+            completed_total = int(patch.get("total_steps") or log_total or 0)
+            if completed_total > 0:
+                patch["step"] = completed_total
             patch["current_epoch"] = target_epochs
             patch["lora_filename"] = f"{lora_name}_r{rank}_e{target_epochs}.safetensors"
             _update_job(job_id, patch)

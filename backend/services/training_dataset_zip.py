@@ -190,28 +190,27 @@ def _update_job(job_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
         return None
     sets = [f"{k} = ?" for k in fields]
     params = [*fields.values(), job_id]
+    cached_stats: dict[str, dict[str, Any]] = {}
+    with _DISPATCH_LOCK:
+        st = _JOB_LOG_CACHE.get(job_id)
+        if st and isinstance(st.get("systemStats"), dict):
+            cached_stats[job_id] = st["systemStats"]
     with get_conn() as conn:
         conn.execute(f"UPDATE training_jobs SET {', '.join(sets)} WHERE id = ?", params)
         row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
         names = fetch_collection_names(conn) if row else {}
-        cached_stats: dict[str, dict[str, Any]] = {}
-        if row:
-            with _DISPATCH_LOCK:
-                st = _JOB_LOG_CACHE.get(job_id)
-                if st and isinstance(st.get("systemStats"), dict):
-                    cached_stats[job_id] = st["systemStats"]
-            if job_id not in cached_stats:
-                kv_row = conn.execute(
-                    "SELECT value_json FROM kv_store WHERE key = ?",
-                    (_log_kv_key(job_id),),
-                ).fetchone()
-                if kv_row and kv_row["value_json"]:
-                    try:
-                        cand = json.loads(kv_row["value_json"]).get("systemStats")
-                        if isinstance(cand, dict) and cand:
-                            cached_stats[job_id] = cand
-                    except (TypeError, ValueError):
-                        pass
+        if row and job_id not in cached_stats:
+            kv_row = conn.execute(
+                "SELECT value_json FROM kv_store WHERE key = ?",
+                (_log_kv_key(job_id),),
+            ).fetchone()
+            if kv_row and kv_row["value_json"]:
+                try:
+                    cand = json.loads(kv_row["value_json"]).get("systemStats")
+                    if isinstance(cand, dict) and cand:
+                        cached_stats[job_id] = cand
+                except (TypeError, ValueError):
+                    pass
     if not row:
         return None
     serialized = serialize_training_job(

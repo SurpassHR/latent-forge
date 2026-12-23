@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { apiClient } from '../services/apiClient';
+import { apiClient, subscribeWorkspaceEvents } from '../services/apiClient';
 import type {
   TrainingJob,
   TrainingJobTelemetry,
@@ -511,6 +511,40 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
   const jobId = job?.id || '';
   const jobIsRunning = job ? isRunningPhase(job.phase) : false;
 
+  const applyLogPayload = useCallback(
+    (payload: {
+      lines?: TrainingLogLine[];
+      next?: number;
+      totalBuffered?: number;
+      telemetry?: TrainingJobTelemetry | null;
+      reset?: boolean;
+    }) => {
+      if (!jobId) return;
+      if (payload.telemetry) setTelemetry(payload.telemetry);
+      if (typeof payload.totalBuffered === 'number') setTotalBuffered(payload.totalBuffered);
+      const incoming = payload.lines || [];
+      if (payload.reset) {
+        setLines(incoming);
+      } else if (incoming.length > 0) {
+        setLines((prev) => {
+          const seen = new Set(prev.map((x) => x.line));
+          const merged = [...prev];
+          for (const item of incoming) {
+            if (item.line > 0 && seen.has(item.line)) continue;
+            merged.push(item);
+            if (item.line > 0) seen.add(item.line);
+          }
+          return merged.length > 800 ? merged.slice(-800) : merged;
+        });
+      }
+      if (typeof payload.next === 'number' && (payload.reset || payload.next >= cursorRef.current)) {
+        cursorRef.current = payload.next;
+        setCursor(payload.next);
+      }
+    },
+    [jobId]
+  );
+
   const pullLogs = useCallback(
     async (reset = false, refresh = false) => {
       if (!jobId) return;
@@ -518,35 +552,26 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
       if (refresh) setSyncing(true);
       try {
         const res = await apiClient.getTrainingJobLogs(jobId, sinceVal, refresh);
-        setTelemetry(res.telemetry || null);
-        setTotalBuffered(res.totalBuffered || 0);
-        setBlockedReason(res.blocked ? res.reason || '任务未在运行中，仅显示已缓存日志' : '');
-        setFetchError(res.error || '');
-        if (reset) {
-          setLines(res.lines || []);
-        } else if (res.lines && res.lines.length > 0) {
-          setLines((prev) => {
-            const seen = new Set(prev.map((x) => x.line));
-            const merged = [...prev];
-            for (const item of res.lines) {
-              if (item.line > 0 && seen.has(item.line)) continue;
-              merged.push(item);
-              if (item.line > 0) seen.add(item.line);
-            }
-            return merged.length > 800 ? merged.slice(-800) : merged;
+        const hasNew =
+          reset || res.next > cursorRef.current || (res.lines && res.lines.length > 0);
+        if (hasNew) {
+          applyLogPayload({
+            lines: res.lines || [],
+            next: res.next,
+            totalBuffered: res.totalBuffered || 0,
+            telemetry: res.telemetry || null,
+            reset,
           });
         }
-        if (res.next >= cursorRef.current || reset) {
-          cursorRef.current = res.next;
-          setCursor(res.next);
-        }
+        setBlockedReason(res.blocked ? res.reason || '任务未在运行中，仅显示已缓存日志' : '');
+        setFetchError(res.error || '');
       } catch (err) {
         setFetchError(err instanceof Error ? err.message : String(err));
       } finally {
         if (refresh) setSyncing(false);
       }
     },
-    [jobId]
+    [jobId, applyLogPayload]
   );
 
   // Lazy open: immediately read locally cached logs + Loss curve (zero Modal HTTP hit).
@@ -562,13 +587,36 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
     void pullLogs(true, false);
   }, [jobId, pullLogs]);
 
-  // Incremental local-cache polling ONLY while actively running (backend worker fetches remote).
+  // SSE push from the backend log worker: one event refreshes metrics, loss curve and logs together.
+  useEffect(() => {
+    if (!jobId || !jobIsRunning || paused) return;
+    const unsubscribe = subscribeWorkspaceEvents(
+      (ev) => {
+        if (ev.type !== 'training.log_updated') return;
+        const payload = ev.payload as {
+          jobId?: string;
+          lines?: TrainingLogLine[];
+          next?: number;
+          totalBuffered?: number;
+          telemetry?: TrainingJobTelemetry | null;
+        };
+        if (payload.jobId !== jobId) return;
+        applyLogPayload(payload);
+      },
+      () => {
+        void pullLogs(false, false);
+      }
+    );
+    return unsubscribe;
+  }, [jobId, jobIsRunning, paused, applyLogPayload, pullLogs]);
+
+  // Safety-net local-cache polling (SSE is primary); only applies when a new log line exists.
   useEffect(() => {
     if (!jobId || !jobIsRunning || paused) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       void pullLogs(false, false);
-    }, 3000);
+    }, 5000);
     return () => window.clearInterval(timer);
   }, [jobId, jobIsRunning, paused, pullLogs]);
 
@@ -602,7 +650,6 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
 
   if (!job) return null;
 
-  const pct = job.totalSteps > 0 ? Math.round((job.step / job.totalSteps) * 100) : 0;
   const activeRunTime =
     job.phase === 'modal_starting' ||
     job.phase === 'uploading' ||
@@ -617,7 +664,30 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
     telemetry?.lossHistory && telemetry.lossHistory.length > 0
       ? telemetry.lossHistory[telemetry.lossHistory.length - 1]
       : null;
-  const displayLoss = latestLossPoint ? latestLossPoint.loss : job.loss;
+  const liveStep = telemetry?.step && telemetry.step > 0 ? telemetry.step : job.step;
+  const liveTotalSteps =
+    telemetry?.totalSteps && telemetry.totalSteps > 0 ? telemetry.totalSteps : job.totalSteps;
+  const liveEpoch = telemetry?.epoch && telemetry.epoch > 0 ? telemetry.epoch : job.currentEpoch;
+  const liveEpochs = telemetry?.epochs && telemetry.epochs > 0 ? telemetry.epochs : job.epochs;
+  const displayLoss =
+    telemetry?.loss && telemetry.loss > 0
+      ? telemetry.loss
+      : latestLossPoint
+        ? latestLossPoint.loss
+        : job.loss;
+  const liveLr = telemetry?.lr || job.lr;
+  const liveSpeedItPerSec =
+    telemetry?.speedItPerSec && telemetry.speedItPerSec > 0
+      ? telemetry.speedItPerSec
+      : job.speedItPerSec;
+  const liveEtaSec = telemetry?.etaSec && telemetry.etaSec > 0 ? telemetry.etaSec : job.etaSec;
+  const liveMetricJob = {
+    currentEpoch: liveEpoch,
+    epochs: liveEpochs,
+    step: liveStep,
+    totalSteps: liveTotalSteps,
+  };
+  const pct = liveTotalSteps > 0 ? Math.round((liveStep / liveTotalSteps) * 100) : 0;
   const headerPhaseLabel = samplingActive ? '采样中' : phaseLabel;
   const headerPhaseColor = samplingActive ? '#fdd663' : phaseColor;
 
@@ -711,7 +781,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
               }}
             >
               <span style={{ flexShrink: 0, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                Step {job.step}/{job.totalSteps} ({pct}%)
+                Step {liveStep}/{liveTotalSteps} ({pct}%)
               </span>
               <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 开始 {fmtTs(startMs)} · 结束 {activeRunTime ? '进行中' : fmtTs(job.endedAt)} ·{' '}
@@ -726,7 +796,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Epoch</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  <RollingNumber value={`${job.currentEpoch}/${job.epochs}`} />
+                  <RollingNumber value={`${liveEpoch}/${liveEpochs}`} />
                 </div>
               </div>
               <div className="train-metric-box">
@@ -738,19 +808,19 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>学习率 LR</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  <RollingNumber value={job.lr} />
+                  <RollingNumber value={liveLr} />
                 </div>
               </div>
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>训练速度</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  <RollingNumber value={formatTrainingSpeed(job.speedItPerSec, telemetry?.speedText)} />
+                  <RollingNumber value={formatTrainingSpeed(liveSpeedItPerSec, telemetry?.speedText)} />
                 </div>
               </div>
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>本轮剩余步数</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  <RollingNumber value={formatEpochRemainingSteps(job)} />
+                  <RollingNumber value={formatEpochRemainingSteps(liveMetricJob)} />
                 </div>
               </div>
               <div className="train-metric-box">
@@ -759,8 +829,8 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
                   <RollingNumber
                     value={
                       telemetry?.etaText ||
-                      (job.etaSec > 0
-                        ? `${Math.floor(job.etaSec / 60)}m ${job.etaSec % 60}s`
+                      (liveEtaSec > 0
+                        ? `${Math.floor(liveEtaSec / 60)}m ${liveEtaSec % 60}s`
                         : job.phase === 'completed'
                           ? '已完成'
                           : '—')

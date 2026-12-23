@@ -43,11 +43,26 @@ _JOB_LOG_CACHE: dict[str, dict[str, Any]] = {}
 _SCHEMA_CACHE: dict[str, list[dict[str, Any]]] = {}
 _ACTIVE_LOG_PHASES = {"training"}
 _MAX_LOG_LINES = 800
-_MAX_LOSS_POINTS = 400
+_MAX_LOSS_POINTS = 2000
+
+
+def _compact_loss_history(hist: list[dict[str, Any]]) -> None:
+    """Keep the full step range when the point budget is exceeded.
+
+    Halving resolution instead of dropping the oldest points preserves the
+    entire run curve (from the first step through the latest point).
+    """
+    if len(hist) <= _MAX_LOSS_POINTS:
+        return
+    latest = hist[-1]
+    pruned = hist[:-1:2]
+    if not pruned or int(pruned[-1].get("step") or 0) != int(latest.get("step") or 0):
+        pruned.append(latest)
+    hist[:] = pruned
 _UPLOAD_CACHE_KV_KEY = "fizgig_dataset_upload_cache_v1"
 _LOG_STEP_RE = re.compile(
     r"(?P<step>\d+)/(?P<total>\d+)\s*\[[^\]<]+<(?P<eta>[^\],]+),\s*(?P<speed>[0-9.]+\s*(?:s/it|it/s))[^\]]*?"
-    r"(?:avr_loss|loss)=(?P<loss>[0-9.]+)",
+    r"(?:avr_loss|loss)=(?P<loss>[0-9.]+)(?:[^\]]*?\blr=(?P<lr>[0-9.eE+-]+))?",
     re.IGNORECASE,
 )
 _LOG_STEP_SIMPLE_RE = re.compile(
@@ -55,6 +70,9 @@ _LOG_STEP_SIMPLE_RE = re.compile(
     re.IGNORECASE,
 )
 _LOG_EPOCH_RE = re.compile(r"\bepoch\s+(?P<epoch>\d+)(?:/\d+)?\b", re.IGNORECASE)
+_LOG_EPOCH_INC_RE = re.compile(
+    r"\bepoch\s+incremented:\s*\d+\s*(?:->|→)\s*(?P<epoch>\d+)\b", re.IGNORECASE
+)
 _SAMPLE_LOG_RE = re.compile(
     r"\[(?:sample(?:\s+override)?|preview-vram|thumbnail)\]", re.IGNORECASE
 )
@@ -605,6 +623,9 @@ def _persist_job_log_state(job_id: str, st: dict[str, Any]) -> None:
         "logPhase": str(st.get("logPhase") or ""),
         "speedText": str(st.get("speedText") or ""),
         "etaText": str(st.get("etaText") or ""),
+        "lr": str(st.get("lr") or ""),
+        "logStep": int(st.get("logStep") or 0),
+        "logTotalSteps": int(st.get("logTotalSteps") or 0),
         "percent": float(st.get("percent") or 0.0),
         "lossHistory": list(st.get("lossHistory") or [])[-_MAX_LOSS_POINTS:],
         "latestLogPoint": st.get("latestLogPoint"),
@@ -632,19 +653,23 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
         st = _JOB_LOG_CACHE.get(job_id)
         if st is not None:
             return st
-        persisted: dict[str, Any] = {}
-        try:
-            with get_conn() as conn:
-                row = conn.execute(
-                    "SELECT value_json FROM kv_store WHERE key = ?",
-                    (_log_kv_key(job_id),),
-                ).fetchone()
-            if row and row["value_json"]:
-                cand = json.loads(row["value_json"])
-                if isinstance(cand, dict):
-                    persisted = cand
-        except Exception:  # noqa: BLE001
-            persisted = {}
+    persisted: dict[str, Any] = {}
+    try:
+        with get_conn() as conn:
+            nrow = conn.execute(
+                "SELECT value_json FROM kv_store WHERE key = ?",
+                (_log_kv_key(job_id),),
+            ).fetchone()
+        if nrow and nrow["value_json"]:
+            cand = json.loads(nrow["value_json"])
+            if isinstance(cand, dict):
+                persisted = cand
+    except Exception:  # noqa: BLE001
+        persisted = {}
+    with _DISPATCH_LOCK:
+        existing = _JOB_LOG_CACHE.get(job_id)
+        if existing is not None:
+            return existing
         st = {
             "lines": list(persisted.get("lines") or [])[-_MAX_LOG_LINES:],
             "next": int(persisted.get("next") or 0),
@@ -652,6 +677,9 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             "logPhase": str(persisted.get("logPhase") or ""),
             "speedText": str(persisted.get("speedText") or ""),
             "etaText": str(persisted.get("etaText") or ""),
+            "lr": str(persisted.get("lr") or ""),
+            "logStep": int(persisted.get("logStep") or 0),
+            "logTotalSteps": int(persisted.get("logTotalSteps") or 0),
             "percent": float(persisted.get("percent") or 0.0),
             "lossHistory": list(persisted.get("lossHistory") or [])[-_MAX_LOSS_POINTS:],
             "latestLogPoint": (
@@ -668,8 +696,93 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             ),
             "updatedAt": int(persisted.get("updatedAt") or 0),
         }
+        lines_buf = st.get("lines") or []
+        # Backfill log-derived metrics and epoch labels from buffered lines when
+        # loading older persisted state or after a process restart.
+        if lines_buf:
+            cur_epoch = 0
+            epoch_by_step: dict[int, int] = {}
+            line_points_by_step: dict[int, dict[str, Any]] = {}
+            last_step = 0
+            last_total = 0
+            last_lr = ""
+            last_speed = ""
+            last_eta = ""
+            for entry in lines_buf:
+                text = str(entry.get("text") or "")
+                inc_match = _LOG_EPOCH_INC_RE.search(text)
+                if inc_match:
+                    try:
+                        cur_epoch = int(inc_match.group("epoch"))
+                    except ValueError:
+                        pass
+                ep_match = _LOG_EPOCH_RE.search(text)
+                if ep_match:
+                    try:
+                        cur_epoch = max(cur_epoch, int(ep_match.group("epoch")))
+                    except ValueError:
+                        pass
+                match = _LOG_STEP_RE.search(text) or _LOG_STEP_SIMPLE_RE.search(text)
+                if not match:
+                    continue
+                try:
+                    step_val = int(match.group("step"))
+                    total_val = int(match.group("total"))
+                except (ValueError, IndexError):
+                    continue
+                last_step, last_total = step_val, total_val
+                if cur_epoch > 0:
+                    epoch_by_step[step_val] = cur_epoch
+                groups = match.groupdict()
+                if groups.get("lr"):
+                    last_lr = str(groups["lr"]).strip()
+                if groups.get("speed"):
+                    last_speed = str(groups["speed"]).strip()
+                if groups.get("eta"):
+                    last_eta = str(groups["eta"]).strip()
+                try:
+                    loss_val = float(match.group("loss"))
+                except (ValueError, IndexError):
+                    loss_val = 0.0
+                if loss_val > 0:
+                    line_points_by_step[step_val] = {
+                        "step": step_val,
+                        "epoch": cur_epoch,
+                        "loss": round(loss_val, 5),
+                    }
+            if last_step > 0:
+                st["logStep"] = last_step
+            if last_total > 0:
+                st["logTotalSteps"] = last_total
+            if last_lr:
+                st["lr"] = last_lr
+            if last_speed:
+                st["speedText"] = last_speed
+            if last_eta:
+                st["etaText"] = last_eta
+            if cur_epoch > 0:
+                st["lastEpoch"] = max(int(st.get("lastEpoch") or 0), cur_epoch)
+            if epoch_by_step:
+                for pt in st.get("lossHistory") or []:
+                    if isinstance(pt, dict):
+                        ep = epoch_by_step.get(int(pt.get("step") or 0))
+                        if ep and int(pt.get("epoch") or 0) != ep:
+                            pt["epoch"] = ep
+                if isinstance(st.get("latestLogPoint"), dict):
+                    ep = epoch_by_step.get(int(st["latestLogPoint"].get("step") or 0))
+                    if ep:
+                        st["latestLogPoint"]["epoch"] = ep
+            if line_points_by_step:
+                by_step: dict[int, dict[str, Any]] = {}
+                for pt in st.get("lossHistory") or []:
+                    if isinstance(pt, dict) and int(pt.get("step") or 0) > 0:
+                        by_step[int(pt["step"])] = dict(pt)
+                for step_val, pt in line_points_by_step.items():
+                    by_step[step_val] = pt
+                merged_hist = [by_step[k] for k in sorted(by_step)]
+                _compact_loss_history(merged_hist)
+                st["lossHistory"] = merged_hist
         if not isinstance(st.get("latestLogPoint"), dict):
-            lines_buf = st.get("lines") or []
             for idx in range(len(lines_buf) - 1, -1, -1):
                 text = str(lines_buf[idx].get("text") or "")
                 match = _LOG_STEP_RE.search(text) or _LOG_STEP_SIMPLE_RE.search(text)
@@ -677,7 +790,9 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
                     continue
                 ep_val = 0
                 for back in range(idx, -1, -1):
-                    ep_match = _LOG_EPOCH_RE.search(str(lines_buf[back].get("text") or ""))
+                    back_text = str(lines_buf[back].get("text") or "")
+                    inc_match = _LOG_EPOCH_INC_RE.search(back_text)
+                    ep_match = inc_match or _LOG_EPOCH_RE.search(back_text)
                     if ep_match:
                         try:
                             ep_val = int(ep_match.group("epoch"))

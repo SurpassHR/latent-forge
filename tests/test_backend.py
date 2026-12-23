@@ -2882,6 +2882,194 @@ def test_job_logs_incremental_and_blocked_when_not_running(
     assert log_calls == [0, 2]
 
 
+def test_job_logs_unified_log_line_refresh_updates_metrics_loss_and_logs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.events import event_bus
+    from backend.services import training_service
+
+    published: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        event_bus,
+        "publish",
+        lambda evt, payload=None: published.append((evt, dict(payload or {}))),
+    )
+
+    class UnifiedLogClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def log_lines(self, since: int = 0, wait: float = 1.0) -> dict:
+            if since == 0:
+                return {
+                    "lines": [
+                        {"line": 1, "text": "INFO:fizgig.dataset.image_dataset:epoch incremented: 0 -> 1"},
+                        {
+                            "line": 2,
+                            "text": "steps:  10%| | 45/630 [09:53<2:08:38, 13.19s/it, avr_loss=0.3336, gn=0.047, lr=2.00e-04]",
+                        },
+                        {"line": 3, "text": "INFO:fizgig.dataset.image_dataset:epoch incremented: 1 -> 2"},
+                        {
+                            "line": 4,
+                            "text": "steps:  14%| | 46/630 [10:06<2:07:50, 13.10s/it, avr_loss=0.3300, gn=0.045, lr=1.99e-04]",
+                        },
+                    ],
+                    "next": 4,
+                }
+            return {"lines": [], "next": since}
+
+        def stats(self) -> dict:
+            return {
+                "vram": [1024, 2048],
+                "ram": [2048, 4096],
+                "vram_peak": 1536,
+                "ram_peak": 3072,
+                "device_name": "NVIDIA L4",
+                "disk": {"used": 0, "total": 100, "free": 100},
+            }
+
+    monkeypatch.setattr(training_service, "FizgigClient", UnifiedLogClient)
+    with training_service.get_server_conn() as conn:
+        conn.execute(
+            "UPDATE servers SET status = 'online', url = 'https://modal-log.example.run' WHERE id = 'srv-fizgig-local'"
+        )
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, output_dir, error, fizgig_run_id, created_at
+            ) VALUES (
+                'tq_unified', 'col_u', 'unified_ds', 'rmtoon', 'i2i',
+                'moss_image', 'unified_v1', 'srv-fizgig-local', 'Modal', '', 16, 14, 0,
+                0, 0, 0.0, '', 0.0, 0,
+                'training', '[]', '{}',
+                '[]', '', '', 'unified_run_1', 3000
+            )
+            """
+        )
+    training_service._reset_job_log_state("tq_unified")
+    published.clear()
+
+    r1 = client.get("/api/training/jobs/tq_unified/logs?since=0&refresh=true")
+    assert r1.status_code == 200
+    body = r1.json()
+    telemetry = body["telemetry"]
+    assert telemetry["step"] == 46
+    assert telemetry["totalSteps"] == 630
+    assert telemetry["epoch"] == 2
+    assert telemetry["epochs"] == 14
+    assert telemetry["loss"] == 0.33
+    assert telemetry["lr"] == "1.99e-04"
+    assert telemetry["speedText"] == "13.10s/it"
+    assert telemetry["speedItPerSec"] == round(1.0 / 13.10, 6)
+    assert telemetry["etaText"] == "2:07:50"
+    assert telemetry["etaSec"] == 2 * 3600 + 7 * 60 + 50
+    assert telemetry["systemStats"]["deviceName"] == "NVIDIA L4"
+    assert [(p["step"], p["epoch"], p["loss"]) for p in telemetry["lossHistory"]] == [
+        (45, 1, 0.3336),
+        (46, 2, 0.33),
+    ]
+
+    job = next(j for j in client.get("/api/training/jobs").json() if j["id"] == "tq_unified")
+    assert job["step"] == 46
+    assert job["totalSteps"] == 630
+    assert job["currentEpoch"] == 2
+    assert job["loss"] == 0.33
+    assert job["lr"] == "1.99e-04"
+    assert job["speedItPerSec"] == round(1.0 / 13.10, 6)
+    assert job["etaSec"] == 2 * 3600 + 7 * 60 + 50
+
+    log_events = [p for t, p in published if t == "training.log_updated"]
+    assert len(log_events) == 1
+    event = log_events[0]
+    assert event["jobId"] == "tq_unified"
+    assert [ln["line"] for ln in event["lines"]] == [1, 2, 3, 4]
+    assert event["next"] == 4
+    assert event["telemetry"]["step"] == 46
+    assert event["telemetry"]["loss"] == 0.33
+    assert event["telemetry"]["lossHistory"] == telemetry["lossHistory"]
+
+    # No new log line -> no separate refresh / broadcast.
+    r2 = client.get("/api/training/jobs/tq_unified/logs?since=4&refresh=true")
+    assert r2.status_code == 200
+    assert r2.json()["lines"] == []
+    assert [p for t, p in published if t == "training.log_updated"] == log_events
+
+
+def test_upsert_loss_point_preserves_full_run_range_when_compacting() -> None:
+    from backend.services import training_service
+
+    st: dict = {"lossHistory": []}
+    for step in range(1, 2101):
+        training_service._upsert_loss_point(st, step, 1, 0.5 - step * 0.0001)
+    hist = st["lossHistory"]
+    steps = [int(p["step"]) for p in hist]
+    assert steps[0] == 1
+    assert steps[-1] == 2100
+    assert steps == sorted(steps)
+    assert len(hist) <= training_service._MAX_LOSS_POINTS
+
+
+def test_job_log_cache_miss_does_not_deadlock_with_job_update(client: TestClient) -> None:
+    import threading
+    import time as _time
+    from backend.services import training_service
+
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, output_dir, error, fizgig_run_id, created_at
+            ) VALUES (
+                'tq_lockcheck', 'col_l', 'lock_ds', 'rmtoon', 'i2i',
+                'moss_image', 'lock_v1', 'srv-fizgig-local', 'Modal', '', 16, 12, 0,
+                0, 0, 0.0, '', 0.0, 0,
+                'training', '[]', '{}',
+                '[]', '', '', 'lock_run_1', 3500
+            )
+            """
+        )
+    training_service._JOB_LOG_CACHE.pop("tq_lockcheck", None)
+    errors: list[BaseException] = []
+
+    def ensure_state() -> None:
+        try:
+            training_service._ensure_job_log_state("tq_lockcheck")
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def hold_db_then_update() -> None:
+        try:
+            # Previously _update_job acquired _DB_LOCK and then _DISPATCH_LOCK,
+            # while a cache-miss _ensure_job_log_state acquired them in reverse.
+            with training_service.get_conn() as conn:
+                conn.execute("SELECT 1").fetchone()
+                _time.sleep(0.05)
+                training_service._update_job("tq_lockcheck", {"gpu": "TEST-GPU"})
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t_update = threading.Thread(target=hold_db_then_update, daemon=True)
+    t_ensure = threading.Thread(target=ensure_state, daemon=True)
+    t_update.start()
+    _time.sleep(0.01)
+    t_ensure.start()
+    t_update.join(timeout=3.0)
+    t_ensure.join(timeout=3.0)
+    assert not t_update.is_alive() and not t_ensure.is_alive(), "deadlock between log cache load and job update"
+    assert errors == []
+    job = next(j for j in client.get("/api/training/jobs").json() if j["id"] == "tq_lockcheck")
+    assert job["gpu"] == "TEST-GPU"
+
+
 def test_fizgig_log_lines_treats_streaming_read_timeout_as_end_of_slice():
     import requests
     from ldp.fizgig import FizgigClient

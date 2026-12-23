@@ -32,10 +32,14 @@ from .training_common import (
     _LOG_STEP_RE,
     _LOG_STEP_SIMPLE_RE,
     _LOG_EPOCH_RE,
+    _LOG_EPOCH_INC_RE,
     _SAMPLE_LOG_RE,
     _TRAIN_LOG_RE,
     _MAX_LOG_LINES,
     _MAX_LOSS_POINTS,
+    _compact_loss_history,
+    _parse_eta_seconds,
+    _parse_speed_it_per_sec,
     _persist_job_log_state,
     _ensure_job_log_state,
     _pick_training_server,
@@ -56,6 +60,9 @@ def _reset_job_log_state(job_id: str) -> None:
         "logPhase": "",
         "speedText": "",
         "etaText": "",
+        "lr": "",
+        "logStep": 0,
+        "logTotalSteps": 0,
         "percent": 0.0,
         "lastEpoch": 0,
         "systemStats": None,
@@ -88,12 +95,10 @@ def _upsert_loss_point(st: dict[str, Any], step: int, epoch: int, loss: float) -
             return changed
         if cur_step < step:
             hist.insert(idx + 1, {"step": step, "epoch": epoch, "loss": rounded})
-            if len(hist) > _MAX_LOSS_POINTS:
-                del hist[:-_MAX_LOSS_POINTS]
+            _compact_loss_history(hist)
             return True
     hist.insert(0, {"step": step, "epoch": epoch, "loss": rounded})
-    if len(hist) > _MAX_LOSS_POINTS:
-        del hist[:-_MAX_LOSS_POINTS]
+    _compact_loss_history(hist)
     return True
 
 
@@ -104,6 +109,12 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
         st["lastEpoch"] = 0
         st["savedCheckpoints"] = []
         st["logPhase"] = ""
+        st["speedText"] = ""
+        st["etaText"] = ""
+        st["lr"] = ""
+        st["logStep"] = 0
+        st["logTotalSteps"] = 0
+        st["percent"] = 0.0
         return True
     if _SAMPLE_LOG_RE.search(text):
         st["logPhase"] = "sampling"
@@ -115,6 +126,12 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
         saved = st.setdefault("savedCheckpoints", [])
         if ckpt_path and ckpt_path not in saved:
             saved.append(ckpt_path)
+    inc_match = _LOG_EPOCH_INC_RE.search(text)
+    if inc_match:
+        try:
+            st["lastEpoch"] = max(int(st.get("lastEpoch") or 0), int(inc_match.group("epoch")))
+        except ValueError:
+            pass
     ep_match = _LOG_EPOCH_RE.search(text)
     if ep_match:
         try:
@@ -128,11 +145,16 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
         loss = float(m.group("loss"))
         speed = str(m.group("speed") or "").strip()
         eta = str(m.group("eta") or "").strip()
+        lr_val = str(m.groupdict().get("lr") or "").strip()
         if speed:
             st["speedText"] = speed
         if eta:
             st["etaText"] = eta
+        if lr_val:
+            st["lr"] = lr_val
+        st["logStep"] = step
         if total > 0:
+            st["logTotalSteps"] = total
             st["percent"] = round((step / total) * 100.0, 2)
         epoch_val = int(st.get("lastEpoch") or 0)
         _upsert_loss_point(st, step, epoch_val, loss)
@@ -143,8 +165,13 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
     m2 = _LOG_STEP_SIMPLE_RE.search(text)
     if m2:
         step = int(m2.group("step"))
+        total = int(m2.group("total"))
         loss = float(m2.group("loss"))
         epoch_val = int(st.get("lastEpoch") or 0)
+        st["logStep"] = step
+        if total > 0:
+            st["logTotalSteps"] = total
+            st["percent"] = round((step / total) * 100.0, 2)
         _upsert_loss_point(st, step, epoch_val, loss)
         prev_log = st.get("latestLogPoint")
         if not isinstance(prev_log, dict) or step >= int(prev_log.get("step") or 0):
@@ -167,28 +194,14 @@ def _latest_log_point(job_id: str) -> dict[str, Any] | None:
 
 
 def _record_job_telemetry(job_id: str, run: dict[str, Any], metrics: dict[str, Any]) -> None:
+    """Record run stage only; training metrics/loss curve come from log lines."""
     st = _ensure_job_log_state(job_id)
     should_persist = False
     with _DISPATCH_LOCK:
         stage = str(run.get("stage") or "").strip()
-        if stage:
+        if stage and st.get("stage") != stage:
             st["stage"] = stage
-        if metrics.get("speed_text"):
-            st["speedText"] = str(metrics["speed_text"])
-        if metrics.get("eta_text"):
-            st["etaText"] = str(metrics["eta_text"])
-        if metrics.get("percent") is not None:
-            st["percent"] = float(metrics["percent"])
-        step_val = metrics.get("step")
-        loss_val = metrics.get("loss")
-        epoch_val = int(metrics.get("epoch") or 0)
-        if (
-            isinstance(step_val, (int, float))
-            and isinstance(loss_val, (int, float))
-            and not isinstance(st.get("latestLogPoint"), dict)
-        ):
-            should_persist = _upsert_loss_point(st, int(step_val), epoch_val, float(loss_val))
-        st["updatedAt"] = int(time.time() * 1000)
+            should_persist = True
     if should_persist:
         _persist_job_log_state(job_id, st)
 
@@ -230,25 +243,30 @@ def _normalize_system_stats(raw: Any) -> dict[str, Any] | None:
         "updatedAt": int(time.time() * 1000),
     }
 
-def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float = 1.0) -> str:
+def _pull_job_logs_incremental_ex(
+    job_id: str, client: FizgigClient, *, wait: float = 1.0
+) -> tuple[str, list[dict[str, Any]]]:
     """Pull new Fizgig log lines incrementally from cursor and persist locally.
 
-    Returns an error string on failure, or empty string on success.
+    Returns ``(error, new_lines)`` where ``new_lines`` contains only lines that
+    were newly appended in this pull. Callers use a non-empty ``new_lines`` as
+    the single trigger to publish the unified training/loss/log snapshot.
     """
     log_fn = getattr(client, "log_lines", None)
     if not callable(log_fn):
-        return ""
+        return "", []
     st = _ensure_job_log_state(job_id)
     with _DISPATCH_LOCK:
         fetch_since = int(st.get("next") or 0)
     try:
         res = log_fn(since=fetch_since, wait=min(2.0, max(0.3, wait)))
     except FizgigError as exc:
-        return str(exc)
+        return str(exc), []
 
     raw_lines = res.get("lines") or []
     next_cursor = int(res.get("next") or fetch_since)
     changed = False
+    new_lines: list[dict[str, Any]] = []
     # Fizgig's console log is shared across runs: a freshly dispatched job can
     # still read the previous run's lines before its own `=== Fizgig run` header
     # arrives. Drop everything before the newest header so a new job never
@@ -270,6 +288,12 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
             st["lossHistory"] = []
             st["latestLogPoint"] = None
             st["lastEpoch"] = 0
+            st["speedText"] = ""
+            st["etaText"] = ""
+            st["lr"] = ""
+            st["logStep"] = 0
+            st["logTotalSteps"] = 0
+            st["percent"] = 0.0
         buf: list[dict[str, Any]] = st["lines"]
         seen = {int(item.get("line") or 0) for item in buf}
         for item in raw_lines:
@@ -288,7 +312,9 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
             if text.startswith("\n"):
                 text = text.lstrip("\r\n")
             _parse_loss_from_log_line(st, text)
-            buf.append({"line": ln, "text": text})
+            entry = {"line": ln, "text": text}
+            buf.append(entry)
+            new_lines.append(entry)
             if ln > 0:
                 seen.add(ln)
             changed = True
@@ -297,10 +323,152 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
         if next_cursor > int(st.get("next") or 0) and (raw_lines or not buf):
             st["next"] = next_cursor
             changed = True
-        st["updatedAt"] = int(time.time() * 1000)
+        if changed:
+            st["updatedAt"] = int(time.time() * 1000)
     if changed:
         _persist_job_log_state(job_id, st)
-    return ""
+    return "", new_lines
+
+
+def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float = 1.0) -> str:
+    """Backward-compatible wrapper returning only the error string."""
+    err, _ = _pull_job_logs_incremental_ex(job_id, client, wait=wait)
+    return err
+
+
+def _log_derived_job_patch(job_id: str) -> dict[str, Any]:
+    """Build a training_jobs patch from log-derived state only."""
+    st = _ensure_job_log_state(job_id)
+    patch: dict[str, Any] = {}
+    with _DISPATCH_LOCK:
+        lp = st.get("latestLogPoint")
+        if isinstance(lp, dict):
+            if int(lp.get("step") or 0) > 0:
+                patch["step"] = int(lp["step"])
+            if float(lp.get("loss") or 0.0) > 0:
+                patch["loss"] = float(lp["loss"])
+        last_epoch = int(st.get("lastEpoch") or 0)
+        if last_epoch > 0:
+            patch["current_epoch"] = last_epoch
+        lr_val = str(st.get("lr") or "").strip()
+        if lr_val:
+            patch["lr"] = lr_val
+        speed_text = str(st.get("speedText") or "").strip()
+        if speed_text:
+            speed_val, _ = _parse_speed_it_per_sec(speed_text)
+            if speed_val is not None and speed_val > 0:
+                patch["speed_it_per_sec"] = float(speed_val)
+        eta_text = str(st.get("etaText") or "").strip()
+        if eta_text:
+            eta_val = _parse_eta_seconds(eta_text)
+            if eta_val is not None:
+                patch["eta_sec"] = max(0, int(eta_val))
+        total_steps = int(st.get("logTotalSteps") or 0)
+        if total_steps > 0:
+            patch["total_steps"] = total_steps
+    return patch
+
+
+def _apply_log_derived_job_patch(job_id: str) -> dict[str, Any] | None:
+    patch = _log_derived_job_patch(job_id)
+    if not patch:
+        return None
+    from .training_dataset_zip import _update_job
+
+    return _update_job(job_id, patch)
+
+
+def _fetch_and_store_system_stats(job_id: str, client: Any) -> dict[str, Any] | None:
+    stats_fn = getattr(client, "stats", None)
+    if not callable(stats_fn):
+        return None
+    try:
+        norm = _normalize_system_stats(stats_fn())
+    except FizgigError:
+        return None
+    if not norm:
+        return None
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        st["systemStats"] = norm
+    _persist_job_log_state(job_id, st)
+    return norm
+
+
+def _log_telemetry_snapshot(job_id: str, row: Any = None) -> dict[str, Any]:
+    """Build the unified telemetry snapshot shared by /logs and SSE push."""
+    if row is None:
+        try:
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT epochs, phase FROM training_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+        except Exception:  # noqa: BLE001
+            row = None
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        lp = st.get("latestLogPoint") if isinstance(st.get("latestLogPoint"), dict) else {}
+        speed_text = str(st.get("speedText") or "")
+        eta_text = str(st.get("etaText") or "")
+        speed_val: float | None = None
+        if speed_text:
+            speed_val, _ = _parse_speed_it_per_sec(speed_text)
+        eta_val = _parse_eta_seconds(eta_text) if eta_text else None
+        epochs = 0
+        if row is not None:
+            try:
+                epochs = int(row["epochs"] or 0)
+            except (KeyError, IndexError, TypeError, ValueError):
+                epochs = 0
+        stage = (
+            "采样"
+            if str(st.get("logPhase") or "") == "sampling"
+            else "训练"
+            if str(st.get("logPhase") or "") == "training"
+            else "训练"
+            if str(st.get("stage") or "").strip().lower() == "training"
+            else str(st.get("stage") or "")
+        )
+        return {
+            "stage": stage,
+            "speedText": speed_text,
+            "etaText": eta_text,
+            "percent": float(st.get("percent") or 0.0),
+            "lossHistory": list(st.get("lossHistory") or []),
+            "systemStats": st.get("systemStats"),
+            "updatedAt": int(st.get("updatedAt") or 0),
+            "step": int(lp.get("step") or st.get("logStep") or 0),
+            "totalSteps": int(st.get("logTotalSteps") or 0),
+            "epoch": int(st.get("lastEpoch") or 0),
+            "epochs": epochs,
+            "loss": float(lp.get("loss") or 0.0),
+            "lr": str(st.get("lr") or ""),
+            "speedItPerSec": float(speed_val or 0.0),
+            "etaSec": int(eta_val or 0),
+        }
+
+
+def _publish_log_update(
+    job_id: str, new_lines: list[dict[str, Any]], *, row: Any = None
+) -> dict[str, Any]:
+    """Apply log-derived metrics to the job and broadcast one unified snapshot."""
+    telemetry = _log_telemetry_snapshot(job_id, row)
+    _apply_log_derived_job_patch(job_id)
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        next_cursor = int(st.get("next") or 0)
+        total_buffered = len(st.get("lines") or [])
+    event_bus.publish(
+        "training.log_updated",
+        {
+            "jobId": job_id,
+            "lines": new_lines[-_MAX_LOG_LINES:],
+            "next": next_cursor,
+            "totalBuffered": total_buffered,
+            "telemetry": telemetry,
+        },
+    )
+    return telemetry
 
 def _sync_job_loss_from_fizgig(
     job_id: str,

@@ -268,14 +268,14 @@ class TrainingEnqueueIn(BaseModel):
     rank: int = 16
     epochs: int = 20
     megapixels: str = "1.0"
-    sampleAtFirst: bool = True
+    sampleAtFirst: bool = False
     valCollectionId: str | None = None
     samplePrompts: list[str] = Field(default_factory=list)
     sampleRefCollectionId: str | None = None
     sampleRefAssetIds: list[str] = Field(default_factory=list)
     samplePairing: Literal["one_to_one", "matrix", "first_only"] = "one_to_one"
     sampleMaxOutputs: int = 6
-    sampleEveryNEpochs: int = 2
+    sampleEveryNEpochs: int = 0
     preset: str = ""
     overrides: dict[str, Any] = Field(default_factory=dict)
     shutdownAfterTrain: bool = False

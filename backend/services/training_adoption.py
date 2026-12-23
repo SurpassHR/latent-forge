@@ -130,7 +130,7 @@ def _adopt_remote_run(
             every_n = _parse_int(values.get("SAMPLE_EVERY_N_EPOCHS")) or 0
             sample_config = {
                 "megapixels": megapixels,
-                "sampleAtFirst": bool(values.get("SAMPLE_AT_FIRST", True)),
+                "sampleAtFirst": bool(values.get("SAMPLE_AT_FIRST", False)),
                 "everyNEpochs": every_n,
                 "pairing": str(values.get("SAMPLE_PAIRING") or "one_to_one"),
                 "maxOutputs": _parse_int(values.get("SAMPLE_MAX_OUTPUTS")) or 6,

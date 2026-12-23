@@ -41,12 +41,12 @@ const MP_LABELS: Record<string, string> = {
 };
 
 const DEFAULT_FAMILIES: TrainingFamilyOption[] = [
-  { key: 'moss_image', displayName: 'MOSS-Image', supportsEdit: true, defaultMode: 'i2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: true },
-  { key: 'krea2', displayName: 'Krea 2', supportsEdit: false, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: true },
-  { key: 'qwen_image21', displayName: 'Qwen Image 2.1', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: true },
-  { key: 'minimax_image', displayName: 'MiniMax H3 Image', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: true },
-  { key: 'klein', displayName: 'Klein 9B', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: true },
-  { key: 'flux3', displayName: 'Flux 3 Image Klein', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: true },
+  { key: 'moss_image', displayName: 'MOSS-Image', supportsEdit: true, defaultMode: 'i2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: false },
+  { key: 'krea2', displayName: 'Krea 2', supportsEdit: false, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: false },
+  { key: 'qwen_image21', displayName: 'Qwen Image 2.1', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: false },
+  { key: 'minimax_image', displayName: 'MiniMax H3 Image', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: false },
+  { key: 'klein', displayName: 'Klein 9B', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: false },
+  { key: 'flux3', displayName: 'Flux 3 Image Klein', supportsEdit: true, defaultMode: 't2i', megapixelChoices: DEFAULT_MP_CHOICES, defaultSampleAtFirst: false },
 ];
 
 const CORE_OVERRIDE_KEYS = new Set([
@@ -157,14 +157,14 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
   const [rank, setRank] = useState(16);
   const [epochs, setEpochs] = useState(20);
   const [megapixels, setMegapixels] = useState('1.0');
-  const [sampleAtFirst, setSampleAtFirst] = useState(true);
+  const [sampleAtFirst, setSampleAtFirst] = useState(false);
   const [shutdownAfterTrain, setShutdownAfterTrain] = useState(false);
 
   const [valCollectionId, setValCollectionId] = useState<string>('');
   const [samplePromptsText, setSamplePromptsText] = useState('');
   const [creatingVal, setCreatingVal] = useState(false);
   const [sampleMaxOutputs, setSampleMaxOutputs] = useState(6);
-  const [sampleEveryNEpochs, setSampleEveryNEpochs] = useState(2);
+  const [sampleEveryNEpochs, setSampleEveryNEpochs] = useState(0);
   const [fizgigPreset, setFizgigPreset] = useState<string>('');
   const [overridesDraft, setOverridesDraft] = useState<OverrideDraftMap>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -296,14 +296,8 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     if (typeof prefs.megapixels === 'string' && prefs.megapixels.trim()) {
       setMegapixels(prefs.megapixels.trim());
     }
-    if (typeof prefs.sampleAtFirst === 'boolean') {
-      setSampleAtFirst(prefs.sampleAtFirst);
-    }
     if (typeof prefs.sampleMaxOutputs === 'number' && Number.isFinite(prefs.sampleMaxOutputs)) {
       setSampleMaxOutputs(Math.max(1, Math.min(24, Math.round(prefs.sampleMaxOutputs))));
-    }
-    if (typeof prefs.sampleEveryNEpochs === 'number' && Number.isFinite(prefs.sampleEveryNEpochs)) {
-      setSampleEveryNEpochs(Math.max(0, Math.min(50, Math.round(prefs.sampleEveryNEpochs))));
     }
     if (typeof prefs.fizgigPreset === 'string') {
       setFizgigPreset(prefs.fizgigPreset);
@@ -359,9 +353,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
       rank,
       epochs,
       megapixels,
-      sampleAtFirst,
       sampleMaxOutputs,
-      sampleEveryNEpochs,
       fizgigPreset,
       overridesDraft,
       byDataset: {
@@ -384,9 +376,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     rank,
     epochs,
     megapixels,
-    sampleAtFirst,
     sampleMaxOutputs,
-    sampleEveryNEpochs,
     fizgigPreset,
     overridesDraft,
     loraName,
@@ -1121,7 +1111,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
               />
             </label>
             <label className="server-config-field">
-              <span style={{ fontSize: 11.5 }}>每隔 N Epoch 采样</span>
+              <span style={{ fontSize: 11.5 }}>每隔 N Epoch 采样（0=关闭）</span>
               <input
                 type="number"
                 min={0}

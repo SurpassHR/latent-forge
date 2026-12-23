@@ -607,6 +607,7 @@ def _persist_job_log_state(job_id: str, st: dict[str, Any]) -> None:
         "etaText": str(st.get("etaText") or ""),
         "percent": float(st.get("percent") or 0.0),
         "lossHistory": list(st.get("lossHistory") or [])[-_MAX_LOSS_POINTS:],
+        "latestLogPoint": st.get("latestLogPoint"),
         "savedCheckpoints": list(st.get("savedCheckpoints") or []),
         "lastEpoch": int(st.get("lastEpoch") or 0),
         "systemStats": st.get("systemStats"),
@@ -653,6 +654,11 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             "etaText": str(persisted.get("etaText") or ""),
             "percent": float(persisted.get("percent") or 0.0),
             "lossHistory": list(persisted.get("lossHistory") or [])[-_MAX_LOSS_POINTS:],
+            "latestLogPoint": (
+                persisted.get("latestLogPoint")
+                if isinstance(persisted.get("latestLogPoint"), dict)
+                else None
+            ),
             "savedCheckpoints": list(persisted.get("savedCheckpoints") or []),
             "lastEpoch": int(persisted.get("lastEpoch") or 0),
             "systemStats": (
@@ -662,6 +668,31 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             ),
             "updatedAt": int(persisted.get("updatedAt") or 0),
         }
+        if not isinstance(st.get("latestLogPoint"), dict):
+            lines_buf = st.get("lines") or []
+            for idx in range(len(lines_buf) - 1, -1, -1):
+                text = str(lines_buf[idx].get("text") or "")
+                match = _LOG_STEP_RE.search(text) or _LOG_STEP_SIMPLE_RE.search(text)
+                if not match:
+                    continue
+                ep_val = 0
+                for back in range(idx, -1, -1):
+                    ep_match = _LOG_EPOCH_RE.search(str(lines_buf[back].get("text") or ""))
+                    if ep_match:
+                        try:
+                            ep_val = int(ep_match.group("epoch"))
+                        except ValueError:
+                            ep_val = 0
+                        break
+                try:
+                    st["latestLogPoint"] = {
+                        "step": int(match.group("step")),
+                        "epoch": ep_val,
+                        "loss": round(float(match.group("loss")), 5),
+                    }
+                except ValueError:
+                    pass
+                break
         _JOB_LOG_CACHE[job_id] = st
         return st
 

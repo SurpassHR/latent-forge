@@ -1815,7 +1815,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             rank: int = 16,
             epochs: int = 20,
             megapixels: str = "1.0",
-            sample_at_first: bool = True,
+            sample_at_first: bool = False,
             val_collection_id: str | None = None,
             sample_prompts: list[str] | None = None,
         ) -> dict:

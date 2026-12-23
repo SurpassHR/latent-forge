@@ -1040,7 +1040,7 @@ def build_train_values(schema: dict, family_key: str, *, lora_name: str,
         "TRAIN_SUBFOLDERS": False,
         "DATASET_CAPTION_EXT": ".txt",
         "ENABLE_BUCKET": True,
-        "SAMPLE_ENABLED": True,
+        "SAMPLE_ENABLED": False,
     })
     if train_mode == "i2i":
         label = edit_kind_label(family)

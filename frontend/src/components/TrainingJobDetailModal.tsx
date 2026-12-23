@@ -247,6 +247,7 @@ function logLineClass(text: string): string {
 
 const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [minHovered, setMinHovered] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [wrapWidth, setWrapWidth] = useState<number>(680);
@@ -288,6 +289,22 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
   const toX = (step: number) => padLeft + ((step - minStep) / stepSpan) * plotW;
   const toY = (loss: number) => padTop + plotH - ((loss - minLoss) / lossSpan) * plotH;
 
+  const minPoint = points[losses.indexOf(minLoss)];
+  const minX = toX(minPoint.step);
+  const minY = toY(minPoint.loss);
+  const minLabel = `最低 ${minLoss.toFixed(4)} · ${
+    minPoint.epoch > 0 ? `Epoch ${minPoint.epoch} 检查点` : '未知 Epoch 检查点'
+  }`;
+  const minLabelWidth = Array.from(minLabel).reduce(
+    (sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 10.2 : 5.9),
+    0
+  ) + 16;
+  const minLabelX = Math.min(
+    Math.max(padLeft + 2, minX - minLabelWidth / 2),
+    w - padRight - minLabelWidth - 2
+  );
+  const minLabelY = minY - 11 < padTop + 15 ? minY + 21 : minY - 11;
+
   const path = points
     .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.step).toFixed(1)} ${toY(p.loss).toFixed(1)}`)
     .join(' ');
@@ -313,7 +330,9 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
         <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.56)' }}>
           {hoveredPoint
             ? `Step ${hoveredPoint.step}${hoveredPoint.epoch ? ` (e${hoveredPoint.epoch})` : ''} · Loss ${hoveredPoint.loss.toFixed(4)}`
-            : `最低 ${minLoss.toFixed(4)} · 最高 ${maxLoss.toFixed(4)} · 最新 ${latest.loss.toFixed(4)} (Step ${latest.step})`}
+            : `最低 ${minLoss.toFixed(4)}${
+                minPoint.epoch > 0 ? ` (Epoch ${minPoint.epoch} 检查点)` : ''
+              } · 最高 ${maxLoss.toFixed(4)} · 最新 ${latest.loss.toFixed(4)} (Step ${latest.step})`}
         </span>
       </div>
       <div
@@ -323,12 +342,15 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
           const svgEl = svgRef.current;
           const ctm = svgEl?.getScreenCTM();
           let relSvgX: number;
+          let relSvgY: number;
           if (ctm) {
             const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
             relSvgX = pt.x;
+            relSvgY = pt.y;
           } else {
             const rect = e.currentTarget.getBoundingClientRect();
             relSvgX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * w;
+            relSvgY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * h;
           }
           const targetStep = minStep + ((relSvgX - padLeft) / plotW) * stepSpan;
           let bestIdx = 0;
@@ -341,8 +363,12 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
             }
           }
           setHoverIdx(bestIdx);
+          setMinHovered(Math.hypot(relSvgX - minX, relSvgY - minY) <= 10);
         }}
-        onPointerLeave={() => setHoverIdx(null)}
+        onPointerLeave={() => {
+          setHoverIdx(null);
+          setMinHovered(false);
+        }}
       >
         <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="train-loss-chart">
           {yTicks.map((t, i) => (
@@ -389,6 +415,48 @@ const LossSparkline: React.FC<{ points: TrainingLossPoint[] }> = ({ points }) =>
             </g>
           ))}
           <path d={path} fill="none" stroke="#34d399" strokeWidth="1.8" strokeLinejoin="round" />
+          <g className="train-loss-min-marker">
+            <circle cx={minX} cy={minY} r="6" fill="rgba(253,214,99,0.18)" />
+            <circle
+              cx={minX}
+              cy={minY}
+              r="3.5"
+              fill="#fdd663"
+              stroke="#111318"
+              strokeWidth="1.5"
+            />
+            <circle
+              cx={minX}
+              cy={minY}
+              r="10"
+              fill="transparent"
+              pointerEvents="all"
+              style={{ cursor: 'pointer' }}
+            />
+            {minHovered && (
+              <g pointerEvents="none">
+                <rect
+                  x={minLabelX}
+                  y={minLabelY - 10}
+                  width={minLabelWidth}
+                  height="16"
+                  rx="4"
+                  fill="rgba(17,19,24,0.92)"
+                  stroke="rgba(253,214,99,0.45)"
+                />
+                <text
+                  x={minLabelX + minLabelWidth / 2}
+                  y={minLabelY + 1.5}
+                  textAnchor="middle"
+                  fill="#fdd663"
+                  fontSize="10"
+                  fontFamily="var(--font-mono, monospace)"
+                >
+                  {minLabel}
+                </text>
+              </g>
+            )}
+          </g>
           {hoveredPoint && (
             <g>
               <line
@@ -545,6 +613,11 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
   const remoteControlPath = String(sampleCfg.remoteControlPath || '');
   const remoteRefsDir = String(sampleCfg.remoteRefsDir || '');
   const samplingActive = job.phase === 'training' && telemetry?.stage === '采样';
+  const latestLossPoint =
+    telemetry?.lossHistory && telemetry.lossHistory.length > 0
+      ? telemetry.lossHistory[telemetry.lossHistory.length - 1]
+      : null;
+  const displayLoss = latestLossPoint ? latestLossPoint.loss : job.loss;
   const headerPhaseLabel = samplingActive ? '采样中' : phaseLabel;
   const headerPhaseColor = samplingActive ? '#fdd663' : phaseColor;
 
@@ -659,7 +732,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
               <div className="train-metric-box">
                 <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.52)' }}>Loss</div>
                 <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  <RollingNumber value={job.loss} />
+                  <RollingNumber value={displayLoss} />
                 </div>
               </div>
               <div className="train-metric-box">
@@ -857,7 +930,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
                 <strong>
                   {String(sampleCfg.valCollectionName || '无')} · 每{' '}
                   {String(sampleCfg.everyNEpochs || '默认')}e · 首轮
-                  {(job.sampleAtFirst ?? Boolean(sampleCfg.sampleAtFirst ?? true)) ? '开' : '关'}
+                  {(job.sampleAtFirst ?? Boolean(sampleCfg.sampleAtFirst ?? false)) ? '开' : '关'}
                 </strong>
               </div>
               <div>

@@ -77,6 +77,7 @@ from .training_telemetry import (
     _record_job_telemetry,
     _reset_job_log_state,
     _sync_job_loss_from_fizgig,
+    _latest_log_point,
 )
 from .training_dataset_zip import (
     _build_fizgig_dataset_zips,
@@ -180,6 +181,10 @@ def _poll_fizgig_run(
             patch["total_steps"] = int(metrics["total_steps"])
         if metrics.get("loss") is not None:
             patch["loss"] = float(metrics["loss"])
+        log_point = _latest_log_point(job_id)
+        if log_point is not None:
+            patch["step"] = int(log_point["step"])
+            patch["loss"] = float(log_point["loss"])
         if metrics.get("lr"):
             patch["lr"] = str(metrics["lr"])
         if metrics.get("speed_it_per_sec") is not None:
@@ -392,18 +397,29 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
             slug = _ascii_slug(str(job_row["dataset_name"] or "dataset"))
             remote_dataset_path = _extract_uploaded_path({}, slug, client)
             sample_prompts = json.loads(job_row["sample_prompts_json"] or "[]")
-            if isinstance(sample_prompts, list) and sample_prompts:
-                try:
-                    sample_cfg = json.loads(job_row["sample_config_json"] or "{}")
-                except (TypeError, ValueError):
-                    sample_cfg = {}
-                if not isinstance(sample_cfg, dict):
-                    sample_cfg = {}
-                saved_overrides = (
-                    sample_cfg.get("overrides")
-                    if isinstance(sample_cfg.get("overrides"), dict)
-                    else {}
-                )
+            try:
+                sample_cfg = json.loads(job_row["sample_config_json"] or "{}")
+            except (TypeError, ValueError):
+                sample_cfg = {}
+            if not isinstance(sample_cfg, dict):
+                sample_cfg = {}
+            saved_overrides = (
+                sample_cfg.get("overrides")
+                if isinstance(sample_cfg.get("overrides"), dict)
+                else {}
+            )
+            explicit_sample_enabled = (
+                saved_overrides.get("SAMPLE_ENABLED")
+                if "SAMPLE_ENABLED" in saved_overrides
+                else None
+            )
+            sampling_disabled = (
+                explicit_sample_enabled is False
+                if explicit_sample_enabled is not None
+                else not bool(sample_cfg.get("sampleAtFirst", False))
+                and int(sample_cfg.get("everyNEpochs") or 0) <= 0
+            )
+            if isinstance(sample_prompts, list) and sample_prompts and not sampling_disabled:
                 run_values = post_run.get("values") if isinstance(post_run.get("values"), dict) else {}
                 opts: dict[str, Any] = {}
                 side = str(saved_overrides.get("SAMPLE_WIDTH") or "").strip() or sample_size_for_megapixels(
@@ -543,7 +559,7 @@ def _start_dispatch_worker(job_id: str) -> None:
             target_epochs = max(1, int(job_row["epochs"] or 20))
             formal_mp = str(sample_cfg.get("megapixels") or "1.0").strip() or "1.0"
             megapixels = formal_mp
-            sample_at_first = bool(sample_cfg.get("sampleAtFirst", True))
+            sample_at_first = bool(sample_cfg.get("sampleAtFirst", False))
 
             saved_preset = str(sample_cfg.get("preset") or "").strip()
             saved_overrides = (
@@ -581,8 +597,11 @@ def _start_dispatch_worker(job_id: str) -> None:
                 if train_mode == "i2i":
                     values["FAMILY_EDIT_REF"] = f"{remote_refs_dir}/{ref_names[0]}"
             every_n = int(sample_cfg.get("everyNEpochs") or 0)
-            if every_n > 0:
+            if every_n > 0 or "SAMPLE_EVERY_N_EPOCHS" not in saved_overrides:
                 values["SAMPLE_EVERY_N_EPOCHS"] = every_n
+            if "SAMPLE_ENABLED" not in saved_overrides:
+                effective_every = int(values.get("SAMPLE_EVERY_N_EPOCHS") or 0)
+                values["SAMPLE_ENABLED"] = bool(sample_at_first or effective_every > 0)
 
             plan = client.plan(family_key, values, remote_dataset_path)
             problems = plan.get("problems") or []

@@ -70,7 +70,7 @@ export const TrainingSamplePreview: React.FC<TrainingSamplePreviewProps> = ({
                         ? `${job.sampleConfig.refs.length} 张参考图`
                         : `${job.samplePrompts.length} 条提示词`}
                       {' · '}每 {job.sampleConfig.everyNEpochs || '默认'} epoch · 首轮采样：
-                      {(job.sampleAtFirst ?? job.sampleConfig.sampleAtFirst ?? true) ? '开' : '关'}）：
+                      {(job.sampleAtFirst ?? job.sampleConfig.sampleAtFirst ?? false) ? '开' : '关'}）：
                     </span>
                     {job.sampleConfig.refs && job.sampleConfig.refs.length > 0 && (
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

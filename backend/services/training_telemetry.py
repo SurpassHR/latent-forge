@@ -50,6 +50,7 @@ def _reset_job_log_state(job_id: str) -> None:
         "next": 0,
         "lines": [],
         "lossHistory": [],
+        "latestLogPoint": None,
         "savedCheckpoints": [],
         "stage": "",
         "logPhase": "",
@@ -99,6 +100,7 @@ def _upsert_loss_point(st: dict[str, Any], step: int, epoch: int, loss: float) -
 def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
     if text.strip().startswith("=== Fizgig run,"):
         st["lossHistory"] = []
+        st["latestLogPoint"] = None
         st["lastEpoch"] = 0
         st["savedCheckpoints"] = []
         st["logPhase"] = ""
@@ -132,13 +134,36 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
             st["etaText"] = eta
         if total > 0:
             st["percent"] = round((step / total) * 100.0, 2)
-        return _upsert_loss_point(st, step, int(st.get("lastEpoch") or 0), loss)
+        epoch_val = int(st.get("lastEpoch") or 0)
+        _upsert_loss_point(st, step, epoch_val, loss)
+        prev_log = st.get("latestLogPoint")
+        if not isinstance(prev_log, dict) or step >= int(prev_log.get("step") or 0):
+            st["latestLogPoint"] = {"step": step, "epoch": epoch_val, "loss": round(loss, 5)}
+        return True
     m2 = _LOG_STEP_SIMPLE_RE.search(text)
     if m2:
         step = int(m2.group("step"))
         loss = float(m2.group("loss"))
-        return _upsert_loss_point(st, step, int(st.get("lastEpoch") or 0), loss)
+        epoch_val = int(st.get("lastEpoch") or 0)
+        _upsert_loss_point(st, step, epoch_val, loss)
+        prev_log = st.get("latestLogPoint")
+        if not isinstance(prev_log, dict) or step >= int(prev_log.get("step") or 0):
+            st["latestLogPoint"] = {"step": step, "epoch": epoch_val, "loss": round(loss, 5)}
+        return True
     return False
+
+
+def _latest_log_point(job_id: str) -> dict[str, Any] | None:
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        point = st.get("latestLogPoint")
+        if isinstance(point, dict) and int(point.get("step") or 0) > 0 and float(point.get("loss") or 0) > 0:
+            return {
+                "step": int(point["step"]),
+                "epoch": int(point.get("epoch") or 0),
+                "loss": float(point["loss"]),
+            }
+    return None
 
 
 def _record_job_telemetry(job_id: str, run: dict[str, Any], metrics: dict[str, Any]) -> None:
@@ -160,6 +185,7 @@ def _record_job_telemetry(job_id: str, run: dict[str, Any], metrics: dict[str, A
         if (
             isinstance(step_val, (int, float))
             and isinstance(loss_val, (int, float))
+            and not isinstance(st.get("latestLogPoint"), dict)
         ):
             should_persist = _upsert_loss_point(st, int(step_val), epoch_val, float(loss_val))
         st["updatedAt"] = int(time.time() * 1000)
@@ -242,6 +268,7 @@ def _pull_job_logs_incremental(job_id: str, client: FizgigClient, *, wait: float
             st["lines"] = []
             st["savedCheckpoints"] = []
             st["lossHistory"] = []
+            st["latestLogPoint"] = None
             st["lastEpoch"] = 0
         buf: list[dict[str, Any]] = st["lines"]
         seen = {int(item.get("line") or 0) for item in buf}
@@ -349,10 +376,32 @@ def _sync_job_loss_from_fizgig(
                     st["cursor"] = 0
                     st["lossHistory"] = []
         existing_hist: list[dict[str, Any]] = [] if run_id_changed else list(st.get("lossHistory") or [])
-        last_parsed_step = int(parsed[-1]["step"])
-        trailing = [pt for pt in existing_hist if int(pt.get("step") or 0) > last_parsed_step]
-        merged = (parsed + trailing)[-_MAX_LOSS_POINTS:]
-        if not run_id_changed and existing_hist == merged:
+        latest_log = st.get("latestLogPoint") if not run_id_changed else None
+        if run_id_changed:
+            st["latestLogPoint"] = None
+        if isinstance(latest_log, dict) and int(latest_log.get("step") or 0) > 0:
+            log_step = int(latest_log["step"])
+            parsed = [pt for pt in parsed if int(pt.get("step") or 0) <= log_step]
+            existing_hist = [pt for pt in existing_hist if int(pt.get("step") or 0) <= log_step]
+        prev_hist = list(existing_hist)
+        by_step: dict[int, dict[str, Any]] = {}
+        for pt in existing_hist:
+            step_key = int(pt.get("step") or 0)
+            if step_key > 0:
+                by_step[step_key] = pt
+        for pt in parsed:
+            step_key = int(pt.get("step") or 0)
+            if step_key > 0 and step_key not in by_step:
+                by_step[step_key] = pt
+        if isinstance(latest_log, dict) and int(latest_log.get("step") or 0) > 0:
+            log_step = int(latest_log["step"])
+            by_step[log_step] = {
+                "step": log_step,
+                "epoch": int(latest_log.get("epoch") or by_step.get(log_step, {}).get("epoch") or 0),
+                "loss": round(float(latest_log.get("loss") or 0), 5),
+            }
+        merged = [by_step[k] for k in sorted(by_step)][-_MAX_LOSS_POINTS:]
+        if not run_id_changed and prev_hist == merged:
             return False
         st["lossHistory"] = merged
         st["updatedAt"] = int(time.time() * 1000)

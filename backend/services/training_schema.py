@@ -34,12 +34,12 @@ _DEFAULT_MP_CHOICES: list[str] = [
 ]
 
 _FALLBACK_FAMILIES: list[dict[str, Any]] = [
-    {"key": "moss_image", "displayName": "MOSS-Image", "supportsEdit": True, "defaultMode": "i2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": True},
-    {"key": "krea2", "displayName": "Krea 2", "supportsEdit": False, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": True},
-    {"key": "qwen_image21", "displayName": "Qwen Image 2.1", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": True},
-    {"key": "minimax_image", "displayName": "MiniMax H3 Image", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": True},
-    {"key": "klein", "displayName": "Klein 9B", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": True},
-    {"key": "flux3", "displayName": "Flux 3 Image Klein", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": True},
+    {"key": "moss_image", "displayName": "MOSS-Image", "supportsEdit": True, "defaultMode": "i2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": False},
+    {"key": "krea2", "displayName": "Krea 2", "supportsEdit": False, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": False},
+    {"key": "qwen_image21", "displayName": "Qwen Image 2.1", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": False},
+    {"key": "minimax_image", "displayName": "MiniMax H3 Image", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": False},
+    {"key": "klein", "displayName": "Klein 9B", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": False},
+    {"key": "flux3", "displayName": "Flux 3 Image Klein", "supportsEdit": True, "defaultMode": "t2i", "megapixelChoices": list(_DEFAULT_MP_CHOICES), "defaultSampleAtFirst": False},
 ]
 
 _CURATED_ADVANCED_ORDER: list[tuple[str, str]] = [
@@ -223,8 +223,7 @@ def get_training_schema(server_id: str | None = None) -> dict[str, Any]:
             mp_choices = [
                 str(c).strip() for c in (mp_row.get("choices") or []) if str(c).strip()
             ] or list(_DEFAULT_MP_CHOICES)
-            first_row = form_row(fam, "SAMPLE_AT_FIRST")
-            default_sample_first = bool(first_row.get("default", True))
+            default_sample_first = False
             presets, advanced_fields = _extract_family_presets_and_fields(fam)
             parsed.append({
                 "key": key,
@@ -269,7 +268,7 @@ def _resolve_sample_config(
     val_collection_name: str = "",
     val_collection_type: str = "",
     megapixels: str = "1.0",
-    sample_at_first: bool = True,
+    sample_at_first: bool = False,
     extra_warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     pairing = (sample_pairing or "one_to_one").strip().lower()

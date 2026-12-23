@@ -1610,7 +1610,7 @@ def serialize_training_job(
         "speedItPerSec": r["speed_it_per_sec"],
         "etaSec": r["eta_sec"],
         "megapixels": str(sample_cfg.get("megapixels") or "1.0"),
-        "sampleAtFirst": bool(sample_cfg.get("sampleAtFirst", True)),
+        "sampleAtFirst": bool(sample_cfg.get("sampleAtFirst", False)),
         "phase": r["phase"],
         "samplePrompts": json.loads(r.get("sample_prompts_json") or "[]"),
         "sampleConfig": sample_cfg,

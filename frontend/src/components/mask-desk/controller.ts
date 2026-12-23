@@ -647,6 +647,7 @@ export class MaskDeskController {
       overlay.addEventListener('pointerleave', this.onPointerLeave);
       overlay.addEventListener('wheel', this.onWheel, { passive: false });
       overlay.addEventListener('mousedown', this.onMouseDown);
+      overlay.addEventListener('contextmenu', this.onContextMenu);
     }
     dom.fileInput?.addEventListener('change', this.onFileInputChange);
     dom.folderInput?.addEventListener('change', this.onFolderInputChange);
@@ -704,6 +705,7 @@ export class MaskDeskController {
         overlay.removeEventListener('pointerleave', this.onPointerLeave);
         overlay.removeEventListener('wheel', this.onWheel);
         overlay.removeEventListener('mousedown', this.onMouseDown);
+        overlay.removeEventListener('contextmenu', this.onContextMenu);
       }
       dom.fileInput?.removeEventListener('change', this.onFileInputChange);
       dom.folderInput?.removeEventListener('change', this.onFolderInputChange);
@@ -2853,34 +2855,55 @@ export class MaskDeskController {
       const handle = drag.handle || 'se';
       const hx = handle.includes('e') ? 1 : handle.includes('w') ? -1 : 0;
       const hy = handle.includes('s') ? 1 : handle.includes('n') ? -1 : 0;
-      const anchor = {
-        x:
-          frame.center.x -
-          frame.ux.x * (hx * frame.halfWidth * frame.scaleX) -
-          frame.uy.x * (hy * frame.halfHeight * frame.scaleY),
-        y:
-          frame.center.y -
-          frame.ux.y * (hx * frame.halfWidth * frame.scaleX) -
-          frame.uy.y * (hy * frame.halfHeight * frame.scaleY),
-      };
       const pointerX = drag.resizeOriginHandle
         ? drag.resizeOriginHandle.x + (point.cssX - drag.startCssX)
         : point.cssX;
       const pointerY = drag.resizeOriginHandle
         ? drag.resizeOriginHandle.y + (point.cssY - drag.startCssY)
         : point.cssY;
-      const vx = pointerX - anchor.x;
-      const vy = pointerY - anchor.y;
-      const projectedX = vx * frame.ux.x + vy * frame.ux.y;
-      const projectedY = vx * frame.uy.x + vy * frame.uy.y;
       const minScale = 0.04;
       const maxScale = 40;
-      let scaleX = hx
-        ? projectedX / (2 * hx * Math.max(0.001, frame.halfWidth))
-        : frame.scaleX;
-      let scaleY = hy
-        ? projectedY / (2 * hy * Math.max(0.001, frame.halfHeight))
-        : frame.scaleY;
+      const symmetric = event.ctrlKey || event.metaKey;
+      let scaleX = frame.scaleX;
+      let scaleY = frame.scaleY;
+      let anchor: { x: number; y: number } | null = null;
+      if (symmetric) {
+        const vx = pointerX - frame.center.x;
+        const vy = pointerY - frame.center.y;
+        const projectedX = vx * frame.ux.x + vy * frame.ux.y;
+        const projectedY = vx * frame.uy.x + vy * frame.uy.y;
+        if (hx) {
+          scaleX =
+            projectedX / (hx * Math.max(0.001, frame.halfWidth));
+        }
+        if (hy) {
+          scaleY =
+            projectedY / (hy * Math.max(0.001, frame.halfHeight));
+        }
+      } else {
+        anchor = {
+          x:
+            frame.center.x -
+            frame.ux.x * (hx * frame.halfWidth * frame.scaleX) -
+            frame.uy.x * (hy * frame.halfHeight * frame.scaleY),
+          y:
+            frame.center.y -
+            frame.ux.y * (hx * frame.halfWidth * frame.scaleX) -
+            frame.uy.y * (hy * frame.halfHeight * frame.scaleY),
+        };
+        const vx = pointerX - anchor.x;
+        const vy = pointerY - anchor.y;
+        const projectedX = vx * frame.ux.x + vy * frame.ux.y;
+        const projectedY = vx * frame.uy.x + vy * frame.uy.y;
+        if (hx) {
+          scaleX =
+            projectedX / (2 * hx * Math.max(0.001, frame.halfWidth));
+        }
+        if (hy) {
+          scaleY =
+            projectedY / (2 * hy * Math.max(0.001, frame.halfHeight));
+        }
+      }
       scaleX = clamp(scaleX, minScale, maxScale);
       scaleY = clamp(scaleY, minScale, maxScale);
       if (event.shiftKey && hx !== 0 && hy !== 0) {
@@ -2891,16 +2914,23 @@ export class MaskDeskController {
         scaleX = clamp(frame.scaleX * factor, minScale, maxScale);
         scaleY = clamp(frame.scaleY * factor, minScale, maxScale);
       }
-      const anchorLocalX = -hx * frame.halfWidth;
-      const anchorLocalY = -hy * frame.halfHeight;
-      const centerX =
-        anchor.x -
-        frame.ux.x * (anchorLocalX * scaleX) -
-        frame.uy.x * (anchorLocalY * scaleY);
-      const centerY =
-        anchor.y -
-        frame.ux.y * (anchorLocalX * scaleX) -
-        frame.uy.y * (anchorLocalY * scaleY);
+      let centerX: number;
+      let centerY: number;
+      if (symmetric || !anchor) {
+        centerX = frame.center.x;
+        centerY = frame.center.y;
+      } else {
+        const anchorLocalX = -hx * frame.halfWidth;
+        const anchorLocalY = -hy * frame.halfHeight;
+        centerX =
+          anchor.x -
+          frame.ux.x * (anchorLocalX * scaleX) -
+          frame.uy.x * (anchorLocalY * scaleY);
+        centerY =
+          anchor.y -
+          frame.ux.y * (anchorLocalX * scaleX) -
+          frame.uy.y * (anchorLocalY * scaleY);
+      }
       next = {
         centerX: (centerX - view.x) / Math.max(1, view.width),
         centerY: (centerY - view.y) / Math.max(1, view.height),
@@ -3028,7 +3058,32 @@ export class MaskDeskController {
     const pointerChanged = this.updatePointerPosition(point);
 
     if (this.state.mode === 'cursor') {
-      if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      const selected = this.getSelectedEffect(item);
+      const modifierHeld =
+        event.ctrlKey || event.metaKey || event.shiftKey;
+      if (selected) {
+        const hit = hitTestTransform(
+          selected,
+          point.cssX,
+          point.cssY,
+          this.state.view,
+          this.state.surface
+        );
+        if (
+          hit &&
+          (!modifierHeld || hit.kind === 'resize' || hit.kind === 'rotate')
+        ) {
+          event.preventDefault();
+          try {
+            this.dom?.overlayCanvas?.setPointerCapture(event.pointerId);
+          } catch {
+            // ignore
+          }
+          this.startTransformDrag(event, selected, hit, point);
+          return;
+        }
+      }
+      if (modifierHeld) {
         if (!point.inside) return;
         const additiveHit = findEditableEffectAtPoint(
           item.effects,
@@ -3043,26 +3098,6 @@ export class MaskDeskController {
         }
         this.startMarqueeDrag(event, point, true);
         return;
-      }
-      const selected = this.getSelectedEffect(item);
-      if (selected) {
-        const hit = hitTestTransform(
-          selected,
-          point.cssX,
-          point.cssY,
-          this.state.view,
-          this.state.surface
-        );
-        if (hit) {
-          event.preventDefault();
-          try {
-            this.dom?.overlayCanvas?.setPointerCapture(event.pointerId);
-          } catch {
-            // ignore
-          }
-          this.startTransformDrag(event, selected, hit, point);
-          return;
-        }
       }
       if (!point.inside) {
         if (this.state.selectedEffectId) this.clearSelectedEffect();
@@ -3766,6 +3801,12 @@ export class MaskDeskController {
 
   private onMouseDown = (event: MouseEvent): void => {
     if (event.button === 1) event.preventDefault();
+  };
+
+  private onContextMenu = (event: MouseEvent): void => {
+    if (this.state.mode === 'cursor' || this.drag?.mode === 'transform') {
+      event.preventDefault();
+    }
   };
 
   private onWindowKeyUp = (event: KeyboardEvent): void => {

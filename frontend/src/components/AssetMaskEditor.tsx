@@ -14,6 +14,8 @@ import {
   BRUSH_SIZE_MAX,
   BRUSH_SIZE_MIN,
   HEART_PALETTE,
+  MOSAIC_OPACITY_MAX,
+  MOSAIC_OPACITY_MIN,
   TOOLS,
   canvasToBlob,
   cloneEffects,
@@ -189,6 +191,9 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
   const selectedStrengthEffects = controller.getSelectedStrengthEffects(item);
   const selectedBrushSize = controller.getSelectedBrushSize(item);
   const selectedStrength = controller.getSelectedStrength(item);
+  const selectedOpacityEffects = controller.getSelectedOpacityEffects(item);
+  const selectedOpacity = controller.getSelectedOpacity(item);
+  const opacityControlVisible = selectedOpacity !== null;
   const sizeControlVisible =
     selectedBrushSize !== null ||
     (!hasSelection && state.mode === 'brush' && (toolMeta.brush || toolMeta.line));
@@ -588,6 +593,28 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
               <output>{strengthValue}</output>
             </label>
 
+            <label
+              className={`mask-range-control${
+                opacityControlVisible ? '' : ' is-hidden'
+              }`}
+            >
+              <span>透明度</span>
+              <input
+                type="range"
+                min={MOSAIC_OPACITY_MIN}
+                max={MOSAIC_OPACITY_MAX}
+                value={selectedOpacity ?? 100}
+                aria-label="选中打码可视透明度"
+                onChange={(event) =>
+                  controller.setOpacity(Number(event.target.value))
+                }
+                onPointerUp={() => controller.commitColorInput()}
+                onKeyUp={() => controller.commitColorInput()}
+                onBlur={() => controller.commitColorInput()}
+              />
+              <output>{selectedOpacity ?? 100}</output>
+            </label>
+
             <div className="mask-controls-hint">
               {isCursorMode
                 ? selectedEffects.length > 1
@@ -716,6 +743,10 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
                 effect.mode === 'brush' || effect.mode === 'line'
                   ? effectStrengthText(effect)
                   : `${effectStrengthText(effect)} · 区域 ${widthPercent}×${heightPercent}%`;
+              const opacitySuffix =
+                typeof effect.opacity === 'number' && effect.opacity < 100
+                  ? ` · 透明 ${Math.round(effect.opacity)}%`
+                  : '';
               return (
                 <div
                   key={effect.id}
@@ -756,7 +787,10 @@ export const AssetMaskEditor: React.FC<AssetMaskEditorProps> = ({
                   />
                   <div className="mask-effect-copy">
                     <strong>{tool.name}</strong>
-                    <small>{detail}</small>
+                    <small>
+                      {detail}
+                      {opacitySuffix}
+                    </small>
                   </div>
                   <button
                     className="mask-effect-delete"

@@ -60,7 +60,8 @@ const SIDEBAR_MIN_WIDTH = 168;
 const SIDEBAR_MAX_WIDTH = 520;
 const DEFAULT_LIBRARY_TREE_HEIGHT = 250;
 const LIBRARY_TREE_MIN_HEIGHT = 90;
-const LIBRARY_TREE_MAX_HEIGHT = 460;
+const LIBRARY_TREE_MAX_HEIGHT = 1200;
+const LEGACY_LIBRARY_TREE_MAX_HEIGHT = 460;
 const PANEL_SIZES_STORAGE_KEY = 'latent_forge_panel_sizes_v1';
 
 const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
@@ -207,6 +208,7 @@ function writeStoredNavState(state: StoredNavState): void {
 
 interface StoredPanelSizes {
   libraryTreeHeight: number;
+  libraryTreeAutoFit: boolean;
   sidebarWidth: number;
 }
 
@@ -217,6 +219,7 @@ function clampPanelSize(value: number, min: number, max: number): number {
 function readStoredPanelSizes(): StoredPanelSizes {
   const fallback: StoredPanelSizes = {
     libraryTreeHeight: DEFAULT_LIBRARY_TREE_HEIGHT,
+    libraryTreeAutoFit: true,
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   };
   if (typeof window === 'undefined') return fallback;
@@ -224,16 +227,20 @@ function readStoredPanelSizes(): StoredPanelSizes {
     const raw = window.localStorage.getItem(PANEL_SIZES_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<StoredPanelSizes>;
+    const libraryTreeHeight =
+      typeof parsed.libraryTreeHeight === 'number' && Number.isFinite(parsed.libraryTreeHeight)
+        ? clampPanelSize(
+            parsed.libraryTreeHeight,
+            LIBRARY_TREE_MIN_HEIGHT,
+            LIBRARY_TREE_MAX_HEIGHT
+          )
+        : fallback.libraryTreeHeight;
+    const storedAutoFit =
+      typeof parsed.libraryTreeAutoFit === 'boolean' ? parsed.libraryTreeAutoFit : true;
     return {
-      libraryTreeHeight:
-        typeof parsed.libraryTreeHeight === 'number' &&
-        Number.isFinite(parsed.libraryTreeHeight)
-          ? clampPanelSize(
-              parsed.libraryTreeHeight,
-              LIBRARY_TREE_MIN_HEIGHT,
-              LIBRARY_TREE_MAX_HEIGHT
-            )
-          : fallback.libraryTreeHeight,
+      libraryTreeHeight,
+      libraryTreeAutoFit:
+        storedAutoFit || libraryTreeHeight >= LEGACY_LIBRARY_TREE_MAX_HEIGHT,
       sidebarWidth:
         typeof parsed.sidebarWidth === 'number' && Number.isFinite(parsed.sidebarWidth)
           ? clampPanelSize(parsed.sidebarWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
@@ -424,6 +431,8 @@ interface FlowStoreState {
   sidebarCollapsed: boolean;
   libraryTreeExpanded: boolean;
   libraryTreeHeight: number;
+  /** Whether the library tree fills all available vertical space until manually resized. */
+  libraryTreeAutoFit: boolean;
   /** User-resized width of the sidebar column; must match the sidebar's CSS width. */
   sidebarWidth: number;
   sidebarOrder: SidebarNavItemId[];
@@ -481,6 +490,7 @@ function createStoreState(): FlowStoreState {
     sidebarCollapsed: false,
     libraryTreeExpanded: true,
     libraryTreeHeight: initialPanelSizes.libraryTreeHeight,
+    libraryTreeAutoFit: initialPanelSizes.libraryTreeAutoFit,
     sidebarWidth: initialPanelSizes.sidebarWidth,
     sidebarOrder: DEFAULT_SIDEBAR_ORDER,
     selectedIds: [],
@@ -573,6 +583,7 @@ export function useFlowStore() {
     sidebarCollapsed,
     libraryTreeExpanded,
     libraryTreeHeight,
+    libraryTreeAutoFit,
     sidebarWidth,
     sidebarOrder,
     selectedIds,
@@ -779,7 +790,8 @@ export function useFlowStore() {
     [S]
   );
   const setLibraryTreeHeight = useCallback(
-    (v: number | ((prev: number) => number)) =>
+    (v: number | ((prev: number) => number)) => {
+      setField('libraryTreeAutoFit', false);
       setField('libraryTreeHeight', (prev) => {
         const raw = typeof v === 'function' ? v(prev) : v;
         const next = clampPanelSize(
@@ -789,10 +801,12 @@ export function useFlowStore() {
         );
         writeStoredPanelSizes({
           libraryTreeHeight: next,
+          libraryTreeAutoFit: false,
           sidebarWidth: S.sidebarWidth,
         });
         return next;
-      }),
+      });
+    },
     [S]
   );
   const setSidebarWidth = useCallback(
@@ -802,6 +816,7 @@ export function useFlowStore() {
         const next = clampPanelSize(raw, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
         writeStoredPanelSizes({
           libraryTreeHeight: S.libraryTreeHeight,
+          libraryTreeAutoFit: S.libraryTreeAutoFit,
           sidebarWidth: next,
         });
         return next;
@@ -3504,6 +3519,7 @@ export function useFlowStore() {
     libraryTreeExpanded,
     setLibraryTreeExpanded,
     libraryTreeHeight,
+    libraryTreeAutoFit,
     setLibraryTreeHeight,
     sidebarWidth,
     setSidebarWidth,

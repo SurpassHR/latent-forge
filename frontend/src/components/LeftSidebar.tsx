@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import { LazyImage } from './LazyImage';
 import {
@@ -37,6 +37,7 @@ interface LeftSidebarProps {
   collapsed: boolean;
   libraryTreeExpanded: boolean;
   libraryTreeHeight: number;
+  libraryTreeAutoFit: boolean;
   /** Resolved width of the sidebar column in px; resizable by dragging its edge. */
   sidebarWidth: number;
   trashCount: number;
@@ -76,6 +77,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   collapsed,
   libraryTreeExpanded,
   libraryTreeHeight,
+  libraryTreeAutoFit,
   sidebarWidth,
   trashCount,
   i2iProjectCount,
@@ -117,6 +119,114 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     targetId: SidebarNavItemId;
     position: 'before' | 'after';
   } | null>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const prevTreeContentHeightRef = useRef(0);
+  const [libraryMaxHeight, setLibraryMaxHeight] = useState(460);
+
+  const measureLibraryMaxHeight = useCallback(() => {
+    const aside = asideRef.current;
+    if (!aside) return 460;
+    const style = window.getComputedStyle(aside);
+    const paddingTop = parseFloat(style.paddingTop) || 0;
+    const paddingBottom = parseFloat(style.paddingBottom) || 0;
+    const outerHeight = (el: HTMLElement) => {
+      const cs = window.getComputedStyle(el);
+      return (
+        el.getBoundingClientRect().height +
+        (parseFloat(cs.marginTop) || 0) +
+        (parseFloat(cs.marginBottom) || 0)
+      );
+    };
+    const children = Array.from(aside.children) as HTMLElement[];
+    const tree = treeRef.current;
+    const treeBlock = tree?.closest('.sidebar-sortable-item') as HTMLElement | null;
+    let fixedHeight = 0;
+    children.forEach((child) => {
+      if (child === treeBlock) return;
+      if (
+        child.classList.contains('sidenav-resize-handle') ||
+        child.classList.contains('sidenav-spacer')
+      ) {
+        return;
+      }
+      fixedHeight += outerHeight(child);
+    });
+    if (treeBlock) {
+      Array.from(treeBlock.children).forEach((child) => {
+        if (child === tree) return;
+        fixedHeight += outerHeight(child as HTMLElement);
+      });
+    }
+    const available = aside.clientHeight - paddingTop - paddingBottom - fixedHeight;
+    return Math.max(90, Math.floor(available));
+  }, []);
+
+  const measureTreeContentHeight = useCallback(() => {
+    const tree = treeRef.current;
+    if (!tree) return 0;
+    const style = window.getComputedStyle(tree);
+    const paddingTop = parseFloat(style.paddingTop) || 0;
+    const paddingBottom = parseFloat(style.paddingBottom) || 0;
+    const rowGap = parseFloat(style.rowGap || style.gap) || 0;
+    const children = Array.from(tree.children) as HTMLElement[];
+    let height = paddingTop + paddingBottom;
+    children.forEach((child) => {
+      height += child.getBoundingClientRect().height;
+    });
+    if (children.length > 1) height += rowGap * (children.length - 1);
+    return Math.ceil(height);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (collapsed || globalOnly || !libraryTreeExpanded) {
+      prevTreeContentHeightRef.current = 0;
+      return;
+    }
+    const tree = treeRef.current;
+    if (!tree) return;
+    const nextMax = measureLibraryMaxHeight();
+    setLibraryMaxHeight((prev) => (prev === nextMax ? prev : nextMax));
+    const contentHeight = measureTreeContentHeight();
+    const prevContentHeight = prevTreeContentHeightRef.current;
+    prevTreeContentHeightRef.current = contentHeight;
+    const effectiveHeight = libraryTreeAutoFit !== false
+      ? nextMax
+      : Math.min(libraryTreeHeight, nextMax);
+    if (
+      libraryTreeAutoFit === false &&
+      prevContentHeight > 0 &&
+      contentHeight !== prevContentHeight
+    ) {
+      const nextHeight = Math.min(Math.max(contentHeight, 90), nextMax);
+      if (Math.abs(nextHeight - effectiveHeight) > 1) {
+        onResizeLibraryTree(nextHeight);
+      }
+    }
+  }, [
+    collapsed,
+    collections,
+    globalOnly,
+    libraryTreeAutoFit,
+    libraryTreeExpanded,
+    libraryTreeHeight,
+    measureLibraryMaxHeight,
+    measureTreeContentHeight,
+    onResizeLibraryTree,
+    sidebarOrder,
+  ]);
+
+  useEffect(() => {
+    const aside = asideRef.current;
+    if (!aside || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const nextMax = measureLibraryMaxHeight();
+      setLibraryMaxHeight((prev) => (prev === nextMax ? prev : nextMax));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(aside);
+    return () => observer.disconnect();
+  }, [measureLibraryMaxHeight, collapsed, globalOnly, libraryTreeExpanded]);
 
   useEffect(() => {
     if (!sortOpen) return;
@@ -151,6 +261,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const onlineServers = servers.filter((s) => s.status === 'online').length;
   const anyServerStarting = servers.some((s) => s.status === 'starting' || s.status === 'stopping');
   const serverStatusTone = anyServerStarting ? 'starting' : onlineServers > 0 ? 'online' : 'offline';
+  const autoFitLibrary =
+    !collapsed && !globalOnly && libraryTreeExpanded && libraryTreeAutoFit !== false;
 
   const handleSidebarResizePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -180,10 +292,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const handleResizePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
-    resizeStartRef.current = { y: e.clientY, h: libraryTreeHeight };
+    const maxHeight = Math.max(90, measureLibraryMaxHeight());
+    const measuredHeight = treeRef.current?.getBoundingClientRect().height;
+    const effectiveHeight =
+      libraryTreeAutoFit !== false
+        ? Math.round(measuredHeight ?? maxHeight)
+        : Math.min(libraryTreeHeight, maxHeight);
+    setLibraryMaxHeight((prev) => (prev === maxHeight ? prev : maxHeight));
+    resizeStartRef.current = {
+      y: e.clientY,
+      h: effectiveHeight,
+    };
     const onMove = (ev: PointerEvent) => {
       if (!resizeStartRef.current) return;
-      const next = Math.max(90, Math.min(460, resizeStartRef.current.h + (ev.clientY - resizeStartRef.current.y)));
+      const next = Math.max(
+        90,
+        Math.min(maxHeight, resizeStartRef.current.h + (ev.clientY - resizeStartRef.current.y))
+      );
       onResizeLibraryTree(next);
     };
     const onUp = () => {
@@ -288,7 +413,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       return (
         <div
           key={itemId}
-          className="sidebar-sortable-item"
+          className="sidebar-sortable-item library-sortable-item"
         >
           {/* 库 Pill */}
           <div
@@ -391,10 +516,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           {/* Collection Tree */}
           {!collapsed && libraryTreeExpanded && (
             <div
+              ref={treeRef}
               className="collection-tree-scroll"
               role="list"
               aria-label="集合"
-              style={{ maxHeight: `${libraryTreeHeight}px` }}
+              style={
+                autoFitLibrary
+                  ? undefined
+                  : { height: `${Math.min(libraryTreeHeight, libraryMaxHeight)}px` }
+              }
             >
               {rootCollections.map((col) => {
                 const rawChildren = collections.filter((c) => !c.trashed && c.parentId === col.id);
@@ -803,7 +933,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       ref={asideRef}
       className={`project-sidenav ${collapsed ? 'collapsed' : ''} ${
         draggingActive ? 'dragging-mode' : ''
-      } ${resizing ? 'resizing' : ''}`}
+      } ${resizing ? 'resizing' : ''} ${!globalOnly ? 'workspace-nav' : ''} ${
+        autoFitLibrary ? 'library-auto-fit' : ''
+      }`}
       aria-label={globalOnly ? "全局导航" : "项目导航"}
       style={collapsed ? undefined : { width: `${sidebarWidth}px` }}
     >

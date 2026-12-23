@@ -501,6 +501,28 @@ button:disabled {
 }
 
 /* Collection Tree */
+.project-sidenav.library-auto-fit .sidebar-sortable-item,
+.project-sidenav.library-auto-fit .sidebar-global-item,
+.project-sidenav.library-auto-fit > .nav-pill-row {
+  flex-shrink: 0;
+}
+
+.project-sidenav.library-auto-fit .sidebar-sortable-item.library-sortable-item {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.project-sidenav.library-auto-fit .library-sortable-item > * {
+  flex-shrink: 0;
+}
+
+.project-sidenav.library-auto-fit .library-sortable-item > .collection-tree-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  height: auto !important;
+  max-height: none !important;
+}
+
 .collection-tree-scroll {
   overflow-y: auto;
   overflow-x: hidden;

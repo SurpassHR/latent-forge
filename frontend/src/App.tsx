@@ -905,6 +905,7 @@ export function App() {
           collapsed={store.sidebarCollapsed}
           libraryTreeExpanded={store.libraryTreeExpanded}
           libraryTreeHeight={store.libraryTreeHeight}
+          libraryTreeAutoFit={store.libraryTreeAutoFit}
           sidebarWidth={store.sidebarWidth}
           trashCount={store.trashedAssets.length}
           i2iProjectCount={

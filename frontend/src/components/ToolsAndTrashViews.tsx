@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CollectionItem, MediaAsset } from '../types/flow';
-import { DATASET_TYPE_OPTIONS, getDatasetTypeMeta } from '../types/flow';
+import { getDatasetTypeMeta } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
+import { groupCollectionsByType, useCollapsedTypeGroups } from '../utils/typeGroups';
 
 interface ArchiveViewProps {
   trashedAssets: MediaAsset[];
@@ -73,14 +74,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     setSelectedIdsState(resolved);
     onSelectedIdsChange(Array.from(resolved));
   };
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
-    try {
-      const stored = localStorage.getItem('archive-collapsed-groups');
-      return stored ? new Set(JSON.parse(stored)) : new Set();
-    } catch {
-      return new Set();
-    }
-  });
+  const { collapsedGroups, toggleGroupCollapse } = useCollapsedTypeGroups();
   const scrollRef = useRef<HTMLDivElement>(null);
   const { marquee, onPointerDown: handleMarqueePointerDown } = useMarqueeSelection({
     containerRef: scrollRef,
@@ -169,17 +163,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       if (bucket) bucket.push(a);
       else membersByCollection.set(owner, [a]);
     }
-    for (const meta of DATASET_TYPE_OPTIONS) {
-      const entries: ArchiveGroupEntry[] = trashedCollections
-        .filter((c) => (c.datasetType || 'normal') === meta.type)
-        .map((c) => ({
-          kind: 'collection' as const,
-          id: c.id,
-          members: membersByCollection.get(c.id) || [],
-        }));
-      if (entries.length > 0) {
-        result.push({ key: meta.type, label: meta.label, entries });
-      }
+    for (const group of groupCollectionsByType(trashedCollections, (c) => c.datasetType)) {
+      const entries: ArchiveGroupEntry[] = group.entries.map((c) => ({
+        kind: 'collection' as const,
+        id: c.id,
+        members: membersByCollection.get(c.id) || [],
+      }));
+      result.push({ key: group.key, label: group.label, entries });
     }
     // Only images that never lived inside a trashed collection stay as loose tiles.
     const looseAssets = trashedAssets.filter((a) => !assetOwner.has(a.id));
@@ -239,21 +229,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       const apply = (unitIds: Set<string>) =>
         unitIds.forEach((id) => (groupAllSelected ? next.delete(id) : next.add(id)));
       group.entries.forEach((entry) => apply(expandSelection([entry.id])));
-      return next;
-    });
-  };
-
-  const toggleGroupCollapse = (groupKey: string) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupKey)) {
-        next.delete(groupKey);
-      } else {
-        next.add(groupKey);
-      }
-      try {
-        localStorage.setItem('archive-collapsed-groups', JSON.stringify([...next]));
-      } catch { /* ignore */ }
       return next;
     });
   };

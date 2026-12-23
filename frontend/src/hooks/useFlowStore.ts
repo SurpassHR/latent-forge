@@ -889,7 +889,14 @@ export function useFlowStore() {
     setActiveWorkspaceId(nextId);
     setActiveWorkspaceIdState(nextId);
     setSidebarOrderState(normalizeSidebarOrder(snap.sidebarOrder));
-    setAppSettingsState({ ...DEFAULT_APP_SETTINGS, ...snap.appSettings });
+    const incomingAppSettings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...snap.appSettings,
+    };
+    if (!incomingAppSettings.canvasCollectionSort && incomingAppSettings.collectionSort) {
+      incomingAppSettings.canvasCollectionSort = { ...incomingAppSettings.collectionSort };
+    }
+    setAppSettingsState(incomingAppSettings);
     setPromptSettingsState({ ...DEFAULT_PROMPT_SETTINGS, ...snap.promptSettings });
     setAgentConfigState({ ...DEFAULT_AGENT_CONFIG, ...snap.agentConfig });
     setAssets(syncAssetsWithUpscaleJob(snap.assets || [], snap.upscaleJob ?? null));
@@ -3261,6 +3268,8 @@ export function useFlowStore() {
 
   // Visible filtered assets & collections for current view
   const collectionSort: CollectionSortConfig = appSettings.collectionSort || DEFAULT_COLLECTION_SORT;
+  const canvasCollectionSort: CollectionSortConfig =
+    appSettings.canvasCollectionSort || DEFAULT_COLLECTION_SORT;
 
   const setCollectionSort = useCallback(
     (next: CollectionSortConfig) => {
@@ -3268,28 +3277,34 @@ export function useFlowStore() {
     },
     [setAppSettings]
   );
+  const setCanvasCollectionSort = useCallback(
+    (next: CollectionSortConfig) => {
+      setAppSettings((prev) => ({ ...prev, canvasCollectionSort: next }));
+    },
+    [setAppSettings]
+  );
 
-  const sortCollections = useCallback(
-    (list: CollectionItem[]): CollectionItem[] => {
-      const mul = collectionSort.direction === 'asc' ? 1 : -1;
+  const sortCollectionsWith = useCallback(
+    (list: CollectionItem[], sort: CollectionSortConfig): CollectionItem[] => {
+      const mul = sort.direction === 'asc' ? 1 : -1;
       return [...list].sort((a, b) => {
-        if (collectionSort.field === 'name') {
+        if (sort.field === 'name') {
           return (
             a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }) * mul
           );
         }
-        if (collectionSort.field === 'created') {
+        if (sort.field === 'created') {
           const diff = a.createdAt - b.createdAt;
           if (diff !== 0) return diff * mul;
           return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
         }
-        if (collectionSort.field === 'type') {
+        if (sort.field === 'type') {
           const ra = DATASET_TYPE_SORT_RANK[(a.datasetType || 'normal') as DatasetType] ?? 9;
           const rb = DATASET_TYPE_SORT_RANK[(b.datasetType || 'normal') as DatasetType] ?? 9;
           if (ra !== rb) return (ra - rb) * mul;
           return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
         }
-        if (collectionSort.field === 'count') {
+        if (sort.field === 'count') {
           const diff = getCollectionAssetCount(a.id) - getCollectionAssetCount(b.id);
           if (diff !== 0) return diff * mul;
           return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
@@ -3302,22 +3317,38 @@ export function useFlowStore() {
         return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
       });
     },
-    [collectionSort, getCollectionAssetCount]
+    [getCollectionAssetCount]
+  );
+  const sortCollections = useCallback(
+    (list: CollectionItem[]): CollectionItem[] => sortCollectionsWith(list, collectionSort),
+    [collectionSort, sortCollectionsWith]
+  );
+  const sortCanvasCollections = useCallback(
+    (list: CollectionItem[]): CollectionItem[] =>
+      sortCollectionsWith(list, canvasCollectionSort),
+    [canvasCollectionSort, sortCollectionsWith]
   );
 
-  const visibleCollections = useMemo(() => {
+  const baseVisibleCollections = useMemo(() => {
     if (route === 'trash') return [];
     const activeIds = new Set(collections.filter((c) => !c.trashed).map((c) => c.id));
     const insideCollection = route === 'collection' && Boolean(activeCollectionId);
-    const filtered = collections.filter((c) => {
+    return collections.filter((c) => {
       if (c.trashed) return false;
       if (insideCollection) return c.parentId === activeCollectionId;
       // Top-level library view: include parentless collections plus orphans
       // whose parent was deleted/trashed so restored collections stay visible.
       return !c.parentId || !activeIds.has(c.parentId);
     });
-    return sortCollections(filtered);
-  }, [route, activeCollectionId, collections, sortCollections]);
+  }, [route, activeCollectionId, collections]);
+  const visibleCollections = useMemo(
+    () => sortCollections(baseVisibleCollections),
+    [baseVisibleCollections, sortCollections]
+  );
+  const visibleCanvasCollections = useMemo(
+    () => sortCanvasCollections(baseVisibleCollections),
+    [baseVisibleCollections, sortCanvasCollections]
+  );
 
   const visibleAssets = useMemo(() => {
     const activeCol =
@@ -3575,8 +3606,12 @@ export function useFlowStore() {
     resetDemo,
     collectionSort,
     setCollectionSort,
+    canvasCollectionSort,
+    setCanvasCollectionSort,
     sortCollections,
+    sortCanvasCollections,
     visibleCollections,
+    visibleCanvasCollections,
     visibleAssets,
   };
 }

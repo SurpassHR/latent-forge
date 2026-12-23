@@ -1122,7 +1122,7 @@ export function App() {
                 route={store.route === 'collection' ? 'collection' : 'library'}
                 assets={store.visibleAssets}
                 allActiveAssets={store.allActiveAssets}
-                collections={store.visibleCollections}
+                collections={store.visibleCanvasCollections}
                 allCollections={store.collections}
                 appSettings={store.appSettings}
                 selectedIds={store.selectedIds}
@@ -1241,8 +1241,8 @@ export function App() {
                 }}
                 getCollectionAssetCount={store.getCollectionAssetCount}
                 getCollectionCoverUrl={store.getCollectionCoverUrl}
-                collectionSort={store.collectionSort}
-                onCollectionSortChange={store.setCollectionSort}
+                collectionSort={store.canvasCollectionSort}
+                onCollectionSortChange={store.setCanvasCollectionSort}
               />
 
               {(() => {

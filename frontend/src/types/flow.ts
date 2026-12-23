@@ -554,6 +554,7 @@ export interface AppSettings {
   showPromptComposer: boolean;
   clearPromptOnSubmit: boolean;
   collectionSort?: CollectionSortConfig;
+  canvasCollectionSort?: CollectionSortConfig;
 }
 
 export interface PromptSettings {

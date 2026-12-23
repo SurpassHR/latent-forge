@@ -13,6 +13,7 @@ import {
 } from '../types/flow';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
 import { getCollectionSourceTag } from '../utils/sourceTag';
+import { groupCollectionsByType, useCollapsedTypeGroups } from '../utils/typeGroups';
 
 const COLLECTION_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }> = [
   { field: 'updated', label: '修改日期' },
@@ -299,6 +300,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [detailAssetId, setDetailAssetId] = useState<string | null>(null);
   const [annotationEditorAsset, setAnnotationEditorAsset] = useState<MediaAsset | null>(null);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const { collapsedGroups, toggleGroupCollapse } = useCollapsedTypeGroups();
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const lastClickedIdRef = useRef<string | null>(null);
   const { marquee, onPointerDown: handleMarqueePointerDown, suppressNextClickRef } =
@@ -481,6 +483,25 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     collections.forEach((c) => entries.push({ kind: 'collection', item: c }));
     assets.forEach((a) => entries.push({ kind: 'asset', item: a }));
   }
+
+  type DisplayEntry =
+    | RenderEntry
+    | { kind: 'group'; key: string; label: string; count: number };
+  const displayEntries: DisplayEntry[] = [];
+  for (const group of groupCollectionsByType(collections, (c) => c.datasetType, { preserveInputOrder: true })) {
+    displayEntries.push({
+      kind: 'group',
+      key: group.key,
+      label: group.label,
+      count: group.entries.length,
+    });
+    if (!collapsedGroups.has(group.key)) {
+      group.entries.forEach((c) => displayEntries.push({ kind: 'collection', item: c }));
+    }
+  }
+  entries.forEach((entry) => {
+    if (entry.kind === 'asset') displayEntries.push(entry);
+  });
 
   const detailAsset =
     assets.find((a) => a.id === detailAssetId) ||
@@ -1129,7 +1150,28 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         </div>
       ) : appSettings.viewMode === 'batch' ? (
         <div className="batch-list">
-          {entries.map((entry) => {
+          {displayEntries.map((entry) => {
+            if (entry.kind === 'group') {
+              const collapsed = collapsedGroups.has(entry.key);
+              return (
+                <div
+                  key={`group-${entry.key}`}
+                  className="section-header-row collection-type-group-header"
+                  data-no-marquee
+                >
+                  <button
+                    type="button"
+                    className="archive-group-toggle"
+                    onClick={() => toggleGroupCollapse(entry.key)}
+                    aria-expanded={!collapsed}
+                  >
+                    <MaterialIcon name={collapsed ? 'chevron_right' : 'expand_more'} size={18} />
+                    {entry.label}（{entry.count} 个集合）
+                  </button>
+                  <div className="section-divider-line" />
+                </div>
+              );
+            }
             if (entry.kind === 'collection') {
               const col = entry.item;
               const count = getCollectionAssetCount(col.id);
@@ -1385,7 +1427,28 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         </div>
       ) : (
         <div className="fluid-grid">
-          {entries.map((entry) => {
+          {displayEntries.map((entry) => {
+            if (entry.kind === 'group') {
+              const collapsed = collapsedGroups.has(entry.key);
+              return (
+                <div
+                  key={`group-${entry.key}`}
+                  className="section-header-row collection-type-group-header"
+                  data-no-marquee
+                >
+                  <button
+                    type="button"
+                    className="archive-group-toggle"
+                    onClick={() => toggleGroupCollapse(entry.key)}
+                    aria-expanded={!collapsed}
+                  >
+                    <MaterialIcon name={collapsed ? 'chevron_right' : 'expand_more'} size={18} />
+                    {entry.label}（{entry.count} 个集合）
+                  </button>
+                  <div className="section-divider-line" />
+                </div>
+              );
+            }
             if (entry.kind === 'collection') {
               const col = entry.item;
               const count = getCollectionAssetCount(col.id);

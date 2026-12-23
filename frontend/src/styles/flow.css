@@ -8639,6 +8639,20 @@ button.pair-source-chip:disabled {
   margin-bottom: 12px;
 }
 
+.collection-type-group-header {
+  flex: 0 0 100%;
+  width: 100%;
+  margin: 6px 0 0;
+}
+
+.collection-type-group-header:first-child {
+  margin-top: 0;
+}
+
+.batch-list .collection-type-group-header {
+  margin-top: 0;
+}
+
 .archive-group-select-all {
   display: inline-flex;
   align-items: center;

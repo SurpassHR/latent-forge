@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getDatasetTypeMeta, type CollectionItem } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { LazyImage } from './LazyImage';
 
 interface RenameModalProps {
   open: boolean;
@@ -338,7 +339,7 @@ export const CollectionTransferModal: React.FC<CollectionTransferModalProps> = (
                   onDoubleClick={() => submitSelection(col.id)}
                 >
                   {cover ? (
-                    <img src={cover} alt="" className="transfer-modal-thumb" />
+                    <LazyImage src={cover} alt="" className="transfer-modal-thumb" />
                   ) : (
                     <div className="transfer-modal-thumb fallback">
                       <MaterialIcon name="folder" size={16} />

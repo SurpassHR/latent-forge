@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnnotationEditorModal } from './AnnotationEditorModal';
+import { LazyImage } from './LazyImage';
 import { MaterialIcon } from './MaterialIcon';
 import {
   getDatasetTypeMeta,
@@ -196,7 +197,7 @@ const ValAssetCard: React.FC<ValAssetCardProps> = ({
           onClickAsset(e, asset.id);
         }}
       >
-        <img src={asset.thumbnailUrl} alt={asset.title} draggable={false} />
+        <LazyImage src={asset.thumbnailUrl} alt={asset.title} draggable={false} />
         {asset.upscaled && !asset.upscaling && <span className="library-i2i-hr-tag">HR</span>}
         {selected && (
           <span className="library-i2i-check" aria-hidden="true">
@@ -959,7 +960,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         onAssetContextMenu(e, pair.startAsset.id);
                       }}
                     >
-                      <img
+                      <LazyImage
                         src={pair.startAsset.thumbnailUrl}
                         alt={pair.startAsset.title}
                         draggable={false}
@@ -1007,7 +1008,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         onAssetContextMenu(e, pair.endAsset.id);
                       }}
                     >
-                      <img
+                      <LazyImage
                         src={pair.endAsset.thumbnailUrl}
                         alt={pair.endAsset.title}
                         draggable={false}
@@ -1199,7 +1200,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     }}
                   >
                     {cover ? (
-                      <img src={cover} alt={col.name} style={{ height: '100%' }} draggable={false} />
+                      <LazyImage src={cover} alt={col.name} style={{ height: '100%' }} draggable={false} />
                     ) : (
                       <div
                         style={{
@@ -1285,7 +1286,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       <span>源图不可用</span>
                     </div>
                   ) : (
-                    <img src={asset.thumbnailUrl} alt={asset.title} />
+                    <LazyImage src={asset.thumbnailUrl} alt={asset.title} />
                   )}
                 </div>
                 <div className="batch-meta-col">
@@ -1381,7 +1382,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     <div className="batch-ingredient-row">
                       {ingredients.map((ing) => (
                         <span key={ing.id} className="ingredient-chip">
-                          <img src={ing.thumbnailUrl} alt="" />
+                          <LazyImage src={ing.thumbnailUrl} alt="" />
                           <span>素材 · {ing.title}</span>
                         </span>
                       ))}
@@ -1496,7 +1497,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   <div className="collection-stack-layer layer-2" />
                   <div className="tile-inner">
                     {cover ? (
-                      <img className="tile-img" src={cover} alt={col.name} draggable={false} />
+                      <LazyImage className="tile-img" src={cover} alt={col.name} draggable={false} />
                     ) : (
                       <div
                         style={{
@@ -1643,7 +1644,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       <span>{annotationAvailabilityLabel(asset)}</span>
                     </div>
                   ) : (
-                    <img
+                    <LazyImage
                       className="tile-img"
                       src={asset.thumbnailUrl}
                       alt={asset.title}

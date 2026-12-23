@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
+import { LazyImage } from './LazyImage';
 import {
   getDatasetTypeMeta,
   type ActiveRoute,
@@ -416,7 +417,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       }}
                     >
                       {cover ? (
-                        <img className="nested-thumb" src={cover} alt="" />
+                        <LazyImage className="nested-thumb" src={cover} alt="" />
                       ) : (
                         <div
                           className="nested-thumb"
@@ -507,7 +508,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             }}
                           >
                             {childCover ? (
-                              <img className="nested-thumb" src={childCover} alt="" />
+                              <LazyImage className="nested-thumb" src={childCover} alt="" />
                             ) : (
                               <div
                                 className="nested-thumb"

@@ -656,7 +656,7 @@ button:disabled {
   position: relative;
   flex-shrink: 0;
   cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms ease;
 }
 
 .flow-tile-container .tile-inner {
@@ -730,7 +730,6 @@ button:disabled {
   height: 100%;
   object-fit: cover;
   display: block;
-  animation: image-fade-in 0.35s ease-out;
 }
 
 .tile-scrim {
@@ -1164,7 +1163,7 @@ button:disabled {
   border-radius: 18px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, opacity 300ms ease;
 }
 
 .batch-row:hover {
@@ -3518,6 +3517,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: opacity 300ms ease;
 }
 
 .pairing-pair-meta {
@@ -3684,7 +3684,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  transition: border-color 120ms ease, opacity 120ms ease, transform 120ms ease;
+  transition: border-color 120ms ease, opacity 300ms ease, transform 120ms ease;
 }
 
 .pairing-asset-card:hover {
@@ -4233,7 +4233,7 @@ button:disabled {
   flex-direction: column;
   gap: 8px;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, opacity 300ms ease;
 }
 
 .library-i2i-card:hover {
@@ -4782,7 +4782,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, opacity 300ms ease;
 }
 
 .val-asset-card:hover {
@@ -8606,6 +8606,24 @@ button.pair-source-chip:disabled {
   .annotation-modal-subtitle {
     max-width: 52vw;
   }
+}
+
+.lf-lazy-image {
+  opacity: 0;
+  transition: opacity 300ms ease;
+}
+
+.lf-lazy-image.is-loaded {
+  opacity: 1;
+}
+
+.flow-tile-container:has(.lf-lazy-image:not(.is-loaded)),
+.library-i2i-card:has(.lf-lazy-image:not(.is-loaded)),
+.pairing-pair-card:has(.lf-lazy-image:not(.is-loaded)),
+.pairing-asset-card:has(.lf-lazy-image:not(.is-loaded)),
+.batch-row:has(.lf-lazy-image:not(.is-loaded)),
+.val-asset-card:has(.lf-lazy-image:not(.is-loaded)) {
+  opacity: 0;
 }
 
 /* ---- Archive view ---- */

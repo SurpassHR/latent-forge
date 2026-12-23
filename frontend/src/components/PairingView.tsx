@@ -8,6 +8,7 @@ import type {
   PairingState,
 } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { LazyImage } from './LazyImage';
 import { FilterSelect } from './FilterSelect';
 import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
 import { getCollectionSourceTag } from '../utils/sourceTag';
@@ -748,12 +749,12 @@ export const PairingView: React.FC<PairingViewProps> = ({
                       <span className="pairing-pair-ratio">{pair.startAsset.aspectRatio}</span>
                     </div>
                     <div className="pairing-pair-thumbs">
-                      <img
+                      <LazyImage
                         src={pair.startAsset.thumbnailUrl}
                         alt={pair.startAsset.title}
                         className="pairing-pair-thumb"
                       />
-                      <img
+                      <LazyImage
                         src={pair.endAsset.thumbnailUrl}
                         alt={pair.endAsset.title}
                         className="pairing-pair-thumb"
@@ -862,9 +863,9 @@ export const PairingView: React.FC<PairingViewProps> = ({
               return (
                 <div className={`pairing-hover-preview ${ok ? 'ok' : 'bad'}`}>
                   <div className="pairing-hover-imgs">
-                    <img src={selectedStartAsset.thumbnailUrl} alt="" />
+                    <LazyImage src={selectedStartAsset.thumbnailUrl} alt="" eager />
                     <MaterialIcon name="sync_alt" size={16} style={{ color: 'var(--mat-sys-primary)' }} />
-                    <img src={hoveredEndAsset.thumbnailUrl} alt="" />
+                    <LazyImage src={hoveredEndAsset.thumbnailUrl} alt="" eager />
                     <div className="pairing-hover-info">
                       <div className="pairing-hover-names">
                         {selectedStartAsset.title} → {hoveredEndAsset.title}
@@ -895,7 +896,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
               return (
                 <div className="pairing-hover-preview idle">
                   <div className="pairing-hover-imgs">
-                    <img src={selectedStartAsset.thumbnailUrl} alt="" />
+                    <LazyImage src={selectedStartAsset.thumbnailUrl} alt="" eager />
                     <div className="pairing-hover-info">
                       <div className="pairing-hover-names">
                         已选中原图：{selectedStartAsset.title}
@@ -979,7 +980,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                         }}
                       >
                         <div className="pairing-asset-thumb-wrap">
-                          <img
+                          <LazyImage
                             src={asset.thumbnailUrl}
                             alt={asset.title}
                             className="pairing-asset-thumb"
@@ -1117,7 +1118,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                         }}
                       >
                         <div className="pairing-asset-thumb-wrap">
-                          <img
+                          <LazyImage
                             src={asset.thumbnailUrl}
                             alt={asset.title}
                             className="pairing-asset-thumb"
@@ -1262,11 +1263,12 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   if (e.buttons === 1) updateSliderFromPointer(e.clientX);
                 }}
               >
-                <img
+                <LazyImage
                   src={fullMediaUrl(modalView.endAsset)}
                   alt={modalView.endAsset.title}
                   className="pairing-compare-img"
                   draggable={false}
+                  eager
                 />
                 <div
                   className="pairing-compare-start-layer"
@@ -1274,11 +1276,12 @@ export const PairingView: React.FC<PairingViewProps> = ({
                     clipPath: `inset(0 ${100 - (flashStart ? 100 : sliderPct)}% 0 0)`,
                   }}
                 >
-                  <img
+                  <LazyImage
                     src={fullMediaUrl(modalView.startAsset)}
                     alt={modalView.startAsset.title}
                     className="pairing-compare-img"
                     draggable={false}
+                    eager
                   />
                 </div>
                 <span className="pairing-compare-pill left">

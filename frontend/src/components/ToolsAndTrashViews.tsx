@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CollectionItem, MediaAsset } from '../types/flow';
 import { getDatasetTypeMeta } from '../types/flow';
 import { MaterialIcon } from './MaterialIcon';
+import { LazyImage } from './LazyImage';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
 import { groupCollectionsByType, useCollapsedTypeGroups } from '../utils/typeGroups';
 
@@ -388,7 +389,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         {collection ? (
                           hasCover ? (
                             singleCover ? (
-                              <img
+                              <LazyImage
                                 className="tile-img"
                                 src={coverMembers[0].thumbnailUrl}
                                 alt={collection.name}
@@ -397,7 +398,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             ) : (
                               <div className="archive-cover-collage" aria-hidden="true">
                                 {coverMembers.map((m, i) => (
-                                  <img
+                                  <LazyImage
                                     key={m.id}
                                     className={`archive-collage-cell cell-${i}`}
                                     src={m.thumbnailUrl}
@@ -413,7 +414,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             </div>
                           )
                         ) : (
-                          <img
+                          <LazyImage
                             className="tile-img"
                             src={asset!.thumbnailUrl}
                             alt={asset!.title}

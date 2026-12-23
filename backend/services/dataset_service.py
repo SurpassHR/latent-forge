@@ -125,6 +125,12 @@ def validate_and_set_collection_sources(
             )
 
     sources_map = fetch_collection_sources_map(conn)
+    for sid in clean_ids:
+        if sources_map.get(sid):
+            row = by_id.get(sid)
+            raise ValueError(
+                f"子数据集“{row['name']}”本身是合并数据集：一个合并数据集不能关联另一个合并数据集"
+            )
     if _has_source_cycle(sources_map, merged_id, clean_ids):
         raise ValueError("检测到循环关联，不能形成环形子数据集引用")
 

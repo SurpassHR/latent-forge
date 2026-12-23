@@ -73,6 +73,7 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
       if (c.trashed) return false;
       if (excludeCollectionId && c.id === excludeCollectionId) return false;
       if (!allowed.has((c.datasetType || 'normal') as DatasetType)) return false;
+      if ((c.sourceCollectionIds?.length ?? 0) > 0) return false;
       if (wouldCreateSourceCycle(allCollections, excludeCollectionId, c.id)) return false;
       return true;
     });
@@ -142,7 +143,7 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.72)' }}>
-          已关联 {selectedIds.length} 个子数据集（{targetType === 'i2i' ? '仅兼容 I2I 训练集' : '兼容普通集合 / T2I 训练集'}）
+          已关联 {selectedIds.length} 个子数据集（{targetType === 'i2i' ? '仅兼容非合并的 I2I 训练集' : '兼容普通集合 / 非合并 T2I 训练集'}）
         </span>
         {selectedIds.length > 0 && (
           <button
@@ -281,7 +282,6 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
             const checked = selectedSet.has(c.id);
             const count = getCollectionAssetCount(c.id);
             const meta = getDatasetTypeMeta(c.datasetType);
-            const isSubMerged = (c.sourceCollectionIds?.length ?? 0) > 0;
             return (
               <label key={c.id} className={`merge-source-row ${checked ? 'checked' : ''}`}>
                 <input
@@ -295,11 +295,6 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
                 <span className={`sidebar-dataset-badge type-${c.datasetType || 'normal'}`}>
                   {meta.shortLabel}
                 </span>
-                {isSubMerged && (
-                  <span className="collection-merged-mini" title="嵌套合并数据集">
-                    <MaterialIcon name="link" size={11} />
-                  </span>
-                )}
                 <span className="merge-source-count">
                   {c.datasetType === 'i2i' ? `${count} 对` : `${count} 项`}
                 </span>

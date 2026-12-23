@@ -245,19 +245,25 @@ def test_merged_dataset_nested_cycles_and_type_validation(client: TestClient):
     )
     assert bad_normal.status_code == 400
 
-    # Valid nested merge: m1 -> [t1], m2 -> [m1, t2]
+    # Merged dataset cannot link another merged dataset.
     m1 = client.post(
         "/api/collections",
         json={"name": "m1", "datasetType": "t2i", "sourceCollectionIds": [t1["id"]]},
     ).json()
-    m2 = client.post(
+    nested = client.post(
         "/api/collections",
         json={"name": "m2", "datasetType": "t2i", "sourceCollectionIds": [m1["id"], t2["id"]]},
-    ).json()
+    )
+    assert nested.status_code == 400
+    assert "一个合并数据集不能关联另一个合并数据集" in nested.json()["detail"]
 
+    m2 = client.post(
+        "/api/collections",
+        json={"name": "m2", "datasetType": "t2i", "sourceCollectionIds": [t2["id"]]},
+    ).json()
     exp = client.post(f"/api/collections/{m2['id']}/export", json={"prependTrigger": False})
     assert exp.status_code == 200
-    assert exp.json()["itemCount"] == 2
+    assert exp.json()["itemCount"] == 1
 
     # Reject self-reference
     self_ref = client.patch(
@@ -266,18 +272,18 @@ def test_merged_dataset_nested_cycles_and_type_validation(client: TestClient):
     )
     assert self_ref.status_code == 400
 
-    # Reject cycle: m1 -> [m2] while m2 -> [m1, t2]
-    cycle = client.patch(
-        f"/api/collections/{m1['id']}",
-        json={"sourceCollectionIds": [m2["id"]]},
+    # Reject linking an existing merged dataset into another merged dataset.
+    link_merged = client.patch(
+        f"/api/collections/{m2['id']}",
+        json={"sourceCollectionIds": [t2["id"], m1["id"]]},
     )
-    assert cycle.status_code == 400
+    assert link_merged.status_code == 400
 
     # Reject switching datasetType to incompatible type while sources remain linked
     bad_switch = client.patch(f"/api/collections/{m1['id']}", json={"datasetType": "i2i"})
     assert bad_switch.status_code == 400
 
-    # Fizgig training ZIP builder also resolves nested merged dataset dynamically
+    # Fizgig training ZIP builder also resolves merged dataset dynamically
     tmp_zip_dir = exports_dir() / "_fizgig_tmp_test"
     tmp_zip_dir.mkdir(parents=True, exist_ok=True)
     target_zip, control_zip, *_ = training_service._build_fizgig_dataset_zips(
@@ -286,7 +292,7 @@ def test_merged_dataset_nested_cycles_and_type_validation(client: TestClient):
     assert control_zip is None
     with zipfile.ZipFile(target_zip) as zf:
         imgs = [n for n in zf.namelist() if n.lower().endswith((".png", ".jpg", ".jpeg"))]
-    assert len(imgs) == 2
+    assert len(imgs) == 1
 
 
 def test_collection_updated_at_tracks_mutations_and_propagates_to_merged(client: TestClient):

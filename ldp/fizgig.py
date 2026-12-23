@@ -587,7 +587,7 @@ class FizgigClient:
                 # tunnel otherwise consumes the whole slice before the first
                 # data line is parsed.
                 deadline = time.monotonic() + slice_sec
-                for raw in response.iter_lines(chunk_size=512, decode_unicode=True):
+                for raw in response.iter_lines(chunk_size=1, decode_unicode=True):
                     if raw is not None:
                         if raw.startswith("id: "):
                             try:

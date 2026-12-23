@@ -41,6 +41,8 @@ import {
   isEditableEffect,
   isImageFile,
   makeZip,
+  MOSAIC_OPACITY_MAX,
+  MOSAIC_OPACITY_MIN,
   naturalCompare,
   normalizeHexColor,
   outputName,
@@ -50,6 +52,7 @@ import {
   renderEffect,
   renderItemCanvas,
   restoredEffects,
+  supportsEffectOpacity,
   uid,
   uniqueLocalCollectionName,
   uniqueOutputNames,
@@ -265,7 +268,7 @@ interface MarqueeDrag {
 type MaskDrag = BrushDrag | LineDrag | RectDrag | TransformDrag | PanDrag | MarqueeDrag;
 
 interface SelectionEditSession {
-  kind: 'color' | 'size' | 'strength';
+  kind: 'color' | 'size' | 'strength' | 'opacity';
   imageId: string;
   effectIds: string[];
   before: MaskEffect[];
@@ -1016,6 +1019,21 @@ export class MaskDeskController {
   getSelectedStrengthEffects(item = this.getSelectedImage()): MaskEffect[] {
     return this.getSelectedEffects(item).filter(
       (effect) => Boolean(TOOLS[effect.type]?.showStrength)
+    );
+  }
+
+  getSelectedOpacityEffects(item = this.getSelectedImage()): MaskEffect[] {
+    return this.getSelectedEffects(item).filter(supportsEffectOpacity);
+  }
+
+  getSelectedOpacity(item = this.getSelectedImage()): number | null {
+    const effects = this.getSelectedOpacityEffects(item);
+    if (effects.length === 0) return null;
+    const primary =
+      effects.find((effect) => effect.id === this.state.selectedEffectId) ||
+      effects[effects.length - 1];
+    return Math.round(
+      clamp(Number(primary.opacity ?? 100), MOSAIC_OPACITY_MIN, MOSAIC_OPACITY_MAX)
     );
   }
 
@@ -1838,6 +1856,47 @@ export class MaskDeskController {
     this.state.strengths[this.state.tool] = parsed;
     this.persistToolSettings();
     this.emit();
+  }
+
+  private applySelectedOpacity(
+    item: MaskImageItem,
+    effects: MaskEffect[],
+    value: number
+  ): void {
+    const parsed = clamp(
+      Math.round(Number(value) || 0),
+      MOSAIC_OPACITY_MIN,
+      MOSAIC_OPACITY_MAX
+    );
+    const changed = effects.filter(
+      (effect) => Math.round(Number(effect.opacity ?? 100)) !== parsed
+    );
+    if (changed.length === 0) {
+      this.emit();
+      return;
+    }
+    if (
+      !this.sessionMatchesEffects(this.colorEditSession, item, 'opacity', effects)
+    ) {
+      this.finishColorEdit();
+      this.colorEditSession = this.beginSelectionEdit(item, 'opacity', effects);
+    }
+    for (const effect of changed) {
+      if (parsed === 100) delete effect.opacity;
+      else effect.opacity = parsed;
+    }
+    this.colorEditSession.changed = true;
+    this.renderBase();
+    this.renderOverlay();
+    this.scheduleEffectSave(item);
+    this.emit();
+  }
+
+  setOpacity(value: number): void {
+    const item = this.getSelectedImage();
+    const selected = item ? this.getSelectedOpacityEffects(item) : [];
+    if (!item || selected.length === 0) return;
+    this.applySelectedOpacity(item, selected, Number(value) || 0);
   }
 
   setBrushSize(value: number): void {

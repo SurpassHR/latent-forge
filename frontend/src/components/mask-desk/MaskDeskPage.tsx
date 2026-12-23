@@ -9,6 +9,8 @@ import { FilterSelect } from '../FilterSelect';
 import { CascadeMenu, type CascadeMenuItem } from '../CascadeMenu';
 import {
   HEART_PALETTE,
+  MOSAIC_OPACITY_MAX,
+  MOSAIC_OPACITY_MIN,
   TOOLS,
   isEditableEffect,
   normalizeHexColor,
@@ -193,6 +195,8 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
   const selectedStrengthEffects = controller.getSelectedStrengthEffects(selected);
   const selectedBrushSize = controller.getSelectedBrushSize(selected);
   const selectedStrength = controller.getSelectedStrength(selected);
+  const selectedOpacityEffects = controller.getSelectedOpacityEffects(selected);
+  const selectedOpacity = controller.getSelectedOpacity(selected);
   const sizeControlVisible =
     selectedBrushSize !== null ||
     (!hasSelection && state.mode === 'brush' && (toolMeta.brush || toolMeta.line));
@@ -1006,6 +1010,34 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                 </div>
               )}
 
+              {selectedOpacityEffects.length > 0 && selectedOpacity !== null && (
+                <div className="mask-opacity-control">
+                  <div className="mask-opacity-head">
+                    <span>
+                      <MaterialIcon name="opacity" size={13} />
+                      可视透明度
+                      {selectedOpacityEffects.length > 1
+                        ? `（已选 ${selectedOpacityEffects.length} 处）`
+                        : ''}
+                    </span>
+                    <output>{selectedOpacity}%</output>
+                  </div>
+                  <input
+                    type="range"
+                    min={MOSAIC_OPACITY_MIN}
+                    max={MOSAIC_OPACITY_MAX}
+                    value={selectedOpacity}
+                    aria-label="选中打码可视透明度"
+                    onChange={(event) =>
+                      controller.setOpacity(Number(event.target.value))
+                    }
+                    onPointerUp={() => controller.commitColorInput()}
+                    onKeyUp={() => controller.commitColorInput()}
+                    onBlur={() => controller.commitColorInput()}
+                  />
+                </div>
+              )}
+
               <div className="mask-effect-list">
                 {!selected ? (
                   <div className="mask-inline-empty">
@@ -1070,7 +1102,13 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                         />
                         <div className="mask-effect-copy">
                           <strong>{tool.name}</strong>
-                          <small>{detail}</small>
+                          <small>
+                            {detail}
+                            {typeof effect.opacity === 'number' &&
+                            effect.opacity < 100
+                              ? ` · 透明 ${Math.round(effect.opacity)}%`
+                              : ''}
+                          </small>
                         </div>
                         <button
                           className="mask-effect-delete"

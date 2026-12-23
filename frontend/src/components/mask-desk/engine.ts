@@ -119,6 +119,19 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+export const MOSAIC_OPACITY_MIN = 10;
+export const MOSAIC_OPACITY_MAX = 100;
+
+export function effectOpacity(effect: MaskEffect): number {
+  const raw = Number(effect.opacity);
+  if (!Number.isFinite(raw)) return 1;
+  return clamp(raw, 0, 100) / 100;
+}
+
+export function supportsEffectOpacity(effect: MaskEffect): boolean {
+  return effect.type === 'mosaic' || effect.type === 'blur' || effect.type === 'bar';
+}
+
 export function naturalCompare(a: string, b: string): number {
   return String(a).localeCompare(String(b), 'zh-CN', {
     numeric: true,
@@ -288,6 +301,11 @@ export function restoredEffects(value: unknown): MaskEffect[] {
       copy.transform = { ...effect.transform };
     } else if (effect.transform !== undefined) {
       delete copy.transform;
+    }
+    if (typeof effect.opacity === 'number' && Number.isFinite(effect.opacity)) {
+      copy.opacity = clamp(effect.opacity, 0, 100);
+    } else {
+      delete copy.opacity;
     }
     return copy;
   });
@@ -1350,6 +1368,9 @@ export function renderBrushEffect(
   layerCtx.globalCompositeOperation = 'source-over';
 
   ctx.save();
+  if (effect.type === 'mosaic' || effect.type === 'blur') {
+    ctx.globalAlpha = effectOpacity(effect);
+  }
   ctx.drawImage(layer, view.x + x, view.y + y, width, height);
   ctx.restore();
 }
@@ -1369,6 +1390,7 @@ export function renderBarLine(
     geom.toWorld(-geom.halfWidth, geom.halfHeight),
   ];
   ctx.save();
+  ctx.globalAlpha = effectOpacity(effect);
   ctx.fillStyle = normalizeHexColor(effect.color, fallbackBarColor);
   ctx.beginPath();
   ctx.moveTo(view.x + corners[0].x, view.y + corners[0].y);
@@ -1536,6 +1558,7 @@ export function renderEffect(
     ctx.rect(x, y, width, height);
     ctx.clip();
     ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = effectOpacity(effect);
     ctx.drawImage(offscreen, 0, 0, pixelWidth, pixelHeight, x, y, width, height);
     ctx.restore();
     return;
@@ -1551,6 +1574,7 @@ export function renderEffect(
     ctx.rect(x, y, width, height);
     ctx.clip();
     ctx.filter = `blur(${radius}px)`;
+    ctx.globalAlpha = effectOpacity(effect);
     ctx.drawImage(item.img, view.x, view.y, view.width, view.height);
     ctx.restore();
     return;
@@ -1618,8 +1642,11 @@ export function renderEffect(
   }
 
   if (effect.type === 'bar') {
+    ctx.save();
+    ctx.globalAlpha = effectOpacity(effect);
     ctx.fillStyle = normalizeHexColor(effect.color, fallbackBarColor);
     ctx.fillRect(x, y, width, height);
+    ctx.restore();
   }
 }
 

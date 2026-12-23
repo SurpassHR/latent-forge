@@ -30,6 +30,7 @@ export interface MaskEffect {
   points?: MaskPoint[];
   radius?: number;
   strength: number;
+  opacity?: number;
   color?: string;
   start?: MaskPoint;
   end?: MaskPoint;

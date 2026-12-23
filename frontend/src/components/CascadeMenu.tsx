@@ -31,6 +31,7 @@ export interface CascadeMenuProps {
 
 const PANEL_MARGIN = 8;
 const ITEM_HEIGHT = 34;
+const FIXED_VISIBLE_ROWS = 8;
 
 interface FlatRow {
   item: CascadeMenuItem;
@@ -143,11 +144,15 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
-      const desiredHeight = rows.length * ITEM_HEIGHT + 12;
+      const desiredHeight = ITEM_HEIGHT * FIXED_VISIBLE_ROWS + 12;
       const spaceBelow = window.innerHeight - rect.bottom - PANEL_MARGIN;
       const spaceAbove = rect.top - PANEL_MARGIN;
       const openUp = spaceBelow < desiredHeight + 72 && spaceAbove > spaceBelow;
       const available = openUp ? spaceAbove : spaceBelow;
+      const panelHeight = Math.max(
+        ITEM_HEIGHT * 3 + 12,
+        Math.min(desiredHeight, available)
+      );
       const width = Math.max(rect.width, 240);
       let left = rect.left;
       if (left + width > window.innerWidth - PANEL_MARGIN) {
@@ -160,12 +165,12 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
           ? { bottom: window.innerHeight - rect.top + 6 }
           : { top: rect.bottom + 6 }),
       });
-      setListMaxHeight(Math.max(ITEM_HEIGHT * 3, Math.min(desiredHeight, available)));
+      setListMaxHeight(panelHeight);
     };
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [open, rows.length]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -327,7 +332,8 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
                   width: panelPos.width,
                   top: panelPos.top,
                   bottom: panelPos.bottom,
-                  maxHeight: listMaxHeight != null ? listMaxHeight + 12 : undefined,
+                  height: listMaxHeight != null ? listMaxHeight : undefined,
+                  maxHeight: listMaxHeight != null ? listMaxHeight : undefined,
                 }
               : undefined
           }

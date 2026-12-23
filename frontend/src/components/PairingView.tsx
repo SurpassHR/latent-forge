@@ -10,18 +10,19 @@ import type {
 import { MaterialIcon } from './MaterialIcon';
 import { FilterSelect } from './FilterSelect';
 import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
+import { getCollectionSourceTag } from '../utils/sourceTag';
 
 interface PairingViewProps {
   collections: CollectionItem[];
   activeCollectionId: string | null;
   refreshTick: number;
   onSelectCollection: (collectionId: string) => void;
+  onOpenCollection?: (collectionId: string) => void;
   onCreateProject: () => Promise<CollectionItem | null>;
   onOpenDatasetConfig: (col: CollectionItem) => void;
   onExportDatasetZip: (col: CollectionItem) => void;
   onOpenPushTrain: (col: CollectionItem) => void;
   onOpenCropModal: (assetId: string) => void;
-  onAssetsUploaded: (assets: MediaAsset[]) => void;
   onPairsSynced?: (collectionId: string, pairs: PairingPairItem[]) => void;
   onToast: (msg: string) => void;
 }
@@ -80,12 +81,12 @@ export const PairingView: React.FC<PairingViewProps> = ({
   activeCollectionId,
   refreshTick,
   onSelectCollection,
+  onOpenCollection,
   onCreateProject,
   onOpenDatasetConfig,
   onExportDatasetZip,
   onOpenPushTrain,
   onOpenCropModal,
-  onAssetsUploaded,
   onPairsSynced,
   onToast,
 }) => {
@@ -96,6 +97,16 @@ export const PairingView: React.FC<PairingViewProps> = ({
   const sourceCollections = useMemo(
     () => collections.filter((c) => !c.trashed && c.id !== activeCollectionId),
     [collections, activeCollectionId]
+  );
+  const findSourceCollection = useCallback(
+    (asset: MediaAsset) => {
+      const cid = asset.collectionId;
+      if (!cid || !activeCollectionId || cid === activeCollectionId) return null;
+      const col = collections.find((c) => c.id === cid);
+      if (!col || col.trashed) return null;
+      return col;
+    },
+    [activeCollectionId, collections]
   );
   const i2iTreeItems = useMemo<CascadeMenuItem[]>(() => {
     const labelFor = (col: CollectionItem) =>
@@ -123,18 +134,26 @@ export const PairingView: React.FC<PairingViewProps> = ({
     () => i2iCollections.find((c) => c.id === activeCollectionId) || null,
     [i2iCollections, activeCollectionId]
   );
-  const isMergedActive = Boolean(
-    activeCollection && (activeCollection.sourceCollectionIds?.length ?? 0) > 0
-  );
+  const sourceTag = activeCollection
+    ? getCollectionSourceTag(activeCollection, collections)
+    : null;
 
   const [pairingState, setPairingState] = useState<PairingState | null>(null);
+  const activeStateMatches = Boolean(
+    pairingState && pairingState.collection.id === activeCollectionId
+  );
+  const linkedPoolI2i = activeStateMatches
+    ? Boolean(pairingState?.linkedPoolI2i)
+    : sourceTag?.kind === 'paired';
+  const isMergedActive = activeStateMatches
+    ? Boolean(pairingState?.isMerged)
+    : sourceTag?.kind === 'merged';
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [selectedStartId, setSelectedStartId] = useState<string | null>(null);
   const [hoveredEndId, setHoveredEndId] = useState<string | null>(null);
   const [draggedStartId, setDraggedStartId] = useState<string | null>(null);
   const [dragOverEndId, setDragOverEndId] = useState<string | null>(null);
-  const [fileDragSide, setFileDragSide] = useState<PairingSide | null>(null);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
 
   // Compare modal state
@@ -143,8 +162,6 @@ export const PairingView: React.FC<PairingViewProps> = ({
   const [flashStart, setFlashStart] = useState(false);
   const [modalInstruction, setModalInstruction] = useState('');
 
-  const startFileInputRef = useRef<HTMLInputElement>(null);
-  const endFileInputRef = useRef<HTMLInputElement>(null);
   const compareStageRef = useRef<HTMLDivElement>(null);
 
   const loadState = useCallback(
@@ -371,33 +388,13 @@ export const PairingView: React.FC<PairingViewProps> = ({
     }
   }, [activeCollectionId, busy, undoStack, onToast]);
 
-  const handleUploadFiles = useCallback(
-    async (side: PairingSide, files: FileList | File[]) => {
-      if (isMergedActive) {
-        onToast('合并数据集为只读视图，不允许直接上传素材，请前往对应源子数据集操作');
-        return;
-      }
-      if (!activeCollectionId || files.length === 0) return;
-      setBusy(true);
-      try {
-        const res = await apiClient.uploadPairingPoolFiles(activeCollectionId, side, files);
-        onAssetsUploaded(res.uploaded);
-        setPairingState(res.state);
-        onToast(
-          `已上传 ${res.uploaded.length} 张图片到 ${side === 'start' ? 'Start 原图池' : 'End 目标池'}`
-        );
-      } catch (err) {
-        onToast(`上传失败：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeCollectionId, onAssetsUploaded, onToast]
-  );
-
   const handleLoadFromCollection = useCallback(
     async (side: PairingSide, sourceCollectionId: string) => {
       if (!activeCollectionId || !sourceCollectionId) return;
+      if (linkedPoolI2i) {
+        onToast('图片由关联的普通数据集管理，请到对应源集合管理');
+        return;
+      }
       setBusy(true);
       try {
         const res = await apiClient.addPairingPoolFromCollection(
@@ -417,12 +414,16 @@ export const PairingView: React.FC<PairingViewProps> = ({
         setBusy(false);
       }
     },
-    [activeCollectionId, collections, onToast]
+    [activeCollectionId, collections, linkedPoolI2i, onToast]
   );
 
   const handleRemoveFromPool = useCallback(
     async (side: PairingSide, assetId: string) => {
       if (!activeCollectionId || busy) return;
+      if (linkedPoolI2i) {
+        onToast('图片由关联的普通数据集管理，请到对应源集合中添加或移除');
+        return;
+      }
       setBusy(true);
       try {
         const res = await apiClient.removePairingPoolAsset(activeCollectionId, side, assetId);
@@ -434,7 +435,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
         setBusy(false);
       }
     },
-    [activeCollectionId, busy, onToast]
+    [activeCollectionId, busy, linkedPoolI2i, onToast]
   );
 
   const handleSaveInstruction = useCallback(
@@ -556,34 +557,6 @@ export const PairingView: React.FC<PairingViewProps> = ({
 
   return (
     <div className="pairing-view">
-      {/* Hidden pool upload inputs */}
-      <input
-        ref={startFileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleUploadFiles('start', e.target.files);
-            e.target.value = '';
-          }
-        }}
-      />
-      <input
-        ref={endFileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleUploadFiles('end', e.target.files);
-            e.target.value = '';
-          }
-        }}
-      />
-
       {/* Project & Export Action Bar */}
       <div className="pairing-topbar">
         <div className="pairing-topbar-left">
@@ -645,6 +618,44 @@ export const PairingView: React.FC<PairingViewProps> = ({
           </div>
         )}
       </div>
+
+      {linkedPoolI2i && activeCollection && (
+        <div className="merged-sources-bar" style={{ marginBottom: 12 }}>
+          <div className="merged-sources-lead">
+            <MaterialIcon name="compare" size={15} style={{ color: '#34d399' }} />
+            <span>配对模式 · 使用关联的 Start / End 普通数据集</span>
+            <span className="merged-sources-hint">
+              （图片保留在源集合，确认配对后 Pair 写入当前 I2I 数据集）
+            </span>
+          </div>
+          <div className="merged-sources-chips">
+            {(activeCollection.sourceCollectionIds || []).map((sid, idx) => {
+              const srcCol = collections.find((c) => c.id === sid);
+              return (
+                <button
+                  key={sid}
+                  type="button"
+                  className={`merged-source-chip ${srcCol && !srcCol.trashed && onOpenCollection ? '' : 'trashed'}`}
+                  disabled={!srcCol || srcCol.trashed || !onOpenCollection}
+                  title={
+                    srcCol?.trashed
+                      ? '源数据集已移入归档'
+                      : `跳转到${idx === 0 ? ' Start 原图池' : ' End 目标池'}数据集“${srcCol?.name || sid}”`
+                  }
+                  onClick={() => {
+                    if (srcCol && !srcCol.trashed) onOpenCollection?.(srcCol.id);
+                  }}
+                >
+                  <span>
+                    {idx === 0 ? 'Start' : 'End'} · {srcCol?.name || sid}
+                  </span>
+                  <MaterialIcon name="open_in_new" size={11} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isMergedActive && activeCollection && (
         <div className="merged-sources-bar" style={{ marginBottom: 12 }}>
@@ -710,22 +721,30 @@ export const PairingView: React.FC<PairingViewProps> = ({
 
             {pairs.length === 0 ? (
               <div className="pairing-strip-empty">
-                还没有已配对图像 —— 在下方左右池上传或装入图片后，点选左图再点右图并在弹窗中确认配对
+                {linkedPoolI2i
+                  ? '还没有已配对图像 —— 从关联的 Start / End 普通数据集中点选左图再点右图并在弹窗中确认配对'
+                  : '还没有已配对图像 —— 在下方左右池上传或装入图片后，点选左图再点右图并在弹窗中确认配对'}
               </div>
             ) : (
               <div className="pairing-strip-scroll">
-                {pairs.map((pair) => (
+                {pairs.map((pair) => {
+                  const inheritedSourceCol =
+                    pair.isInherited && pair.sourceCollectionId
+                      ? collections.find((c) => c.id === pair.sourceCollectionId)
+                      : undefined;
+                  const canJumpInherited = Boolean(
+                    inheritedSourceCol && !inheritedSourceCol.trashed && onOpenCollection
+                  );
+                  const startSourceCol = !pair.isInherited
+                    ? findSourceCollection(pair.startAsset)
+                    : null;
+                  const endSourceCol = !pair.isInherited
+                    ? findSourceCollection(pair.endAsset)
+                    : null;
+                  return (
                   <div key={pair.id} className="pairing-pair-card">
                     <div className="pairing-pair-meta">
                       <span className="pairing-pair-num">#{pair.pairNumber}</span>
-                      {pair.isInherited && (
-                        <span
-                          className="pair-source-chip"
-                          title={`动态关联自“${pair.sourceCollectionName || '子数据集'}”`}
-                        >
-                          {pair.sourceCollectionName || '关联'}
-                        </span>
-                      )}
                       <span className="pairing-pair-ratio">{pair.startAsset.aspectRatio}</span>
                     </div>
                     <div className="pairing-pair-thumbs">
@@ -740,6 +759,66 @@ export const PairingView: React.FC<PairingViewProps> = ({
                         className="pairing-pair-thumb"
                       />
                     </div>
+                    {pair.isInherited && (inheritedSourceCol || pair.sourceCollectionName) && (
+                      <div className="pair-link-row">
+                        <MaterialIcon name="hub" size={12} style={{ color: 'rgba(168,199,250,0.9)' }} />
+                        <button
+                          type="button"
+                          className="pair-link-chip"
+                          disabled={!canJumpInherited}
+                          title={
+                            canJumpInherited
+                              ? `跳转到源数据集“${inheritedSourceCol?.name || pair.sourceCollectionName || '子数据集'}”`
+                              : `动态关联自“${pair.sourceCollectionName || '子数据集'}”`
+                          }
+                          onClick={() => {
+                            if (canJumpInherited && pair.sourceCollectionId) {
+                              onOpenCollection?.(pair.sourceCollectionId);
+                            }
+                          }}
+                        >
+                          <span>来源</span>
+                          <strong>{inheritedSourceCol?.name || pair.sourceCollectionName || '关联'}</strong>
+                          {canJumpInherited && <MaterialIcon name="open_in_new" size={10} />}
+                        </button>
+                      </div>
+                    )}
+                    {!pair.isInherited && (startSourceCol || endSourceCol) && (
+                      <div className="pair-link-row">
+                        <MaterialIcon name="hub" size={12} style={{ color: 'rgba(168,199,250,0.9)' }} />
+                        {startSourceCol && (
+                          <button
+                            type="button"
+                            className="pair-link-chip start"
+                            title={`跳转到 Start 来源数据集“${startSourceCol.name}”`}
+                            onClick={() => onOpenCollection?.(startSourceCol.id)}
+                          >
+                            <span>Start</span>
+                            <strong>{startSourceCol.name}</strong>
+                            <MaterialIcon name="open_in_new" size={10} />
+                          </button>
+                        )}
+                        {startSourceCol && endSourceCol && (
+                          <MaterialIcon
+                            name="arrow_forward"
+                            size={11}
+                            style={{ color: 'rgba(255,255,255,0.35)' }}
+                          />
+                        )}
+                        {endSourceCol && (
+                          <button
+                            type="button"
+                            className="pair-link-chip end"
+                            title={`跳转到 End 来源数据集“${endSourceCol.name}”`}
+                            onClick={() => onOpenCollection?.(endSourceCol.id)}
+                          >
+                            <span>End</span>
+                            <strong>{endSourceCol.name}</strong>
+                            <MaterialIcon name="open_in_new" size={10} />
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div className="pairing-pair-inst" title={pair.instruction || '未填写编辑指令'}>
                       {pair.instruction || pair.endAsset.caption || '点击对比填写编辑指令…'}
                     </div>
@@ -768,7 +847,8 @@ export const PairingView: React.FC<PairingViewProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -832,7 +912,9 @@ export const PairingView: React.FC<PairingViewProps> = ({
               <div className="pairing-hover-preview idle">
                 <div className="pairing-hover-info">
                   <div className="pairing-hover-status muted">
-                    请先在左侧 Start 原图池上传、装入或点选一张原图
+                    {linkedPoolI2i
+                      ? '请先在左侧 Start 原图池点选一张原图'
+                      : '请先在左侧 Start 原图池上传、装入或点选一张原图'}
                   </div>
                 </div>
               </div>
@@ -842,35 +924,13 @@ export const PairingView: React.FC<PairingViewProps> = ({
           {/* Dual Pool Split Workspace */}
           {!isMergedActive && <div className="pairing-pools-grid">
             {/* Start Pool */}
-            <section
-              className={`pairing-panel pairing-pool-panel ${
-                fileDragSide === 'start' ? 'file-drop-active' : ''
-              }`}
-              onDragOver={(e) => {
-                if (e.dataTransfer.types.includes('Files')) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setFileDragSide('start');
-                }
-              }}
-              onDragLeave={() => {
-                if (fileDragSide === 'start') setFileDragSide(null);
-              }}
-              onDrop={(e) => {
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setFileDragSide(null);
-                  handleUploadFiles('start', e.dataTransfer.files);
-                }
-              }}
-            >
+            <section className="pairing-panel pairing-pool-panel">
               <div className="pairing-panel-head">
                 <div className="pairing-panel-title-wrap">
                   <h2 className="pairing-panel-title">Start 原图池 ({startPool.length})</h2>
                 </div>
                 <div className="pairing-pool-controls">
-                  {sourceCollections.length > 0 && (
+                  {!linkedPoolI2i && sourceCollections.length > 0 && (
                     <FilterSelect
                       className="pairing-source-select"
                       ariaLabel="从集合装入 Start 池"
@@ -884,22 +944,18 @@ export const PairingView: React.FC<PairingViewProps> = ({
                       options={sourceCollections.map((c) => ({ value: c.id, label: c.name }))}
                     />
                   )}
-                  <button
-                    type="button"
-                    className="pairing-btn"
-                    onClick={() => startFileInputRef.current?.click()}
-                  >
-                    <MaterialIcon name="upload" size={15} />
-                    <span>上传 Start</span>
-                  </button>
                 </div>
               </div>
 
               {startPool.length === 0 ? (
                 <div className="pairing-pool-empty">
-                  {pairs.length > 0
-                    ? '✓ 所有 Start 原图已全部配对完成！可继续拖入新图或装入集合。'
-                    : '将 Start 原图拖放到这里，或使用上方「从集合装入」/「上传 Start」'}
+                  {linkedPoolI2i
+                    ? pairs.length > 0
+                      ? '✓ 关联的 Start 原图已全部配对完成！可到源集合继续添加新图。'
+                      : '关联的 Start 普通数据集暂无图片，请到源集合添加'
+                    : pairs.length > 0
+                      ? '✓ 所有 Start 原图已全部配对完成！可继续从普通数据集装入新图。'
+                      : '请到关联的普通数据集中添加图片，再使用上方「从集合装入」'}
                 </div>
               ) : (
                 <div className="pairing-cards-grid">
@@ -942,17 +998,19 @@ export const PairingView: React.FC<PairingViewProps> = ({
                             >
                               <MaterialIcon name="crop" size={14} />
                             </button>
-                            <button
-                              type="button"
-                              className="pairing-overlay-icon-btn"
-                              title="移出池子"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRemoveFromPool('start', asset.id);
-                              }}
-                            >
-                              <MaterialIcon name="close" size={14} />
-                            </button>
+                            {!linkedPoolI2i && (
+                              <button
+                                type="button"
+                                className="pairing-overlay-icon-btn"
+                                title="移出池子"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveFromPool('start', asset.id);
+                                }}
+                              >
+                                <MaterialIcon name="close" size={14} />
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="pairing-asset-name" title={asset.title}>
@@ -969,29 +1027,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
             </section>
 
             {/* End Pool */}
-            <section
-              className={`pairing-panel pairing-pool-panel ${
-                fileDragSide === 'end' ? 'file-drop-active' : ''
-              }`}
-              onDragOver={(e) => {
-                if (e.dataTransfer.types.includes('Files')) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setFileDragSide('end');
-                }
-              }}
-              onDragLeave={() => {
-                if (fileDragSide === 'end') setFileDragSide(null);
-              }}
-              onDrop={(e) => {
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setFileDragSide(null);
-                  handleUploadFiles('end', e.dataTransfer.files);
-                }
-              }}
-            >
+            <section className="pairing-panel pairing-pool-panel">
               <div className="pairing-panel-head">
                 <div className="pairing-panel-title-wrap">
                   <h2 className="pairing-panel-title">End 目标池 ({sortedEndPool.length})</h2>
@@ -1002,7 +1038,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   </span>
                 </div>
                 <div className="pairing-pool-controls">
-                  {sourceCollections.length > 0 && (
+                  {!linkedPoolI2i && sourceCollections.length > 0 && (
                     <FilterSelect
                       className="pairing-source-select"
                       ariaLabel="从集合装入 End 池"
@@ -1016,20 +1052,14 @@ export const PairingView: React.FC<PairingViewProps> = ({
                       options={sourceCollections.map((c) => ({ value: c.id, label: c.name }))}
                     />
                   )}
-                  <button
-                    type="button"
-                    className="pairing-btn"
-                    onClick={() => endFileInputRef.current?.click()}
-                  >
-                    <MaterialIcon name="upload" size={15} />
-                    <span>上传 End</span>
-                  </button>
                 </div>
               </div>
 
               {sortedEndPool.length === 0 ? (
                 <div className="pairing-pool-empty">
-                  将 End 目标图拖放到这里，或使用上方「从集合装入」/「上传 End」
+                  {linkedPoolI2i
+                    ? '关联的 End 普通数据集暂无图片，请到源集合添加'
+                    : '请到关联的普通数据集中添加图片，再使用上方「从集合装入」'}
                 </div>
               ) : (
                 <div className="pairing-cards-grid">
@@ -1057,7 +1087,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                         }}
                         onClick={() => {
                           if (!selectedStartAsset) {
-                            onToast('请先在左侧选择或上传 Start 原图');
+                            onToast('请先在左侧选择 Start 原图');
                             return;
                           }
                           handleSnapPair(selectedStartAsset.id, asset.id);
@@ -1115,17 +1145,19 @@ export const PairingView: React.FC<PairingViewProps> = ({
                             >
                               <MaterialIcon name="crop" size={14} />
                             </button>
-                            <button
-                              type="button"
-                              className="pairing-overlay-icon-btn"
-                              title="移出池子"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRemoveFromPool('end', asset.id);
-                              }}
-                            >
-                              <MaterialIcon name="close" size={14} />
-                            </button>
+                            {!linkedPoolI2i && (
+                              <button
+                                type="button"
+                                className="pairing-overlay-icon-btn"
+                                title="移出池子"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveFromPool('end', asset.id);
+                                }}
+                              >
+                                <MaterialIcon name="close" size={14} />
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="pairing-asset-name" title={asset.title}>

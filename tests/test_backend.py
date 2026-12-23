@@ -3139,19 +3139,25 @@ def test_training_job_name_resolves_dynamically_by_collection_id(
         "/api/collections",
         json={"name": "old_val_name", "datasetType": "i2i_val"},
     ).json()
-    uploaded = client.post(
-        "/api/assets/upload",
-        data={"collectionId": ds["id"]},
-        files=[
-            ("files", ("start.png", _make_png_bytes(64, 64, (80, 90, 100)), "image/png")),
-            ("files", ("end.png", _make_png_bytes(64, 64, (120, 70, 40)), "image/png")),
-        ],
-    ).json()["assets"]
+    start_upload = client.post(
+        f"/api/pairing/{ds['id']}/pool/upload",
+        data={"side": "start"},
+        files=[("files", ("start.png", _make_png_bytes(64, 64, (80, 90, 100)), "image/png"))],
+    )
+    assert start_upload.status_code == 200, start_upload.text
+    end_upload = client.post(
+        f"/api/pairing/{ds['id']}/pool/upload",
+        data={"side": "end"},
+        files=[("files", ("end.png", _make_png_bytes(64, 64, (120, 70, 40)), "image/png"))],
+    )
+    assert end_upload.status_code == 200, end_upload.text
+    start_asset_id = start_upload.json()["uploaded"][0]["id"]
+    end_asset_id = end_upload.json()["uploaded"][0]["id"]
     pair = client.post(
         f"/api/pairing/{ds['id']}/pairs",
         json={
-            "startAssetId": uploaded[0]["id"],
-            "endAssetId": uploaded[1]["id"],
+            "startAssetId": start_asset_id,
+            "endAssetId": end_asset_id,
             "instruction": "recolor the scene",
         },
     )

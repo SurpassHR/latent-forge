@@ -12,6 +12,7 @@ import {
   type ResolvedI2IPair,
 } from '../types/flow';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection';
+import { getCollectionSourceTag } from '../utils/sourceTag';
 
 const COLLECTION_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }> = [
   { field: 'updated', label: '修改日期' },
@@ -241,7 +242,7 @@ const ValAssetCard: React.FC<ValAssetCardProps> = ({
               保存提示词
             </button>
           ) : (
-            <span style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.38)' }}>
+            <span className="val-asset-autosave-hint">
               失焦 / ⌘Enter 自动保存
             </span>
           )}
@@ -689,7 +690,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       {route === 'collection' &&
         activeCollection &&
-        (activeCollection.sourceCollectionIds?.length ?? 0) > 0 && (() => {
+        getCollectionSourceTag(activeCollection, allCollections || collections)?.kind === 'merged' && (() => {
           const colMap = new Map((allCollections || collections).map((c) => [c.id, c]));
           const sourceIds = activeCollection.sourceCollectionIds || [];
           return (
@@ -857,6 +858,28 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             {i2iPairs.map((pair) => {
               const startSelected = selectedIds.includes(pair.startAsset.id);
               const endSelected = selectedIds.includes(pair.endAsset.id);
+              const colMap = new Map((allCollections || collections).map((c) => [c.id, c]));
+              const resolveSourceCol = (collectionId?: string | null) => {
+                if (!collectionId || !activeCollection || collectionId === activeCollection.id) {
+                  return null;
+                }
+                const col = colMap.get(collectionId);
+                if (!col || col.trashed) return null;
+                return col;
+              };
+              const startSourceCol = !pair.isInherited
+                ? resolveSourceCol(pair.startAsset.collectionId)
+                : null;
+              const endSourceCol = !pair.isInherited
+                ? resolveSourceCol(pair.endAsset.collectionId)
+                : null;
+              const inheritedSourceCol =
+                pair.isInherited && pair.sourceCollectionId
+                  ? colMap.get(pair.sourceCollectionId)
+                  : undefined;
+              const canJumpInherited = Boolean(
+                inheritedSourceCol && !inheritedSourceCol.trashed
+              );
               return (
                 <div
                   key={pair.id}
@@ -891,14 +914,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 >
                   <div className="library-i2i-card-head">
                     <span className="pairing-pair-num">#{pair.pairNumber}</span>
-                    {pair.isInherited && (
-                      <span
-                        className="pair-source-chip"
-                        title={`动态关联自“${pair.sourceCollectionName || '子数据集'}”`}
-                      >
-                        {pair.sourceCollectionName || '关联'}
-                      </span>
-                    )}
                     <span className="pairing-pair-ratio">
                       {pair.endAsset.dimensions || pair.endAsset.aspectRatio}
                     </span>
@@ -1001,6 +1016,73 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       )}
                     </div>
                   </div>
+                  {pair.isInherited && (inheritedSourceCol || pair.sourceCollectionName) && (
+                    <div className="pair-link-row" onPointerDown={(e) => e.stopPropagation()}>
+                      <MaterialIcon name="hub" size={12} style={{ color: 'rgba(168,199,250,0.9)' }} />
+                      <button
+                        type="button"
+                        className="pair-link-chip"
+                        disabled={!canJumpInherited}
+                        title={
+                          canJumpInherited
+                            ? `跳转到源数据集“${inheritedSourceCol?.name || pair.sourceCollectionName || '子数据集'}”`
+                            : `动态关联自“${pair.sourceCollectionName || '子数据集'}”`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (canJumpInherited && pair.sourceCollectionId) {
+                            onOpenCollection(pair.sourceCollectionId);
+                          }
+                        }}
+                      >
+                        <span>来源</span>
+                        <strong>{inheritedSourceCol?.name || pair.sourceCollectionName || '关联'}</strong>
+                        {canJumpInherited && <MaterialIcon name="open_in_new" size={10} />}
+                      </button>
+                    </div>
+                  )}
+                  {!pair.isInherited && (startSourceCol || endSourceCol) && (
+                    <div className="pair-link-row" onPointerDown={(e) => e.stopPropagation()}>
+                      <MaterialIcon name="hub" size={12} style={{ color: 'rgba(168,199,250,0.9)' }} />
+                      {startSourceCol && (
+                        <button
+                          type="button"
+                          className="pair-link-chip start"
+                          title={`跳转到 Start 来源数据集“${startSourceCol.name}”`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenCollection(startSourceCol.id);
+                          }}
+                        >
+                          <span>Start</span>
+                          <strong>{startSourceCol.name}</strong>
+                          <MaterialIcon name="open_in_new" size={10} />
+                        </button>
+                      )}
+                      {startSourceCol && endSourceCol && (
+                        <MaterialIcon
+                          name="arrow_forward"
+                          size={11}
+                          style={{ color: 'rgba(255,255,255,0.35)' }}
+                        />
+                      )}
+                      {endSourceCol && (
+                        <button
+                          type="button"
+                          className="pair-link-chip end"
+                          title={`跳转到 End 来源数据集“${endSourceCol.name}”`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenCollection(endSourceCol.id);
+                          }}
+                        >
+                          <span>End</span>
+                          <strong>{endSourceCol.name}</strong>
+                          <MaterialIcon name="open_in_new" size={10} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div
                     className="library-i2i-inst"
                     title={pair.instruction || pair.endAsset.caption || '未填写编辑指令'}
@@ -1103,12 +1185,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         <span className={`collection-type-badge inline type-${col.datasetType || 't2i'}`}>
                           {getDatasetTypeMeta(col.datasetType).shortLabel}
                         </span>
-                        {(col.sourceCollectionIds?.length ?? 0) > 0 && (
-                          <span className="collection-merged-badge">
-                            <MaterialIcon name="link" size={12} />
-                            <span>合并 · {col.sourceCollectionIds!.length} 源</span>
-                          </span>
-                        )}
+                        {(() => {
+                          const tag = getCollectionSourceTag(col, allCollections || collections);
+                          return tag ? (
+                            <span className={`collection-merged-badge ${tag.kind}`} title={tag.title}>
+                              <MaterialIcon name={tag.icon} size={12} />
+                              <span>{tag.label} · {col.sourceCollectionIds!.length} 源</span>
+                            </span>
+                          ) : null;
+                        })()}
                       </div>
                       <div className="batch-actions-bar">
                         <button
@@ -1377,24 +1462,25 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                           getDatasetTypeMeta(col.datasetType).shortLabel
                         )}
                       </span>
-                      {(col.sourceCollectionIds?.length ?? 0) > 0 && (
-                        <span
-                          className="collection-merged-badge"
-                          title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
-                        >
-                          {isSmallGrid ? (
-                            <>
-                              <MaterialIcon name="link" size={10} />
-                              <span>{col.sourceCollectionIds!.length}</span>
-                            </>
-                          ) : (
-                            <>
-                              <MaterialIcon name="link" size={12} />
-                              <span>{col.sourceCollectionIds!.length} 源</span>
-                            </>
-                          )}
-                        </span>
-                      )}
+                      {(() => {
+                        const tag = getCollectionSourceTag(col, allCollections || collections);
+                        if (!tag) return null;
+                        return (
+                          <span className={`collection-merged-badge ${tag.kind}`} title={tag.title}>
+                            {isSmallGrid ? (
+                              <>
+                                <MaterialIcon name={tag.icon} size={10} />
+                                <span>{col.sourceCollectionIds!.length}</span>
+                              </>
+                            ) : (
+                              <>
+                                <MaterialIcon name={tag.icon} size={12} />
+                                <span>{tag.label} · {col.sourceCollectionIds!.length} 源</span>
+                              </>
+                            )}
+                          </span>
+                        );
+                      })()}
                       <span
                         className="collection-count-badge"
                         title={`${count} 项素材`}
@@ -1629,7 +1715,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       {!isAnnotationView &&
                         route === 'collection' &&
                         activeCollection &&
-                        (activeCollection.sourceCollectionIds?.length ?? 0) > 0 &&
+                        getCollectionSourceTag(activeCollection, allCollections || collections)?.kind === 'merged' &&
                         asset.collectionId &&
                         asset.collectionId !== activeCollection.id && (() => {
                           const srcCol = (allCollections || collections).find(

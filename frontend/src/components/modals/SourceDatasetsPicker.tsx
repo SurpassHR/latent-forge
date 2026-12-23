@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getDatasetTypeMeta, type CollectionItem, type DatasetType } from '../../types/flow';
+import { CascadeMenu, type CascadeMenuItem } from '../CascadeMenu';
 import { MaterialIcon } from '../MaterialIcon';
 
 /* =========================================================
@@ -7,6 +8,7 @@ import { MaterialIcon } from '../MaterialIcon';
    ========================================================= */
 interface SourceDatasetsPickerProps {
   targetType: DatasetType;
+  i2iSourceMode?: 'auto' | 'normal' | 'i2i';
   excludeCollectionId?: string | null;
   allCollections: CollectionItem[];
   selectedIds: string[];
@@ -14,9 +16,12 @@ interface SourceDatasetsPickerProps {
   getCollectionAssetCount: (id: string) => number;
 }
 
-function getAllowedSourceTypes(targetType: DatasetType): Set<DatasetType> {
+function getAllowedSourceTypes(
+  targetType: DatasetType,
+  i2iMode: 'normal' | 'i2i' | null
+): Set<DatasetType> {
   if (targetType === 'annotation') return new Set<DatasetType>();
-  if (targetType === 'i2i') return new Set<DatasetType>(['i2i']);
+  if (targetType === 'i2i') return new Set<DatasetType>([i2iMode === 'i2i' ? 'i2i' : 'normal']);
   if (targetType === 't2i') return new Set<DatasetType>(['normal', 't2i']);
   if (targetType === 'i2i_val') return new Set<DatasetType>(['normal', 'i2i_val']);
   return new Set<DatasetType>();
@@ -47,6 +52,7 @@ function wouldCreateSourceCycle(
 
 const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
   targetType,
+  i2iSourceMode = 'auto',
   excludeCollectionId,
   allCollections,
   selectedIds,
@@ -65,21 +71,67 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
     setTypeFilter('all');
   }, [targetType]);
 
-  const allowed = useMemo(() => getAllowedSourceTypes(targetType), [targetType]);
   const colById = useMemo(() => new Map(allCollections.map((c) => [c.id, c])), [allCollections]);
+  const effectiveI2iMode = useMemo<'normal' | 'i2i' | null>(() => {
+    if (targetType !== 'i2i') return null;
+    if (i2iSourceMode === 'normal' || i2iSourceMode === 'i2i') return i2iSourceMode;
+    const selectedTypes = selectedIds
+      .map((id) => colById.get(id)?.datasetType)
+      .filter(Boolean);
+    if (selectedTypes.includes('i2i')) return 'i2i';
+    return 'normal';
+  }, [targetType, i2iSourceMode, selectedIds, colById]);
+  const allowed = useMemo(
+    () => getAllowedSourceTypes(targetType, effectiveI2iMode),
+    [targetType, effectiveI2iMode]
+  );
+  const maxSelectable =
+    targetType === 'i2i' && effectiveI2iMode === 'normal' ? 2 : undefined;
 
   const candidates = useMemo(() => {
     return allCollections.filter((c) => {
       if (c.trashed) return false;
       if (excludeCollectionId && c.id === excludeCollectionId) return false;
       if (!allowed.has((c.datasetType || 'normal') as DatasetType)) return false;
-      if ((c.sourceCollectionIds?.length ?? 0) > 0) return false;
+      const srcIds = c.sourceCollectionIds || [];
+      if (srcIds.length > 0) {
+        const allowOrdinaryI2i =
+          targetType === 'i2i' && effectiveI2iMode === 'i2i' && c.datasetType === 'i2i';
+        if (!allowOrdinaryI2i) return false;
+        if (srcIds.some((id) => colById.get(id)?.datasetType === 'i2i')) return false;
+      }
       if (wouldCreateSourceCycle(allCollections, excludeCollectionId, c.id)) return false;
       return true;
     });
-  }, [allCollections, allowed, excludeCollectionId]);
+  }, [allCollections, allowed, colById, effectiveI2iMode, excludeCollectionId, targetType]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const treeItems = useMemo<CascadeMenuItem[]>(() => {
+    const candidateIds = new Set(candidates.map((c) => c.id));
+    const byParent = new Map<string | null, CollectionItem[]>();
+    for (const c of allCollections) {
+      if (c.trashed) continue;
+      const key = c.parentId ?? null;
+      const list = byParent.get(key) || [];
+      list.push(c);
+      byParent.set(key, list);
+    }
+    const build = (parentId: string | null): CascadeMenuItem[] => {
+      const out: CascadeMenuItem[] = [];
+      for (const c of byParent.get(parentId) || []) {
+        const children = build(c.id);
+        if (!candidateIds.has(c.id) && children.length === 0) continue;
+        out.push({
+          id: c.id,
+          label: c.name,
+          children: children.length > 0 ? children : undefined,
+        });
+      }
+      return out;
+    };
+    return build(null);
+  }, [allCollections, candidates]);
 
   const filteredCandidates = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -101,6 +153,7 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
     if (selectedSet.has(id)) {
       onChange(selectedIds.filter((x) => x !== id));
     } else {
+      if (maxSelectable && selectedIds.length >= maxSelectable) return;
       onChange([...selectedIds, id]);
     }
   };
@@ -114,6 +167,7 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
       const next = [...selectedIds];
       const present = new Set(selectedIds);
       for (const c of filteredCandidates) {
+        if (maxSelectable && next.length >= maxSelectable) break;
         if (!present.has(c.id)) {
           present.add(c.id);
           next.push(c.id);
@@ -131,6 +185,94 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
     onChange(next);
   };
 
+  if (targetType === 'i2i' && effectiveI2iMode === 'normal') {
+    const startId = selectedIds[0] || '';
+    const endId = selectedIds[1] || '';
+    const setSlot = (slot: 'start' | 'end', value: string) => {
+      let nextStart = startId;
+      let nextEnd = endId;
+      if (slot === 'start') {
+        if (value && value === endId) nextEnd = '';
+        nextStart = value;
+      } else {
+        if (value && value === startId) nextStart = '';
+        nextEnd = value;
+      }
+      onChange([nextStart, nextEnd].filter(Boolean));
+    };
+    const slots = [
+      {
+        key: 'start' as const,
+        label: 'Start 原图池',
+        desc: '选择一个普通集合作为 Start 来源',
+        value: startId,
+        color: '#a8c7fa',
+      },
+      {
+        key: 'end' as const,
+        label: 'End 目标池',
+        desc: '选择一个普通集合作为 End 来源',
+        value: endId,
+        color: '#34d399',
+      },
+    ];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.72)' }}>
+          I2I 数据集固定关联两个普通数据集：Start 原图池与 End 目标池
+        </div>
+        {slots.map((slot) => (
+          <div
+            key={slot.key}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 12,
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.08)',
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: slot.color }}>
+                {slot.label}
+              </div>
+              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.45)', marginTop: 2 }}>
+                {slot.desc}
+              </div>
+            </div>
+            {slot.value && (
+              <button
+                type="button"
+                className="merge-chip-btn"
+                title={`清空 ${slot.label}`}
+                aria-label={`清空 ${slot.label}`}
+                onClick={() => setSlot(slot.key, '')}
+              >
+                <MaterialIcon name="close" size={12} />
+              </button>
+            )}
+            <CascadeMenu
+              value={slot.value}
+              onChange={(val) => setSlot(slot.key, val)}
+              items={treeItems}
+              placeholder="选择普通集合…"
+              ariaLabel={slot.label}
+              className="pairing-source-select"
+              style={{ minWidth: 220, maxWidth: 280 }}
+            />
+          </div>
+        ))}
+        {candidates.length === 0 && (
+          <div style={{ padding: '10px 12px', fontSize: 12, color: 'rgba(255,255,255,0.46)', textAlign: 'center' }}>
+            暂无兼容的普通集合，请先在库中创建普通集合。
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (allowed.size === 0) {
     return (
       <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.48)' }}>
@@ -143,7 +285,11 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.72)' }}>
-          已关联 {selectedIds.length} 个子数据集（{targetType === 'i2i' ? '仅兼容非合并的 I2I 训练集' : '兼容普通集合 / 非合并 T2I 训练集'}）
+          已关联 {selectedIds.length} 个子数据集（{targetType === 'i2i'
+            ? effectiveI2iMode === 'i2i'
+              ? '仅兼容未合并的普通 I2I 训练集'
+              : '需选择两个普通数据集：第 1 个为 Start 原图池，第 2 个为 End 目标池'
+            : '兼容普通集合 / 非合并 T2I 训练集'}）
         </span>
         {selectedIds.length > 0 && (
           <button
@@ -287,6 +433,11 @@ const SourceDatasetsPicker: React.FC<SourceDatasetsPickerProps> = ({
                 <input
                   type="checkbox"
                   checked={checked}
+                  disabled={
+                    !checked &&
+                    Boolean(maxSelectable) &&
+                    selectedIds.length >= (maxSelectable || 0)
+                  }
                   onChange={() => toggle(c.id)}
                 />
                 <span className="merge-source-name" title={c.name}>

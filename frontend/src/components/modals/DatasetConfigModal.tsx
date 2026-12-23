@@ -266,7 +266,14 @@ export const DatasetConfigModal: React.FC<DatasetConfigModalProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
                   <MaterialIcon name="link" size={16} style={{ color: '#a8c7fa' }} />
                   <span style={{ fontSize: 12.5, fontWeight: 500, color: '#fff' }}>
-                    动态关联子数据集（合并）
+                    {datasetType === 'i2i'
+                      ? sourceIds.some(
+                          (id) =>
+                            allCollections.find((c) => c.id === id)?.datasetType === 'i2i'
+                        )
+                        ? '动态关联普通 I2I 数据集（合并）'
+                        : '关联 Start / End 普通数据集'
+                      : '动态关联子数据集（合并）'}
                   </span>
                 </div>
                 <SourceDatasetsPicker

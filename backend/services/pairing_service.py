@@ -114,18 +114,48 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
     if not col:
         raise KeyError(f"Collection not found: {collection_id}")
 
-    pool_rows = conn.execute(
-        """
-        SELECT p.side AS pool_side, p.added_at AS pool_added_at, a.*
-        FROM i2i_pool_items p
-        JOIN assets a ON a.id = p.asset_id
-        WHERE p.collection_id = ? AND a.trashed = 0 AND a.kind = 'image'
-        ORDER BY p.added_at ASC, a.created_at DESC
-        """,
-        (collection_id,),
-    ).fetchall()
-
     source_ids = fetch_collection_source_ids(conn, collection_id)
+    source_rows = []
+    if source_ids:
+        source_ph = ",".join("?" for _ in source_ids)
+        source_rows = conn.execute(
+            f"SELECT id, dataset_type FROM collections WHERE id IN ({source_ph})",
+            source_ids,
+        ).fetchall()
+    is_paired_pool_i2i = (
+        (col["dataset_type"] or "normal") == "i2i"
+        and len(source_ids) == 2
+        and len(source_rows) == 2
+        and all((r["dataset_type"] or "normal") == "normal" for r in source_rows)
+    )
+
+    if is_paired_pool_i2i:
+        pool_rows = []
+        for side, source_id in (("start", source_ids[0]), ("end", source_ids[1])):
+            for r in conn.execute(
+                """
+                SELECT * FROM assets
+                WHERE trashed = 0 AND kind = 'image' AND collection_id = ?
+                ORDER BY created_at ASC
+                """,
+                (source_id,),
+            ).fetchall():
+                row_dict = dict(r)
+                row_dict["pool_side"] = side
+                row_dict["pool_added_at"] = row_dict.get("created_at")
+                pool_rows.append(row_dict)
+    else:
+        pool_rows = conn.execute(
+            """
+            SELECT p.side AS pool_side, p.added_at AS pool_added_at, a.*
+            FROM i2i_pool_items p
+            JOIN assets a ON a.id = p.asset_id
+            WHERE p.collection_id = ? AND a.trashed = 0 AND a.kind = 'image'
+            ORDER BY p.added_at ASC, a.created_at DESC
+            """,
+            (collection_id,),
+        ).fetchall()
+
     pair_rows = dataset_service.resolve_i2i_pair_rows(conn, collection_id)
 
     asset_ids_needed = {
@@ -192,7 +222,10 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
 
     return {
         "collection": serialize_collection(col, source_ids=source_ids),
-        "isMerged": bool(source_ids),
+        "isMerged": bool(source_ids) and not is_paired_pool_i2i,
+        "linkedPoolI2i": is_paired_pool_i2i,
+        "startPoolCollectionId": source_ids[0] if is_paired_pool_i2i else None,
+        "endPoolCollectionId": source_ids[1] if is_paired_pool_i2i else None,
         "sourceCollectionIds": source_ids,
         "startPool": start_pool,
         "endPool": end_pool,
@@ -374,6 +407,23 @@ def create_pair(
         ).fetchone()
         if dup:
             raise ValueError("该 Start 已经配对，同一集合内每张 Start 只能使用一次")
+
+        source_ids = fetch_collection_source_ids(conn, collection_id)
+        if len(source_ids) == 2:
+            source_rows = conn.execute(
+                "SELECT id, dataset_type FROM collections WHERE id IN (?, ?)",
+                (source_ids[0], source_ids[1]),
+            ).fetchall()
+            if len(source_rows) == 2 and all(
+                (r["dataset_type"] or "normal") == "normal" for r in source_rows
+            ):
+                if (
+                    start_row["collection_id"] != source_ids[0]
+                    or end_row["collection_id"] != source_ids[1]
+                ):
+                    raise ValueError(
+                        "Start 必须来自关联的 Start 原图池集合，End 必须来自 End 目标池集合"
+                    )
 
         diff = _ratio_diff_pct(dict(start_row), dict(end_row))
         if diff > ASPECT_TOLERANCE * 100.0:

@@ -28,6 +28,7 @@ import { useFlowStore } from './hooks/useFlowStore';
 import { apiClient } from './services/apiClient';
 import { getDatasetTypeMeta, type CollectionItem, type ContextMenuState, type DragState, type MediaAsset } from './types/flow';
 import { partitionSelection } from './utils/selection';
+import { getCollectionSourceTag } from './utils/sourceTag';
 
 const MIME_EXT_MAP: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -224,7 +225,24 @@ export function App() {
       ? store.collections.find((c) => c.id === store.activeCollectionId) || null
       : null;
   const isActiveMergedReadOnly = Boolean(
-    activeCollectionForGuard && (activeCollectionForGuard.sourceCollectionIds?.length ?? 0) > 0
+    activeCollectionForGuard &&
+      getCollectionSourceTag(activeCollectionForGuard, store.collections)?.kind === 'merged'
+  );
+  const isDirectMergedAsset = useCallback(
+    (assetId: string) => {
+      if (!isActiveMergedReadOnly || !activeCollectionForGuard) return false;
+      const asset = store.allActiveAssets.find((a) => a.id === assetId);
+      return Boolean(asset && asset.collectionId === activeCollectionForGuard.id);
+    },
+    [activeCollectionForGuard, isActiveMergedReadOnly, store.allActiveAssets]
+  );
+  const canTrashMergedAssets = useCallback(
+    (assetIds: string[], collectionIds: string[] = []) =>
+      isActiveMergedReadOnly &&
+      collectionIds.length === 0 &&
+      assetIds.length > 0 &&
+      assetIds.every(isDirectMergedAsset),
+    [isActiveMergedReadOnly, isDirectMergedAsset]
   );
   const blockMergedMutation = useCallback(
     (actionLabel = '修改') => {
@@ -246,7 +264,7 @@ export function App() {
         store.collections
       );
       if (assetIds.length === 0 && collectionIds.length === 0) return;
-      if (isActiveMergedReadOnly) {
+      if (isActiveMergedReadOnly && !canTrashMergedAssets(assetIds, collectionIds)) {
         blockMergedMutation('删除内容');
         return;
       }
@@ -257,7 +275,7 @@ export function App() {
         collectionIds.forEach((cid) => store.restoreCollection(cid));
       });
     },
-    [blockMergedMutation, isActiveMergedReadOnly, store]
+    [blockMergedMutation, canTrashMergedAssets, isActiveMergedReadOnly, store]
   );
 
   // Collection ids and asset ids need different destination semantics: a
@@ -295,7 +313,7 @@ export function App() {
           store.showToast('只有 I2I 数据集可以粘贴 Pair');
           return true;
         }
-        if ((targetCol.sourceCollectionIds?.length ?? 0) > 0) {
+        if (getCollectionSourceTag(targetCol, store.collections)?.kind === 'merged') {
           store.showToast('合并数据集为只读视图，不能粘贴 Pair');
           return true;
         }
@@ -627,7 +645,10 @@ export function App() {
           const targetColObj = targetId
             ? store.collections.find((c) => c.id === targetId)
             : null;
-          if (targetColObj && (targetColObj.sourceCollectionIds?.length ?? 0) > 0) {
+          if (
+            targetColObj &&
+            getCollectionSourceTag(targetColObj, store.collections)?.kind === 'merged'
+          ) {
             store.showToast('合并数据集为只读视图，不能拖入素材或子集合');
           } else if (
             targetColObj?.datasetType === 'i2i' &&
@@ -995,6 +1016,7 @@ export function App() {
               activeCollectionId={store.activePairingCollectionId}
               refreshTick={store.pairingRefreshTick}
               onSelectCollection={(id) => store.setActivePairingCollectionId(id)}
+              onOpenCollection={store.openCollection}
               onCreateProject={() => {
                 setPendingCreateCollection({ kind: 'pairing' });
                 return Promise.resolve(null);
@@ -1003,7 +1025,6 @@ export function App() {
               onExportDatasetZip={(col) => store.exportCollectionDataset(col.id, true)}
               onOpenPushTrain={(col) => setPushTrainTarget({ colId: col.id, locked: true })}
               onOpenCropModal={(id) => setCropModalAssetId(id)}
-              onAssetsUploaded={store.appendUploadedAssets}
               onPairsSynced={store.syncCollectionI2IPairs}
               onToast={store.showToast}
             />
@@ -1127,7 +1148,7 @@ export function App() {
                 onDownloadAsset={(a) => downloadAssetMock(a)}
                 onDownloadCollection={(c) => store.showToast(`已打包下载集合“${c.name}”`)}
                 onTrashAssets={(ids) => {
-                  if (isActiveMergedReadOnly) {
+                  if (isActiveMergedReadOnly && !ids.every(isDirectMergedAsset)) {
                     blockMergedMutation('删除内容');
                     return;
                   }
@@ -1426,7 +1447,7 @@ export function App() {
           onToggleFavorite={store.toggleFavoriteAsset}
           onDownload={(a) => downloadAssetMock(a)}
           onTrash={(id) => {
-            if (isActiveMergedReadOnly) {
+            if (isActiveMergedReadOnly && !isDirectMergedAsset(id)) {
               blockMergedMutation('删除内容');
               return;
             }
@@ -2061,11 +2082,14 @@ export function App() {
           .getResolvedCollectionPairs(comparingPair.collectionId)
           .find((item) => item.id === comparingPair.pairId);
         if (!pair) return null;
+        const compareCol = store.collections.find(
+          (c) => c.id === comparingPair.collectionId
+        );
         const isMergedCompare =
           Boolean(pair.isInherited) ||
           Boolean(
-            (store.collections.find((c) => c.id === comparingPair.collectionId)
-              ?.sourceCollectionIds?.length ?? 0) > 0
+            compareCol &&
+              getCollectionSourceTag(compareCol, store.collections)?.kind === 'merged'
           );
         const ownerColId = pair.sourceCollectionId || comparingPair.collectionId;
         const navPairs = store.getResolvedCollectionPairs(comparingPair.collectionId);

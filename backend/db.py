@@ -1171,10 +1171,25 @@ def is_merged_collection(conn: sqlite3.Connection, collection_id: str | None) ->
     if not collection_id:
         return False
     row = conn.execute(
-        "SELECT 1 FROM collection_sources WHERE merged_collection_id = ? LIMIT 1",
+        "SELECT dataset_type FROM collections WHERE id = ?",
         (collection_id,),
     ).fetchone()
-    return row is not None
+    if not row:
+        return False
+    src_rows = conn.execute(
+        """
+        SELECT c.dataset_type
+        FROM collection_sources cs
+        JOIN collections c ON c.id = cs.source_collection_id
+        WHERE cs.merged_collection_id = ?
+        """,
+        (collection_id,),
+    ).fetchall()
+    if not src_rows:
+        return False
+    if (row["dataset_type"] or "normal") == "i2i":
+        return any((r["dataset_type"] or "normal") == "i2i" for r in src_rows)
+    return True
 
 
 def assert_not_merged_collection(conn: sqlite3.Connection, collection_id: str | None) -> None:

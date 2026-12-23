@@ -75,6 +75,22 @@ async def upload_pool_files(
             assert_not_merged_collection(conn, collection_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        source_rows = conn.execute(
+            """
+            SELECT c.dataset_type
+            FROM collection_sources cs
+            JOIN collections c ON c.id = cs.source_collection_id
+            WHERE cs.merged_collection_id = ?
+            """,
+            (collection_id,),
+        ).fetchall()
+        if len(source_rows) == 2 and all(
+            (r["dataset_type"] or "normal") == "normal" for r in source_rows
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="该 I2I 数据集已关联 Start / End 普通数据集，请到对应源数据集添加图片",
+            )
 
     created: list[dict[str, Any]] = []
     for f in files:

@@ -1256,6 +1256,9 @@ export interface ResolvedI2IPair {
 export interface PairingState {
   collection: CollectionItem;
   isMerged?: boolean;
+  linkedPoolI2i?: boolean;
+  startPoolCollectionId?: string | null;
+  endPoolCollectionId?: string | null;
   sourceCollectionIds?: string[];
   startPool: MediaAsset[];
   endPool: MediaAsset[];

@@ -582,6 +582,14 @@ def _clone_asset_row(
 
     new_thumb = generate_thumbnail(new_cur, new_id, "dup")
 
+    new_mask_base = None
+    if r.get("mask_base_path"):
+        mb_src = Path(r["mask_base_path"])
+        if mb_src.exists():
+            candidate_mb = new_dir / mb_src.name
+            shutil.copy2(mb_src, candidate_mb)
+            new_mask_base = str(candidate_mb)
+
     with get_conn() as conn:
         conn.execute(
             """
@@ -591,8 +599,8 @@ def _clone_asset_row(
                 orig_path, current_path, hr_path, thumb_path, sha256,
                 favorite, collection_id, date_group, created_at, trashed,
                 upscaled, upscale_scale, crop_box_json, crop_skipped,
-                caption, caption_status, caption_model
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                caption, caption_status, caption_model, mask_data_json, mask_base_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '今天', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_id,
@@ -622,6 +630,8 @@ def _clone_asset_row(
                 r.get("caption") or "",
                 r.get("caption_status") or "none",
                 r.get("caption_model"),
+                r.get("mask_data_json") or "[]",
+                new_mask_base,
             ),
         )
         new_row = conn.execute("SELECT * FROM assets WHERE id = ?", (new_id,)).fetchone()

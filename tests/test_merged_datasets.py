@@ -44,6 +44,18 @@ def _upload_image(client: TestClient, col_id: str, name: str, color=(40, 90, 140
     return resp.json()["assets"][0]
 
 
+def _upload_i2i_pool_image(
+    client: TestClient, col_id: str, side: str, name: str, color=(40, 90, 140)
+) -> dict:
+    resp = client.post(
+        f"/api/pairing/{col_id}/pool/upload",
+        data={"side": side},
+        files=[("files", (name, _png_bytes(color=color), "image/png"))],
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["uploaded"][0]
+
+
 def test_merged_t2i_dynamic_sync_dedup_and_safe_delete(client: TestClient):
     col_a = client.post("/api/collections", json={"name": "sub_a", "datasetType": "t2i"}).json()
     col_b = client.post("/api/collections", json={"name": "sub_b", "datasetType": "t2i"}).json()
@@ -126,8 +138,8 @@ def test_merged_i2i_dynamic_pairs_dedup_and_edit_sync(client: TestClient):
     col_a = client.post("/api/collections", json={"name": "pair_a", "datasetType": "i2i"}).json()
     col_b = client.post("/api/collections", json={"name": "pair_b", "datasetType": "i2i"}).json()
 
-    sa = _upload_image(client, col_a["id"], "sa.png", (11, 22, 33))
-    ea = _upload_image(client, col_a["id"], "ea.png", (44, 55, 66))
+    sa = _upload_i2i_pool_image(client, col_a["id"], "start", "sa.png", (11, 22, 33))
+    ea = _upload_i2i_pool_image(client, col_a["id"], "end", "ea.png", (44, 55, 66))
     p_a = client.post(
         f"/api/pairing/{col_a['id']}/pairs",
         json={"startAssetId": sa["id"], "endAssetId": ea["id"], "instruction": "make sunny"},
@@ -135,8 +147,8 @@ def test_merged_i2i_dynamic_pairs_dedup_and_edit_sync(client: TestClient):
     assert p_a.status_code == 200, p_a.text
     pair_a_id = p_a.json()["createdPairId"]
 
-    sb = _upload_image(client, col_b["id"], "sb.png", (77, 88, 99))
-    eb = _upload_image(client, col_b["id"], "eb.png", (120, 130, 140))
+    sb = _upload_i2i_pool_image(client, col_b["id"], "start", "sb.png", (77, 88, 99))
+    eb = _upload_i2i_pool_image(client, col_b["id"], "end", "eb.png", (120, 130, 140))
     p_b = client.post(
         f"/api/pairing/{col_b['id']}/pairs",
         json={"startAssetId": sb["id"], "endAssetId": eb["id"], "instruction": "make snowy"},
@@ -144,8 +156,8 @@ def test_merged_i2i_dynamic_pairs_dedup_and_edit_sync(client: TestClient):
     assert p_b.status_code == 200, p_b.text
 
     # Add identical content pair into col_b to test (start_sha256, end_sha256) dedup
-    sa_dup = _upload_image(client, col_b["id"], "sa_dup.png", (11, 22, 33))
-    ea_dup = _upload_image(client, col_b["id"], "ea_dup.png", (44, 55, 66))
+    sa_dup = _upload_i2i_pool_image(client, col_b["id"], "start", "sa_dup.png", (11, 22, 33))
+    ea_dup = _upload_i2i_pool_image(client, col_b["id"], "end", "ea_dup.png", (44, 55, 66))
     assert (
         client.post(
             f"/api/pairing/{col_b['id']}/pairs",
@@ -368,8 +380,8 @@ def test_merged_dataset_blocks_direct_content_mutations(client: TestClient):
 
     # Merged I2I blocks pool upload, pool add, pair create
     src_i2i = client.post("/api/collections", json={"name": "ro_i2i", "datasetType": "i2i"}).json()
-    s1 = _upload_image(client, src_i2i["id"], "s1.png", (1, 2, 3))
-    e1 = _upload_image(client, src_i2i["id"], "e1.png", (4, 5, 6))
+    s1 = _upload_i2i_pool_image(client, src_i2i["id"], "start", "s1.png", (1, 2, 3))
+    e1 = _upload_i2i_pool_image(client, src_i2i["id"], "end", "e1.png", (4, 5, 6))
     pair_res = client.post(
         f"/api/pairing/{src_i2i['id']}/pairs",
         json={"startAssetId": s1["id"], "endAssetId": e1["id"], "instruction": "orig"},
@@ -508,3 +520,163 @@ def test_restore_clears_dangling_parent_and_delete_reparents_children(client: Te
     cols = {c["id"]: c for c in client.get("/api/collections").json()}
     assert cols[active_child["id"]]["parentId"] is None
     assert trashed_parent["id"] not in cols
+
+
+def test_i2i_source_rules_normal_pools_and_ordinary_i2i_merge(client: TestClient) -> None:
+    n1 = client.post("/api/collections", json={"name": "pool_n1", "datasetType": "normal"}).json()
+    n2 = client.post("/api/collections", json={"name": "pool_n2", "datasetType": "normal"}).json()
+    n3 = client.post("/api/collections", json={"name": "pool_n3", "datasetType": "normal"}).json()
+
+    # Ordinary I2I dataset can link exactly two normal datasets (Start/End pools).
+    one = client.post(
+        "/api/collections",
+        json={"name": "bad_i2i_one", "datasetType": "i2i", "sourceCollectionIds": [n1["id"]]},
+    )
+    assert one.status_code == 400
+    assert "两个普通数据集" in one.json()["detail"]
+
+    three = client.post(
+        "/api/collections",
+        json={
+            "name": "bad_i2i_three",
+            "datasetType": "i2i",
+            "sourceCollectionIds": [n1["id"], n2["id"], n3["id"]],
+        },
+    )
+    assert three.status_code == 400
+
+    i1 = client.post(
+        "/api/collections",
+        json={
+            "name": "ordinary_i2i_1",
+            "datasetType": "i2i",
+            "sourceCollectionIds": [n1["id"], n2["id"]],
+        },
+    )
+    assert i1.status_code == 200, i1.text
+    assert i1.json()["sourceCollectionIds"] == [n1["id"], n2["id"]]
+
+    i2 = client.post(
+        "/api/collections",
+        json={
+            "name": "ordinary_i2i_2",
+            "datasetType": "i2i",
+            "sourceCollectionIds": [n2["id"], n3["id"]],
+        },
+    )
+    assert i2.status_code == 200, i2.text
+
+    # Associated/merged I2I dataset can link ordinary (non-merged) I2I datasets.
+    merged = client.post(
+        "/api/collections",
+        json={
+            "name": "merged_i2i",
+            "datasetType": "i2i",
+            "sourceCollectionIds": [i1.json()["id"], i2.json()["id"]],
+        },
+    )
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["sourceCollectionIds"] == [i1.json()["id"], i2.json()["id"]]
+
+    # Mixing normal and I2I sources is rejected.
+    mixed = client.post(
+        "/api/collections",
+        json={
+            "name": "mixed_i2i",
+            "datasetType": "i2i",
+            "sourceCollectionIds": [n1["id"], i1.json()["id"]],
+        },
+    )
+    assert mixed.status_code == 400
+
+
+def test_i2i_paired_pool_uses_linked_normal_datasets(client: TestClient) -> None:
+    start_pool = client.post(
+        "/api/collections", json={"name": "paired_start_pool", "datasetType": "normal"}
+    ).json()
+    end_pool = client.post(
+        "/api/collections", json={"name": "paired_end_pool", "datasetType": "normal"}
+    ).json()
+
+    start_asset = _upload_image(client, start_pool["id"], "s1.png", (12, 34, 56))
+    end_asset = _upload_image(client, end_pool["id"], "e1.png", (90, 80, 70))
+
+    created_i2i = client.post(
+        "/api/collections",
+        json={
+            "name": "paired_i2i",
+            "datasetType": "i2i",
+            "sourceCollectionIds": [start_pool["id"], end_pool["id"]],
+        },
+    )
+    assert created_i2i.status_code == 200, created_i2i.text
+    i2i_id = created_i2i.json()["id"]
+
+    state_resp = client.get(f"/api/pairing/{i2i_id}")
+    assert state_resp.status_code == 200, state_resp.text
+    state = state_resp.json()
+    assert state["isMerged"] is False
+    assert state["linkedPoolI2i"] is True
+    assert state["startPoolCollectionId"] == start_pool["id"]
+    assert state["endPoolCollectionId"] == end_pool["id"]
+    assert [a["id"] for a in state["startPool"]] == [start_asset["id"]]
+    assert [a["id"] for a in state["endPool"]] == [end_asset["id"]]
+    assert state["counts"]["paired"] == 0
+    assert state["counts"]["startUnpaired"] == 1
+    assert state["counts"]["endAvailable"] == 1
+
+    empty_export = client.post(
+        f"/api/collections/{i2i_id}/export", json={"prependTrigger": True}
+    )
+    assert empty_export.status_code == 400
+    assert "还没有已配对图像" in empty_export.json()["detail"]
+
+    wrong_side = client.post(
+        f"/api/pairing/{i2i_id}/pairs",
+        json={
+            "startAssetId": end_asset["id"],
+            "endAssetId": start_asset["id"],
+            "instruction": "wrong side",
+        },
+    )
+    assert wrong_side.status_code == 400
+    assert "Start" in wrong_side.json()["detail"]
+
+    paired = client.post(
+        f"/api/pairing/{i2i_id}/pairs",
+        json={
+            "startAssetId": start_asset["id"],
+            "endAssetId": end_asset["id"],
+            "instruction": "paired instruction",
+        },
+    )
+    assert paired.status_code == 200, paired.text
+    paired_state = paired.json()
+    assert paired_state["counts"]["paired"] == 1
+    assert len(paired_state["pairs"]) == 1
+    pair = paired_state["pairs"][0]
+    assert pair["isInherited"] is False
+    assert pair["startAsset"]["id"] == start_asset["id"]
+    assert pair["endAsset"]["id"] == end_asset["id"]
+    assert pair["instruction"] == "paired instruction"
+    assert paired_state["startPool"] == []
+    assert paired_state["endPairCounts"][end_asset["id"]] == 1
+
+    paired_export = client.post(
+        f"/api/collections/{i2i_id}/export", json={"prependTrigger": True}
+    )
+    assert paired_export.status_code == 200, paired_export.text
+    assert paired_export.json()["itemCount"] == 1
+    assert paired_export.json()["layout"] == "start-end"
+
+    all_assets = client.get("/api/assets").json()
+    direct_assets = [a for a in all_assets if a.get("collectionId") == i2i_id]
+    assert direct_assets == []
+    assert any(
+        a["id"] == start_asset["id"] and a.get("collectionId") == start_pool["id"]
+        for a in all_assets
+    )
+    assert any(
+        a["id"] == end_asset["id"] and a.get("collectionId") == end_pool["id"]
+        for a in all_assets
+    )

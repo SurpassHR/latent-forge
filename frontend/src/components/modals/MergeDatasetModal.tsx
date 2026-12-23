@@ -216,6 +216,7 @@ export const MergeDatasetModal: React.FC<MergeDatasetModalProps> = ({
 
         <SourceDatasetsPicker
           targetType={mode}
+          i2iSourceMode={mode === 'i2i' ? 'i2i' : 'auto'}
           allCollections={allCollections}
           selectedIds={sourceIds}
           onChange={setSourceIds}

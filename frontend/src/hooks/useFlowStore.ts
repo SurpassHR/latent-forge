@@ -56,6 +56,12 @@ const DEFAULT_SIDEBAR_ORDER: SidebarNavItemId[] = [
 
 /** Default sidebar width in px; must match the `.project-sidenav` CSS width. */
 const DEFAULT_SIDEBAR_WIDTH = 231;
+const SIDEBAR_MIN_WIDTH = 168;
+const SIDEBAR_MAX_WIDTH = 520;
+const DEFAULT_LIBRARY_TREE_HEIGHT = 250;
+const LIBRARY_TREE_MIN_HEIGHT = 90;
+const LIBRARY_TREE_MAX_HEIGHT = 460;
+const PANEL_SIZES_STORAGE_KEY = 'latent_forge_panel_sizes_v1';
 
 const NAV_STATE_STORAGE_KEY = 'latent_forge_nav_state_v1';
 /** Cap the back stack; deep histories add nothing but memory. */
@@ -194,6 +200,54 @@ function writeStoredNavState(state: StoredNavState): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(NAV_STATE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+interface StoredPanelSizes {
+  libraryTreeHeight: number;
+  sidebarWidth: number;
+}
+
+function clampPanelSize(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function readStoredPanelSizes(): StoredPanelSizes {
+  const fallback: StoredPanelSizes = {
+    libraryTreeHeight: DEFAULT_LIBRARY_TREE_HEIGHT,
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(PANEL_SIZES_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<StoredPanelSizes>;
+    return {
+      libraryTreeHeight:
+        typeof parsed.libraryTreeHeight === 'number' &&
+        Number.isFinite(parsed.libraryTreeHeight)
+          ? clampPanelSize(
+              parsed.libraryTreeHeight,
+              LIBRARY_TREE_MIN_HEIGHT,
+              LIBRARY_TREE_MAX_HEIGHT
+            )
+          : fallback.libraryTreeHeight,
+      sidebarWidth:
+        typeof parsed.sidebarWidth === 'number' && Number.isFinite(parsed.sidebarWidth)
+          ? clampPanelSize(parsed.sidebarWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+          : fallback.sidebarWidth,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredPanelSizes(next: StoredPanelSizes): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PANEL_SIZES_STORAGE_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
@@ -392,6 +446,7 @@ interface FlowStoreState {
 
 function createStoreState(): FlowStoreState {
   const initialNav = readStoredNavState();
+  const initialPanelSizes = readStoredPanelSizes();
   return {
     version: 0,
     subs: new Set(),
@@ -425,8 +480,8 @@ function createStoreState(): FlowStoreState {
     editorSubMode: initialNav.editorSubMode,
     sidebarCollapsed: false,
     libraryTreeExpanded: true,
-    libraryTreeHeight: 250,
-    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+    libraryTreeHeight: initialPanelSizes.libraryTreeHeight,
+    sidebarWidth: initialPanelSizes.sidebarWidth,
     sidebarOrder: DEFAULT_SIDEBAR_ORDER,
     selectedIds: [],
     promptText: '',
@@ -724,11 +779,33 @@ export function useFlowStore() {
     [S]
   );
   const setLibraryTreeHeight = useCallback(
-    (v: number | ((prev: number) => number)) => setField('libraryTreeHeight', v),
+    (v: number | ((prev: number) => number)) =>
+      setField('libraryTreeHeight', (prev) => {
+        const raw = typeof v === 'function' ? v(prev) : v;
+        const next = clampPanelSize(
+          raw,
+          LIBRARY_TREE_MIN_HEIGHT,
+          LIBRARY_TREE_MAX_HEIGHT
+        );
+        writeStoredPanelSizes({
+          libraryTreeHeight: next,
+          sidebarWidth: S.sidebarWidth,
+        });
+        return next;
+      }),
     [S]
   );
   const setSidebarWidth = useCallback(
-    (v: number | ((prev: number) => number)) => setField('sidebarWidth', v),
+    (v: number | ((prev: number) => number)) =>
+      setField('sidebarWidth', (prev) => {
+        const raw = typeof v === 'function' ? v(prev) : v;
+        const next = clampPanelSize(raw, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+        writeStoredPanelSizes({
+          libraryTreeHeight: S.libraryTreeHeight,
+          sidebarWidth: next,
+        });
+        return next;
+      }),
     [S]
   );
   const setSidebarOrderState = useCallback(
@@ -1406,7 +1483,12 @@ export function useFlowStore() {
       const out: ResolvedI2IPair[] = [];
       const seenIdPairs = new Set<string>();
       const seenShaPairs = new Set<string>();
-      const isMerged = orderedIds.length > 1;
+      const rootCol = colById.get(collectionId);
+      const hasI2iSource = (rootCol?.sourceCollectionIds || []).some(
+        (srcId) => colById.get(srcId)?.datasetType === 'i2i'
+      );
+      const isMerged =
+        orderedIds.length > 1 && (rootCol?.datasetType !== 'i2i' || hasI2iSource);
       for (const ref of relevant) {
         const startAsset = byId.get(ref.startAssetId);
         const endAsset = byId.get(ref.endAssetId);

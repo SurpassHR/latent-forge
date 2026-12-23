@@ -47,7 +47,7 @@ def compatible_source_types(target_dataset_type: str) -> set[str]:
     if dtype == "annotation":
         return set()
     if dtype == "i2i":
-        return {"i2i"}
+        return {"normal", "i2i"}
     if dtype == "t2i":
         return {"normal", "t2i"}
     if dtype == "i2i_val":
@@ -98,12 +98,6 @@ def validate_and_set_collection_sources(
         )
         return []
 
-    allowed_types = compatible_source_types(target_dataset_type)
-    if not allowed_types:
-        if (target_dataset_type or "").strip() == "annotation":
-            raise ValueError("标注数据集不支持动态关联子数据集，也不能作为 T2I/I2I 合并来源")
-        raise ValueError("请先将集合类型设置为 T2I 训练集或 I2I 训练集后再关联子数据集")
-
     if merged_id in clean_ids:
         raise ValueError("合并数据集不能关联自身")
 
@@ -113,11 +107,51 @@ def validate_and_set_collection_sources(
         clean_ids,
     ).fetchall()
     by_id = {str(r["id"]): r for r in rows}
-
+    candidate_types: set[str] = set()
     for sid in clean_ids:
         row = by_id.get(sid)
         if not row:
             raise KeyError(f"关联的子数据集不存在：{sid}")
+        candidate_types.add(str(row["dataset_type"] or "normal").strip())
+
+    target_type = (target_dataset_type or "normal").strip()
+    if target_type == "i2i":
+        existing_ids = fetch_collection_source_ids(conn, merged_id)
+        existing_types: set[str] = set()
+        if existing_ids:
+            existing_ph = ",".join("?" for _ in existing_ids)
+            existing_types = {
+                str(r["dataset_type"] or "normal").strip()
+                for r in conn.execute(
+                    f"SELECT dataset_type FROM collections WHERE id IN ({existing_ph})",
+                    existing_ids,
+                ).fetchall()
+            }
+        if "i2i" in existing_types:
+            allowed_types = {"i2i"}
+        elif "normal" in existing_types:
+            allowed_types = {"normal"}
+        elif candidate_types == {"i2i"}:
+            allowed_types = {"i2i"}
+        elif candidate_types == {"normal"}:
+            allowed_types = {"normal"}
+        else:
+            raise ValueError(
+                "I2I 数据集的关联来源只能是普通 I2I 数据集，或两个普通数据集，不能混用"
+            )
+        if allowed_types == {"normal"} and len(clean_ids) != 2:
+            raise ValueError(
+                "普通 I2I 数据集必须且只能关联两个普通数据集（Start 原图池和 End 目标池）"
+            )
+    else:
+        allowed_types = compatible_source_types(target_dataset_type)
+        if not allowed_types:
+            if target_type == "annotation":
+                raise ValueError("标注数据集不支持动态关联子数据集，也不能作为 T2I/I2I 合并来源")
+            raise ValueError("请先将集合类型设置为 T2I 训练集或 I2I 训练集后再关联子数据集")
+
+    for sid in clean_ids:
+        row = by_id[sid]
         src_type = str(row["dataset_type"] or "normal").strip()
         if src_type not in allowed_types:
             raise ValueError(
@@ -126,11 +160,26 @@ def validate_and_set_collection_sources(
 
     sources_map = fetch_collection_sources_map(conn)
     for sid in clean_ids:
-        if sources_map.get(sid):
-            row = by_id.get(sid)
-            raise ValueError(
-                f"子数据集“{row['name']}”本身是合并数据集：一个合并数据集不能关联另一个合并数据集"
-            )
+        if not sources_map.get(sid):
+            continue
+        row = by_id.get(sid)
+        src_type = str(row["dataset_type"] or "normal").strip()
+        if target_type == "i2i" and src_type == "i2i":
+            src_source_ids = sources_map.get(sid) or []
+            if src_source_ids:
+                src_ph = ",".join("?" for _ in src_source_ids)
+                nested_types = {
+                    str(r["dataset_type"] or "normal").strip()
+                    for r in conn.execute(
+                        f"SELECT dataset_type FROM collections WHERE id IN ({src_ph})",
+                        src_source_ids,
+                    ).fetchall()
+                }
+                if "i2i" not in nested_types:
+                    continue
+        raise ValueError(
+            f"子数据集“{row['name']}”本身是合并数据集：一个合并数据集不能关联另一个合并数据集"
+        )
     if _has_source_cycle(sources_map, merged_id, clean_ids):
         raise ValueError("检测到循环关联，不能形成环形子数据集引用")
 

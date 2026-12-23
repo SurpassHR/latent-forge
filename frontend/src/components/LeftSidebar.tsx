@@ -9,6 +9,7 @@ import {
   type ServerInstance,
   type SidebarNavItemId,
 } from '../types/flow';
+import { getCollectionSourceTag } from '../utils/sourceTag';
 
 const SIDEBAR_SORT_OPTIONS: Array<{ field: CollectionSortField; label: string }> = [
   { field: 'updated', label: '修改日期' },
@@ -145,6 +146,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     (c) => !c.parentId || !activeCollectionIds.has(c.parentId)
   );
   const rootCollections = sortCollections ? sortCollections(rawRootCollections) : rawRootCollections;
+  const getSourceTag = (col: CollectionItem) => getCollectionSourceTag(col, collections);
   const onlineServers = servers.filter((s) => s.status === 'online').length;
   const anyServerStarting = servers.some((s) => s.status === 'starting' || s.status === 'stopping');
   const serverStatusTone = anyServerStarting ? 'starting' : onlineServers > 0 ? 'online' : 'offline';
@@ -431,14 +433,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       >
                         {col.name}
                       </span>
-                      {(col.sourceCollectionIds?.length ?? 0) > 0 && (
-                        <span
-                          className="collection-merged-mini"
-                          title={`动态合并 · 关联 ${col.sourceCollectionIds!.length} 个子数据集`}
-                        >
-                          <MaterialIcon name="link" size={11} />
-                        </span>
-                      )}
+                      {(() => {
+                        const sourceTag = getSourceTag(col);
+                        return sourceTag ? (
+                          <span
+                            className={`collection-source-mini ${sourceTag.kind}`}
+                            title={sourceTag.title}
+                          >
+                            <MaterialIcon name={sourceTag.icon} size={10} />
+                            <span>{sourceTag.label}</span>
+                          </span>
+                        ) : null;
+                      })()}
                       <span
                         className={`sidebar-dataset-badge type-${col.datasetType || 't2i'}`}
                         title={
@@ -517,6 +523,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             <span className="nested-title" title={child.name}>
                               {child.name}
                             </span>
+                            {(() => {
+                              const sourceTag = getSourceTag(child);
+                              return sourceTag ? (
+                                <span
+                                  className={`collection-source-mini ${sourceTag.kind}`}
+                                  title={sourceTag.title}
+                                >
+                                  <MaterialIcon name={sourceTag.icon} size={10} />
+                                  <span>{sourceTag.label}</span>
+                                </span>
+                              ) : null;
+                            })()}
                             <span
                               className={`sidebar-dataset-badge type-${child.datasetType || 't2i'}`}
                               title={

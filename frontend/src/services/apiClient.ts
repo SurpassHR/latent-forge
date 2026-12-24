@@ -34,6 +34,8 @@ import type {
   PrivacyDetectionModelStatus,
   PrivacyDetectionSaveResult,
   PromptSettings,
+  PromptTemplate,
+  PromptTemplateInput,
   ServerInstance,
   ServerKind,
   SidebarNavItemId,
@@ -632,6 +634,36 @@ export const apiClient = {
     }),
   deleteTrainingTemplate: (id: string) =>
     req<{ deleted: string }>(`/api/training/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  listPromptTemplates: () =>
+    req<{ templates: PromptTemplate[] }>('/api/prompt-templates'),
+  createPromptTemplate: (input: PromptTemplateInput) =>
+    req<PromptTemplate>('/api/prompt-templates', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updatePromptTemplate: (id: string, patch: Partial<PromptTemplateInput>) =>
+    req<PromptTemplate>(`/api/prompt-templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deletePromptTemplate: (id: string) =>
+    req<{ deleted: string }>(`/api/prompt-templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  uploadPromptTemplateImage: (id: string, image: File | Blob, filename?: string) => {
+    const fd = new FormData();
+    const name =
+      filename || (image instanceof File ? image.name : undefined) || 'example.png';
+    fd.append('image', image, name);
+    return req<PromptTemplate>(`/api/prompt-templates/${encodeURIComponent(id)}/image`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  deletePromptTemplateImage: (id: string) =>
+    req<PromptTemplate>(`/api/prompt-templates/${encodeURIComponent(id)}/image`, {
       method: 'DELETE',
     }),
   saveTrainingTemplateFromJob: (

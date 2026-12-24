@@ -7,6 +7,7 @@ export type ActiveRoute =
   | 'library'
   | 'collection'
   | 'pairing'
+  | 'prompt-templates'
   | 'templates'
   | 'training'
   | 'servers'
@@ -966,6 +967,25 @@ export type TrainingTemplateInput = Omit<
   TrainingTemplate,
   'id' | 'createdAt' | 'updatedAt'
 >;
+
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  model: string;
+  hasExampleImage: boolean;
+  exampleImageUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PromptTemplateInput {
+  name: string;
+  description: string;
+  prompt: string;
+  model: string;
+}
 
 export interface HfBackupFile {
   kind: 'lora' | 'sample' | 'state' | 'dataset' | string;

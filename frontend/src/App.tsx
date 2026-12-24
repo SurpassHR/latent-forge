@@ -20,6 +20,7 @@ import { PairingView } from './components/PairingView';
 import { MaskDeskPage } from './components/mask-desk/MaskDeskPage';
 import { PrivacyDetectionPage } from './components/PrivacyDetectionPage';
 import { PromptComposer } from './components/PromptComposer';
+import { PromptTemplatesView } from './components/PromptTemplatesView';
 import { ServersView } from './components/ServersView';
 import { ArchiveView } from './components/ToolsAndTrashViews';
 import { TrainingQueueView } from './components/TrainingQueueView';
@@ -714,7 +715,9 @@ export function App() {
       ? '遮一下'
       : store.route === 'privacy'
         ? '隐私检测'
-        : store.route === 'templates'
+        : store.route === 'prompt-templates'
+          ? '提示词模板'
+          : store.route === 'templates'
           ? '训练模板'
           : store.route === 'home'
             ? '潜像工坊'
@@ -817,7 +820,8 @@ export function App() {
           store.route === 'pairing' ||
           store.route === 'privacy' ||
           store.route === 'mask' ||
-          store.route === 'home'
+          store.route === 'home' ||
+          store.route === 'prompt-templates'
         ) {
           return;
         }
@@ -901,6 +905,7 @@ export function App() {
           route={store.route}
           globalOnly={
             store.route === 'home' ||
+            store.route === 'prompt-templates' ||
             store.route === 'templates' ||
             store.route === 'training' ||
             store.route === 'servers'
@@ -940,6 +945,7 @@ export function App() {
             setPendingCreateCollection({ kind: 'empty', parentId: pid ?? null })
           }
           onOpenPairing={() => store.openPairing()}
+          onOpenPromptTemplates={() => store.setRoute('prompt-templates')}
           onOpenTemplates={() => store.setRoute('templates')}
           onOpenTraining={() => store.setRoute('training')}
           onOpenServers={() => store.setRoute('servers')}
@@ -991,6 +997,7 @@ export function App() {
                 void store.deleteWorkspace(workspaceIds)
               }
               onTogglePin={(workspaceId) => void store.toggleWorkspacePin(workspaceId)}
+              onOpenPromptTemplates={() => store.setRoute('prompt-templates')}
               onOpenTemplates={() => store.setRoute('templates')}
               onOpenTraining={() => store.setRoute('training')}
               onOpenServers={() => store.setRoute('servers')}
@@ -1034,6 +1041,11 @@ export function App() {
               onOpenPushTrain={(col) => setPushTrainTarget({ colId: col.id, locked: true })}
               onOpenCropModal={(id) => setCropModalAssetId(id)}
               onPairsSynced={store.syncCollectionI2IPairs}
+              onToast={store.showToast}
+            />
+          ) : store.route === 'prompt-templates' ? (
+            <PromptTemplatesView
+              assets={store.allActiveAssets}
               onToast={store.showToast}
             />
           ) : store.route === 'templates' ? (

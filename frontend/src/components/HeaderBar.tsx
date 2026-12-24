@@ -257,6 +257,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   // back into the library.
   const isTopLevel =
     route === 'home' ||
+    route === 'prompt-templates' ||
     route === 'templates' ||
     route === 'training' ||
     route === 'servers';
@@ -385,6 +386,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {route === 'pairing' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
             图像配对
+          </span>
+        ) : route === 'prompt-templates' ? (
+          <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
+            提示词模板
           </span>
         ) : route === 'templates' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>

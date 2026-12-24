@@ -56,6 +56,7 @@ interface LeftSidebarProps {
   onToggleCollectionExpanded: (id: string) => void;
   onCreateCollection: (parentId?: string | null) => void;
   onOpenPairing: () => void;
+  onOpenPromptTemplates: () => void;
   onOpenTemplates: () => void;
   onOpenTraining: () => void;
   onOpenServers: () => void;
@@ -96,6 +97,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onToggleCollectionExpanded,
   onCreateCollection,
   onOpenPairing,
+  onOpenPromptTemplates,
   onOpenTemplates,
   onOpenTraining,
   onOpenServers,
@@ -856,9 +858,41 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
-  // 训练模板 / 训练队列 / 服务在线 are fixed global entries: rendered right
-  // above 收起, outside the draggable sidebarOrder, so they carry no drag handle.
-  const renderGlobalBlock = (itemId: 'templates' | 'training' | 'servers') => {
+  // 提示词模板 / 训练模板 / 训练队列 / 服务在线 are fixed global entries:
+  // rendered right above 收起, outside the draggable sidebarOrder.
+  const renderGlobalBlock = (
+    itemId: 'prompt-templates' | 'templates' | 'training' | 'servers'
+  ) => {
+    if (itemId === 'prompt-templates') {
+      return (
+        <div key={itemId} className="sidebar-global-item">
+          <div
+            role="button"
+            tabIndex={0}
+            className={`nav-pill-row ${route === 'prompt-templates' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenPromptTemplates();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenPromptTemplates()}
+            title={collapsed ? '提示词模板' : '全局 · 提示词模板'}
+            aria-label="提示词模板页面"
+          >
+            <MaterialIcon
+              name="edit_note"
+              size={20}
+              filled={route === 'prompt-templates'}
+            />
+            {!collapsed && (
+              <>
+                <span className="nav-label">提示词模板</span>
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     if (itemId === 'templates') {
       return (
         <div key={itemId} className="sidebar-global-item">
@@ -987,11 +1021,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {!globalOnly && sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
 
-      {/* 全局入口：训练模板 + 训练队列 + 服务在线（固定不可拖拽，紧贴收起上方） */}
+      {/* 全局入口：提示词模板 + 训练模板 + 训练队列 + 服务在线（固定不可拖拽，紧贴收起上方） */}
       <div className="sidenav-spacer" />
       {!globalOnly && (
         <div className="sidenav-section-divider" role="separator" aria-label="全局功能" />
       )}
+      {renderGlobalBlock('prompt-templates')}
       {renderGlobalBlock('templates')}
       {renderGlobalBlock('training')}
       {renderGlobalBlock('servers')}

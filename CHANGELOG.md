@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 提示词模板页面
+
+- 在「训练模板」上方新增全局「提示词模板」入口与页面（侧栏、主页全局入口、顶栏标题与路由同步接入）：支持新建、编辑、复制、删除、搜索与复制提示词。
+- 提示词模板可填写名称、说明、提示词正文与生成模型，并可为每条模板上传本地示例图或从当前工作区素材库选择生成示例图（支持替换与移除）。
+- 后端新增全局提示词模板 API（`GET/POST/PATCH/DELETE /api/prompt-templates` 及 `POST/GET/DELETE /api/prompt-templates/{id}/image`），模板持久化到 `training_templates.json` 旁的 `prompt_templates.json`，示例图存放在 `prompt_template_assets/`，删除模板时同步清理示例图。
+
 ### Colab 状态自动同步与探活修复
 
 - Colab 会话列表与余额改为后台定时自动同步（`sessions` / `usage`，约每 25 秒），并通过 `server.updated` 推送前端；不再依赖手动点击「检测连通性」，也不再只在启动/停止生命周期线程存活时更新。

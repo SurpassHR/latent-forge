@@ -43,6 +43,7 @@ interface HomePageProps {
   onDeleteWorkspace: (workspaceIds: string[]) => void;
   onTogglePin: (workspaceId: string) => void;
   /** Global (top-level) pages reachable from any workspace. */
+  onOpenPromptTemplates: () => void;
   onOpenTemplates: () => void;
   onOpenTraining: () => void;
   onOpenServers: () => void;
@@ -112,6 +113,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onRenameWorkspace,
   onDeleteWorkspace,
   onTogglePin,
+  onOpenPromptTemplates,
   onOpenTemplates,
   onOpenTraining,
   onOpenServers,
@@ -375,6 +377,15 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
 
         <section className="home-global-links" aria-label="全局页面">
+          <button
+            type="button"
+            className="home-global-link"
+            onClick={onOpenPromptTemplates}
+          >
+            <MaterialIcon name="edit_note" size={18} />
+            <span>提示词模板</span>
+            <MaterialIcon name="chevron_right" size={16} className="home-global-link-arrow" />
+          </button>
           <button
             type="button"
             className="home-global-link"

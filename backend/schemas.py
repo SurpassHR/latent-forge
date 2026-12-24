@@ -328,6 +328,20 @@ class TrainingTemplateSaveFromJobIn(BaseModel):
     description: str = ""
 
 
+class PromptTemplateIn(BaseModel):
+    name: str
+    description: str = ""
+    prompt: str
+    model: str = ""
+
+
+class PromptTemplatePatchIn(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    prompt: str | None = None
+    model: str | None = None
+
+
 class TrainingContinueIn(BaseModel):
     extraEpochs: int = 10
     serverId: str | None = None

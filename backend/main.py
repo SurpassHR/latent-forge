@@ -21,6 +21,7 @@ from .routers import (
     ops,
     pairing,
     privacy_detection,
+    prompt_templates,
     servers,
     training,
     workspace,
@@ -80,6 +81,7 @@ app.include_router(collections.router)
 app.include_router(ops.router)
 app.include_router(servers.router)
 app.include_router(training.router)
+app.include_router(prompt_templates.router)
 app.include_router(agent.router)
 app.include_router(imports.router)
 app.include_router(pairing.router)

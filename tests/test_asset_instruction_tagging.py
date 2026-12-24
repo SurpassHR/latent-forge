@@ -280,6 +280,74 @@ def test_description_tagging_is_separate_from_caption_and_used_for_t2i_export(
     assert cleared.json()["caption"] == "legacy instruction"
 
 
+def test_i2i_instructions_single_source_schema_and_events(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    i2i = client.post(
+        "/api/collections", json={"name": "single_src_i2i", "datasetType": "i2i"}
+    ).json()
+    start = _upload_pool_image(client, i2i["id"], "start", "start.png", (10, 20, 30))
+    end = _upload_pool_image(client, i2i["id"], "end", "end.png", (80, 90, 100))
+    pair = client.post(
+        f"/api/pairing/{i2i['id']}/pairs",
+        json={
+            "startAssetId": start["id"],
+            "endAssetId": end["id"],
+            "instruction": "pair supplied",
+        },
+    )
+    assert pair.status_code == 200, pair.text
+
+    with db.get_conn() as conn:
+        pair_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(i2i_pairs)").fetchall()
+        }
+        assert "instruction" not in pair_cols
+        row = conn.execute(
+            "SELECT instruction FROM i2i_end_instructions WHERE collection_id = ? AND asset_id = ?",
+            (i2i["id"], end["id"]),
+        ).fetchone()
+        assert row["instruction"] == "pair supplied"
+
+    from backend.services import pairing_service
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        pairing_service.event_bus,
+        "publish",
+        lambda name, payload: events.append((name, payload)),
+    )
+    _save_instruction(client, end["id"], i2i["id"], "asset editor instruction")
+    assert any(
+        name == "pairing.updated" and payload.get("collectionId") == i2i["id"]
+        for name, payload in events
+    )
+    state = client.get(f"/api/pairing/{i2i['id']}").json()
+    assert state["pairs"][0]["instruction"] == "asset editor instruction"
+    assert _export_end_texts(client, i2i["id"]) == ["asset editor instruction"]
+
+
+def test_duplicate_collection_copies_end_instructions(client: TestClient):
+    i2i = client.post(
+        "/api/collections", json={"name": "dup_i2i", "datasetType": "i2i"}
+    ).json()
+    start = _upload_pool_image(client, i2i["id"], "start", "start.png", (10, 20, 30))
+    end = _upload_pool_image(client, i2i["id"], "end", "end.png", (80, 90, 100))
+    pair = client.post(
+        f"/api/pairing/{i2i['id']}/pairs",
+        json={
+            "startAssetId": start["id"],
+            "endAssetId": end["id"],
+            "instruction": "copied instruction",
+        },
+    )
+    assert pair.status_code == 200, pair.text
+    dup = client.post(f"/api/collections/{i2i['id']}/duplicate", json={})
+    assert dup.status_code == 200, dup.text
+    copied_id = dup.json()["collection"]["id"]
+    assert _export_end_texts(client, copied_id) == ["copied instruction"]
+
+
 def test_frontend_tag_badges_follow_description_not_legacy_caption_status():
     from pathlib import Path
 

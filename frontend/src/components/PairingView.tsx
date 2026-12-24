@@ -1352,7 +1352,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                     placeholder={
                       !modalView.isPending && (isMergedActive || modalView.pair?.isInherited)
                         ? '只读视图，请前往对应源子数据集修改指令'
-                        : '输入编辑指令（留空则使用 End 图指令性打标）…'
+                        : '输入编辑指令（保存为该 End 图的指令性打标）…'
                     }
                   />
                   {modalView.isPending && (

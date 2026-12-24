@@ -353,7 +353,6 @@ def resolve_i2i_pair_rows(
         SELECT ip.id AS pair_id,
                ip.collection_id AS owner_collection_id,
                ip.pair_index,
-               ip.instruction,
                ip.created_at AS pair_created_at,
                ip.start_asset_id,
                ip.end_asset_id,
@@ -422,15 +421,11 @@ def resolve_i2i_pair_rows(
         display_idx = len(out) + 1
         own_tag = (collection_id, eid)
         owner_tag = (owner_id, eid)
-        if own_tag in end_tags:
-            dataset_instruction = end_tags[own_tag]
-            dataset_instruction_set = True
-        elif owner_id != collection_id and owner_tag in end_tags:
-            dataset_instruction = end_tags[owner_tag]
-            dataset_instruction_set = True
-        else:
-            dataset_instruction = ""
-            dataset_instruction_set = False
+        dataset_instruction = end_tags.get(own_tag)
+        if dataset_instruction is None and owner_id != collection_id:
+            dataset_instruction = end_tags.get(owner_tag)
+        dataset_instruction = str(dataset_instruction or "").strip()
+        dataset_instruction_set = bool(dataset_instruction)
         out.append(
             {
                 "pair_id": str(r["pair_id"]),
@@ -444,7 +439,7 @@ def resolve_i2i_pair_rows(
                 "end_asset_id": eid,
                 "start_path": str(r["start_path"]),
                 "end_path": str(r["end_path"]),
-                "instruction": str(r["instruction"] or ""),
+                "instruction": dataset_instruction,
                 "dataset_instruction": dataset_instruction,
                 "dataset_instruction_set": dataset_instruction_set,
                 "end_caption": str(r["end_caption"] or ""),
@@ -456,10 +451,9 @@ def resolve_i2i_pair_rows(
 
 
 def effective_pair_instruction(pair: dict[str, Any]) -> str:
-    if pair.get("dataset_instruction_set"):
-        raw = str(pair.get("dataset_instruction") or "").strip()
-    else:
-        raw = str(pair.get("instruction") or "").strip()
+    raw = str(
+        pair.get("dataset_instruction") or pair.get("instruction") or ""
+    ).strip()
     if raw:
         return raw
     return str(pair.get("end_caption") or pair.get("end_title") or "").strip()

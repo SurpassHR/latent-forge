@@ -653,6 +653,7 @@ def _import_folder_into_collection(
     rows_to_insert: list[tuple[Any, ...]] = []
     pool_rows: list[tuple[Any, ...]] = []
     pair_rows: list[tuple[Any, ...]] = []
+    end_instruction_rows: list[tuple[Any, ...]] = []
     skipped = 0
     thumbs_dir().mkdir(parents=True, exist_ok=True)
 
@@ -740,8 +741,10 @@ def _import_folder_into_collection(
                 used_end.add(e_id)
                 inst = str(entry.get("instruction") or captions.get(e_name, "") or default_inst)
                 pair_rows.append(
-                    (f"pair_{uuid.uuid4().hex[:10]}", col_id, pair_idx, s_id, e_id, inst, now_ms + pair_idx)
+                    (f"pair_{uuid.uuid4().hex[:10]}", col_id, pair_idx, s_id, e_id, now_ms + pair_idx)
                 )
+                if inst.strip():
+                    end_instruction_rows.append((col_id, e_id, inst.strip(), now_ms + pair_idx))
                 pair_idx += 1
 
         # Fallback: match remaining start/end images by filename or stem
@@ -758,6 +761,8 @@ def _import_folder_into_collection(
             pair_rows.append(
                 (f"pair_{uuid.uuid4().hex[:10]}", col_id, pair_idx, s_id, e_id, inst, now_ms + pair_idx)
             )
+            if inst.strip():
+                end_instruction_rows.append((col_id, e_id, inst.strip(), now_ms + pair_idx))
             pair_idx += 1
 
     with get_conn() as conn:
@@ -801,10 +806,19 @@ def _import_folder_into_collection(
             conn.executemany(
                 """
                 INSERT OR IGNORE INTO i2i_pairs (
-                    id, collection_id, pair_index, start_asset_id, end_asset_id, instruction, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    id, collection_id, pair_index, start_asset_id, end_asset_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 pair_rows,
+            )
+        if end_instruction_rows:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO i2i_end_instructions (
+                    collection_id, asset_id, instruction, updated_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                end_instruction_rows,
             )
 
     return col_id, len(rows_to_insert), skipped

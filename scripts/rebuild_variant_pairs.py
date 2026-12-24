@@ -109,8 +109,12 @@ def run(*, dry_run: bool) -> int:
         }
         black_white_seen: dict[str, int] = {}
         rows = conn.execute(
-            "SELECT id, start_asset_id, end_asset_id, instruction FROM i2i_pairs "
-            "WHERE collection_id = ?",
+            "SELECT p.id, p.start_asset_id, p.end_asset_id, "
+            "       COALESCE(ei.instruction, '') AS instruction "
+            "FROM i2i_pairs p "
+            "LEFT JOIN i2i_end_instructions ei "
+            "  ON ei.collection_id = p.collection_id AND ei.asset_id = p.end_asset_id "
+            "WHERE p.collection_id = ?",
             (merged_id,),
         ).fetchall()
         for pair_id, start_id, end_id, instruction in rows:
@@ -149,18 +153,24 @@ def run(*, dry_run: bool) -> int:
                     continue
                 conn.execute(
                     "INSERT INTO i2i_pairs (id, collection_id, pair_index,"
-                    " start_asset_id, end_asset_id, instruction, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " start_asset_id, end_asset_id, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
                     (
                         f"pair_{uuid.uuid4().hex[:10]}",
                         cid,
                         index + 1,
                         start_id,
                         end_id,
-                        instruction,
                         now + index,
                     ),
                 )
+                if instruction.strip():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO i2i_end_instructions "
+                        "(collection_id, asset_id, instruction, updated_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (cid, end_id, instruction, now + index),
+                    )
                 for side, asset_id in (("start", start_id), ("end", end_id)):
                     conn.execute(
                         "INSERT OR IGNORE INTO i2i_pool_items (id, collection_id,"

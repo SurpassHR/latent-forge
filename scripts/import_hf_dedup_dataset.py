@@ -159,6 +159,7 @@ def run(*, extract_dir: Path, dry_run: bool) -> int:
             rows: list[tuple[Any, ...]] = []
             pool_rows: list[tuple[Any, ...]] = []
             pair_rows: list[tuple[Any, ...]] = []
+            end_instruction_rows: list[tuple[Any, ...]] = []
             for idx in range(pair_count):
                 end_src = end_images[idx]
                 caption_path = end_src.with_suffix(".txt")
@@ -192,10 +193,13 @@ def run(*, extract_dir: Path, dry_run: bool) -> int:
                         idx + 1,
                         start_row["id"],
                         end_row["id"],
-                        caption,
                         now + idx,
                     )
                 )
+                if caption.strip():
+                    end_instruction_rows.append(
+                        (col_id, end_row["id"], caption.strip(), now + idx)
+                    )
 
             conn.executemany(
                 f"INSERT INTO assets ({','.join(_ASSET_COLUMNS)}) "
@@ -209,9 +213,16 @@ def run(*, extract_dir: Path, dry_run: bool) -> int:
             )
             conn.executemany(
                 "INSERT INTO i2i_pairs (id, collection_id, pair_index, start_asset_id,"
-                " end_asset_id, instruction, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " end_asset_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                 pair_rows,
             )
+            if end_instruction_rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO i2i_end_instructions "
+                    "(collection_id, asset_id, instruction, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    end_instruction_rows,
+                )
             conn.commit()
             print(
                 f"imported {len(rows)} assets, {len(pool_rows)} pool rows, "

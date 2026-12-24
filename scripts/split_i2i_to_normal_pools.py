@@ -55,10 +55,13 @@ def load_inventory(db_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
         for col in i2i_rows:
             pairs = con.execute(
                 """
-                SELECT ip.pair_index, ip.start_asset_id, ip.end_asset_id, ip.instruction,
+                SELECT ip.pair_index, ip.start_asset_id, ip.end_asset_id,
+                       COALESCE(ei.instruction, '') AS instruction,
                        sa.title AS start_title, ea.title AS end_title,
                        sa.sha256 AS start_sha, ea.sha256 AS end_sha
                 FROM i2i_pairs ip
+                LEFT JOIN i2i_end_instructions ei
+                  ON ei.collection_id = ip.collection_id AND ei.asset_id = ip.end_asset_id
                 JOIN assets sa ON sa.id = ip.start_asset_id
                 JOIN assets ea ON ea.id = ip.end_asset_id
                 WHERE ip.collection_id = ? AND sa.trashed = 0 AND ea.trashed = 0

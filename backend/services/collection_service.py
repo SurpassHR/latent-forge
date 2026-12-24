@@ -611,10 +611,19 @@ def duplicate_collection(
                 ).fetchall()
                 pair_rows = conn.execute(
                     """
-                    SELECT pair_index, start_asset_id, end_asset_id, instruction, created_at
+                    SELECT pair_index, start_asset_id, end_asset_id, created_at
                     FROM i2i_pairs
                     WHERE collection_id = ?
                     ORDER BY pair_index ASC, created_at ASC
+                    """,
+                    (old_id,),
+                ).fetchall()
+                end_instruction_rows = conn.execute(
+                    """
+                    SELECT asset_id, instruction, updated_at
+                    FROM i2i_end_instructions
+                    WHERE collection_id = ?
+                    ORDER BY asset_id ASC
                     """,
                     (old_id,),
                 ).fetchall()
@@ -629,6 +638,7 @@ def duplicate_collection(
                         "annotation": annotation_payload,
                         "pool_rows": [dict(r) for r in pool_rows],
                         "pair_rows": [dict(r) for r in pair_rows],
+                        "end_instruction_rows": [dict(r) for r in end_instruction_rows],
                     }
                 )
 
@@ -665,7 +675,8 @@ def duplicate_collection(
 
         # Remap pool/pair references using the complete asset map for the subtree.
         prepared_pools: list[tuple[str, str, str, str, int]] = []
-        prepared_pairs: list[tuple[str, str, int, str, str, str, int]] = []
+        prepared_pairs: list[tuple[str, str, int, str, str, int]] = []
+        prepared_end_instructions: list[tuple[str, str, str, int]] = []
         pairing_candidate_ids: set[str] = set()
         for spec in col_specs:
             new_col_id = spec["new_id"]
@@ -696,8 +707,19 @@ def duplicate_collection(
                         int(pr["pair_index"]),
                         start_aid,
                         end_aid,
-                        str(pr["instruction"] or ""),
                         now_ms + pr_idx,
+                    )
+                )
+            for erow in spec["end_instruction_rows"]:
+                mapped_aid = asset_id_map.get(
+                    str(erow["asset_id"]), str(erow["asset_id"])
+                )
+                prepared_end_instructions.append(
+                    (
+                        new_col_id,
+                        mapped_aid,
+                        str(erow["instruction"] or ""),
+                        int(erow["updated_at"] or now_ms),
                     )
                 )
             if spec["col_type"] == "i2i" or spec["pool_rows"] or spec["pair_rows"]:
@@ -794,10 +816,19 @@ def duplicate_collection(
                     """
                     INSERT INTO i2i_pairs (
                         id, collection_id, pair_index, start_asset_id, end_asset_id,
-                        instruction, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     pair_row,
+                )
+            for instruction_row in prepared_end_instructions:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO i2i_end_instructions (
+                        collection_id, asset_id, instruction, updated_at
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    instruction_row,
                 )
 
             for spec in col_specs:

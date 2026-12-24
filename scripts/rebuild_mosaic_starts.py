@@ -75,10 +75,12 @@ def load_pairs(db_path: Path, collection: str, pair_index: int) -> list[dict[str
     try:
         collection_id = resolve_collection(con, collection)
         sql = """
-            SELECT p.pair_index, p.instruction,
+            SELECT p.pair_index, COALESCE(ei.instruction, '') AS instruction,
                    s.id AS start_id, s.title AS start_title, s.orig_path AS start_path,
                    e.id AS end_id, e.title AS end_title, e.current_path AS end_path
             FROM i2i_pairs p
+            LEFT JOIN i2i_end_instructions ei
+              ON ei.collection_id = p.collection_id AND ei.asset_id = p.end_asset_id
             JOIN assets s ON s.id = p.start_asset_id
             JOIN assets e ON e.id = p.end_asset_id
             WHERE p.collection_id = ?

@@ -420,7 +420,6 @@ def init_db(*, force: bool = False) -> None:
                     pair_index INTEGER NOT NULL,
                     start_asset_id TEXT NOT NULL,
                     end_asset_id TEXT NOT NULL,
-                    instruction TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
                     UNIQUE(collection_id, start_asset_id),
                     FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
@@ -536,6 +535,7 @@ def init_db(*, force: bool = False) -> None:
                 """
             )
             _migrate_i2i_pairs_shared_end(conn)
+            _migrate_single_source_i2i_instructions(conn)
             _migrate_annotation_schema(conn)
             asset_cols = {
                 row["name"]
@@ -709,6 +709,20 @@ def _migrate_i2i_pairs_shared_end(conn: sqlite3.Connection) -> None:
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if "instruction" in {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(i2i_pairs)").fetchall()
+            }:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO i2i_end_instructions (
+                        collection_id, asset_id, instruction, updated_at
+                    )
+                    SELECT collection_id, end_asset_id, instruction, created_at
+                    FROM i2i_pairs
+                    WHERE TRIM(COALESCE(instruction, '')) <> ''
+                    """
+                )
             conn.execute(
                 """
                 CREATE TABLE i2i_pairs_migrated (
@@ -717,7 +731,6 @@ def _migrate_i2i_pairs_shared_end(conn: sqlite3.Connection) -> None:
                     pair_index INTEGER NOT NULL,
                     start_asset_id TEXT NOT NULL,
                     end_asset_id TEXT NOT NULL,
-                    instruction TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
                     UNIQUE(collection_id, start_asset_id),
                     FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
@@ -730,10 +743,10 @@ def _migrate_i2i_pairs_shared_end(conn: sqlite3.Connection) -> None:
                 """
                 INSERT INTO i2i_pairs_migrated (
                     id, collection_id, pair_index, start_asset_id, end_asset_id,
-                    instruction, created_at
+                    created_at
                 )
                 SELECT id, collection_id, pair_index, start_asset_id, end_asset_id,
-                       instruction, created_at
+                       created_at
                 FROM i2i_pairs
                 """
             )
@@ -758,6 +771,32 @@ def _migrate_i2i_pairs_shared_end(conn: sqlite3.Connection) -> None:
             raise
     finally:
         conn.execute("PRAGMA foreign_keys=ON")
+
+
+def _migrate_single_source_i2i_instructions(conn: sqlite3.Connection) -> None:
+    """Keep i2i_end_instructions as the single source of truth for I2I instructions.
+
+    Legacy databases stored a redundant copy on i2i_pairs.instruction. Copy any
+    non-empty legacy value into i2i_end_instructions (without overwriting newer
+    end-level tags), then remove the duplicated column.
+    """
+    cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(i2i_pairs)").fetchall()
+    }
+    if "instruction" not in cols:
+        return
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO i2i_end_instructions (
+            collection_id, asset_id, instruction, updated_at
+        )
+        SELECT collection_id, end_asset_id, instruction, created_at
+        FROM i2i_pairs
+        WHERE TRIM(COALESCE(instruction, '')) <> ''
+        """
+    )
+    conn.execute("ALTER TABLE i2i_pairs DROP COLUMN instruction")
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:

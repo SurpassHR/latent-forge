@@ -735,7 +735,7 @@ def test_i2i_pairing_migrates_legacy_end_unique(
                 for row in conn.execute(
                     """
                     SELECT id, collection_id, pair_index, start_asset_id,
-                           end_asset_id, instruction, created_at
+                           end_asset_id, created_at
                     FROM i2i_pairs ORDER BY pair_index
                     """
                 ).fetchall()
@@ -767,7 +767,7 @@ def test_i2i_pairing_migrates_legacy_end_unique(
                 for row in conn.execute(
                     """
                     SELECT id, collection_id, pair_index, start_asset_id,
-                           end_asset_id, instruction, created_at
+                           end_asset_id, created_at
                     FROM i2i_pairs ORDER BY pair_index
                     """
                 ).fetchall()
@@ -784,16 +784,30 @@ def test_i2i_pairing_migrates_legacy_end_unique(
             assert after_pairs == before_pairs
             assert after_pool == before_pool
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+            pair_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(i2i_pairs)").fetchall()
+            }
+            assert "instruction" not in pair_cols
+            end_instructions = {
+                row["asset_id"]: row["instruction"]
+                for row in conn.execute(
+                    "SELECT asset_id, instruction FROM i2i_end_instructions WHERE collection_id = 'col_legacy'"
+                ).fetchall()
+            }
+            assert end_instructions == {
+                "end_shared": "legacy instruction a",
+                "end_other": "legacy instruction b",
+            }
 
             # A different start can now reuse the existing end.
             conn.execute(
                 """
                 INSERT INTO i2i_pairs (
                     id, collection_id, pair_index, start_asset_id, end_asset_id,
-                    instruction, created_at
-                ) VALUES ('pair_legacy_c', 'col_legacy', 8, 'start_c', 'end_shared', ?, ?)
+                    created_at
+                ) VALUES ('pair_legacy_c', 'col_legacy', 8, 'start_c', 'end_shared', ?)
                 """,
-                ("shared end", now + 30),
+                (now + 30,),
             )
             assert (
                 conn.execute(
@@ -808,8 +822,8 @@ def test_i2i_pairing_migrates_legacy_end_unique(
                     """
                     INSERT INTO i2i_pairs (
                         id, collection_id, pair_index, start_asset_id, end_asset_id,
-                        instruction, created_at
-                    ) VALUES ('pair_legacy_dup', 'col_legacy', 9, 'start_a', 'end_other', '', ?)
+                        created_at
+                    ) VALUES ('pair_legacy_dup', 'col_legacy', 9, 'start_a', 'end_other', ?)
                     """,
                     (now + 40,),
                 )
@@ -933,7 +947,7 @@ def test_i2i_pairing_shared_end_reuse_delete_and_export(
             "start/0000.png",
             "start/0001.png",
         ]
-        assert zf.read("end/0000.txt").decode("utf-8") == "fx_edit, first edit"
+        assert zf.read("end/0000.txt").decode("utf-8") == "fx_edit, second edit"
         assert zf.read("end/0001.txt").decode("utf-8") == "fx_edit, second edit"
         assert zf.read("end/0000.png") == zf.read("end/0001.png")
         assert zf.read("start/0000.png") != zf.read("start/0001.png")
@@ -957,7 +971,7 @@ def test_i2i_pairing_shared_end_reuse_delete_and_export(
         ]
         assert zf_start.read("0000.jpg") != zf_start.read("0001.jpg")
         assert zf_end.read("0000.jpg") == zf_end.read("0001.jpg")
-        assert zf_end.read("0000.txt").decode("utf-8") == "fx_edit, first edit"
+        assert zf_end.read("0000.txt").decode("utf-8") == "fx_edit, second edit"
         assert zf_end.read("0001.txt").decode("utf-8") == "fx_edit, second edit"
 
     # Removing one pair keeps the other pair and the shared end intact.
@@ -3876,9 +3890,16 @@ def test_training_upload_zips_convert_images_to_hq_jpg(
             )
         conn.execute(
             """
-            INSERT INTO i2i_pairs (id, collection_id, pair_index, start_asset_id, end_asset_id, instruction, created_at)
-            VALUES ('pr_0', 'col_jpg_i2i', 0, 'as_start_0', 'as_end_0', 'style edit 0', 1797640000),
-                   ('pr_1', 'col_jpg_i2i', 1, 'as_start_1', 'as_end_1', 'style edit 1', 1797640001)
+            INSERT INTO i2i_pairs (id, collection_id, pair_index, start_asset_id, end_asset_id, created_at)
+            VALUES ('pr_0', 'col_jpg_i2i', 0, 'as_start_0', 'as_end_0', 1797640000),
+                   ('pr_1', 'col_jpg_i2i', 1, 'as_start_1', 'as_end_1', 1797640001)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO i2i_end_instructions (collection_id, asset_id, instruction, updated_at)
+            VALUES ('col_jpg_i2i', 'as_end_0', 'style edit 0', 1797640000),
+                   ('col_jpg_i2i', 'as_end_1', 'style edit 1', 1797640001)
             """
         )
 

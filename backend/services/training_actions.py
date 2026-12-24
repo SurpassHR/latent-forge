@@ -263,10 +263,9 @@ def enqueue_job(
             if effective_train_mode == "i2i":
                 pair_rows = conn.execute(
                     """
-                    SELECT ip.id, ip.instruction, ip.end_asset_id,
+                    SELECT ip.end_asset_id,
                            ea.caption AS end_caption,
-                           ei.instruction AS dataset_instruction,
-                           CASE WHEN ei.collection_id IS NULL THEN 0 ELSE 1 END AS has_dataset_instruction
+                           ei.instruction AS end_instruction
                     FROM i2i_pairs ip
                     JOIN assets sa ON sa.id = ip.start_asset_id
                     JOIN assets ea ON ea.id = ip.end_asset_id
@@ -277,35 +276,25 @@ def enqueue_job(
                     (dataset_id,),
                 ).fetchall()
                 for pr in pair_rows:
-                    has_dataset = bool(pr["has_dataset_instruction"])
-                    base_text = (
-                        pr["dataset_instruction"] if has_dataset else pr["instruction"]
-                    ) or ""
-                    orig = str(base_text or pr["end_caption"] or "").strip()
+                    existing_end = str(pr["end_instruction"] or "").strip()
+                    orig = existing_end or str(pr["end_caption"] or "").strip()
                     patched = _compose_caption(orig, raw_col_trigger, True)
-                    if has_dataset:
-                        if patched != str(pr["dataset_instruction"] or "").strip():
-                            conn.execute(
-                                """
-                                INSERT INTO i2i_end_instructions (
-                                    collection_id, asset_id, instruction, updated_at
-                                ) VALUES (?, ?, ?, ?)
-                                ON CONFLICT(collection_id, asset_id) DO UPDATE SET
-                                    instruction = excluded.instruction,
-                                    updated_at = excluded.updated_at
-                                """,
-                                (
-                                    dataset_id,
-                                    pr["end_asset_id"],
-                                    patched,
-                                    int(time.time() * 1000),
-                                ),
-                            )
-                            trigger_patched_count += 1
-                    elif patched != str(pr["instruction"] or "").strip() and patched != orig:
+                    if patched != existing_end and patched != orig:
                         conn.execute(
-                            "UPDATE i2i_pairs SET instruction = ? WHERE id = ?",
-                            (patched, pr["id"]),
+                            """
+                            INSERT INTO i2i_end_instructions (
+                                collection_id, asset_id, instruction, updated_at
+                            ) VALUES (?, ?, ?, ?)
+                            ON CONFLICT(collection_id, asset_id) DO UPDATE SET
+                                instruction = excluded.instruction,
+                                updated_at = excluded.updated_at
+                            """,
+                            (
+                                dataset_id,
+                                pr["end_asset_id"],
+                                patched,
+                                int(time.time() * 1000),
+                            ),
                         )
                         trigger_patched_count += 1
             else:

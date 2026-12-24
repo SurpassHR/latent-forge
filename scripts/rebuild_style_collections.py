@@ -150,9 +150,9 @@ def main() -> int:
                             conn.execute(
                                 "INSERT OR IGNORE INTO i2i_pairs "
                                 "(id,collection_id,pair_index,start_asset_id,end_asset_id,"
-                                "instruction,created_at) VALUES (?,?,?,?,?,?,?)",
+                                "created_at) VALUES (?,?,?,?,?,?)",
                                 (f"pair_{uuid.uuid4().hex[:10]}", i2i_id, pair_n + 1,
-                                 s_row[0], e_row[0], "", now + pair_n + 1))
+                                 s_row[0], e_row[0], now + pair_n + 1))
                             pool_n += 2
                             pair_n += 1
                 print(f"  {cens_name}: +{copied} censored | {i2i_name}: +{pool_n} pool +{pair_n} pairs")

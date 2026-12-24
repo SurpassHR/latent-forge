@@ -137,18 +137,25 @@ def run(*, dry_run: bool) -> int:
                     continue
                 conn.execute(
                     "INSERT INTO i2i_pairs (id, collection_id, pair_index,"
-                    " start_asset_id, end_asset_id, instruction, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " start_asset_id, end_asset_id, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
                     (
                         f"pair_{uuid.uuid4().hex[:10]}",
                         cid,
                         index + 1,
                         start_id,
                         end_id,
-                        str(pair.get("instruction") or ""),
                         now + index,
                     ),
                 )
+                instruction = str(pair.get("instruction") or "").strip()
+                if instruction:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO i2i_end_instructions "
+                        "(collection_id, asset_id, instruction, updated_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (cid, end_id, instruction, now + index),
+                    )
                 # Pool rows keep both sides browsable in the pairing UI.
                 for side, asset_id in (("start", start_id), ("end", end_id)):
                     conn.execute(

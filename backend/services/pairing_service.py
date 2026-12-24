@@ -60,8 +60,10 @@ def list_pair_refs(conn, collection_id: str | None = None) -> list[dict[str, Any
     rows = conn.execute(
         f"""
         SELECT ip.id, ip.collection_id, ip.pair_index, ip.start_asset_id, ip.end_asset_id,
-               ip.instruction, ip.created_at
+               COALESCE(ei.instruction, '') AS instruction, ip.created_at
         FROM i2i_pairs ip
+        LEFT JOIN i2i_end_instructions ei
+          ON ei.collection_id = ip.collection_id AND ei.asset_id = ip.end_asset_id
         JOIN collections c ON c.id = ip.collection_id
         JOIN assets sa ON sa.id = ip.start_asset_id
         JOIN assets ea ON ea.id = ip.end_asset_id
@@ -85,6 +87,25 @@ def list_pair_refs(conn, collection_id: str | None = None) -> list[dict[str, Any
         }
         for r in rows
     ]
+
+
+def _upsert_end_instruction(
+    conn: sqlite3.Connection,
+    collection_id: str,
+    end_asset_id: str,
+    instruction: str,
+    now_ms: int,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO i2i_end_instructions (collection_id, asset_id, instruction, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(collection_id, asset_id) DO UPDATE SET
+            instruction = excluded.instruction,
+            updated_at = excluded.updated_at
+        """,
+        (collection_id, end_asset_id, str(instruction or "").strip(), now_ms),
+    )
 
 
 def _ensure_i2i_collection(conn, collection_id: str):
@@ -200,11 +221,7 @@ def _build_pairing_state(conn, collection_id: str) -> dict[str, Any]:
         if not s_row or not e_row:
             continue
         diff = _ratio_diff_pct(dict(s_row), dict(e_row))
-        effective_instruction = (
-            pr.get("dataset_instruction", "")
-            if pr.get("dataset_instruction_set")
-            else (pr["instruction"] or "")
-        )
+        effective_instruction = str(pr.get("dataset_instruction") or "")
         pairs.append(
             {
                 "id": pr["pair_id"],
@@ -478,12 +495,13 @@ def create_pair(
         ).fetchone()
         next_index = int(max_row["max_idx"] or 0) + 1
         pair_id = f"pair_{uuid.uuid4().hex[:10]}"
+        clean_instruction = str(instruction or "").strip()
         try:
             conn.execute(
                 """
                 INSERT INTO i2i_pairs (
-                    id, collection_id, pair_index, start_asset_id, end_asset_id, instruction, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    id, collection_id, pair_index, start_asset_id, end_asset_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pair_id,
@@ -491,7 +509,6 @@ def create_pair(
                     next_index,
                     start_asset_id,
                     end_asset_id,
-                    str(instruction or "").strip(),
                     now_ms,
                 ),
             )
@@ -501,6 +518,10 @@ def create_pair(
                     "该 Start 已经配对，同一集合内每张 Start 只能使用一次"
                 ) from exc
             raise
+        if clean_instruction:
+            _upsert_end_instruction(
+                conn, collection_id, end_asset_id, clean_instruction, now_ms
+            )
         touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         state = _build_pairing_state(conn, collection_id)
         pair_refs = list_pair_refs(conn, collection_id)
@@ -520,19 +541,8 @@ def update_pair(collection_id: str, pair_id: str, instruction: str) -> dict[str,
             raise KeyError(f"Pair not found: {pair_id}")
         clean_instruction = str(instruction or "").strip()
         now_ms = int(time.time() * 1000)
-        conn.execute(
-            "UPDATE i2i_pairs SET instruction = ? WHERE id = ? AND collection_id = ?",
-            (clean_instruction, pair_id, collection_id),
-        )
-        conn.execute(
-            """
-            INSERT INTO i2i_end_instructions (collection_id, asset_id, instruction, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(collection_id, asset_id) DO UPDATE SET
-                instruction = excluded.instruction,
-                updated_at = excluded.updated_at
-            """,
-            (collection_id, str(row["end_asset_id"]), clean_instruction, now_ms),
+        _upsert_end_instruction(
+            conn, collection_id, str(row["end_asset_id"]), clean_instruction, now_ms
         )
         touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         state = _build_pairing_state(conn, collection_id)
@@ -749,8 +759,8 @@ def paste_pairs(collection_id: str, pairs: list[dict[str, Any]]) -> dict[str, An
                 """
                 INSERT INTO i2i_pairs (
                     id, collection_id, pair_index, start_asset_id, end_asset_id,
-                    instruction, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pair_id,
@@ -758,10 +768,14 @@ def paste_pairs(collection_id: str, pairs: list[dict[str, Any]]) -> dict[str, An
                     next_index,
                     target_start_id,
                     target_end_id,
-                    pair["instruction"],
                     now_ms + index,
                 ),
             )
+            clean_instruction = str(pair.get("instruction") or "").strip()
+            if clean_instruction:
+                _upsert_end_instruction(
+                    conn, collection_id, target_end_id, clean_instruction, now_ms + index
+                )
             pair_by_start[target_start_id] = target_end_id
             created_pair_ids.append(pair_id)
 
@@ -874,16 +888,13 @@ def update_asset_i2i_instruction(
         items = _list_asset_i2i_associations(conn, asset_id)
         if not any(item["collectionId"] == collection_id for item in items):
             raise ValueError("该图像不是该 I2I 数据集的 End 目标图")
-        conn.execute(
-            """
-            INSERT INTO i2i_end_instructions (collection_id, asset_id, instruction, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(collection_id, asset_id) DO UPDATE SET
-                instruction = excluded.instruction,
-                updated_at = excluded.updated_at
-            """,
-            (collection_id, asset_id, clean, now_ms),
+        _upsert_end_instruction(
+            conn, collection_id, asset_id, clean, now_ms
         )
         touch_collections_updated_at(conn, [collection_id], ts_ms=now_ms)
         updated_items = _list_asset_i2i_associations(conn, asset_id)
+        pair_refs = list_pair_refs(conn, collection_id)
+    event_bus.publish(
+        "pairing.updated", {"collectionId": collection_id, "pairs": pair_refs}
+    )
     return {"items": updated_items, "collectionId": collection_id}

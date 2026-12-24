@@ -175,6 +175,7 @@ export interface MaskDeskState {
   surface: { width: number; height: number; dpr: number };
   view: MaskViewport;
   exporting: boolean;
+  copying: boolean;
   packingProgress: { current: number; total: number } | null;
   dragging: boolean;
   dragOverlay: boolean;
@@ -487,6 +488,7 @@ export class MaskDeskController {
       surface: { width: 0, height: 0, dpr: 1 },
       view: { x: 0, y: 0, width: 0, height: 0, scale: 1 },
       exporting: false,
+      copying: false,
       packingProgress: null,
       dragging: false,
       dragOverlay: false,
@@ -575,6 +577,7 @@ export class MaskDeskController {
     this.state.dragging = false;
     this.state.dragOverlay = false;
     this.state.exporting = false;
+    this.state.copying = false;
     this.state.packingProgress = null;
     this.state.selectionHint = { text: '', visible: false };
     this.state.persistenceWarning = null;
@@ -3785,6 +3788,12 @@ export class MaskDeskController {
       this.triggerFilePicker();
       return;
     }
+    if (meta && key === 'c' && !isEditable) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void this.copyCurrentImageToClipboard();
+      return;
+    }
     if (isEditable || meta || event.altKey) return;
     if (MODE_KEYS[key]) {
       event.preventDefault();
@@ -3821,8 +3830,37 @@ export class MaskDeskController {
 
   // -- local export --------------------------------------------------------
 
+  async copyCurrentImageToClipboard(): Promise<void> {
+    if (this.state.copying || this.state.exporting) return;
+    const item = this.getSelectedImage();
+    if (!item || !item.loaded) return;
+    const canWriteImage =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.clipboard?.write === 'function' &&
+      typeof ClipboardItem !== 'undefined';
+    if (!canWriteImage) {
+      this.toast('当前浏览器不支持复制图片到剪贴板，请改用导出', true);
+      return;
+    }
+    this.state.copying = true;
+    this.emit();
+    try {
+      const canvas = renderItemCanvas(item, 'image/png');
+      if (!canvas) throw new Error('图片还没有准备好');
+      const blob = await canvasToBlob(canvas, 'image/png');
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      this.toast('已复制编辑后的图片到剪贴板（PNG）');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.toast(`复制到剪贴板失败：${message || '未知错误'}`, true);
+    } finally {
+      this.state.copying = false;
+      this.emit();
+    }
+  }
+
   async exportCurrentImage(): Promise<void> {
-    if (this.state.exporting) return;
+    if (this.state.exporting || this.state.copying) return;
     const item = this.getSelectedImage();
     if (!item || !item.loaded) return;
     this.state.exporting = true;

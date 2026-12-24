@@ -470,6 +470,18 @@
   cursor: not-allowed;
 }
 
+.mask-copy-btn {
+  width: 100%;
+  justify-content: center;
+  height: 34px;
+  font-size: 12.5px;
+}
+
+.mask-copy-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 .mask-output-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

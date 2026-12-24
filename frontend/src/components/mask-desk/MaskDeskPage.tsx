@@ -581,6 +581,17 @@ export const MaskDeskPage: React.FC<MaskDeskPageProps> = ({
                 </span>
               </button>
 
+              <button
+                className="pairing-btn mask-copy-btn"
+                type="button"
+                disabled={state.copying || state.exporting || !selected || !selected.loaded}
+                title="复制编辑后的图片到系统剪贴板（⌘C / Ctrl+C）"
+                onClick={() => void controller.copyCurrentImageToClipboard()}
+              >
+                <MaterialIcon name="content_copy" size={15} />
+                <span>{state.copying ? '正在复制…' : '复制图片到剪贴板'}</span>
+              </button>
+
               <div className="mask-output-actions">
                 <button
                   className="pairing-btn"

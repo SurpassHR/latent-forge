@@ -251,11 +251,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   // leak onto it. Only the back/home button remains.
   const isHome = route === 'home';
 
-  // 训练队列 and 服务在线 are top-level pages that sit ABOVE the workspace
-  // layer (like the home page). They are not inside any workspace, so they
-  // hide the workspace sidebar and offer a way back to home instead of back
-  // into the library.
-  const isTopLevel = route === 'home' || route === 'training' || route === 'servers';
+  // 训练模板 / 训练队列 / 服务在线 are top-level pages that sit ABOVE the
+  // workspace layer (like the home page). They are not inside any workspace, so
+  // they hide the workspace sidebar and offer a way back to home instead of
+  // back into the library.
+  const isTopLevel =
+    route === 'home' ||
+    route === 'templates' ||
+    route === 'training' ||
+    route === 'servers';
 
   return (
     <header className="flow-header" ref={popoverRootRef}>
@@ -381,6 +385,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {route === 'pairing' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
             图像配对
+          </span>
+        ) : route === 'templates' ? (
+          <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
+            训练模板
           </span>
         ) : route === 'training' ? (
           <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>

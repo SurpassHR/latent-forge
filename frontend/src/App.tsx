@@ -23,10 +23,11 @@ import { PromptComposer } from './components/PromptComposer';
 import { ServersView } from './components/ServersView';
 import { ArchiveView } from './components/ToolsAndTrashViews';
 import { TrainingQueueView } from './components/TrainingQueueView';
+import { TrainingTemplatesView } from './components/TrainingTemplatesView';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { useFlowStore } from './hooks/useFlowStore';
 import { apiClient } from './services/apiClient';
-import { getDatasetTypeMeta, type CollectionItem, type ContextMenuState, type DragState, type MediaAsset } from './types/flow';
+import { getDatasetTypeMeta, type CollectionItem, type ContextMenuState, type DragState, type MediaAsset, type TrainingTemplate } from './types/flow';
 import { partitionSelection } from './utils/selection';
 import { getCollectionSourceTag } from './utils/sourceTag';
 
@@ -151,6 +152,7 @@ export function App() {
   const [pushTrainTarget, setPushTrainTarget] = useState<{
     colId: string;
     locked: boolean;
+    template?: TrainingTemplate | null;
   } | null>(null);
   const [cropModalAssetId, setCropModalAssetId] = useState<string | null>(null);
   const [captionModalAssetId, setCaptionModalAssetId] = useState<string | null>(null);
@@ -712,11 +714,13 @@ export function App() {
       ? '遮一下'
       : store.route === 'privacy'
         ? '隐私检测'
-        : store.route === 'home'
-        ? '潜像工坊'
-        : store.route === 'collection' && activeCollection
-          ? activeCollection.name
-          : activeWorkspaceName || store.projectTitle;
+        : store.route === 'templates'
+          ? '训练模板'
+          : store.route === 'home'
+            ? '潜像工坊'
+            : store.route === 'collection' && activeCollection
+              ? activeCollection.name
+              : activeWorkspaceName || store.projectTitle;
 
   // The editable header title shows whatever the current view represents, so
   // editing it must write back to THAT object: a collection rename, the active
@@ -897,6 +901,7 @@ export function App() {
           route={store.route}
           globalOnly={
             store.route === 'home' ||
+            store.route === 'templates' ||
             store.route === 'training' ||
             store.route === 'servers'
           }
@@ -935,6 +940,7 @@ export function App() {
             setPendingCreateCollection({ kind: 'empty', parentId: pid ?? null })
           }
           onOpenPairing={() => store.openPairing()}
+          onOpenTemplates={() => store.setRoute('templates')}
           onOpenTraining={() => store.setRoute('training')}
           onOpenServers={() => store.setRoute('servers')}
           onOpenPrivacy={() => store.setRoute('privacy')}
@@ -985,6 +991,7 @@ export function App() {
                 void store.deleteWorkspace(workspaceIds)
               }
               onTogglePin={(workspaceId) => void store.toggleWorkspacePin(workspaceId)}
+              onOpenTemplates={() => store.setRoute('templates')}
               onOpenTraining={() => store.setRoute('training')}
               onOpenServers={() => store.setRoute('servers')}
             />
@@ -1028,6 +1035,27 @@ export function App() {
               onOpenCropModal={(id) => setCropModalAssetId(id)}
               onPairsSynced={store.syncCollectionI2IPairs}
               onToast={store.showToast}
+            />
+          ) : store.route === 'templates' ? (
+            <TrainingTemplatesView
+              servers={store.servers}
+              onToast={store.showToast}
+              onUseTemplate={(template) => {
+                const isTrainCol = (c: CollectionItem) =>
+                  !c.trashed && getDatasetTypeMeta(c.datasetType).isTrainable;
+                const defaultCol =
+                  store.collections.find(
+                    (c) => isTrainCol(c) && c.id === store.activeCollectionId
+                  ) ||
+                  store.collections.find((c) => isTrainCol(c) && c.datasetType === 'i2i') ||
+                  store.collections.find((c) => isTrainCol(c) && c.parentId === null) ||
+                  store.collections.find((c) => isTrainCol(c));
+                if (defaultCol) {
+                  setPushTrainTarget({ colId: defaultCol.id, locked: false, template });
+                } else {
+                  store.showToast('请先在素材库创建一个训练集集合，再使用训练模板');
+                }
+              }}
             />
           ) : store.route === 'training' ? (
             <TrainingQueueView
@@ -2066,6 +2094,7 @@ export function App() {
             open={!!pushTrainTarget}
             collection={pushCol}
             lockDataset={Boolean(pushTrainTarget?.locked)}
+            template={pushTrainTarget?.template || null}
             collections={store.collections}
             allActiveAssets={store.allActiveAssets}
             getDescendantCollectionIds={store.getDescendantCollectionIds}

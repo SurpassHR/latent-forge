@@ -577,6 +577,15 @@ class StudioClient:
     def delete_training_job(self, job_id: str) -> dict[str, Any]:
         return self.request("DELETE", f"/api/training/jobs/{job_id}")
 
+    def save_training_template_from_job(
+        self, job_id: str, *, name: str = "", description: str = ""
+    ) -> dict[str, Any]:
+        return self.request(
+            "POST",
+            f"/api/training/jobs/{job_id}/save-template",
+            json_body={"name": name, "description": description},
+        )
+
     # -- import bridge ---------------------------------------------------
     def scan_import_sources(self) -> dict[str, Any]:
         return self.request("GET", "/api/import/scan")

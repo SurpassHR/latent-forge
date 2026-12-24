@@ -9,6 +9,7 @@ import {
   type ServerInstance,
   type TrainingEnqueueInput,
   type TrainingFamilyOption,
+  type TrainingTemplate,
 } from '../../types/flow';
 import { MaterialIcon } from '../MaterialIcon';
 import { FilterSelect } from '../FilterSelect';
@@ -73,6 +74,8 @@ interface PushTrainModalProps {
   open: boolean;
   collection: CollectionItem | null;
   lockDataset?: boolean;
+  /** Optional saved training template to prefill the form when opened. */
+  template?: TrainingTemplate | null;
   collections: CollectionItem[];
   allActiveAssets: MediaAsset[];
   getDescendantCollectionIds: (colId: string) => string[];
@@ -93,6 +96,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
   open,
   collection,
   lockDataset = false,
+  template = null,
   collections,
   allActiveAssets,
   getDescendantCollectionIds,
@@ -170,6 +174,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const hydratedColRef = useRef<string | null>(null);
   const skipNextSaveRef = useRef(false);
+  const appliedTemplateRef = useRef('');
 
   const activeCol = useMemo(
     () =>
@@ -261,6 +266,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
   useEffect(() => {
     if (!open) {
       hydratedColRef.current = null;
+      appliedTemplateRef.current = '';
       return;
     }
     const prefs = loadPushTrainPrefs();
@@ -338,6 +344,52 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
     hydratedColRef.current = activeCol.id;
     skipNextSaveRef.current = true;
   }, [open, activeCol?.id]);
+
+  // Apply a saved training template once per open/dataset/template revision.
+  useEffect(() => {
+    if (!open || !activeCol || !template) return;
+    if (hydratedColRef.current !== activeCol.id) return;
+    const templateKey = `${template.id}:${template.updatedAt}:${activeCol.id}`;
+    if (appliedTemplateRef.current === templateKey) return;
+    appliedTemplateRef.current = templateKey;
+    if (template.serverId && trainServers.some((srv) => srv.id === template.serverId)) {
+      setServerId(template.serverId);
+    }
+    setTrainMode(template.trainMode || 'auto');
+    if (template.family) setFamily(template.family);
+    if (template.loraBase?.trim()) setLoraName(template.loraBase.trim());
+    if (template.loraVersion?.trim()) setLoraVersion(template.loraVersion.trim());
+    if (Number.isFinite(template.rank)) {
+      setRank(Math.max(1, Math.min(128, Math.round(template.rank))));
+    }
+    if (Number.isFinite(template.epochs)) {
+      setEpochs(Math.max(1, Math.min(200, Math.round(template.epochs))));
+    }
+    if (template.megapixels?.trim()) setMegapixels(template.megapixels.trim());
+    setSampleAtFirst(Boolean(template.sampleAtFirst));
+    setShutdownAfterTrain(Boolean(template.shutdownAfterTrain));
+    if (Number.isFinite(template.sampleMaxOutputs)) {
+      setSampleMaxOutputs(
+        Math.max(1, Math.min(24, Math.round(template.sampleMaxOutputs)))
+      );
+    }
+    if (Number.isFinite(template.sampleEveryNEpochs)) {
+      setSampleEveryNEpochs(
+        Math.max(0, Math.min(50, Math.round(template.sampleEveryNEpochs)))
+      );
+    }
+    setFizgigPreset(template.preset || '');
+    const overrideDraft: OverrideDraftMap = {};
+    for (const [key, value] of Object.entries(template.overrides || {})) {
+      if (typeof value === 'boolean') overrideDraft[key] = value ? 'true' : 'false';
+      else if (value !== null && value !== undefined && String(value).trim() !== '') {
+        overrideDraft[key] = String(value);
+      }
+    }
+    setOverridesDraft(overrideDraft);
+    setAdvancedOpen(Object.keys(overrideDraft).length > 0);
+    skipNextSaveRef.current = true;
+  }, [open, template, activeCol?.id, trainServers]);
 
   // Remember latest options across sessions
   useEffect(() => {

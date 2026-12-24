@@ -258,6 +258,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_server_delete` | 删除指定服务节点 |
 | `studio_train_queue` | 查看全局训练队列中所有任务的状态、阶段、进度与采样图 |
 | `studio_train_job` | 读取指定任务（`job_id`）或某数据集最新任务的完整参数与状态，用于复刻配置 |
+| `studio_train_save_template` | 将当前/指定训练任务的完整参数保存为全局训练模板（`job_id` 留空取队列最新任务，也支持 `dataset_name`） |
 | `studio_train_enqueue` | 打包集合（自动校验 T2I/I2I）并推入训练队列；支持完整训练参数、`template_job_id` 复用历史任务参数、`sample_enabled=false` 强制关闭采样 |
 | `studio_train_continue` | 为已有训练任务追加 `extra_epochs` 继续训练 |
 | `studio_train_control` | 控制队列任务：`action="stop"`（停止）/ `"retry"`（重新入队）/ `"delete"`（删除） |
@@ -265,6 +266,10 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 `studio_list_collections` 仍会返回旧记录，但训练流程不会把它当作 T2I 验证集。
 T2I 采样直接使用 `sample_prompts`（每行一条，留空按训练集打标自动采样），无需图像验证集；
 I2I 才通过 `val_collection_id` 关联 `i2i_val` 集合及其逐图编辑指令。
+使用 `studio_train_enqueue(template_job_id=...)` 复刻历史任务时，`epochs` 优先取模板任务的实际完成
+epoch（产物文件 `_eN` 或 `currentEpoch`），不会直接照抄未完成任务记录里的配置目标 `epochs`；
+`studio_train_job` 返回的 `summary` 会同时给出 `configuredEpochs` / `actualEpochs` / `warning`，
+需要覆盖数值时显式传 `epochs`。
 
 #### 离线资产导入工作区桥接
 

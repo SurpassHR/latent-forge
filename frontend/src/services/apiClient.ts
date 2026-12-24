@@ -40,6 +40,8 @@ import type {
   TrainingEnqueueInput,
   TrainingFamilyOption,
   TrainingJob,
+  TrainingTemplate,
+  TrainingTemplateInput,
   RemoteTrainingSnapshot,
   UpscaleJobState,
   WorkspaceItem,
@@ -616,6 +618,36 @@ export const apiClient = {
         : '/api/training/schema'
     ),
 
+  listTrainingTemplates: () =>
+    req<{ templates: TrainingTemplate[] }>('/api/training/templates'),
+  createTrainingTemplate: (input: TrainingTemplateInput) =>
+    req<TrainingTemplate>('/api/training/templates', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateTrainingTemplate: (id: string, patch: Partial<TrainingTemplateInput>) =>
+    req<TrainingTemplate>(`/api/training/templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteTrainingTemplate: (id: string) =>
+    req<{ deleted: string }>(`/api/training/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  saveTrainingTemplateFromJob: (
+    jobId: string,
+    input?: { name?: string; description?: string }
+  ) =>
+    req<TrainingTemplate>(
+      `/api/training/jobs/${encodeURIComponent(jobId)}/save-template`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: input?.name || '',
+          description: input?.description || '',
+        }),
+      }
+    ),
   enqueueTrainingJob: (input: TrainingEnqueueInput) =>
     req<TrainingJob>('/api/training/jobs', {
       method: 'POST',

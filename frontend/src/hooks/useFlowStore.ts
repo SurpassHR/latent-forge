@@ -75,6 +75,7 @@ const VALID_ACTIVE_ROUTES = new Set<ActiveRoute>([
   'library',
   'collection',
   'pairing',
+  'templates',
   'training',
   'servers',
   'import',

@@ -23,6 +23,7 @@ import { TrainingJobCard } from './training/TrainingJobCard';
 import { TrainingRemoteHistory } from './training/TrainingRemoteHistory';
 import { TrainingRemoteRuns } from './training/TrainingRemoteRuns';
 import { TrainingSampleCompareModal } from './training/TrainingSampleCompareModal';
+import { SaveTrainingTemplateModal } from './training/SaveTrainingTemplateModal';
 
 interface TrainingQueueViewProps {
   jobs: TrainingJob[];
@@ -75,6 +76,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
 }) => {
   const [sampleCompare, setSampleCompare] = useState<SampleCompareContext | null>(null);
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
+  const [templateJob, setTemplateJob] = useState<TrainingJob | null>(null);
   const { map: continueExtraByJob, setEntry: setContinueExtraByJob } = useTrainingJobMap<number>();
   const { map: continueServerByJob, setEntry: setContinueServerByJob } = useTrainingJobMap<string>();
   const trainServers = useMemo(
@@ -551,6 +553,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                         onRetry={onRetry}
                         onDelete={onDelete}
                         onOpenDetail={setDetailJobId}
+                        onSaveTemplate={setTemplateJob}
                         onOpenSampleCompare={setSampleCompare}
                         onSetContinueExtra={setContinueExtraByJob}
                         onSetContinueServer={setContinueServerByJob}
@@ -604,6 +607,10 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
             disableEscape={Boolean(sampleCompare)}
             onStop={onStop}
             onRetry={onRetry}
+            onSaveTemplate={(job) => {
+              setDetailJobId(null);
+              setTemplateJob(job);
+            }}
             onOpenSample={(sampleIndex) =>
               setSampleCompare({
                 title: detailJob.loraName || detailJob.datasetName,
@@ -617,6 +624,16 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
           />
         );
       })()}
+
+      <SaveTrainingTemplateModal
+        job={templateJob}
+        onClose={() => setTemplateJob(null)}
+        onSaved={(template) => {
+          setTemplateJob(null);
+          onToast(`已存为训练模板「${template.name}」，可在「训练模板」查看`);
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 };

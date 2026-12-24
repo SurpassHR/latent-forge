@@ -20,6 +20,7 @@ interface TrainingJobDetailModalProps {
   onStop: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onOpenSample: (sampleIndex: number) => void;
+  onSaveTemplate?: (job: TrainingJob) => void;
   onToast: (msg: string) => void;
   disableEscape?: boolean;
 }
@@ -492,6 +493,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
   onStop,
   onRetry,
   onOpenSample,
+  onSaveTemplate,
   onToast,
   disableEscape = false,
 }) => {
@@ -739,6 +741,18 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {onSaveTemplate && (
+              <button
+                type="button"
+                className="train-hf-link-pill"
+                style={{ height: 30 }}
+                title="将当前训练任务参数保存为训练模板"
+                onClick={() => onSaveTemplate(job)}
+              >
+                <MaterialIcon name="save" size={13} />
+                <span>存为模板</span>
+              </button>
+            )}
             {activeRunTime && (
               <button
                 type="button"

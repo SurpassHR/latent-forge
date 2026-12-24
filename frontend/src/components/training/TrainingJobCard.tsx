@@ -33,6 +33,7 @@ export interface TrainingJobCardProps {
   onRetry: (jobId: string) => void;
   onDelete: (jobId: string) => void;
   onOpenDetail: (jobId: string) => void;
+  onSaveTemplate?: (job: TrainingJob) => void;
   onOpenSampleCompare: React.Dispatch<React.SetStateAction<SampleCompareContext | null>>;
   onSetContinueExtra: (jobId: string, value: number) => void;
   onSetContinueServer: (jobId: string, value: string) => void;
@@ -56,6 +57,7 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
   onRetry,
   onDelete,
   onOpenDetail,
+  onSaveTemplate,
   onOpenSampleCompare,
   onSetContinueExtra,
   onSetContinueServer,
@@ -145,6 +147,27 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {onSaveTemplate && (
+          <button
+            type="button"
+            style={{
+              height: 30,
+              padding: '0 11px',
+              borderRadius: 999,
+              background: 'rgba(255,255,255,0.08)',
+              color: 'rgba(255,255,255,0.9)',
+              fontSize: 12,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+            title="将当前训练任务参数保存为训练模板"
+            onClick={() => onSaveTemplate(job)}
+          >
+            <MaterialIcon name="save" size={14} />
+            <span>存为模板</span>
+          </button>
+        )}
         <button
           type="button"
           style={{

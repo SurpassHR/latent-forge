@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 训练模板页面
+
+- 新增全局「训练模板」页面：支持新建、编辑、复制、删除与搜索训练模板，保存基座系列、训练模式、LoRA 命名、rank、epochs、分辨率、节点、远端 preset、高级参数 overrides 与采样/关机设置，并可一键带入「推送训练」弹窗。
+- 后端新增全局训练模板 API（`GET/POST/PATCH/DELETE /api/training/templates`）与 `data/workspace/training_templates.json` 原子持久化存储；侧栏入口固定在「训练队列」上方，主页全局快捷入口与顶栏标题同步接入。
+- 训练队列卡片与任务详情新增「存为模板」：弹窗确认名称/说明后调用 `POST /api/training/jobs/{job_id}/save-template`，自动从任务参数提取基座、模式、LoRA 基础名与版本、rank、epochs、MP、节点、preset、overrides 与采样/关机设置；MCP 新增 `studio_train_save_template` 工具（`job_id` 留空时取队列最新任务）。
+- 模板编辑弹窗支持「UI / 编辑器」双模式随时切换：UI 模式将核心高级参数、schema 动态字段与自定义 overrides 全部渲染为输入框/下拉/开关等控件（可增删自定义参数），编辑器模式使用 Monaco Editor 直接编辑并校验完整模板 JSON（语法高亮、括号匹配、查找、格式化与实时语法诊断）；切换时双向同步并校验。
+
 ### 设置开关隐藏底部创作对话框
 
 - 视图设置新增「显示底部创作对话框」开关（`appSettings.showPromptComposer`，默认开启）；关闭后隐藏底部提示词/创作输入框。

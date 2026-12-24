@@ -29,8 +29,8 @@ interface LeftSidebarProps {
   route: ActiveRoute;
   /** Home page variant: the workspace-level entries (库 / 图像配对 / 归档 /
    * 隐私检测) belong to a workspace, so on the home page the sidebar keeps only
-   * the global ones (训练队列 / 服务在线 / 收起) while reusing the very same
-   * chrome, width and collapse behaviour. */
+   * the global ones (训练模板 / 训练队列 / 服务在线 / 收起) while reusing the
+   * very same chrome, width and collapse behaviour. */
   globalOnly?: boolean;
   activeCollectionId: string | null;
   collections: CollectionItem[];
@@ -56,6 +56,7 @@ interface LeftSidebarProps {
   onToggleCollectionExpanded: (id: string) => void;
   onCreateCollection: (parentId?: string | null) => void;
   onOpenPairing: () => void;
+  onOpenTemplates: () => void;
   onOpenTraining: () => void;
   onOpenServers: () => void;
   onOpenPrivacy: () => void;
@@ -95,6 +96,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onToggleCollectionExpanded,
   onCreateCollection,
   onOpenPairing,
+  onOpenTemplates,
   onOpenTraining,
   onOpenServers,
   onOpenPrivacy,
@@ -854,9 +856,39 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
-  // 训练队列 / 服务在线 are fixed global entries: rendered right above 收起,
-  // outside the draggable sidebarOrder, so they carry no drag handle.
-  const renderGlobalBlock = (itemId: 'training' | 'servers') => {
+  // 训练模板 / 训练队列 / 服务在线 are fixed global entries: rendered right
+  // above 收起, outside the draggable sidebarOrder, so they carry no drag handle.
+  const renderGlobalBlock = (itemId: 'templates' | 'training' | 'servers') => {
+    if (itemId === 'templates') {
+      return (
+        <div key={itemId} className="sidebar-global-item">
+          <div
+            role="button"
+            tabIndex={0}
+            className={`nav-pill-row ${route === 'templates' ? 'active' : ''}`}
+            onClick={() => {
+              if (suppressClickRef.current) return;
+              onOpenTemplates();
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && onOpenTemplates()}
+            title={collapsed ? '训练模板' : '全局 · 训练模板'}
+            aria-label="训练模板页面"
+          >
+            <MaterialIcon
+              name="view_agenda"
+              size={20}
+              filled={route === 'templates'}
+            />
+            {!collapsed && (
+              <>
+                <span className="nav-label">训练模板</span>
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     if (itemId === 'training') {
       return (
         <div key={itemId} className="sidebar-global-item">
@@ -955,11 +987,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {!globalOnly && sidebarOrder.map((itemId) => renderSortableBlock(itemId))}
 
-      {/* 全局入口：训练队列 + 服务在线（固定不可拖拽，紧贴收起上方） */}
+      {/* 全局入口：训练模板 + 训练队列 + 服务在线（固定不可拖拽，紧贴收起上方） */}
       <div className="sidenav-spacer" />
       {!globalOnly && (
         <div className="sidenav-section-divider" role="separator" aria-label="全局功能" />
       )}
+      {renderGlobalBlock('templates')}
       {renderGlobalBlock('training')}
       {renderGlobalBlock('servers')}
 

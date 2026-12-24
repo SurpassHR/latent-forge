@@ -13,9 +13,12 @@ from ..schemas import (
     TrainingContinueIn,
     TrainingEnqueueIn,
     TrainingShutdownPatchIn,
+    TrainingTemplateIn,
+    TrainingTemplatePatchIn,
+    TrainingTemplateSaveFromJobIn,
     TrainingUploadHfIn,
 )
-from ..services import training_service
+from ..services import training_service, training_templates
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
@@ -23,6 +26,39 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 @router.get("/schema")
 def get_training_schema(server_id: str | None = None) -> dict:
     return training_service.get_training_schema(server_id=server_id)
+
+
+@router.get("/templates")
+def list_training_templates() -> dict:
+    return {"templates": training_templates.list_templates()}
+
+
+@router.post("/templates")
+def create_training_template(body: TrainingTemplateIn) -> dict:
+    try:
+        return training_templates.create_template(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/templates/{template_id}")
+def update_training_template(template_id: str, body: TrainingTemplatePatchIn) -> dict:
+    try:
+        return training_templates.update_template(
+            template_id, body.model_dump(exclude_none=True)
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/templates/{template_id}")
+def delete_training_template(template_id: str) -> dict:
+    try:
+        return {"deleted": training_templates.delete_template(template_id)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/jobs")
@@ -74,6 +110,29 @@ def _run_job_action(job_id: str, action, *args, **kwargs):
     """
     with training_service.scoped_to_job_workspace(job_id):
         return action(job_id, *args, **kwargs)
+
+
+@router.post("/jobs/{job_id}/save-template")
+def save_job_as_template(
+    job_id: str, body: TrainingTemplateSaveFromJobIn | None = None
+) -> dict:
+    payload = body or TrainingTemplateSaveFromJobIn()
+    job = next(
+        (
+            item
+            for item in training_service.list_jobs(all_workspaces=True)
+            if str(item.get("id") or "") == job_id
+        ),
+        None,
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Training job not found: {job_id}")
+    try:
+        return training_templates.save_template_from_job(
+            job, name=payload.name, description=payload.description
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/jobs/{job_id}/continue")

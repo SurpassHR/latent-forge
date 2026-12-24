@@ -285,6 +285,49 @@ class TrainingShutdownPatchIn(BaseModel):
     enabled: bool
 
 
+class TrainingTemplateIn(BaseModel):
+    name: str
+    description: str = ""
+    family: str = "krea2"
+    trainMode: Literal["auto", "t2i", "i2i"] = "auto"
+    rank: int = 16
+    epochs: int = 20
+    megapixels: str = "1.0"
+    serverId: str = ""
+    loraBase: str = ""
+    loraVersion: str = "v1"
+    preset: str = ""
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    sampleAtFirst: bool = False
+    shutdownAfterTrain: bool = False
+    sampleMaxOutputs: int = 6
+    sampleEveryNEpochs: int = 0
+
+
+class TrainingTemplatePatchIn(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    family: str | None = None
+    trainMode: Literal["auto", "t2i", "i2i"] | None = None
+    rank: int | None = None
+    epochs: int | None = None
+    megapixels: str | None = None
+    serverId: str | None = None
+    loraBase: str | None = None
+    loraVersion: str | None = None
+    preset: str | None = None
+    overrides: dict[str, Any] | None = None
+    sampleAtFirst: bool | None = None
+    shutdownAfterTrain: bool | None = None
+    sampleMaxOutputs: int | None = None
+    sampleEveryNEpochs: int | None = None
+
+
+class TrainingTemplateSaveFromJobIn(BaseModel):
+    name: str = ""
+    description: str = ""
+
+
 class TrainingContinueIn(BaseModel):
     extraEpochs: int = 10
     serverId: str | None = None

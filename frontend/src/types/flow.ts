@@ -7,6 +7,7 @@ export type ActiveRoute =
   | 'library'
   | 'collection'
   | 'pairing'
+  | 'templates'
   | 'training'
   | 'servers'
   | 'import'
@@ -936,6 +937,33 @@ export interface TrainingEnqueueInput {
   overrides?: Record<string, string | number | boolean>;
   shutdownAfterTrain?: boolean;
 }
+
+export interface TrainingTemplate {
+  id: string;
+  name: string;
+  description: string;
+  family: string;
+  trainMode: 'auto' | 't2i' | 'i2i';
+  rank: number;
+  epochs: number;
+  megapixels: string;
+  serverId: string;
+  loraBase: string;
+  loraVersion: string;
+  preset: string;
+  overrides: Record<string, string | number | boolean>;
+  sampleAtFirst: boolean;
+  shutdownAfterTrain: boolean;
+  sampleMaxOutputs: number;
+  sampleEveryNEpochs: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type TrainingTemplateInput = Omit<
+  TrainingTemplate,
+  'id' | 'createdAt' | 'updatedAt'
+>;
 
 export interface HfBackupFile {
   kind: 'lora' | 'sample' | 'state' | 'dataset' | string;

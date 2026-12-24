@@ -29,6 +29,7 @@ from PIL import Image
 from backend.db import init_db
 from backend.main import app
 from ldp.studio import StudioClient, StudioError
+from ldp.mcp_server import _job_epoch_summary, _template_effective_epochs
 from ldp.workspace import overview, overview_all, safe_name
 from tests.test_filters import make_png
 
@@ -650,6 +651,7 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
         "studio_server_delete",
         "studio_train_queue",
         "studio_train_job",
+        "studio_train_save_template",
         "studio_train_enqueue",
         "studio_train_continue",
         "studio_train_control",
@@ -1247,6 +1249,43 @@ def test_studio_servers_and_modal_spend_gate(studio_server, tmp_path):
     assert all(s["id"] != created["id"] for s in after_del["servers"])
 
 
+def test_training_job_epoch_summary_prefers_actual_epochs():
+    stopped = {
+        "phase": "stopped",
+        "epochs": 24,
+        "currentEpoch": 15,
+        "loraFilename": "decensor_doujin_v2_r16_e14.safetensors",
+    }
+    summary = _job_epoch_summary(stopped)
+    assert summary["configuredEpochs"] == 24
+    assert summary["actualEpochs"] == 14
+    assert summary["currentEpoch"] == 15
+    assert summary["completed"] is False
+    assert "14" in summary["warning"] and "24" in summary["warning"]
+    assert _template_effective_epochs(summary, None) == 14
+    assert _template_effective_epochs(summary, 24) == 24
+
+    done = {
+        "phase": "completed",
+        "epochs": 27,
+        "currentEpoch": 27,
+        "loraFilename": "decensor_doujin_v1_r16_e27.safetensors",
+    }
+    done_summary = _job_epoch_summary(done)
+    assert done_summary["actualEpochs"] == 27
+    assert done_summary["completed"] is True
+    assert done_summary["warning"] == ""
+    assert _template_effective_epochs(done_summary, None) == 27
+
+    no_filename = {
+        "phase": "stopped",
+        "epochs": 24,
+        "currentEpoch": 15,
+        "loraFilename": None,
+    }
+    assert _job_epoch_summary(no_filename)["actualEpochs"] == 14
+
+
 def test_studio_training_queue_flow(studio_server, tmp_path):
     studio_server.connect()
     img = tmp_path / "train_sample.png"
@@ -1339,9 +1378,30 @@ def test_studio_training_job_detail_and_template_clone(studio_server, tmp_path):
         "dataset_name": "mcp_clone_set",
     })
     job = detail["job"]
-    assert job["id"] == tmpl["id"]
-    assert job["sampleConfig"]["preset"] == "custom-preset"
-    assert job["sampleConfig"]["overrides"]["LEARNING_RATE"] == 0.0001
+    assert detail["job"]["id"] == tmpl["id"]
+    assert detail["job"]["sampleConfig"]["preset"] == "custom-preset"
+    assert detail["job"]["sampleConfig"]["overrides"]["LEARNING_RATE"] == 0.0001
+
+    saved_template = studio_server.call_ok("studio_train_save_template", {
+        "job_id": tmpl["id"],
+        "name": "MCP 复刻模板",
+        "description": "从训练队列任务保存",
+    })
+    assert saved_template["name"] == "MCP 复刻模板"
+    assert saved_template["family"] == "krea2"
+    assert saved_template["trainMode"] == "t2i"
+    assert saved_template["rank"] == 32 and saved_template["epochs"] == 9
+    assert saved_template["megapixels"] == "0.5"
+    assert saved_template["loraBase"] == "mcp_clone"
+    assert saved_template["loraVersion"] == "v1"
+    assert saved_template["preset"] == "custom-preset"
+    assert saved_template["overrides"]["LEARNING_RATE"] == 0.0001
+    assert saved_template["sampleMaxOutputs"] == 3
+
+    latest_template = studio_server.call_ok("studio_train_save_template", {})
+    assert latest_template["name"].startswith("mcp_clone_v1")
+    assert latest_template["overrides"]["LEARNING_RATE"] == 0.0001
+
 
     img2 = tmp_path / "clone_sample2.png"
     Image.new("RGB", (256, 256), (200, 80, 40)).save(img2)

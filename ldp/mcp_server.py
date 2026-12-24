@@ -113,6 +113,7 @@ INSTRUCTIONS = (
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
     "studio_train_queue / studio_train_job / studio_train_enqueue / studio_train_continue / studio_train_control 管理训练队列；"
     "需要参考历史任务参数时先用 studio_train_job 读取，再用 studio_train_enqueue 的 template_job_id 复用；"
+    "需要保存常用参数时用 studio_train_save_template 将任务存为训练模板；"
     "开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动。\n"
     "3) 安全边界：破坏性的工作区全库重置与清空回收站仅保留在浏览器界面，不向 agent 暴露。"
 )
@@ -249,6 +250,70 @@ def _latest_training_job(
 
     matches.sort(key=_created, reverse=True)
     return matches[0] if matches else None
+
+
+def _job_epoch_summary(job: dict[str, Any]) -> dict[str, Any]:
+    """Distinguish configured epochs from the epochs actually produced by a job."""
+    phase = str(job.get("phase") or "").strip()
+    try:
+        configured = int(job.get("epochs") or 0)
+    except (TypeError, ValueError):
+        configured = 0
+    try:
+        current = int(job.get("currentEpoch") or 0)
+    except (TypeError, ValueError):
+        current = 0
+    filename = str(job.get("loraFilename") or "")
+    match = re.search(r"_e(\d+)\.safetensors$", filename, re.I)
+    actual: int | None = int(match.group(1)) if match else None
+    if actual is None:
+        if phase == "completed":
+            actual = configured or current or None
+        elif phase == "stopped":
+            actual = (max(0, current - 1) if current > 1 else current) or None
+        elif current > 0:
+            actual = current
+    completed = phase == "completed"
+    warning = ""
+    if phase and not completed:
+        if actual is not None:
+            warning = (
+                f"模板任务未完成（phase={phase}）：实际完成 {actual} epoch，"
+                f"配置目标 {configured} epoch；默认按实际完成 epoch 复用，"
+                "如需其他值请显式传 epochs"
+            )
+        else:
+            warning = (
+                f"模板任务未完成（phase={phase}），尚无完整 epoch 记录（配置目标 "
+                f"{configured} epoch）；复用前请确认实际训练轮数"
+            )
+    elif actual is not None and configured and actual != configured:
+        warning = (
+            f"模板任务实际完成 {actual} epoch（配置目标 {configured}）；"
+            "默认按实际完成 epoch 复用，如需其他值请显式传 epochs"
+        )
+    return {
+        "phase": phase,
+        "configuredEpochs": configured,
+        "actualEpochs": actual,
+        "currentEpoch": current,
+        "completed": completed,
+        "warning": warning,
+    }
+
+
+def _template_effective_epochs(
+    summary: dict[str, Any] | None, explicit: int | None, default: int = 20
+) -> int:
+    if explicit is not None:
+        return int(explicit)
+    if not summary:
+        return default
+    actual = summary.get("actualEpochs")
+    if actual:
+        return int(actual)
+    configured = summary.get("configuredEpochs")
+    return int(configured) if configured else default
 
 
 def _next_lora_identity(
@@ -1883,7 +1948,33 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 raise ValueError(
                     f"未找到匹配的训练任务（job_id={jid or '-'}, dataset_name={dname or '-'}）"
                 )
-            return {"job": job}
+            return {"job": job, "summary": _job_epoch_summary(job)}
+
+        @tool("将当前或指定训练任务的完整参数保存为训练模板（全局共享、可跨工作区复用）；"
+              "job_id 留空时取队列最新任务，或传 dataset_name 取该数据集最新任务；"
+              "name/description 留空时自动生成。")
+        def studio_train_save_template(
+            job_id: str = "",
+            dataset_name: str = "",
+            name: str = "",
+            description: str = "",
+        ) -> dict:
+            jid = str(job_id or "").strip()
+            dname = str(dataset_name or "").strip()
+            if not jid:
+                jobs = client.list_training_jobs()
+                if dname:
+                    job = _latest_training_job(jobs, dataset_name=dname)
+                    if job is None:
+                        raise ValueError(f"未找到数据集匹配的训练任务：{dname}")
+                    jid = str(job.get("id") or "")
+                elif jobs:
+                    jid = str(jobs[0].get("id") or "")
+                if not jid:
+                    raise ValueError("训练队列为空，无法保存训练模板")
+            return client.save_training_template_from_job(
+                jid, name=name, description=description
+            )
 
         @tool("打包集合（含 I2I start/end 自动校验）并推入训练队列。"
               "支持完整训练参数：family/lora_name/target_lora/preset/overrides/"
@@ -1891,6 +1982,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
               "sample_pairing/sample_max_outputs/shutdown_after_train。"
               "传入 template_job_id 可复用历史任务的训练参数：未显式传入的参数继承模板，"
               "数据集变化时默认按新数据集生成 <dataset>_vN 的 LoRA 名与仓库组（可用 lora_name/target_lora 覆盖）。"
+              "注意：模板的 epochs 优先取实际完成 epoch（产物 _eN 或当前进度），而非未完成任务记录的配置目标；需覆盖请显式传 epochs。"
               "sample_enabled=false 会强制关闭采样（SAMPLE_ENABLED/SAMPLE_EVERY_N_EPOCHS/SAMPLE_AT_FIRST）。"
               "server_id 留空时优先继承模板节点，否则自动选择当前激活的 Fizgig/Modal 节点。")
         def studio_train_enqueue(
@@ -1935,6 +2027,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 if isinstance(t_cfg.get("overrides"), dict)
                 else {}
             )
+            t_summary = _job_epoch_summary(template) if template else None
 
             effective_mode = (
                 str(train_mode or "").strip()
@@ -1964,9 +2057,7 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             eff_rank = int(rank) if rank is not None else int(
                 (template or {}).get("rank") or 16
             )
-            eff_epochs = int(epochs) if epochs is not None else int(
-                (template or {}).get("epochs") or 20
-            )
+            eff_epochs = _template_effective_epochs(t_summary, epochs, default=20)
             if megapixels is not None:
                 eff_megapixels = str(megapixels or "1.0").strip() or "1.0"
             elif template:
@@ -2114,7 +2205,13 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
                 body["loraName"] = eff_lora_name
             if eff_target_lora:
                 body["targetLora"] = eff_target_lora
-            return client.enqueue_training_job(body)
+            result = client.enqueue_training_job(body)
+            if t_summary and t_summary.get("warning") and isinstance(result, dict):
+                note = str(t_summary["warning"])
+                if epochs is not None:
+                    note += f"；本次显式指定 epochs={eff_epochs}"
+                result = {**result, "templateWarning": note}
+            return result
 
         @tool("为已有训练任务追加 epochs 并继续训练。")
         def studio_train_continue(job_id: str, extra_epochs: int = 10) -> dict:

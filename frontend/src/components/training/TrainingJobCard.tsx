@@ -348,7 +348,7 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
           return (
             <button
               type="button"
-              title="训练（及 HF 归档）完成后通过 SSH 自动关闭该 Linux 训练机"
+              title="训练（及 HF 归档）完成后自动关闭/释放训练算力：Linux 主机通过 SSH 关机，Colab 会话自动停止并释放算力"
               style={{
                 height: 30,
                 padding: '0 10px',

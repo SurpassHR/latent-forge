@@ -4470,6 +4470,95 @@ def test_colab_fizgig_server_schema_and_auto_release(
         colab_manager.reset_all()
 
 
+def test_colab_job_shutdown_after_train_overrides_server_auto_stop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services import colab_manager, training_service
+
+    stop_calls: list[str] = []
+
+    class StubRuntime:
+        def status(self):
+            return {"active_sessions": ["latent-forge"], "tunnel_active": True}
+
+    monkeypatch.setattr(training_service, "_ENABLE_LIVE_DISPATCH", True)
+    monkeypatch.setattr(
+        colab_manager,
+        "find_colab_server_for_training",
+        lambda _sid: {"id": "srv-colab-job", "kind": "colab", "status": "offline"},
+    )
+    monkeypatch.setattr(
+        colab_manager,
+        "resolve_colab_config",
+        lambda _srv: {
+            "auto_stop_after_train": False,
+            "auto_stop": True,
+            "cli_resolved": "/usr/bin/colab",
+        },
+    )
+    monkeypatch.setattr(colab_manager, "is_running_or_starting", lambda _cid: False)
+    monkeypatch.setattr(colab_manager, "get_runtime", lambda _cid: StubRuntime())
+    monkeypatch.setattr(
+        colab_manager,
+        "stop_colab",
+        lambda cid: (stop_calls.append(cid), {})[1],
+    )
+
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, hf_backup_json, created_at
+            ) VALUES (
+                'tq_colab_shutdown', 'col1', 'ds1', 'trig', 't2i',
+                'moss_image', 'cb_v1', 'srv-fizgig-job', 'Colab Fizgig', 'L4', 16, 10, 10,
+                100, 100, 0.2, '1e-4', 1.0, 0,
+                'completed', '[]', '{"shutdownAfterTrain": true}',
+                '[]', '{"state":"done"}', 1000
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, hf_backup_json, created_at
+            ) VALUES (
+                'tq_colab_no_shutdown', 'col1', 'ds1', 'trig', 't2i',
+                'moss_image', 'cb_v1', 'srv-fizgig-job', 'Colab Fizgig', 'L4', 16, 10, 10,
+                100, 100, 0.2, '1e-4', 1.0, 0,
+                'completed', '[]', '{}',
+                '[]', '{"state":"done"}', 1001
+            )
+            """
+        )
+
+    # Job-level shutdownAfterTrain must release Colab even when server auto_stop_after_train is off,
+    # and even when a probe timed out and runtime phase is not online but active_sessions exist.
+    assert training_service._release_colab_if_idle("srv-fizgig-job", job_id="tq_colab_shutdown") is True
+    assert stop_calls == ["srv-colab-job"]
+
+    # Without job flag or server setting, nothing is stopped.
+    assert training_service._release_colab_if_idle("srv-fizgig-job", job_id="tq_colab_no_shutdown") is False
+    assert stop_calls == ["srv-colab-job"]
+
+    # A running HF upload must still block auto-release.
+    with training_service.get_conn() as conn:
+        conn.execute(
+            "UPDATE training_jobs SET hf_backup_json = ? WHERE id = ?",
+            ('{"state":"running"}', "tq_colab_shutdown"),
+        )
+    assert training_service._release_colab_if_idle("srv-fizgig-job", job_id="tq_colab_shutdown") is False
+    assert stop_calls == ["srv-colab-job"]
+
+
 def test_probe_hysteresis_keeps_node_online_until_threshold(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):

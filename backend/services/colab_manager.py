@@ -23,6 +23,11 @@ _PROBE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _USAGE_REFRESH_AT: dict[tuple[str, str], float] = {}
 _USAGE_REFRESH_INTERVAL_SEC = 60.0
 _CLI_VERSION_CACHE: dict[str, tuple[float, str]] = {}
+_STATUS_SYNC_LOCK = threading.Lock()
+_STATUS_SYNC_THREAD: threading.Thread | None = None
+_STATUS_SYNC_STOP = threading.Event()
+_STATUS_SYNC_INTERVAL = 25.0
+_STATUS_SYNC_FIRST_DELAY = 20.0
 
 # Test hooks (monkeypatched in unit tests; never set by production callers).
 _RUNTIME_KWARGS: dict[str, Any] = {}
@@ -358,6 +363,8 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         device = str(st.get("device") or "")
         logs = [str(line) for line in (st.get("logs") or [])[-240:]]
         auto_stop_wait = st.get("auto_stop_wait")
+        last_sync_at = st.get("last_sync_at")
+        last_probe_at = st.get("last_probe_at")
         authenticated = st.get("authenticated")
         auth_hint = str(st.get("auth_hint") or "")
         session_url = str(st.get("session_url") or "")
@@ -399,6 +406,8 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         device = str(persisted.get("device") or "")
         logs = [str(line) for line in (persisted.get("logs") or [])[-240:]]
         auto_stop_wait = None
+        last_sync_at = persisted.get("last_sync_at")
+        last_probe_at = persisted.get("last_probe_at")
         authenticated = persisted.get("authenticated")
         auth_hint = str(persisted.get("auth_hint") or "")
         session_url = str(persisted.get("session_url") or "")
@@ -473,6 +482,8 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         "deviceMatches": bool(device_matches),
         "logs": logs,
         "autoStopWait": auto_stop_wait,
+        "lastSyncAt": int(float(last_sync_at) * 1000) if last_sync_at else None,
+        "lastProbeAt": int(float(last_probe_at) * 1000) if last_probe_at else None,
         "cliResolved": str(cfg["cli_resolved"] or ""),
         "cliVersion": str(cfg["cli_version"] or ""),
         "authenticated": authenticated,
@@ -843,6 +854,15 @@ def _apply_session_snapshot(server_id: str, snap: dict[str, Any]) -> dict[str, A
     srv = _load_colab_server(server_id)
     serialized = attach_colab_runtime(serialize_server(srv))
     event_bus.publish("server.updated", {"server": serialized})
+    for fz in find_linked_fizgig_servers(server_id):
+        fz_id = str(fz.get("id") or "")
+        if not fz_id:
+            continue
+        with get_server_conn() as conn:
+            fz_row = conn.execute("SELECT * FROM servers WHERE id = ?", (fz_id,)).fetchone()
+        if fz_row is not None:
+            fz_ser = attach_linked_colab_runtime(serialize_server(fz_row))
+            event_bus.publish("server.updated", {"server": fz_ser})
     return serialized
 
 
@@ -963,6 +983,68 @@ def sync_hf_token_to_colab(server_id: str, token: str) -> dict[str, Any]:
     """Push HF token to a running Colab VM as a 0600 file via `colab upload`."""
     rt = get_runtime(server_id)
     return rt.sync_hf_token(token)
+
+
+def ensure_status_sync() -> None:
+    """Start the lightweight background session/usage sync loop once."""
+    global _STATUS_SYNC_THREAD
+    with _STATUS_SYNC_LOCK:
+        if _STATUS_SYNC_THREAD is not None and _STATUS_SYNC_THREAD.is_alive():
+            return
+        _STATUS_SYNC_STOP.clear()
+        _STATUS_SYNC_THREAD = threading.Thread(
+            target=_status_sync_loop, name="colab-status-sync", daemon=True
+        )
+        _STATUS_SYNC_THREAD.start()
+
+
+def _status_sync_loop() -> None:
+    if _STATUS_SYNC_STOP.wait(_STATUS_SYNC_FIRST_DELAY):
+        return
+    while not _STATUS_SYNC_STOP.is_set():
+        try:
+            _status_sync_tick()
+        except Exception:  # noqa: BLE001
+            pass
+        if _STATUS_SYNC_STOP.wait(_STATUS_SYNC_INTERVAL):
+            return
+
+
+def _status_sync_tick() -> None:
+    try:
+        with get_server_conn() as conn:
+            rows = conn.execute("SELECT * FROM servers WHERE kind = 'colab'").fetchall()
+    except Exception:  # noqa: BLE001
+        return
+    for row in rows:
+        item = dict(row)
+        sid = str(item.get("id") or "")
+        if not sid:
+            continue
+        try:
+            cfg = resolve_colab_config(item)
+        except Exception:  # noqa: BLE001
+            continue
+        if not cfg.get("cli_resolved"):
+            continue
+        key = (_data_key(), sid)
+        with _LOCK:
+            rt = _RUNTIMES.get(key)
+        if rt is None:
+            try:
+                rt = get_runtime(sid)
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            phase = str(rt.status().get("phase") or "")
+        except Exception:  # noqa: BLE001
+            phase = ""
+        if phase in colab_runtime.ACTIVE_PHASES:
+            continue
+        try:
+            refresh_colab_sessions(sid)
+        except Exception:  # noqa: BLE001
+            continue
 
 
 def reset_all() -> None:

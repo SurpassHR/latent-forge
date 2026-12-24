@@ -313,6 +313,12 @@ export const ColabServerDetail: React.FC<ColabServerDetailProps> = ({
           <div>
             阶段：{selected.runtime?.phase || '—'}
             {selected.runtime?.detail ? ` · ${selected.runtime.detail}` : ''}
+            {selected.runtime?.lastSyncAt ? (
+              <span style={{ color: 'rgba(255,255,255,0.45)' }}>
+                {' '}
+                · 状态自动同步 {new Date(selected.runtime.lastSyncAt).toLocaleTimeString()}
+              </span>
+            ) : null}
           </div>
           {selected.runtime?.fizgigEnabled && (
             <div>

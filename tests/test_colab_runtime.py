@@ -398,3 +398,133 @@ def test_colab_runtime_reuses_existing_session_on_allocation_refused(tmp_path: P
     assert st["phase"] == "ready"
     assert st["device"] == "NVIDIA L4"
     assert any("直接复用" in line for line in st["logs"])
+
+
+def test_colab_probe_skips_exec_when_session_is_not_listed(tmp_path: Path) -> None:
+    cli = _make_fake_cli(tmp_path)
+    state_dir = tmp_path / "rt-idle"
+    state_dir.mkdir()
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "lf-idle",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+        "auto_stop": True,
+        "idle_timeout_minutes": 60,
+        "startup_timeout_seconds": 30,
+    }
+    probe_calls: list[str] = []
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: cfg,
+        probe_session=lambda c: (probe_calls.append("probe"), (0, ""))[1],
+        list_sessions=lambda c: (0, "[colab] No active sessions found on server.\n"),
+        get_usage=lambda c: (
+            0,
+            "Current balance: 90.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n",
+        ),
+        clock=lambda: 1000.0,
+        autostart=False,
+    )
+
+    res = rt.probe()
+    assert res["online"] is False
+    assert res["active_sessions"] == []
+    assert "当前未运行" in res["detail"]
+    assert probe_calls == []
+    st = rt.status()
+    assert st["last_probe_at"] == 1000.0
+    assert st["last_sync_at"] == 1000.0
+
+
+def test_colab_probe_reports_listed_session_when_kernel_probe_fails(tmp_path: Path) -> None:
+    cli = _make_fake_cli(tmp_path)
+    state_dir = tmp_path / "rt-listed"
+    state_dir.mkdir()
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "lf-test",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+        "auto_stop": True,
+        "idle_timeout_minutes": 60,
+        "startup_timeout_seconds": 30,
+    }
+    probe_calls: list[str] = []
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: cfg,
+        probe_session=lambda c: (
+            probe_calls.append("probe"),
+            (1, "探活执行失败：Command timed out after 45 seconds"),
+        )[1],
+        list_sessions=lambda c: (
+            0,
+            "[lf-test] gpu-l4-s-test | Hardware: L4 | Shape: Standard | Variant: GPU\n",
+        ),
+        get_usage=lambda c: (
+            0,
+            "Current balance: 90.00 compute units\nUsage rate: 1.71/hr\nActive assignments: 1\n",
+        ),
+        clock=lambda: 2000.0,
+        autostart=False,
+    )
+
+    res = rt.probe()
+    assert res["online"] is False
+    assert probe_calls == ["probe"]
+    assert res["active_sessions"] == [
+        "[lf-test] gpu-l4-s-test | Hardware: L4 | Shape: Standard | Variant: GPU"
+    ]
+    assert "检测到活动会话「lf-test」正在运行" in res["detail"]
+    assert rt.status()["last_probe_at"] == 2000.0
+
+
+def test_colab_refresh_sessions_updates_sync_time_and_detail(tmp_path: Path) -> None:
+    cli = _make_fake_cli(tmp_path)
+    state_dir = tmp_path / "rt-sync"
+    state_dir.mkdir()
+    (state_dir / colab_runtime.STATE_FILE).write_text(
+        '{"phase":"stopped","detail":"Colab 会话已停止，算力资源已释放"}',
+        encoding="utf-8",
+    )
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "lf-test",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+        "auto_stop": True,
+        "idle_timeout_minutes": 60,
+        "startup_timeout_seconds": 30,
+    }
+    now = [3000.0]
+    sessions = [[
+        "[lf-test] gpu-l4-s-test | Hardware: L4 | Shape: Standard | Variant: GPU"
+    ]]
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: cfg,
+        list_sessions=lambda c: (0, "\n".join(sessions[0]) + "\n"),
+        get_usage=lambda c: (
+            0,
+            "Current balance: 90.00 compute units\nUsage rate: 1.71/hr\nActive assignments: 1\n",
+        ),
+        clock=lambda: now[0],
+        autostart=False,
+    )
+
+    rt.refresh_sessions()
+    st = rt.status()
+    assert st["last_sync_at"] == 3000.0
+    assert st["active_sessions"] == [
+        "[lf-test] gpu-l4-s-test | Hardware: L4 | Shape: Standard | Variant: GPU"
+    ]
+    assert "仍在运行" in st["detail"]
+
+    now[0] = 3100.0
+    sessions[0] = []
+    rt.refresh_sessions()
+    st = rt.status()
+    assert st["last_sync_at"] == 3100.0
+    assert st["active_sessions"] == []
+    assert "未运行" in st["detail"]

@@ -545,7 +545,7 @@ def upload_job_to_hf(
                 resolved_repo=resolved_repo,
                 initial_status=start_res,
             )
-            _release_colab_if_idle(job_row["server_id"])
+            _release_colab_if_idle(job_row["server_id"], job_id)
             _maybe_shutdown_linux_host_after_train(job_id, job_row["server_id"])
         except Exception as exc:  # noqa: BLE001
             err_state = {
@@ -556,6 +556,8 @@ def upload_job_to_hf(
             }
             _update_job(job_id, {"hf_backup_json": json.dumps(err_state, ensure_ascii=False)})
             event_bus.publish("toast", {"message": f"HF 上传失败：{exc}"})
+            _release_colab_if_idle(job_row["server_id"], job_id)
+            _maybe_shutdown_linux_host_after_train(job_id, job_row["server_id"])
 
     threading.Thread(target=_worker, name=f"hf-upload-{job_id}", daemon=True).start()
     return updated or {}

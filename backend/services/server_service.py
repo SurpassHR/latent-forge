@@ -108,6 +108,7 @@ def _short_gpu_from_display(gpu_value: str | None) -> str:
 
 
 def list_servers() -> list[dict[str, Any]]:
+    colab_manager.ensure_status_sync()
     with get_server_conn() as conn:
         rows = conn.execute("SELECT * FROM servers ORDER BY created_at ASC").fetchall()
         return [_attach_runtime(serialize_server(r)) for r in rows]

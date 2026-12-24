@@ -898,6 +898,12 @@ class ColabRuntime:
             else None
         )
         self._active_sessions: list[str] = list(self._state.get("active_sessions") or [])
+        self._last_sync_at: float | None = (
+            float(self._state["last_sync_at"]) if self._state.get("last_sync_at") else None
+        )
+        self._last_probe_at: float | None = (
+            float(self._state["last_probe_at"]) if self._state.get("last_probe_at") else None
+        )
         self._fizgig_ready = bool(self._state.get("fizgig_ready"))
         self._fizgig_url = str(self._state.get("fizgig_url") or "")
         self._drive_mounted = bool(self._state.get("drive_mounted"))
@@ -935,6 +941,8 @@ class ColabRuntime:
             "usage": self._usage,
             "usage_info": self._usage_info,
             "active_sessions": self._active_sessions,
+            "last_sync_at": self._last_sync_at,
+            "last_probe_at": self._last_probe_at,
             "fizgig_ready": self._fizgig_ready,
             "fizgig_url": self._fizgig_url,
             "drive_mounted": self._drive_mounted,
@@ -1031,6 +1039,8 @@ class ColabRuntime:
                 "started_at": self._started_at,
                 "ready_at": self._ready_at,
                 "stopped_at": self._stopped_at,
+                "last_sync_at": self._last_sync_at,
+                "last_probe_at": self._last_probe_at,
                 "auto_stopped": self._auto_stopped,
                 "device": self._device,
                 "resources": dict(self._resources),
@@ -1472,6 +1482,9 @@ class ColabRuntime:
     def probe(self) -> dict[str, Any]:
         """Synchronously inspect CLI, auth status, active sessions, usage, and target VM."""
         t0 = time.perf_counter()
+        with self._lock:
+            self._last_probe_at = self._clock()
+            self._save_state_locked()
         config = self._config()
         if not config["cli_resolved"]:
             msg = "未找到可执行的 Colab CLI（请安装 google-colab-cli 或配置 cli_path）"
@@ -1545,6 +1558,7 @@ class ColabRuntime:
             detail = _clean_line(s_out).strip()[-300:] or f"colab sessions 退出码 {s_code}"
             with self._lock:
                 self._detail = detail
+                self._last_sync_at = self._clock()
                 self._save_state_locked()
             return {
                 "online": False,
@@ -1555,7 +1569,7 @@ class ColabRuntime:
                 "authenticated": None,
                 "auth_hint": "",
                 "usage": "",
-                "active_sessions": [],
+                "active_sessions": list(self._active_sessions),
                 "session_url": "",
             }
 
@@ -1577,6 +1591,44 @@ class ColabRuntime:
             return {
                 "online": False,
                 "latency_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                "device": "",
+                "detail": detail,
+                "resources": {},
+                "authenticated": True,
+                "auth_hint": "",
+                "usage": usage,
+                "usage_info": usage_info,
+                "active_sessions": active_sessions,
+                "session_url": "",
+            }
+
+        session_exists = _session_in_list(session_name, active_sessions)
+        if not session_exists:
+            detail = (
+                f"已认证，会话「{session_name}」当前未运行（可点击「唤醒启动」申请 {config['accelerator']}）"
+            )
+            elapsed = max(1, int(round((time.perf_counter() - t0) * 1000)))
+            now = self._clock()
+            with self._lock:
+                self._authenticated = True
+                self._auth_hint = ""
+                self._usage = usage
+                self._usage_info = usage_info
+                self._active_sessions = active_sessions
+                self._device = ""
+                self._resources = {}
+                self._session_url = ""
+                self._fizgig_ready = False
+                self._fizgig_url = ""
+                if self._phase == "ready":
+                    self._phase = "stopped"
+                self._error = ""
+                self._detail = detail
+                self._last_sync_at = now
+                self._save_state_locked()
+            return {
+                "online": False,
+                "latency_ms": elapsed,
                 "device": "",
                 "detail": detail,
                 "resources": {},
@@ -1628,6 +1680,7 @@ class ColabRuntime:
                     self._ready_at = self._ready_at or now
                     self._last_activity_at = now
                     self._idle_since = now
+                self._last_sync_at = now
                 self._save_state_locked()
             return {
                 "online": True,
@@ -1661,6 +1714,7 @@ class ColabRuntime:
                 if self._phase == "ready":
                     self._phase = "stopped"
                 self._detail = detail
+                self._last_sync_at = self._clock()
                 self._save_state_locked()
             return {
                 "online": False,
@@ -1677,7 +1731,6 @@ class ColabRuntime:
             }
 
         # Authenticated, but target session is not currently ready
-        session_exists = _session_in_list(s_out, session_name)
         if session_exists:
             detail = (
                 f"检测到活动会话「{session_name}」正在运行（内核探测未就绪：{_clean_line(p_out).strip()[-180:]})"
@@ -1700,6 +1753,7 @@ class ColabRuntime:
             if self._phase == "ready":
                 self._phase = "stopped"
             self._detail = detail
+            self._last_sync_at = self._clock()
             self._save_state_locked()
         return {
             "online": False,
@@ -1726,12 +1780,41 @@ class ColabRuntime:
             raise ColabRuntimeError(detail)
         active_sessions = parse_sessions_output(s_out)
         usage, usage_info = self._refresh_usage(config)
+        session_name = str(config.get("session_name") or "").strip()
+        matching_active = (
+            _session_in_list(session_name, active_sessions)
+            if session_name
+            else bool(active_sessions)
+        )
+        now = self._clock()
         with self._lock:
             self._active_sessions = active_sessions
+            self._authenticated = True
+            self._last_sync_at = now
             if usage:
                 self._usage = usage
             if usage_info is not None:
                 self._usage_info = usage_info
+            if self._phase == "ready" and not matching_active:
+                self._phase = "stopped"
+                self._device = ""
+                self._resources = {}
+                self._session_url = ""
+                self._fizgig_ready = False
+                self._fizgig_url = ""
+                self._detail = (
+                    f"Colab 会话「{session_name}」已不在活动会话列表中，已标记停止"
+                    if session_name
+                    else "Colab 会话已不在活动会话列表中，已标记停止"
+                )
+            elif self._phase == "stopped":
+                if matching_active:
+                    self._detail = (
+                        f"检测到远端 Colab 会话「{session_name}」仍在运行（自动同步；"
+                        "可点击检测确认内核与 GPU 状态）"
+                    )
+                elif "仍在运行" in self._detail:
+                    self._detail = "Colab 会话未运行，算力资源已释放"
             self._save_state_locked()
         return {
             "active_sessions": active_sessions,

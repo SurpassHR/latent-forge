@@ -131,7 +131,7 @@ def _release_modal_if_idle(server_id: str | None) -> bool:
         return False
 
 
-def _release_colab_if_idle(server_id: str | None) -> bool:
+def _release_colab_if_idle(server_id: str | None, job_id: str | None = None) -> bool:
     """Stop the associated Colab VM immediately when no active Colab jobs or HF uploads remain."""
     if not _ENABLE_LIVE_DISPATCH or not server_id:
         return False
@@ -140,12 +140,36 @@ def _release_colab_if_idle(server_id: str | None) -> bool:
         return False
     colab_id = str(colab_srv["id"])
     cfg = colab_manager.resolve_colab_config(colab_srv)
-    if not cfg.get("auto_stop_after_train", True) or not cfg.get("auto_stop", True) or not cfg.get("cli_resolved"):
+
+    job_wants_shutdown = False
+    if job_id:
+        with get_conn() as conn:
+            job_row = conn.execute(
+                "SELECT sample_config_json FROM training_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        if job_row:
+            try:
+                sc = json.loads(job_row["sample_config_json"] or "{}")
+            except (TypeError, ValueError):
+                sc = {}
+            job_wants_shutdown = isinstance(sc, dict) and bool(sc.get("shutdownAfterTrain"))
+
+    if not job_wants_shutdown and not cfg.get("auto_stop_after_train", True):
+        return False
+    if not cfg.get("auto_stop", True) or not cfg.get("cli_resolved"):
         return False
 
+    rt_status: dict[str, Any] = {}
+    try:
+        rt_status = colab_manager.get_runtime(colab_id).status()
+    except Exception:  # noqa: BLE001
+        rt_status = {}
     is_up = (
         colab_manager.is_running_or_starting(colab_id)
-        or str(colab_srv.get("status") or "").lower() in {"online", "starting"}
+        or str(colab_srv.get("status") or "").lower() in {"online", "starting", "stopping"}
+        or bool(rt_status.get("active_sessions"))
+        or bool(rt_status.get("tunnel_active"))
     )
     if not is_up:
         return False

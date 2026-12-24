@@ -1225,7 +1225,7 @@ export const PushTrainModal: React.FC<PushTrainModalProps> = ({
                     fontSize: 12,
                     cursor: 'pointer',
                   }}
-                  title="训练（及 HF 归档）完成后通过 SSH 自动关闭该 Linux 训练机（需目标机支持免密 sudo shutdown 或 systemctl poweroff）"
+                  title="训练（及 HF 归档）完成后自动关闭/释放训练算力：Linux 主机通过 SSH 关机，Colab 会话自动停止并释放算力"
                 >
                   <span>结束后关机</span>
                   <input

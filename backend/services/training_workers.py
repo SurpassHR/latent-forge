@@ -279,7 +279,7 @@ def _poll_fizgig_run(
                 pass
             if not hf_started:
                 _release_modal_if_idle(server_id)
-                _release_colab_if_idle(server_id)
+                _release_colab_if_idle(server_id, job_id)
                 _maybe_shutdown_linux_host_after_train(job_id, server_id)
             break
         if state in {"stopped", "canceled"}:
@@ -288,7 +288,7 @@ def _poll_fizgig_run(
             patch["ended_at"] = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
             _update_job(job_id, patch)
             _release_modal_if_idle(server_id)
-            _release_colab_if_idle(server_id)
+            _release_colab_if_idle(server_id, job_id)
             break
         if state in {"error", "failed"}:
             patch["phase"] = "failed"
@@ -297,7 +297,7 @@ def _poll_fizgig_run(
             patch["ended_at"] = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
             _update_job(job_id, patch)
             _release_modal_if_idle(server_id)
-            _release_colab_if_idle(server_id)
+            _release_colab_if_idle(server_id, job_id)
             break
         if patch:
             _update_job(job_id, patch)

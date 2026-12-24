@@ -755,6 +755,8 @@ export interface ModalRuntimeState {
   deviceMatches: boolean;
   logs: string[];
   autoStopWait?: number | null;
+  lastSyncAt?: number | null;
+  lastProbeAt?: number | null;
   cliResolved?: string;
   appFileResolved?: string;
   appState?: string;

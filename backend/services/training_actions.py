@@ -560,7 +560,7 @@ def stop_job(job_id: str) -> dict[str, Any]:
     event_bus.publish("training.updated", {"job": serialized})
     event_bus.publish("toast", {"message": f"已停止训练任务 {job_id}"})
     _release_modal_if_idle(row["server_id"])
-    _release_colab_if_idle(row["server_id"])
+    _release_colab_if_idle(row["server_id"], job_id)
     return serialized
 
 def retry_job(job_id: str) -> dict[str, Any]:

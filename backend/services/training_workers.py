@@ -6,6 +6,7 @@ reattach worker threads. Extracted from ``training_service.py`` without
 behavior changes.
 """
 
+import contextvars
 import json
 import re
 import sqlite3
@@ -468,7 +469,8 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
                 if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
                     _ACTIVE_STOP_EVENTS.pop(job_id, None)
 
-    thread = threading.Thread(target=_worker, name=f"train-continue-{job_id}", daemon=True)
+    ctx = contextvars.copy_context()
+    thread = threading.Thread(target=ctx.run, args=(_worker,), name=f"train-continue-{job_id}", daemon=True)
     thread.start()
 
 
@@ -656,7 +658,8 @@ def _start_dispatch_worker(job_id: str) -> None:
                 if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
                     _ACTIVE_STOP_EVENTS.pop(job_id, None)
 
-    thread = threading.Thread(target=_worker, name=f"train-dispatch-{job_id}", daemon=True)
+    ctx = contextvars.copy_context()
+    thread = threading.Thread(target=ctx.run, args=(_worker,), name=f"train-dispatch-{job_id}", daemon=True)
     thread.start()
 
 def _start_cross_machine_continue_worker(
@@ -847,7 +850,8 @@ def _start_cross_machine_continue_worker(
                 if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
                     _ACTIVE_STOP_EVENTS.pop(job_id, None)
 
-    t = threading.Thread(target=_worker, name=f"fizgig-xcontinue-{job_id}", daemon=True)
+    ctx = contextvars.copy_context()
+    t = threading.Thread(target=ctx.run, args=(_worker,), name=f"fizgig-xcontinue-{job_id}", daemon=True)
     t.start()
 
 def _list_unique_online_training_servers(conn: sqlite3.Connection) -> list[dict[str, Any]]:

@@ -6,6 +6,7 @@ Extracted from ``training_service.py`` without behavior changes.
 """
 
 import json
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -268,8 +269,40 @@ def get_remote_runs(
                     None,
                 )
 
-            matched_job_id = str(matched_row["id"]) if matched_row else None
-            if matched_row is None and adopt and _ENABLE_LIVE_DISPATCH:
+            tracked_elsewhere_id: str | None = None
+            if matched_row is None and active_history_id:
+                from .. import workspaces as ws_registry
+
+                current_ws = ws_registry.resolve_active_workspace_id(allow_fallback=False)
+                for entry in ws_registry.list_workspaces():
+                    wid = str(entry.get("id") or "").strip()
+                    if not wid or wid == current_ws:
+                        continue
+                    db_file = ws_registry.workspace_dir(wid) / "workspace.sqlite3"
+                    if not db_file.is_file():
+                        continue
+                    other = sqlite3.connect(str(db_file))
+                    try:
+                        found = other.execute(
+                            "SELECT id FROM training_jobs WHERE fizgig_run_id = ? LIMIT 1",
+                            (active_history_id,),
+                        ).fetchone()
+                    except sqlite3.Error:
+                        found = None
+                    finally:
+                        other.close()
+                    if found and str(found[0] or "").strip():
+                        tracked_elsewhere_id = str(found[0]).strip()
+                        break
+
+            matched_job_id = (
+                str(matched_row["id"])
+                if matched_row
+                else tracked_elsewhere_id
+            )
+            if matched_row is None and tracked_elsewhere_id:
+                pass
+            elif matched_row is None and adopt and _ENABLE_LIVE_DISPATCH:
                 adopted = _adopt_remote_run(
                     srv=srv,
                     run=run,

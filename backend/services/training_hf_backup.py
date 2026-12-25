@@ -4,6 +4,7 @@ from __future__ import annotations
 job deletion. Extracted from ``training_service.py`` without behavior changes.
 """
 
+import contextvars
 import json
 import re
 import threading
@@ -154,8 +155,10 @@ def reconcile_stale_hf_uploads_on_startup() -> int:
             event_bus.publish("training.updated", {"job": serialize_training_job(row, collection_names=names)})
 
     for jid, client, lora, run_id, resolved_repo, polled in resume_pollers:
+        ctx = contextvars.copy_context()
         threading.Thread(
-            target=_poll_fizgig_hf_upload,
+            target=ctx.run,
+            args=(_poll_fizgig_hf_upload,),
             kwargs={
                 "job_id": jid,
                 "client": client,
@@ -186,10 +189,20 @@ def sync_active_runs_on_startup() -> None:
         return
 
     def _runner() -> None:
-        try:
-            get_remote_runs(include_history=False, adopt=True, manual=False)
-        except Exception:  # noqa: BLE001
-            pass
+        from .. import workspaces as ws_registry
+
+        entries = ws_registry.list_workspaces()
+        workspace_ids = [str(e.get("id") or "").strip() for e in entries if isinstance(e, dict)]
+        workspace_ids = [wid for wid in workspace_ids if wid] or [None]
+        for wid in workspace_ids:
+            token = ws_registry.set_active_workspace(wid) if wid else None
+            try:
+                get_remote_runs(include_history=False, adopt=True, manual=False)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                if wid:
+                    ws_registry._active_workspace_id.reset(token)
 
     threading.Thread(target=_runner, name="train-startup-sync", daemon=True).start()
 
@@ -559,7 +572,8 @@ def upload_job_to_hf(
             _release_colab_if_idle(job_row["server_id"], job_id)
             _maybe_shutdown_linux_host_after_train(job_id, job_row["server_id"])
 
-    threading.Thread(target=_worker, name=f"hf-upload-{job_id}", daemon=True).start()
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(_worker,), name=f"hf-upload-{job_id}", daemon=True).start()
     return updated or {}
 
 def resolve_job_download(job_id: str) -> tuple[str | None, tuple[Any, str, str, int | None] | None]:

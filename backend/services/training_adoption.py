@@ -5,6 +5,7 @@ sync with its local training-job row. Extracted from ``training_service.py``
 without behavior changes.
 """
 
+import contextvars
 import json
 import re
 import threading
@@ -77,7 +78,8 @@ def _start_reattach_worker(
                 if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:
                     _ACTIVE_STOP_EVENTS.pop(job_id, None)
 
-    thread = threading.Thread(target=_worker, name=f"train-reattach-{job_id}", daemon=True)
+    ctx = contextvars.copy_context()
+    thread = threading.Thread(target=ctx.run, args=(_worker,), name=f"train-reattach-{job_id}", daemon=True)
     thread.start()
 
 def _adopt_remote_run(

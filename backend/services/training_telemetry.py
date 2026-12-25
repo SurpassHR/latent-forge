@@ -6,6 +6,7 @@ and the Colab checkpoint auto-backup to HF.
 Extracted from ``training_service.py`` without behavior changes.
 """
 
+import contextvars
 import json
 import re
 import tempfile
@@ -595,6 +596,7 @@ def _record_colab_checkpoint_hf_archive(
     filename: str,
     repo_path: str,
     size: int,
+    executor: str = "colab-auto",
 ) -> None:
     """Expose a Colab-auto-archived checkpoint on the training card.
 
@@ -671,7 +673,7 @@ def _record_colab_checkpoint_hf_archive(
                     {
                         "ok": True,
                         "state": "done",
-                        "executor": "colab-auto",
+                        "executor": str(executor or "colab-auto"),
                         "finalDownloadUrl": str(latest.get("downloadUrl") or ""),
                         "done": len(lora_files),
                         "total": len(lora_files),
@@ -699,7 +701,7 @@ def _maybe_upload_colab_checkpoints_to_hf(
     cur_epoch: int,
     run: dict[str, Any],
 ) -> None:
-    """Auto-upload newly saved `.safetensors` checkpoints to HF on Colab runs."""
+    """Auto-upload newly saved `.safetensors` checkpoints to HF on Colab and local Fizgig runs."""
     import tempfile
 
     with get_server_conn() as sconn:
@@ -714,11 +716,18 @@ def _maybe_upload_colab_checkpoints_to_hf(
         srv_cfg = json.loads(srv_row["config_json"] or "{}")
     except (TypeError, ValueError):
         srv_cfg = {}
-    is_colab = str(srv_row["kind"] or "").lower() == "colab" or (
-        isinstance(srv_cfg, dict) and str(srv_cfg.get("launcher_mode") or "").lower() == "colab"
+    kind = str(srv_row["kind"] or "").lower()
+    launcher_mode = str(srv_cfg.get("launcher_mode") or "").lower() if isinstance(srv_cfg, dict) else ""
+    is_colab = kind == "colab" or launcher_mode == "colab"
+    srv_url = str(srv_row["url"] or "").strip().lower()
+    is_local_fizgig = (
+        kind == "fizgig"
+        and launcher_mode == "ssh"
+        and ".modal.run" not in srv_url
     )
-    if not is_colab:
+    if not is_colab and not is_local_fizgig:
         return
+    auto_executor = "colab-auto" if is_colab else "fizgig-auto"
 
     data_dir = get_data_dir()
     hf_cfg = _hf_backup.load(data_dir)
@@ -776,6 +785,7 @@ def _maybe_upload_colab_checkpoints_to_hf(
                 filename=filename,
                 repo_path=repo_path,
                 size=size,
+                executor=auto_executor,
             )
         except Exception:  # noqa: BLE001 - a card sync must never break uploads
             pass
@@ -859,8 +869,10 @@ def _maybe_upload_colab_checkpoints_to_hf(
                 for remote_path in pending:
                     _COLAB_CKPT_UPLOAD_INFLIGHT.discard((job_id, remote_path))
 
+    ctx = contextvars.copy_context()
     threading.Thread(
-        target=_worker,
+        target=ctx.run,
+        args=(_worker,),
         name=f"lf-colab-ckpt-hf-{job_id}",
         daemon=True,
     ).start()

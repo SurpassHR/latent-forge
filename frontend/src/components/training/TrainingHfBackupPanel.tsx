@@ -26,7 +26,9 @@ export const TrainingHfBackupPanel: React.FC<TrainingHfBackupPanelProps> = ({
       ? 'Modal CPU'
       : job.hfBackup.executor === 'colab-auto'
         ? 'Colab 自动归档'
-        : '训练机直传';
+        : job.hfBackup.executor === 'fizgig-auto'
+          ? 'Fizgig 自动归档'
+          : '训练机直传';
 
   return (
                   <div className="train-hf-backup-bar">

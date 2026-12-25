@@ -5034,6 +5034,133 @@ def test_colab_checkpoint_auto_archive_updates_training_card(
                     store.discard(key)
 
 
+def test_local_fizgig_checkpoint_auto_archive_updates_training_card(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import huggingface_hub
+    from backend.services import training_service
+
+    cfg_res = client.patch(
+        "/api/training/hf-config",
+        json={
+            "enabled": True,
+            "repo": "SurpassHR/{target}",
+            "path": "{version}",
+            "private": True,
+            "token": "hf_local_checkpoint_token",
+        },
+    )
+    assert cfg_res.status_code == 200
+    with training_service.get_server_conn() as sconn:
+        sconn.execute(
+            """
+            INSERT OR REPLACE INTO servers (
+                id, kind, name, url, status, active, latency_ms, gpu,
+                auto_stop_idle, token_set, config_json, created_at
+            ) VALUES ('srv-fizgig-card', 'fizgig', 'myhost', 'http://127.0.0.1:18081',
+                      'online', 0, 10, 'RTX 4070 SUPER', 0, 0,
+                      '{"launcher_mode": "ssh"}', 1000)
+            """
+        )
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, target_lora, server_id, server_name, gpu, rank, epochs,
+                current_epoch, step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json, samples_json,
+                output_dir, error, fizgig_run_id, hf_backup_json, created_at
+            ) VALUES (
+                'tq_fizgig_card', 'col_m', 'merged_dataset', '', 'i2i',
+                'moss_image', 'merged_dataset_v3', 'merged_dataset', 'srv-fizgig-card',
+                'myhost', 'RTX 4070 SUPER', 16, 14,
+                1, 80, 336, 0.1, '5e-5', 1.0, 0,
+                'training', '[]', '{}', '[]',
+                '/media/hr/Data/ai-models/Fizgig/output_loras', '', 'run_local', '{}', 1000
+            )
+            """
+        )
+
+    base = "/media/hr/Data/ai-models/Fizgig/output_loras/merged_dataset_v3"
+    payload = b"local-checkpoint"
+    uploads: list[str] = []
+
+    class FakeResp:
+        def __init__(self) -> None:
+            self.status_code = 200
+            self.headers = {"Content-Length": str(len(payload))}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int = 1024):
+            yield payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+    class FakeClient:
+        def open_download(self, _remote_path: str):
+            return FakeResp()
+
+    class FakeHfApi:
+        def __init__(self, token=None):
+            self.token = token
+
+        def create_repo(self, repo, repo_type="model", private=True, exist_ok=True):
+            return None
+
+        def get_paths_info(self, repo, paths, repo_type="model"):
+            return []
+
+        def upload_file(self, path_or_fileobj, path_in_repo, repo_id, repo_type="model"):
+            uploads.append(path_in_repo)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeHfApi)
+    training_service._reset_job_log_state("tq_fizgig_card")
+    st = training_service._ensure_job_log_state("tq_fizgig_card")
+    st["savedCheckpoints"] = [f"{base}-000001.safetensors"]
+    try:
+        training_service._maybe_upload_colab_checkpoints_to_hf(
+            "tq_fizgig_card",
+            "srv-fizgig-card",
+            FakeClient(),
+            lora_name="merged_dataset_v3",
+            cur_epoch=1,
+            run={"output_dir": "/media/hr/Data/ai-models/Fizgig/output_loras"},
+        )
+        deadline = time.time() + 3.0
+        row = None
+        while time.time() < deadline:
+            rows = client.get("/api/training/jobs").json()
+            row = next((j for j in rows if j["id"] == "tq_fizgig_card"), None)
+            if row and len((row.get("hfBackup") or {}).get("files") or []) == 1:
+                break
+            time.sleep(0.02)
+        assert row is not None
+        hf = row["hfBackup"]
+        assert hf["state"] == "done"
+        assert hf["executor"] == "fizgig-auto"
+        assert hf["finalDownloadUrl"].endswith(
+            "/v3/loras/merged_dataset_v3-000001.safetensors"
+        )
+        assert uploads == ["v3/loras/merged_dataset_v3-000001.safetensors"]
+    finally:
+        with training_service._DISPATCH_LOCK:
+            for store in (
+                training_service._COLAB_CKPT_UPLOAD_DONE,
+                training_service._COLAB_CKPT_UPLOAD_INFLIGHT,
+            ):
+                for key in [item for item in store if item[0] == "tq_fizgig_card"]:
+                    store.discard(key)
+
+
 def test_colab_checkpoint_archive_keeps_running_full_upload_state(
     client: TestClient,
 ) -> None:

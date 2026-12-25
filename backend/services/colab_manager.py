@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 from ldp import colab_runtime
 
 from ..config import get_data_dir
+from .. import workspaces as ws_registry
 from ..db import deep_merge_dicts, default_server_config, get_conn, get_server_conn, serialize_server
 from ..events import event_bus
 
@@ -217,26 +219,65 @@ def _queue_summary_for_server(server_id: str) -> dict[str, Any]:
         "training": "running",
     }
     try:
-        with get_conn() as conn:
+        server_ids = [str(server_id or "").strip()]
+        for fz in find_linked_fizgig_servers(server_id):
+            fid = str(fz.get("id") or "").strip()
+            if fid and fid not in server_ids:
+                server_ids.append(fid)
+        server_ids = [sid for sid in server_ids if sid]
+        if not server_ids:
+            return {"jobs": []}
+        placeholders = ", ".join("?" for _ in server_ids)
+        raw_rows: list[tuple[str, str, str]] = []
+
+        def _collect(conn: sqlite3.Connection) -> None:
             rows = conn.execute(
-                "SELECT id, phase, hf_backup_json FROM training_jobs WHERE server_id = ?",
-                (server_id,),
+                f"SELECT id, phase, hf_backup_json FROM training_jobs "
+                f"WHERE server_id IN ({placeholders})",
+                server_ids,
             ).fetchall()
+            for r in rows:
+                if isinstance(r, sqlite3.Row):
+                    raw_rows.append((str(r["id"] or ""), str(r["phase"] or ""), str(r["hf_backup_json"] or "")))
+                else:
+                    raw_rows.append((str(r[0] or ""), str(r[1] or ""), str(r[2] or "")))
+
+        try:
+            with get_conn() as conn:
+                _collect(conn)
+        except Exception:
+            pass
+        for ws in ws_registry.list_workspaces():
+            wid = str(ws.get("id") or "").strip()
+            if not wid:
+                continue
+            db_file = ws_registry.workspace_dir(wid) / "workspace.sqlite3"
+            if not db_file.is_file():
+                continue
+            conn = sqlite3.connect(str(db_file))
+            try:
+                _collect(conn)
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
     except Exception:
         return {"jobs": []}
     jobs: list[dict[str, Any]] = []
-    for r in rows:
-        phase = str(r["phase"] or "")
+    seen_ids: set[str] = set()
+    for jid, phase, raw_hf in raw_rows:
+        if not jid or jid in seen_ids:
+            continue
+        seen_ids.add(jid)
         mapped = phase_map.get(phase, "done")
-        raw_hf = str(r["hf_backup_json"] or "").strip()
-        if raw_hf and mapped == "done":
+        if raw_hf.strip() and mapped == "done":
             try:
                 hf_obj = json.loads(raw_hf)
                 if isinstance(hf_obj, dict) and str(hf_obj.get("state") or "").lower() == "running":
                     mapped = "running"
             except (TypeError, ValueError):
                 pass
-        jobs.append({"id": r["id"], "status": mapped})
+        jobs.append({"id": jid, "status": mapped})
     return {"jobs": jobs}
 
 

@@ -495,6 +495,33 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
     thread.start()
 
 
+def _recover_stuck_uploading_jobs() -> int:
+    """Re-dispatch jobs left in ``uploading`` by a backend restart.
+
+    The dispatch worker runs inside the API process, so a reload/restart while
+    it builds or checks the dataset ZIP leaves the row stuck in ``uploading``
+    with no worker. Re-dispatching goes through the upload cache and skips the
+    upload when the dataset content is unchanged.
+    """
+    if not _ENABLE_LIVE_DISPATCH:
+        return 0
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, server_id FROM training_jobs WHERE phase = 'uploading'"
+        ).fetchall()
+    recovered = 0
+    for row in rows:
+        job_id = str(row["id"])
+        with get_conn() as conn:
+            srv = _pick_training_server(conn, row["server_id"])
+        if srv and str(srv["status"]) == "online":
+            _start_dispatch_worker(job_id)
+            recovered += 1
+        else:
+            _update_job(job_id, {"phase": "queued"})
+    return recovered
+
+
 def _start_dispatch_worker(job_id: str) -> None:
     if not _ENABLE_LIVE_DISPATCH:
         return

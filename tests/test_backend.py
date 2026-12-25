@@ -3526,6 +3526,55 @@ def test_training_system_stats_normalize_persist_and_serialize(
     assert logs["telemetry"]["systemStats"]["vramPeak"] == 16601251840
 
 
+def test_recover_stuck_uploading_jobs_redispatches_or_queues(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services import training_service
+
+    with training_service.get_server_conn() as conn:
+        conn.execute(
+            "UPDATE servers SET status = 'online' WHERE id = 'srv-fizgig-local'"
+        )
+        conn.execute("UPDATE servers SET status = 'offline' WHERE id = 'srv-modal-l40s'")
+    with training_service.get_conn() as conn:
+        for jid, srv_id, srv_name in (
+            ("tq_recover_upload", "srv-fizgig-local", "Local"),
+            ("tq_recover_queued", "srv-modal-l40s", "Modal"),
+        ):
+            conn.execute(
+                """
+                INSERT INTO training_jobs (
+                    id, dataset_id, dataset_name, trigger_word, train_mode,
+                    family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                    step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                    phase, sample_prompts_json, sample_config_json,
+                    samples_json, output_dir, error, fizgig_run_id, created_at
+                ) VALUES (
+                    ?, 'col_r', 'recover_ds', 'rmtoon', 'i2i',
+                    'moss_image', 'recover_v1', ?, ?, 'L4', 16, 8, 0,
+                    0, 192, 0.0, '1e-4', 0.0, 0,
+                    'uploading', '[]', '{}',
+                    '[]', '', '', '', 4000
+                )
+                """,
+                (jid, srv_id, srv_name),
+            )
+    started: list[str] = []
+    monkeypatch.setattr(
+        training_service,
+        "_start_dispatch_worker",
+        lambda job_id: started.append(job_id),
+    )
+    recovered = training_service._recover_stuck_uploading_jobs()
+    assert recovered == 1
+    assert started == ["tq_recover_upload"]
+    with training_service.get_conn() as conn:
+        row = conn.execute(
+            "SELECT phase FROM training_jobs WHERE id = 'tq_recover_queued'"
+        ).fetchone()
+    assert row["phase"] == "queued"
+
+
 def test_training_system_stats_enriches_ssh_sensors(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -185,11 +185,11 @@ def sync_active_runs_on_startup() -> None:
     if not _ENABLE_LIVE_DISPATCH:
         return
     servers = _list_unique_online_training_servers(None)
-    if not servers:
-        return
+    do_remote_sync = bool(servers)
 
     def _runner() -> None:
         from .. import workspaces as ws_registry
+        from .training_workers import _recover_stuck_uploading_jobs  # local import
 
         entries = ws_registry.list_workspaces()
         workspace_ids = [str(e.get("id") or "").strip() for e in entries if isinstance(e, dict)]
@@ -197,9 +197,15 @@ def sync_active_runs_on_startup() -> None:
         for wid in workspace_ids:
             token = ws_registry.set_active_workspace(wid) if wid else None
             try:
-                get_remote_runs(include_history=False, adopt=True, manual=False)
-            except Exception:  # noqa: BLE001
-                pass
+                if do_remote_sync:
+                    try:
+                        get_remote_runs(include_history=False, adopt=True, manual=False)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    _recover_stuck_uploading_jobs()
+                except Exception:  # noqa: BLE001
+                    pass
             finally:
                 if wid:
                     ws_registry._active_workspace_id.reset(token)

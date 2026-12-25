@@ -608,15 +608,16 @@ def _sync_job_loss_from_fizgig(
                 by_step[step_key] = pt
         for pt in parsed:
             step_key = int(pt.get("step") or 0)
-            if step_key > 0 and step_key not in by_step:
+            if step_key > 0:
                 by_step[step_key] = pt
         if isinstance(latest_log, dict) and int(latest_log.get("step") or 0) > 0:
             log_step = int(latest_log["step"])
-            by_step[log_step] = {
-                "step": log_step,
-                "epoch": int(latest_log.get("epoch") or by_step.get(log_step, {}).get("epoch") or 0),
-                "loss": round(float(latest_log.get("loss") or 0), 5),
-            }
+            if log_step not in by_step:
+                by_step[log_step] = {
+                    "step": log_step,
+                    "epoch": int(latest_log.get("epoch") or 0),
+                    "loss": round(float(latest_log.get("loss") or 0), 5),
+                }
         merged = [by_step[k] for k in sorted(by_step)][-_MAX_LOSS_POINTS:]
         if not run_id_changed and prev_hist == merged:
             return False

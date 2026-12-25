@@ -5390,6 +5390,34 @@ def test_incremental_log_pull_drops_stale_previous_run_lines(
     assert st["savedCheckpoints"] == ["/content/fizgig/output_loras/new-000001.safetensors"]
 
 
+def test_sync_job_loss_replaces_process_local_avr_loss(client: TestClient) -> None:
+    """Fizgig's persistent running average overrides a resumed process's avr_loss."""
+    from backend.services import training_service
+
+    class LossClient:
+        def run_loss(self, run_id: str = "", *, live: bool = False):
+            return {
+                "points": [[1, 1, 0.8], [2, 1, 0.7], [3, 2, 0.6]],
+                "running_avg": [[1, 0.8], [2, 0.75], [3, 0.7]],
+            }
+
+    training_service._reset_job_log_state("tq_loss_sync")
+    st = training_service._ensure_job_log_state("tq_loss_sync")
+    st["lossHistory"] = [
+        {"step": 1, "epoch": 1, "loss": 0.8},
+        {"step": 2, "epoch": 1, "loss": 0.65},
+        {"step": 3, "epoch": 2, "loss": 0.55},
+    ]
+    st["latestLogPoint"] = {"step": 3, "epoch": 2, "loss": 0.55}
+    changed = training_service._sync_job_loss_from_fizgig(
+        "tq_loss_sync", LossClient(), run_id="run_resume"
+    )
+    assert changed is True
+    assert [
+        (p["step"], p["epoch"], p["loss"]) for p in st["lossHistory"]
+    ] == [(1, 1, 0.8), (2, 1, 0.75), (3, 2, 0.7)]
+
+
 def test_resume_log_pull_preserves_old_lines_and_loss_curve(
     client: TestClient,
 ) -> None:

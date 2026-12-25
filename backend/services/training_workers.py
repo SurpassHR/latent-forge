@@ -150,6 +150,7 @@ def _poll_fizgig_run(
                 last_loss_sync_at == 0.0
                 or epoch_now != last_loss_sync_epoch
                 or now_mono - last_loss_sync_at >= 30.0
+                or bool(new_log_lines)
             ):
                 rid_sync = str(run.get("history_id") or log_st.get("runId") or "").strip()
                 if rid_sync:

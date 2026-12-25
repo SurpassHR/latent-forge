@@ -235,12 +235,14 @@ def _maybe_shutdown_linux_host_after_train(job_id: str, server_id: str | None) -
 
         # Ensure no other active or uploading jobs remain on this server
         other_rows = conn.execute(
-            "SELECT id, phase, hf_backup_json FROM training_jobs WHERE server_id = ? AND id != ?",
+            "SELECT id, phase, error, hf_backup_json FROM training_jobs WHERE server_id = ? AND id != ?",
             (server_id, job_id),
         ).fetchall()
         for r in other_rows:
             ph = str(r["phase"] or "")
-            if ph in {"uploading", "training"}:
+            if ph in {"uploading", "training", "queued"}:
+                return False
+            if ph == "blocked" and "already going" in str(r["error"] or "").lower():
                 return False
             raw_hf = str(r["hf_backup_json"] or "").strip()
             if raw_hf:
@@ -657,6 +659,7 @@ def _persist_job_log_state(job_id: str, st: dict[str, Any]) -> None:
         "lastEpoch": int(st.get("lastEpoch") or 0),
         "systemStats": st.get("systemStats"),
         "resumePending": bool(st.get("resumePending")),
+        "logLossHoldEpoch": int(st.get("logLossHoldEpoch") or 0),
         "updatedAt": int(st.get("updatedAt") or 0),
     }
     try:
@@ -720,6 +723,7 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
                 else None
             ),
             "resumePending": bool(persisted.get("resumePending")),
+            "logLossHoldEpoch": int(persisted.get("logLossHoldEpoch") or 0),
             "updatedAt": int(persisted.get("updatedAt") or 0),
         }
         lines_buf = st.get("lines") or []
@@ -727,6 +731,7 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
         # loading older persisted state or after a process restart.
         if lines_buf:
             cur_epoch = 0
+            hold_epoch = 0
             epoch_by_step: dict[int, int] = {}
             line_points_by_step: dict[int, dict[str, Any]] = {}
             last_step = 0
@@ -734,12 +739,16 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             last_lr = ""
             last_speed = ""
             last_eta = ""
+            last_loss_val = 0.0
+            last_epoch = 0
             for entry in lines_buf:
                 text = str(entry.get("text") or "")
                 inc_match = _LOG_EPOCH_INC_RE.search(text)
                 if inc_match:
                     try:
                         cur_epoch = int(inc_match.group("epoch"))
+                        if hold_epoch and cur_epoch != hold_epoch:
+                            hold_epoch = 0
                     except ValueError:
                         pass
                 ep_match = _LOG_EPOCH_RE.search(text)
@@ -756,7 +765,16 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
                     total_val = int(match.group("total"))
                 except (ValueError, IndexError):
                     continue
+                if last_step > 0 and step_val < last_step:
+                    line_points_by_step = {
+                        key: pt for key, pt in line_points_by_step.items() if key <= step_val
+                    }
+                    epoch_by_step = {
+                        key: ep for key, ep in epoch_by_step.items() if key <= step_val
+                    }
+                    hold_epoch = cur_epoch
                 last_step, last_total = step_val, total_val
+                last_epoch = cur_epoch
                 if cur_epoch > 0:
                     epoch_by_step[step_val] = cur_epoch
                 groups = match.groupdict()
@@ -771,13 +789,24 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
                 except (ValueError, IndexError):
                     loss_val = 0.0
                 if loss_val > 0:
-                    line_points_by_step[step_val] = {
-                        "step": step_val,
-                        "epoch": cur_epoch,
-                        "loss": round(loss_val, 5),
-                    }
+                    last_loss_val = loss_val
+                    if not (hold_epoch and cur_epoch == hold_epoch):
+                        line_points_by_step[step_val] = {
+                            "step": step_val,
+                            "epoch": cur_epoch,
+                            "loss": round(loss_val, 5),
+                        }
             if last_step > 0:
                 st["logStep"] = last_step
+                st["lossHistory"] = [
+                    pt for pt in (st.get("lossHistory") or [])
+                    if int(pt.get("step") or 0) <= last_step
+                ]
+                if hold_epoch > 0:
+                    st["lossHistory"] = [
+                        pt for pt in st["lossHistory"]
+                        if int(pt.get("epoch") or 0) < hold_epoch
+                    ]
             if last_total > 0:
                 st["logTotalSteps"] = last_total
             if last_lr:
@@ -787,7 +816,14 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
             if last_eta:
                 st["etaText"] = last_eta
             if cur_epoch > 0:
-                st["lastEpoch"] = max(int(st.get("lastEpoch") or 0), cur_epoch)
+                st["lastEpoch"] = cur_epoch
+            st["logLossHoldEpoch"] = hold_epoch
+            if last_step > 0 and last_loss_val > 0:
+                st["latestLogPoint"] = {
+                    "step": last_step,
+                    "epoch": epoch_by_step.get(last_step, last_epoch),
+                    "loss": round(last_loss_val, 5),
+                }
             if epoch_by_step:
                 for pt in st.get("lossHistory") or []:
                     if isinstance(pt, dict):

@@ -86,6 +86,7 @@ def _reset_job_log_state(job_id: str) -> None:
         "lastEpoch": 0,
         "systemStats": None,
         "resumePending": False,
+        "logLossHoldEpoch": 0,
         "updatedAt": int(time.time() * 1000),
     }
     with _DISPATCH_LOCK:
@@ -122,6 +123,38 @@ def _upsert_loss_point(st: dict[str, Any], step: int, epoch: int, loss: float) -
     return True
 
 
+def _normalize_log_step_state(
+    st: dict[str, Any], step: int, epoch_val: int, loss: float
+) -> None:
+    if st.pop("awaitResumeHold", False):
+        st["logLossHoldEpoch"] = epoch_val
+    prev_log = st.get("latestLogPoint")
+    prev_step = int(prev_log.get("step") or 0) if isinstance(prev_log, dict) else 0
+    rewind = prev_step > 0 and step < prev_step
+    if rewind:
+        hist = st.get("lossHistory") or []
+        if epoch_val > 0:
+            st["lossHistory"] = [
+                pt for pt in hist
+                if int(pt.get("epoch") or 0) < epoch_val
+            ]
+        else:
+            st["lossHistory"] = [
+                pt for pt in hist
+                if int(pt.get("step") or 0) <= step
+            ]
+        st["logLossHoldEpoch"] = epoch_val
+    hold_epoch = int(st.get("logLossHoldEpoch") or 0)
+    if not (hold_epoch and epoch_val == hold_epoch):
+        _upsert_loss_point(st, step, epoch_val, loss)
+    if rewind or not isinstance(prev_log, dict) or step >= prev_step:
+        st["latestLogPoint"] = {
+            "step": step,
+            "epoch": epoch_val,
+            "loss": round(loss, 5),
+        }
+
+
 def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
     if text.strip().startswith("=== Fizgig run,"):
         st["lossHistory"] = []
@@ -135,6 +168,7 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
         st["logStep"] = 0
         st["logTotalSteps"] = 0
         st["percent"] = 0.0
+        st["logLossHoldEpoch"] = 0
         return True
     if _SAMPLE_LOG_RE.search(text):
         st["logPhase"] = "sampling"
@@ -149,7 +183,14 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
     inc_match = _LOG_EPOCH_INC_RE.search(text)
     if inc_match:
         try:
-            st["lastEpoch"] = max(int(st.get("lastEpoch") or 0), int(inc_match.group("epoch")))
+            inc_epoch = int(inc_match.group("epoch"))
+            st["lastEpoch"] = inc_epoch
+            if st.pop("awaitResumeHold", False):
+                st["logLossHoldEpoch"] = inc_epoch
+            else:
+                hold_epoch = int(st.get("logLossHoldEpoch") or 0)
+                if hold_epoch and inc_epoch != hold_epoch:
+                    st["logLossHoldEpoch"] = 0
         except ValueError:
             pass
     ep_match = _LOG_EPOCH_RE.search(text)
@@ -177,10 +218,7 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
             st["logTotalSteps"] = total
             st["percent"] = round((step / total) * 100.0, 2)
         epoch_val = int(st.get("lastEpoch") or 0)
-        _upsert_loss_point(st, step, epoch_val, loss)
-        prev_log = st.get("latestLogPoint")
-        if not isinstance(prev_log, dict) or step >= int(prev_log.get("step") or 0):
-            st["latestLogPoint"] = {"step": step, "epoch": epoch_val, "loss": round(loss, 5)}
+        _normalize_log_step_state(st, step, epoch_val, loss)
         return True
     m2 = _LOG_STEP_SIMPLE_RE.search(text)
     if m2:
@@ -192,10 +230,7 @@ def _parse_loss_from_log_line(st: dict[str, Any], text: str) -> bool:
         if total > 0:
             st["logTotalSteps"] = total
             st["percent"] = round((step / total) * 100.0, 2)
-        _upsert_loss_point(st, step, epoch_val, loss)
-        prev_log = st.get("latestLogPoint")
-        if not isinstance(prev_log, dict) or step >= int(prev_log.get("step") or 0):
-            st["latestLogPoint"] = {"step": step, "epoch": epoch_val, "loss": round(loss, 5)}
+        _normalize_log_step_state(st, step, epoch_val, loss)
         return True
     return False
 
@@ -513,6 +548,8 @@ def _pull_job_logs_incremental_ex(
         if resume_pending and is_resume_stream:
             st["resumePending"] = False
             changed = True
+        if is_resume_stream and last_header_idx >= 0:
+            st["awaitResumeHold"] = True
         if last_header_idx >= 0 and not is_resume_stream:
             st["lines"] = []
             st["savedCheckpoints"] = []
@@ -836,10 +873,13 @@ def _sync_job_loss_from_fizgig(
                 by_step[step_key] = pt
         if isinstance(latest_log, dict) and int(latest_log.get("step") or 0) > 0:
             log_step = int(latest_log["step"])
-            if log_step not in by_step:
+            hold_epoch = int(st.get("logLossHoldEpoch") or 0)
+            log_epoch = int(latest_log.get("epoch") or 0)
+            hold_log_point = bool(hold_epoch and log_epoch == hold_epoch)
+            if log_step not in by_step and not hold_log_point:
                 by_step[log_step] = {
                     "step": log_step,
-                    "epoch": int(latest_log.get("epoch") or 0),
+                    "epoch": log_epoch,
                     "loss": round(float(latest_log.get("loss") or 0), 5),
                 }
         merged = [by_step[k] for k in sorted(by_step)][-_MAX_LOSS_POINTS:]

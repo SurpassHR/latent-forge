@@ -3575,6 +3575,88 @@ def test_recover_stuck_uploading_jobs_redispatches_or_queues(
     assert row["phase"] == "queued"
 
 
+def test_recover_busy_blocked_job_becomes_queued(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.services import training_service
+
+    with training_service.get_server_conn() as conn:
+        conn.execute("UPDATE servers SET status = 'online' WHERE id = 'srv-fizgig-local'")
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, output_dir, error, fizgig_run_id, created_at
+            ) VALUES (
+                'tq_busy_block', 'col_r', 'busy_ds', 'rmtoon', 'i2i',
+                'moss_image', 'busy_v1', 'srv-fizgig-local', 'Local', 'L4', 16, 8, 0,
+                0, 192, 0.0, '1e-4', 0.0, 0,
+                'blocked', '[]', '{}',
+                '[]', '', 'A run is already going. Stop or pause it first.', '', 5000
+            )
+            """
+        )
+    drains: list[str] = []
+    monkeypatch.setattr(
+        training_service,
+        "_schedule_queue_drain",
+        lambda server_id, delay=0.0: drains.append(server_id),
+    )
+    training_service._recover_stuck_uploading_jobs()
+    with training_service.get_conn() as conn:
+        row = conn.execute(
+            "SELECT phase, error FROM training_jobs WHERE id = 'tq_busy_block'"
+        ).fetchone()
+    assert row["phase"] == "queued"
+    assert row["error"] == ""
+    assert "srv-fizgig-local" in drains
+
+
+def test_drain_queue_starts_oldest_waiting_job(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.services import training_service
+
+    class IdleRunClient:
+        def run(self):
+            return {"state": "idle"}
+
+    with training_service.get_server_conn() as conn:
+        conn.execute("UPDATE servers SET status = 'online' WHERE id = 'srv-fizgig-local'")
+    with training_service.get_conn() as conn:
+        for jid, created in (("tq_q_late", 6001), ("tq_q_early", 6000)):
+            conn.execute(
+                """
+                INSERT INTO training_jobs (
+                    id, dataset_id, dataset_name, trigger_word, train_mode,
+                    family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                    step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                    phase, sample_prompts_json, sample_config_json,
+                    samples_json, output_dir, error, fizgig_run_id, created_at
+                ) VALUES (
+                    ?, 'col_r', 'queue_ds', 'rmtoon', 'i2i',
+                    'moss_image', ?, 'srv-fizgig-local', 'Local', 'L4', 16, 8, 0,
+                    0, 192, 0.0, '1e-4', 0.0, 0,
+                    'queued', '[]', '{}',
+                    '[]', '', '', '', ?
+                )
+                """,
+                (jid, jid, created),
+            )
+    started: list[str] = []
+    monkeypatch.setattr(training_service, "_resolve_fizgig_client", lambda *a, **k: IdleRunClient())
+    monkeypatch.setattr(
+        training_service,
+        "_start_dispatch_worker",
+        lambda job_id: started.append(job_id),
+    )
+    assert training_service._drain_queue_for_server("srv-fizgig-local") is True
+    assert started == ["tq_q_early"]
+    with training_service.get_conn() as conn:
+        row = conn.execute("SELECT phase FROM training_jobs WHERE id = 'tq_q_early'").fetchone()
+    assert row["phase"] == "uploading"
+
+
 def test_training_system_stats_enriches_ssh_sensors(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5490,6 +5572,74 @@ def test_incremental_log_pull_drops_stale_previous_run_lines(
     assert texts[0].startswith("=== Fizgig run,")
     assert all("old-000001" not in t for t in texts)
     assert st["savedCheckpoints"] == ["/content/fizgig/output_loras/new-000001.safetensors"]
+
+
+def test_resume_stream_holds_log_loss_until_next_epoch(client: TestClient) -> None:
+    """A clean epoch-boundary resume also holds local avr_loss (no step rewind)."""
+    from backend.services import training_service
+
+    class ResumeClient:
+        def log_lines(self, since: int = 0, wait: float = 1.0):
+            return {
+                "lines": [
+                    {"line": 1, "text": "\x00clear\n"},
+                    {"line": 2, "text": "=== Continuing demo_v1 from demo_v1-000009-state: to 12 epochs ===\n"},
+                    {"line": 3, "text": "=== Fizgig run, 2026-12-21 23:10:00 ===\n"},
+                    {"line": 4, "text": "step line 720/960 [00:00<?]INFO:epoch incremented: 0 -> 10\n"},
+                    {"line": 5, "text": "steps: 76%| 728/960 [00:56<27:23, 7.0s/it, avr_loss=0.6397]"},
+                ],
+                "next": 5,
+            }
+
+    training_service._reset_job_log_state("tq_resume_hold")
+    st = training_service._ensure_job_log_state("tq_resume_hold")
+    st["lastEpoch"] = 9
+    st["latestLogPoint"] = {"step": 720, "epoch": 9, "loss": 0.61}
+    st["lossHistory"] = [{"step": 720, "epoch": 9, "loss": 0.61}]
+    err = training_service._pull_job_logs_incremental(
+        "tq_resume_hold", ResumeClient(), wait=0.1
+    )
+    assert err == ""
+    assert st["logLossHoldEpoch"] == 10
+    assert st["latestLogPoint"] == {"step": 728, "epoch": 10, "loss": 0.6397}
+    assert [(p["step"], p["epoch"], p["loss"]) for p in st["lossHistory"]] == [
+        (720, 9, 0.61)
+    ]
+
+
+def test_resume_rewind_updates_latest_step_and_trims_future_loss(client: TestClient) -> None:
+    """Continuing from an earlier state rewinds step/loss and drops the abandoned epoch."""
+    from backend.services import training_service
+
+    training_service._reset_job_log_state("tq_rewind_log")
+    st = training_service._ensure_job_log_state("tq_rewind_log")
+    st["lastEpoch"] = 2
+    st["latestLogPoint"] = {"step": 100, "epoch": 2, "loss": 0.45}
+    st["lossHistory"] = [
+        {"step": 70, "epoch": 1, "loss": 0.6},
+        {"step": 90, "epoch": 2, "loss": 0.5},
+        {"step": 100, "epoch": 2, "loss": 0.45},
+    ]
+
+    training_service._parse_loss_from_log_line(
+        st,
+        "steps: 90%| 90/100 [01:00<00:10, 1.0s/it, avr_loss=0.70]",
+    )
+    assert st["latestLogPoint"]["step"] == 90
+    assert st["latestLogPoint"]["loss"] == 0.7
+    assert [p["step"] for p in st["lossHistory"]] == [70]
+    assert st["logLossHoldEpoch"] == 2
+
+    training_service._parse_loss_from_log_line(
+        st, "INFO:epoch incremented: 2 -> 3"
+    )
+    assert st["logLossHoldEpoch"] == 0
+    training_service._parse_loss_from_log_line(
+        st,
+        "steps: 91%| 91/100 [01:10<00:09, 1.0s/it, avr_loss=0.48]",
+    )
+    assert st["latestLogPoint"]["step"] == 91
+    assert [(p["step"], p["loss"]) for p in st["lossHistory"]] == [(70, 0.6), (91, 0.48)]
 
 
 def test_sync_job_loss_replaces_process_local_avr_loss(client: TestClient) -> None:

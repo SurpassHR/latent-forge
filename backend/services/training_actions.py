@@ -44,6 +44,7 @@ from .training_telemetry import _reset_job_log_state, _reset_job_log_stream_curs
 from .training_workers import (
     _resolve_sample_config,
     _sanitize_training_overrides,
+    _schedule_queue_drain,
     _start_continue_worker,
     _start_cross_machine_continue_worker,
     _start_dispatch_worker,
@@ -589,6 +590,8 @@ def stop_job(job_id: str) -> dict[str, Any]:
     event_bus.publish("toast", {"message": f"已停止训练任务 {job_id}"})
     _release_modal_if_idle(row["server_id"])
     _release_colab_if_idle(row["server_id"], job_id)
+    if row["server_id"]:
+        _schedule_queue_drain(str(row["server_id"]), delay=3.0)
     return serialized
 
 def retry_job(job_id: str) -> dict[str, Any]:

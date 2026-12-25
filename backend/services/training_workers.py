@@ -279,6 +279,7 @@ def _poll_fizgig_run(
                     patch["ended_at"] = ended_ms
                     _update_job(job_id, patch)
                     event_bus.publish("toast", {"message": f"训练任务中断 ({job_id})：{patch['error']}"})
+                    _schedule_queue_drain(server_id, delay=2.0)
                     break
 
             patch["phase"] = "completed"
@@ -303,6 +304,7 @@ def _poll_fizgig_run(
                 _release_modal_if_idle(server_id)
                 _release_colab_if_idle(server_id, job_id)
                 _maybe_shutdown_linux_host_after_train(job_id, server_id)
+            _schedule_queue_drain(server_id, delay=2.0)
             break
         if state in {"stopped", "canceled"}:
             patch["phase"] = "stopped"
@@ -311,6 +313,7 @@ def _poll_fizgig_run(
             _update_job(job_id, patch)
             _release_modal_if_idle(server_id)
             _release_colab_if_idle(server_id, job_id)
+            _schedule_queue_drain(server_id, delay=2.0)
             break
         if state in {"error", "failed"}:
             patch["phase"] = "failed"
@@ -320,6 +323,7 @@ def _poll_fizgig_run(
             _update_job(job_id, patch)
             _release_modal_if_idle(server_id)
             _release_colab_if_idle(server_id, job_id)
+            _schedule_queue_drain(server_id, delay=2.0)
             break
         if patch:
             _update_job(job_id, patch)
@@ -337,6 +341,7 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
         _ACTIVE_STOP_EVENTS[job_id] = stop_ev
 
     def _worker() -> None:
+        server_id_for_queue = ""
         try:
             with get_conn() as conn:
                 job_row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -345,6 +350,7 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
                 srv = _pick_training_server(conn, job_row["server_id"])
             if not srv:
                 raise FizgigError("未找到目标训练服务器")
+            server_id_for_queue = str(srv["id"] or "")
 
             client = _resolve_fizgig_client(srv, timeout=30.0, reason="dispatch")
             client._bootstrap()
@@ -495,6 +501,125 @@ def _start_continue_worker(job_id: str, *, target_epochs: int) -> None:
     thread.start()
 
 
+_QUEUE_DRAIN_TIMERS: dict[str, threading.Timer] = {}
+_QUEUE_DRAIN_RUNNING: set[str] = set()
+_BUSY_START_RE = re.compile(
+    r"(a run is already going|run is already going|already going|already running|run is already running)",
+    re.IGNORECASE,
+)
+
+
+def _is_busy_start_error(message: str) -> bool:
+    return bool(message and _BUSY_START_RE.search(message))
+
+
+def _schedule_queue_drain(server_id: str, *, delay: float = 2.0) -> None:
+    """Start the next waiting job for ``server_id`` after a short delay."""
+    if not _ENABLE_LIVE_DISPATCH or not server_id:
+        return
+
+    def _fire() -> None:
+        with _DISPATCH_LOCK:
+            if _QUEUE_DRAIN_TIMERS.get(server_id) is timer:
+                _QUEUE_DRAIN_TIMERS.pop(server_id, None)
+        try:
+            _drain_queue_for_server(server_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+    with _DISPATCH_LOCK:
+        existing = _QUEUE_DRAIN_TIMERS.get(server_id)
+        if existing is not None and existing.is_alive():
+            return
+        timer = threading.Timer(delay, _fire)
+        timer.daemon = True
+        _QUEUE_DRAIN_TIMERS[server_id] = timer
+        timer.start()
+
+
+def _drain_queue_for_server(server_id: str) -> bool:
+    """Dispatch the oldest waiting job on ``server_id`` if the node is idle."""
+    if not _ENABLE_LIVE_DISPATCH or not server_id:
+        return False
+    with _DISPATCH_LOCK:
+        if server_id in _QUEUE_DRAIN_RUNNING:
+            return False
+        _QUEUE_DRAIN_RUNNING.add(server_id)
+    try:
+        from .. import workspaces as ws_registry
+
+        entries = ws_registry.list_workspaces()
+        workspace_ids = [str(e.get("id") or "").strip() for e in entries if isinstance(e, dict)]
+        workspace_ids = [wid for wid in workspace_ids if wid] or [None]
+        active_found = False
+        candidates: list[tuple[int, str, str | None]] = []
+        for wid in workspace_ids:
+            token = ws_registry.set_active_workspace(wid) if wid else None
+            try:
+                with get_conn() as conn:
+                    active = conn.execute(
+                        "SELECT 1 FROM training_jobs WHERE server_id = ? AND phase IN ('uploading','training','modal_starting') LIMIT 1",
+                        (server_id,),
+                    ).fetchone()
+                    if active:
+                        active_found = True
+                        break
+                    rows = conn.execute(
+                        """
+                        SELECT id, phase, error, created_at FROM training_jobs
+                        WHERE server_id = ?
+                          AND (phase = 'queued' OR (phase = 'blocked' AND lower(error) LIKE '%already going%'))
+                        ORDER BY created_at ASC, id ASC
+                        """,
+                        (server_id,),
+                    ).fetchall()
+                    for r in rows:
+                        candidates.append(
+                            (int(r["created_at"] or 0), str(r["id"]), wid)
+                        )
+            finally:
+                if wid:
+                    ws_registry._active_workspace_id.reset(token)
+        if active_found or not candidates:
+            return False
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        _, job_id, owner_wid = candidates[0]
+        token = ws_registry.set_active_workspace(owner_wid) if owner_wid else None
+        try:
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT phase, error FROM training_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+                srv = _pick_training_server(conn, server_id)
+            if not row or not srv or str(srv["status"]) != "online":
+                if row and str(row["phase"]) == "blocked":
+                    _update_job(job_id, {"phase": "queued", "error": ""})
+                return False
+            phase_now = str(row["phase"] or "")
+            if phase_now == "blocked" and not _is_busy_start_error(str(row["error"] or "")):
+                return False
+            if str(srv["kind"] or "").lower() in {"fizgig", "colab"}:
+                try:
+                    client = _resolve_fizgig_client(srv, timeout=5.0, reason="queue_drain")
+                    run = client.run()
+                    state_now = str(run.get("state") or "").lower()
+                    if state_now in {"starting", "running", "paused", "stopping"}:
+                        _schedule_queue_drain(server_id, delay=5.0)
+                        return False
+                except Exception:  # noqa: BLE001
+                    _schedule_queue_drain(server_id, delay=5.0)
+                    return False
+            _update_job(job_id, {"phase": "uploading", "error": ""})
+            _start_dispatch_worker(job_id)
+            return True
+        finally:
+            if owner_wid:
+                ws_registry._active_workspace_id.reset(token)
+    finally:
+        with _DISPATCH_LOCK:
+            _QUEUE_DRAIN_RUNNING.discard(server_id)
+
+
 def _recover_stuck_uploading_jobs() -> int:
     """Re-dispatch jobs left in ``uploading`` by a backend restart.
 
@@ -509,6 +634,21 @@ def _recover_stuck_uploading_jobs() -> int:
         rows = conn.execute(
             "SELECT id, server_id FROM training_jobs WHERE phase = 'uploading'"
         ).fetchall()
+        busy_rows = conn.execute(
+            "SELECT id, server_id FROM training_jobs WHERE phase = 'blocked' AND lower(error) LIKE '%already going%'"
+        ).fetchall()
+        for row in busy_rows:
+            conn.execute(
+                "UPDATE training_jobs SET phase = 'queued', error = '' WHERE id = ?",
+                (row["id"],),
+            )
+        queued_servers = [
+            str(r["server_id"])
+            for r in conn.execute(
+                "SELECT DISTINCT server_id FROM training_jobs WHERE phase = 'queued' AND server_id IS NOT NULL"
+            ).fetchall()
+            if r["server_id"]
+        ]
     recovered = 0
     for row in rows:
         job_id = str(row["id"])
@@ -519,6 +659,8 @@ def _recover_stuck_uploading_jobs() -> int:
             recovered += 1
         else:
             _update_job(job_id, {"phase": "queued"})
+    for server_id in queued_servers:
+        _schedule_queue_drain(server_id, delay=2.0)
     return recovered
 
 
@@ -533,6 +675,7 @@ def _start_dispatch_worker(job_id: str) -> None:
         _ACTIVE_STOP_EVENTS[job_id] = stop_ev
 
     def _worker() -> None:
+        server_id_for_queue = ""
         try:
             with get_conn() as conn:
                 job_row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -541,6 +684,7 @@ def _start_dispatch_worker(job_id: str) -> None:
                 srv = _pick_training_server(conn, job_row["server_id"])
             if not srv:
                 raise FizgigError("未找到目标训练服务器")
+            server_id_for_queue = str(srv["id"] or "")
 
             client = _resolve_fizgig_client(srv, timeout=30.0, reason="dispatch")
             client._bootstrap()
@@ -657,15 +801,26 @@ def _start_dispatch_worker(job_id: str) -> None:
                     "phase": "blocked",
                     "error": "; ".join(str(p) for p in problems),
                 })
+                _schedule_queue_drain(server_id_for_queue, delay=1.0)
                 return
 
             started = client.start(family_key, values, remote_dataset_path, anyway=True)
             if started.get("error") or started.get("problems"):
                 err_items = started.get("problems") or [started.get("error")]
+                err_text = "; ".join(str(x) for x in err_items if x)
+                if _is_busy_start_error(err_text):
+                    _update_job(job_id, {"phase": "queued", "error": ""})
+                    event_bus.publish(
+                        "toast",
+                        {"message": f"训练节点正忙，任务 {job_id} 已排队，空闲后自动开始"},
+                    )
+                    _schedule_queue_drain(server_id_for_queue, delay=5.0)
+                    return
                 _update_job(job_id, {
                     "phase": "blocked",
-                    "error": "; ".join(str(x) for x in err_items),
+                    "error": err_text,
                 })
+                _schedule_queue_drain(server_id_for_queue, delay=1.0)
                 return
 
             if remote_dataset_path or remote_control_path or remote_refs_dir:
@@ -701,6 +856,8 @@ def _start_dispatch_worker(job_id: str) -> None:
                 "ended_at": int(time.time() * 1000),
             })
             event_bus.publish("toast", {"message": f"训练调度失败：{exc}"})
+            if server_id_for_queue:
+                _schedule_queue_drain(server_id_for_queue, delay=2.0)
         finally:
             with _DISPATCH_LOCK:
                 if _ACTIVE_STOP_EVENTS.get(job_id) is stop_ev:

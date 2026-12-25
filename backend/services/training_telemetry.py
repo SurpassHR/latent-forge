@@ -9,6 +9,7 @@ Extracted from ``training_service.py`` without behavior changes.
 import contextvars
 import json
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -38,6 +39,7 @@ from .training_common import (
     _TRAIN_LOG_RE,
     _MAX_LOG_LINES,
     _MAX_LOSS_POINTS,
+    _SAFE_SSH_HOST_RE,
     _compact_loss_history,
     _parse_eta_seconds,
     _parse_speed_it_per_sec,
@@ -224,7 +226,181 @@ def _record_job_telemetry(job_id: str, run: dict[str, Any], metrics: dict[str, A
         _persist_job_log_state(job_id, st)
 
 
-def _normalize_system_stats(raw: Any) -> dict[str, Any] | None:
+_SSH_SENSOR_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+_SSH_SENSOR_TTL = 5.0
+
+
+def _safe_float(val: Any) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if num != num:  # NaN
+        return 0.0
+    return max(0.0, round(num, 1))
+
+
+def _pick_float(raw: dict[str, Any], *keys: str) -> float:
+    for key in keys:
+        if key in raw and raw.get(key) not in (None, ""):
+            return _safe_float(raw.get(key))
+    return 0.0
+
+
+def _pick_cpu_temp(temps: Any) -> float:
+    if not isinstance(temps, dict):
+        return 0.0
+    preferred_keys = (
+        "coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal",
+        "soc_thermal", "acpitz",
+    )
+    for key in preferred_keys:
+        entries = temps.get(key)
+        if not isinstance(entries, list) or not entries:
+            continue
+        parsed: list[tuple[str, float]] = []
+        for item in entries:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                label = str(item[0] or "").lower()
+                val = _safe_float(item[1])
+                if val > 0:
+                    parsed.append((label, val))
+        if not parsed:
+            continue
+        for label, val in parsed:
+            if any(tag in label for tag in ("package", "tctl", "tdie", "tccd")):
+                return val
+        return max(val for _, val in parsed)
+    return 0.0
+
+
+def _pick_fan_rpm(fans: Any) -> float:
+    if not isinstance(fans, dict):
+        return 0.0
+    vals: list[float] = []
+    for entries in fans.values():
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                val = _safe_float(item[1])
+                if val > 0:
+                    vals.append(val)
+    return max(vals) if vals else 0.0
+
+
+def _fetch_ssh_sensor_metrics(host: str) -> dict[str, float]:
+    now = time.monotonic()
+    with _DISPATCH_LOCK:
+        cached = _SSH_SENSOR_CACHE.get(host)
+    if cached and now - cached[0] < _SSH_SENSOR_TTL:
+        return dict(cached[1])
+    remote = r"""
+nvidia-smi --query-gpu=temperature.gpu,fan.speed,utilization.gpu,power.draw,power.limit --format=csv,noheader,nounits 2>/dev/null | head -n 1
+python3 - <<'PY'
+import json
+try:
+    import psutil
+    temps = {
+        k: [[str(e.label or ""), e.current] for e in v if getattr(e, "current", None) is not None]
+        for k, v in (psutil.sensors_temperatures() or {}).items()
+    }
+    fans = {
+        k: [[str(e.label or ""), e.current] for e in v if getattr(e, "current", None)]
+        for k, v in (psutil.sensors_fans() or {}).items()
+    }
+    print("SENSORS_JSON=" + json.dumps({"temps": temps, "fans": fans}))
+except Exception:
+    print("SENSORS_JSON={}")
+PY
+"""
+    metrics: dict[str, float] = {}
+    try:
+        proc = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
+                "-o", "StrictHostKeyChecking=accept-new", host, remote,
+            ],
+            capture_output=True, text=True, timeout=7, stdin=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0:
+            gpu_line = ""
+            sensors: dict[str, Any] = {}
+            for raw_line in (proc.stdout or "").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line.startswith("SENSORS_JSON="):
+                    try:
+                        loaded = json.loads(line[len("SENSORS_JSON="):])
+                        if isinstance(loaded, dict):
+                            sensors = loaded
+                    except (TypeError, ValueError):
+                        pass
+                elif not gpu_line:
+                    gpu_line = line
+            if gpu_line:
+                parts = [part.strip() for part in gpu_line.split(",")]
+                if len(parts) >= 5:
+                    metrics["gpu_temp"] = _safe_float(parts[0])
+                    metrics["gpu_fan"] = _safe_float(parts[1])
+                    metrics["gpu_util"] = _safe_float(parts[2])
+                    metrics["gpu_power"] = _safe_float(parts[3])
+                    metrics["gpu_power_limit"] = _safe_float(parts[4])
+            cpu_temp = _pick_cpu_temp(sensors.get("temps"))
+            if cpu_temp > 0:
+                metrics["cpu_temp"] = cpu_temp
+            fan_rpm = _pick_fan_rpm(sensors.get("fans"))
+            if fan_rpm > 0:
+                metrics["fan_rpm"] = fan_rpm
+    except (OSError, subprocess.SubprocessError):
+        metrics = {}
+    with _DISPATCH_LOCK:
+        _SSH_SENSOR_CACHE[host] = (time.monotonic(), dict(metrics))
+    return metrics
+
+
+def _ssh_sensor_host_for_job(job_id: str) -> str:
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT server_id FROM training_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+        if not row or not row["server_id"]:
+            return ""
+        with get_server_conn() as sconn:
+            srv = sconn.execute(
+                "SELECT name, kind, url, config_json FROM servers WHERE id = ?",
+                (row["server_id"],),
+            ).fetchone()
+        if not srv or str(srv["kind"] or "").lower() != "fizgig":
+            return ""
+        try:
+            cfg = json.loads(srv["config_json"] or "{}")
+        except (TypeError, ValueError):
+            cfg = {}
+        if not isinstance(cfg, dict):
+            return ""
+        launcher_mode = str(cfg.get("launcher_mode") or "").lower()
+        if launcher_mode != "ssh":
+            return ""
+        if ".modal.run" in str(srv["url"] or "").lower():
+            return ""
+        launcher = cfg.get("launcher") if isinstance(cfg.get("launcher"), dict) else {}
+        host = str(launcher.get("host") or "").strip() or str(srv["name"] or "").strip()
+        if not host or host.startswith("-") or not _SAFE_SSH_HOST_RE.match(host):
+            return ""
+        return host
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _ssh_sensor_metrics_for_job(job_id: str) -> dict[str, float]:
+    host = _ssh_sensor_host_for_job(job_id)
+    return _fetch_ssh_sensor_metrics(host) if host else {}
+
+
+def _normalize_system_stats(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return None
     vram = raw.get("vram") if isinstance(raw.get("vram"), (list, tuple)) else []
@@ -258,6 +434,13 @@ def _normalize_system_stats(raw: Any) -> dict[str, Any] | None:
         "diskUsed": disk_used,
         "diskTotal": disk_total,
         "diskFree": disk_free,
+        "gpuTemp": _pick_float(raw, "gpu_temp", "gpuTemp", "temp"),
+        "cpuTemp": _pick_float(raw, "cpu_temp", "cpuTemp"),
+        "gpuFan": _pick_float(raw, "gpu_fan", "gpuFan", "fan"),
+        "fanRpm": _pick_float(raw, "fan_rpm", "fanRpm", "fan_speed"),
+        "gpuUtil": _pick_float(raw, "gpu_util", "gpuUtil", "util"),
+        "gpuPower": _pick_float(raw, "gpu_power", "gpuPower", "power"),
+        "gpuPowerLimit": _pick_float(raw, "gpu_power_limit", "gpuPowerLimit", "power_limit"),
         "updatedAt": int(time.time() * 1000),
     }
 
@@ -431,9 +614,50 @@ def _fetch_and_store_system_stats(job_id: str, client: Any) -> dict[str, Any] | 
     if not callable(stats_fn):
         return None
     try:
-        norm = _normalize_system_stats(stats_fn())
+        raw = stats_fn()
     except FizgigError:
         return None
+    if not isinstance(raw, dict):
+        return None
+    enriched = dict(raw)
+    ssh_metrics = _ssh_sensor_metrics_for_job(job_id)
+    for key, val in ssh_metrics.items():
+        if val and not enriched.get(key):
+            enriched[key] = val
+    if not any(
+        enriched.get(key)
+        for key in ("gpu_temp", "gpuTemp", "temp", "gpu_util", "gpuUtil", "util")
+    ):
+        json_fn = getattr(client, "json", None)
+        if callable(json_fn):
+            try:
+                prefs = json_fn("GET", "/api/prefs")
+                gpus = prefs.get("gpus") if isinstance(prefs, dict) else None
+                if isinstance(gpus, list) and gpus:
+                    want = str(prefs.get("cuda_device") or "").strip()
+                    gpu = next(
+                        (
+                            item for item in gpus
+                            if isinstance(item, dict)
+                            and want
+                            and (str(item.get("uuid") or "") == want or str(item.get("index") or "") == want)
+                        ),
+                        None,
+                    ) or next((item for item in gpus if isinstance(item, dict)), None)
+                    if gpu:
+                        for key, src in (
+                            ("gpu_temp", "temp"),
+                            ("gpu_fan", "fan"),
+                            ("gpu_util", "util"),
+                            ("gpu_power", "power"),
+                            ("gpu_power_limit", "power_limit"),
+                        ):
+                            val = gpu.get(src)
+                            if val not in (None, "") and not enriched.get(key):
+                                enriched[key] = val
+            except Exception:  # noqa: BLE001
+                pass
+    norm = _normalize_system_stats(enriched)
     if not norm:
         return None
     st = _ensure_job_log_state(job_id)

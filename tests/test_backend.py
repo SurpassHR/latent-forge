@@ -3468,6 +3468,13 @@ def test_training_system_stats_normalize_persist_and_serialize(
         "ram_peak": 24189505536,
         "device_name": "NVIDIA L4",
         "disk": {"used": 0, "total": 409600000000, "free": 409600000000},
+        "gpu_temp": 61.4,
+        "cpu_temp": 72.2,
+        "gpu_fan": 45,
+        "fan_rpm": 1200,
+        "gpu_util": 98,
+        "gpu_power": 180.5,
+        "gpu_power_limit": 220,
     }
     norm = training_service._normalize_system_stats(raw)
     assert norm is not None
@@ -3476,6 +3483,13 @@ def test_training_system_stats_normalize_persist_and_serialize(
     assert norm["vramTotal"] == 24152899584
     assert norm["vramPeak"] == 16601251840
     assert norm["diskFree"] == 409600000000
+    assert norm["gpuTemp"] == 61.4
+    assert norm["cpuTemp"] == 72.2
+    assert norm["gpuFan"] == 45.0
+    assert norm["fanRpm"] == 1200.0
+    assert norm["gpuUtil"] == 98.0
+    assert norm["gpuPower"] == 180.5
+    assert norm["gpuPowerLimit"] == 220.0
 
     with training_service.get_conn() as conn:
         conn.execute(
@@ -3510,6 +3524,45 @@ def test_training_system_stats_normalize_persist_and_serialize(
 
     logs = client.get("/api/training/jobs/tq_stats_1/logs?since=0&refresh=false").json()
     assert logs["telemetry"]["systemStats"]["vramPeak"] == 16601251840
+
+
+def test_training_system_stats_enriches_ssh_sensors(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services import training_service
+
+    class StatsClient:
+        def stats(self):
+            return {
+                "vram": [1, 2],
+                "ram": [3, 4],
+                "device_name": "RTX 4070 SUPER",
+                "disk": {"used": 1, "total": 2, "free": 1},
+            }
+
+    monkeypatch.setattr(
+        training_service,
+        "_ssh_sensor_metrics_for_job",
+        lambda job_id: {
+            "gpu_temp": 65.0,
+            "gpu_fan": 57.0,
+            "gpu_util": 100.0,
+            "gpu_power": 201.5,
+            "gpu_power_limit": 220.0,
+            "cpu_temp": 94.0,
+        },
+    )
+    training_service._reset_job_log_state("tq_sensor_stats")
+    norm = training_service._fetch_and_store_system_stats(
+        "tq_sensor_stats", StatsClient()
+    )
+    assert norm is not None
+    assert norm["gpuTemp"] == 65.0
+    assert norm["cpuTemp"] == 94.0
+    assert norm["gpuFan"] == 57.0
+    assert norm["gpuUtil"] == 100.0
+    assert norm["gpuPower"] == 201.5
+    assert norm["gpuPowerLimit"] == 220.0
 
 
 def test_cross_machine_continue_requires_hf_state_and_restores(

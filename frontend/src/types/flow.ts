@@ -1114,6 +1114,13 @@ export interface TrainingSystemStats {
   diskUsed: number;
   diskTotal: number;
   diskFree: number;
+  gpuTemp?: number;
+  cpuTemp?: number;
+  gpuFan?: number;
+  fanRpm?: number;
+  gpuUtil?: number;
+  gpuPower?: number;
+  gpuPowerLimit?: number;
   updatedAt: number;
 }
 

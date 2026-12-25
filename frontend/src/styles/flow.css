@@ -5898,6 +5898,40 @@ button:disabled {
   pointer-events: none;
 }
 
+.train-resource-sensors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.train-resource-sensor {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.52);
+  white-space: nowrap;
+}
+
+.train-resource-sensor strong {
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.9);
+  font-variant-numeric: tabular-nums;
+}
+
+.train-resource-sensor.is-warm strong {
+  color: #fdd663;
+}
+
+.train-resource-sensor.is-hot strong {
+  color: #f28b82;
+}
+
 /* =========================================================
    Dynamic Merged Datasets (T2I / I2I Linked Sources)
    ========================================================= */

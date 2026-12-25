@@ -104,6 +104,49 @@ export const ResourceStatsBar: React.FC<{
   const diskPct =
     stats.diskTotal > 0 ? Math.min(100, Math.max(0, (stats.diskUsed / stats.diskTotal) * 100)) : 0;
 
+  const sensorItems: Array<{ label: string; value: string; hot?: boolean; warm?: boolean }> = [];
+  const gpuTemp = stats.gpuTemp || 0;
+  const cpuTemp = stats.cpuTemp || 0;
+  const gpuFan = stats.gpuFan || 0;
+  const fanRpm = stats.fanRpm || 0;
+  const gpuUtil = stats.gpuUtil || 0;
+  const gpuPower = stats.gpuPower || 0;
+  const gpuPowerLimit = stats.gpuPowerLimit || 0;
+  if (gpuTemp > 0) {
+    sensorItems.push({
+      label: 'GPU 温度',
+      value: `${Math.round(gpuTemp)}°C`,
+      hot: gpuTemp >= 85,
+      warm: gpuTemp >= 75,
+    });
+  }
+  if (cpuTemp > 0) {
+    sensorItems.push({
+      label: 'CPU 温度',
+      value: `${Math.round(cpuTemp)}°C`,
+      hot: cpuTemp >= 90,
+      warm: cpuTemp >= 80,
+    });
+  }
+  if (gpuFan > 0) {
+    sensorItems.push({ label: 'GPU 风扇', value: `${Math.round(gpuFan)}%` });
+  }
+  if (fanRpm > 0) {
+    sensorItems.push({ label: '系统风扇', value: `${Math.round(fanRpm)} RPM` });
+  }
+  if (gpuUtil > 0) {
+    sensorItems.push({ label: 'GPU 负载', value: `${Math.round(gpuUtil)}%` });
+  }
+  if (gpuPower > 0) {
+    sensorItems.push({
+      label: 'GPU 功耗',
+      value:
+        gpuPowerLimit > 0
+          ? `${Math.round(gpuPower)} / ${Math.round(gpuPowerLimit)} W`
+          : `${Math.round(gpuPower)} W`,
+    });
+  }
+
   const timeLabel = stats.updatedAt ? fmtTs(stats.updatedAt).slice(6) : '';
 
   return (
@@ -196,6 +239,19 @@ export const ResourceStatsBar: React.FC<{
           </div>
         )}
       </div>
+      {sensorItems.length > 0 && (
+        <div className="train-resource-sensors">
+          {sensorItems.map((item) => (
+            <span
+              key={item.label}
+              className={`train-resource-sensor${item.hot ? ' is-hot' : item.warm ? ' is-warm' : ''}`}
+            >
+              <span>{item.label}</span>
+              <strong>{item.value}</strong>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

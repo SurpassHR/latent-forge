@@ -49,6 +49,22 @@ from .training_common import (
 
 
 
+def _reset_job_log_stream_cursor(job_id: str) -> None:
+    """Rewind only the Fizgig stream cursor; keep existing logs and loss curve.
+
+    Fizgig restarts its console line numbering on Continue/Resume, so the next
+    pull must start at 0.  The previous run's console buffer, loss history and
+    checkpoints belong to the same job and stay visible.
+    """
+    st = _ensure_job_log_state(job_id)
+    with _DISPATCH_LOCK:
+        st["cursor"] = 0
+        st["next"] = 0
+        st["resumePending"] = True
+        st["updatedAt"] = int(time.time() * 1000)
+    _persist_job_log_state(job_id, st)
+
+
 def _reset_job_log_state(job_id: str) -> None:
     empty: dict[str, Any] = {
         "cursor": 0,
@@ -67,6 +83,7 @@ def _reset_job_log_state(job_id: str) -> None:
         "percent": 0.0,
         "lastEpoch": 0,
         "systemStats": None,
+        "resumePending": False,
         "updatedAt": int(time.time() * 1000),
     }
     with _DISPATCH_LOCK:
@@ -273,17 +290,47 @@ def _pull_job_logs_incremental_ex(
     # arrives. Drop everything before the newest header so a new job never
     # inherits the old run's steps or [save] lines (which previously made the
     # old LoRA's checkpoints get auto-uploaded under the new run's HF prefix).
+    # A Continue/Resume restarts line numbering but belongs to the same job:
+    # keep its prior console + loss curve and append with non-colliding lines.
     last_header_idx = -1
+    last_clear_idx = -1
+    continue_note_idx = -1
     for idx, item in enumerate(raw_lines):
         if not isinstance(item, dict):
             continue
         raw_text = item.get("text")
-        if isinstance(raw_text, str) and raw_text.strip().startswith("=== Fizgig run,"):
+        if not isinstance(raw_text, str):
+            continue
+        text_s = raw_text.strip()
+        if "\x00clear" in raw_text:
+            last_clear_idx = idx
+        if text_s.startswith("=== Fizgig run,"):
             last_header_idx = idx
+    with _DISPATCH_LOCK:
+        resume_pending = bool(st.get("resumePending"))
+    scan_start = last_clear_idx + 1
+    scan_end = last_header_idx if last_header_idx >= 0 else len(raw_lines)
+    for idx in range(scan_start, scan_end):
+        item = raw_lines[idx]
+        if not isinstance(item, dict):
+            continue
+        text_s = str(item.get("text") or "").strip()
+        if text_s.startswith("=== Continuing ") or text_s.startswith("=== Resuming "):
+            continue_note_idx = idx
+    is_resume_stream = continue_note_idx >= 0
+    if resume_pending and not is_resume_stream:
+        # Continue was requested but Fizgig has not written the fresh stream yet;
+        # keep the rewind pending instead of re-appending the old buffer.
+        return "", []
     if last_header_idx >= 0:
         raw_lines = raw_lines[last_header_idx:]
+    elif is_resume_stream:
+        raw_lines = raw_lines[scan_start:]
     with _DISPATCH_LOCK:
-        if last_header_idx >= 0:
+        if resume_pending and is_resume_stream:
+            st["resumePending"] = False
+            changed = True
+        if last_header_idx >= 0 and not is_resume_stream:
             st["lines"] = []
             st["savedCheckpoints"] = []
             st["lossHistory"] = []
@@ -296,28 +343,28 @@ def _pull_job_logs_incremental_ex(
             st["logTotalSteps"] = 0
             st["percent"] = 0.0
         buf: list[dict[str, Any]] = st["lines"]
-        seen = {int(item.get("line") or 0) for item in buf}
+        max_line = max((int(item.get("line") or 0) for item in buf), default=0)
         for item in raw_lines:
             if not isinstance(item, dict):
-                continue
-            ln = int(item.get("line") or 0)
-            if ln > 0 and ln in seen:
                 continue
             raw_text = item.get("text")
             text = raw_text if isinstance(raw_text, str) else str(raw_text)
             if "\x00clear" in text:
-                if ln > 0:
-                    seen.add(ln)
                 continue
             text = text.rstrip("\r\n")
             if text.startswith("\n"):
                 text = text.lstrip("\r\n")
-            _parse_loss_from_log_line(st, text)
+            if not (is_resume_stream and text.strip().startswith("=== Fizgig run,")):
+                _parse_loss_from_log_line(st, text)
+            raw_ln = int(item.get("line") or 0)
+            if raw_ln > max_line:
+                ln = raw_ln
+            else:
+                ln = max_line + 1
+            max_line = max(max_line, ln)
             entry = {"line": ln, "text": text}
             buf.append(entry)
             new_lines.append(entry)
-            if ln > 0:
-                seen.add(ln)
             changed = True
         if len(buf) > _MAX_LOG_LINES:
             del buf[:-_MAX_LOG_LINES]
@@ -457,8 +504,9 @@ def _publish_log_update(
     _apply_log_derived_job_patch(job_id)
     st = _ensure_job_log_state(job_id)
     with _DISPATCH_LOCK:
-        next_cursor = int(st.get("next") or 0)
-        total_buffered = len(st.get("lines") or [])
+        lines_buf = list(st.get("lines") or [])
+        next_cursor = max((int(item.get("line") or 0) for item in lines_buf), default=0)
+        total_buffered = len(lines_buf)
     event_bus.publish(
         "training.log_updated",
         {

@@ -654,6 +654,7 @@ def test_studio_tools_appear_when_the_api_answers(studio_server):
         "studio_train_save_template",
         "studio_train_enqueue",
         "studio_train_continue",
+        "studio_train_resume",
         "studio_train_control",
         "studio_import_scan",
         "studio_import_execute",
@@ -1325,6 +1326,10 @@ def test_studio_training_queue_flow(studio_server, tmp_path):
         "action": "stop",
     })
     assert stopped["phase"] == "stopped"
+
+    resumed = studio_server.call_ok("studio_train_resume", {"job_id": job["id"]})
+    assert resumed["phase"] == "training"
+    assert resumed["epochs"] == 10
 
     retried = studio_server.call_ok("studio_train_control", {
         "job_id": job["id"],

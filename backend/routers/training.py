@@ -150,6 +150,16 @@ def continue_job(job_id: str, body: TrainingContinueIn) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/jobs/{job_id}/resume")
+def resume_job(job_id: str) -> dict:
+    try:
+        return _run_job_action(job_id, training_service.resume_job)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/jobs/{job_id}/stop")
 def stop_job(job_id: str) -> dict:
     try:

@@ -690,6 +690,10 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(serverId ? { extraEpochs, serverId } : { extraEpochs }),
     }),
+  resumeTrainingJob: (jobId: string) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/resume`, {
+      method: 'POST',
+    }),
   stopTrainingJob: (jobId: string) =>
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/stop`, {
       method: 'POST',

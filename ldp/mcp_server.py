@@ -111,7 +111,7 @@ INSTRUCTIONS = (
     "   - 服务节点与训练队列：studio_servers_list / studio_server_create / studio_server_update / "
     "studio_server_test / studio_server_select 管理 Fizgig / Modal / ComfyUI / Caption 节点；"
     "唤醒离线 Modal GPU 节点会产生按分钟计费，必须经用户明确同意后在 studio_server_power 传 confirm_spend=true。"
-    "studio_train_queue / studio_train_job / studio_train_enqueue / studio_train_continue / studio_train_control 管理训练队列；"
+    "studio_train_queue / studio_train_job / studio_train_enqueue / studio_train_continue / studio_train_resume / studio_train_control 管理训练队列；"
     "需要参考历史任务参数时先用 studio_train_job 读取，再用 studio_train_enqueue 的 template_job_id 复用；"
     "需要保存常用参数时用 studio_train_save_template 将任务存为训练模板；"
     "开始训练会占用 GPU 并产生费用，只有用户明确要求时才启动。\n"
@@ -2218,6 +2218,10 @@ def build_server(*, data: Path | None = None, studio: str | None = None,
             if int(extra_epochs) < 1:
                 raise ValueError("extra_epochs 必须 >= 1")
             return client.continue_training_job(job_id, int(extra_epochs))
+
+        @tool("继续完成已停止或中断的训练任务：从原训练机最新保存的 state 恢复到原定 epochs，不追加 epoch。")
+        def studio_train_resume(job_id: str) -> dict:
+            return client.resume_training_job(job_id)
 
         @tool("控制已有训练任务：action=stop（停止）| retry（重新入队）| delete（删除记录）。")
         def studio_train_control(job_id: str, action: str) -> dict:

@@ -525,7 +525,10 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
       if (payload.telemetry) setTelemetry(payload.telemetry);
       if (typeof payload.totalBuffered === 'number') setTotalBuffered(payload.totalBuffered);
       const incoming = payload.lines || [];
-      if (payload.reset) {
+      const streamReset =
+        payload.reset ||
+        (typeof payload.next === 'number' && payload.next < cursorRef.current);
+      if (streamReset) {
         setLines(incoming);
       } else if (incoming.length > 0) {
         setLines((prev) => {
@@ -539,7 +542,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
           return merged.length > 800 ? merged.slice(-800) : merged;
         });
       }
-      if (typeof payload.next === 'number' && (payload.reset || payload.next >= cursorRef.current)) {
+      if (typeof payload.next === 'number' && (streamReset || payload.next >= cursorRef.current)) {
         cursorRef.current = payload.next;
         setCursor(payload.next);
       }
@@ -554,16 +557,31 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
       if (refresh) setSyncing(true);
       try {
         const res = await apiClient.getTrainingJobLogs(jobId, sinceVal, refresh);
+        const streamReset = !reset && res.next < cursorRef.current;
         const hasNew =
-          reset || res.next > cursorRef.current || (res.lines && res.lines.length > 0);
+          reset ||
+          streamReset ||
+          res.next > cursorRef.current ||
+          (res.lines && res.lines.length > 0);
         if (hasNew) {
-          applyLogPayload({
-            lines: res.lines || [],
-            next: res.next,
-            totalBuffered: res.totalBuffered || 0,
-            telemetry: res.telemetry || null,
-            reset,
-          });
+          if (streamReset) {
+            const full = await apiClient.getTrainingJobLogs(jobId, 0, false);
+            applyLogPayload({
+              lines: full.lines || [],
+              next: full.next,
+              totalBuffered: full.totalBuffered || 0,
+              telemetry: full.telemetry || null,
+              reset: true,
+            });
+          } else {
+            applyLogPayload({
+              lines: res.lines || [],
+              next: res.next,
+              totalBuffered: res.totalBuffered || 0,
+              telemetry: res.telemetry || null,
+              reset,
+            });
+          }
         }
         setBlockedReason(res.blocked ? res.reason || '任务未在运行中，仅显示已缓存日志' : '');
         setFetchError(res.error || '');

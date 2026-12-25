@@ -40,7 +40,7 @@ from .training_common import (
     _resolve_fizgig_client,
 )
 from .training_dataset_zip import _pick_hf_resume_assets
-from .training_telemetry import _reset_job_log_state
+from .training_telemetry import _reset_job_log_state, _reset_job_log_stream_cursor
 from .training_workers import (
     _resolve_sample_config,
     _sanitize_training_overrides,
@@ -507,6 +507,7 @@ def continue_job(
             "toast",
             {"message": f"正在跨机续训 {job_id} → {next_server_name}（目标 {next_epochs} epochs）"},
         )
+        _reset_job_log_stream_cursor(job_id)
         if is_online:
             _start_cross_machine_continue_worker(
                 job_id,
@@ -519,8 +520,46 @@ def continue_job(
             )
     else:
         event_bus.publish("toast", {"message": f"已续训任务 {job_id} 至 {next_epochs} epochs"})
+        _reset_job_log_stream_cursor(job_id)
         if is_online:
             _start_continue_worker(job_id, target_epochs=next_epochs)
+    return serialized
+
+def resume_job(job_id: str) -> dict[str, Any]:
+    """Continue an interrupted job from its latest saved state to its original target epochs."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Training job not found: {job_id}")
+        phase = str(row["phase"] or "").strip().lower()
+        if phase in {"queued", "uploading", "training", "modal_starting", "completed"}:
+            raise ValueError("只有已停止、失败或暂停的任务可以继续完成")
+        target_epochs = int(row["epochs"] or 0)
+        if target_epochs < 1:
+            raise ValueError("任务缺少有效的目标 epoch 数")
+        srv = _pick_training_server(conn, str(row["server_id"] or ""))
+        is_online = bool(srv and str(srv["status"]) == "online" and _ENABLE_LIVE_DISPATCH)
+        now_ms = int(time.time() * 1000)
+        conn.execute(
+            """
+            UPDATE training_jobs
+            SET phase = 'training', error = '', ended_at = NULL, eta_sec = 0,
+                started_at = COALESCE(started_at, ?)
+            WHERE id = ?
+            """,
+            (now_ms, job_id),
+        )
+        upd = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
+        names = fetch_collection_names(conn)
+    serialized = serialize_training_job(upd, collection_names=names)
+    event_bus.publish("training.updated", {"job": serialized})
+    event_bus.publish(
+        "toast",
+        {"message": f"正在从最新 state 继续完成 {job_id}（原定 {target_epochs} epochs）"},
+    )
+    _reset_job_log_stream_cursor(job_id)
+    if is_online:
+        _start_continue_worker(job_id, target_epochs=target_epochs)
     return serialized
 
 def stop_job(job_id: str) -> dict[str, Any]:

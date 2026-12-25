@@ -568,6 +568,9 @@ class StudioClient:
             json_body={"extraEpochs": int(extra_epochs)},
         )
 
+    def resume_training_job(self, job_id: str) -> dict[str, Any]:
+        return self.request("POST", f"/api/training/jobs/{job_id}/resume")
+
     def stop_training_job(self, job_id: str) -> dict[str, Any]:
         return self.request("POST", f"/api/training/jobs/{job_id}/stop")
 

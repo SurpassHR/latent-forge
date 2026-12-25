@@ -47,6 +47,7 @@ interface TrainingQueueViewProps {
     targetLora?: string
   ) => Promise<void>;
   onContinue: (jobId: string, extraEpochs: number, serverId?: string) => void;
+  onResume: (jobId: string) => void;
   onStop: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onDelete: (jobId: string) => void;
@@ -67,6 +68,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
   onDeleteRemoteRun,
   onUploadToHf,
   onContinue,
+  onResume,
   onStop,
   onRetry,
   onDelete,
@@ -548,6 +550,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                         setSelectedLoraFileByJob={setSelectedLoraFileByJob}
                         nowMs={nowMs}
                         onContinue={onContinue}
+                        onResume={onResume}
                         onUploadToHf={onUploadToHf}
                         onStop={onStop}
                         onRetry={onRetry}

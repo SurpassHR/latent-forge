@@ -3145,6 +3145,18 @@ export function useFlowStore() {
     [showToast]
   );
 
+  const resumeTrainingJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const upd = await apiClient.resumeTrainingJob(jobId);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+      } catch (err) {
+        showToast(`继续完成失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
   const stopTrainingJob = useCallback(
     async (jobId: string) => {
       try {
@@ -3677,6 +3689,7 @@ export function useFlowStore() {
     uploadTrainingJobToHf,
     enqueueTrainingJob,
     continueTrainingJob,
+    resumeTrainingJob,
     stopTrainingJob,
     retryTrainingJob,
     deleteTrainingJob,

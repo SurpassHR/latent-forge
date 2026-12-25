@@ -174,6 +174,7 @@ def get_job_logs(
     with _DISPATCH_LOCK:
         all_lines = list(st["lines"])
         cur_next = int(st.get("next") or 0)
+        display_next = max((int(item.get("line") or 0) for item in all_lines), default=0)
 
     out_lines = [item for item in all_lines if int(item.get("line") or 0) > req_since] if req_since > 0 else all_lines
     return {
@@ -184,7 +185,7 @@ def get_job_logs(
         "reason": "" if is_running else "任务未在运行中，仅显示已缓存日志",
         "error": fetch_error,
         "lines": out_lines,
-        "next": cur_next,
+        "next": display_next or cur_next,
         "totalBuffered": len(all_lines),
         "telemetry": telemetry,
     }

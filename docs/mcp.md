@@ -261,6 +261,7 @@ env = { LDP_STUDIO_URL = "http://127.0.0.1:8000" }
 | `studio_train_save_template` | 将当前/指定训练任务的完整参数保存为全局训练模板（`job_id` 留空取队列最新任务，也支持 `dataset_name`） |
 | `studio_train_enqueue` | 打包集合（自动校验 T2I/I2I）并推入训练队列；支持完整训练参数、`template_job_id` 复用历史任务参数、`sample_enabled=false` 强制关闭采样 |
 | `studio_train_continue` | 为已有训练任务追加 `extra_epochs` 继续训练 |
+| `studio_train_resume` | 从原训练机最新保存的 state 继续完成中断任务到原定 `epochs`，不追加轮数 |
 | `studio_train_control` | 控制队列任务：`action="stop"`（停止）/ `"retry"`（重新入队）/ `"delete"`（删除） |
 `dataset_type="t2i_val"` 已移除：创建、更新和按该类型过滤都会被拒绝；未过滤的
 `studio_list_collections` 仍会返回旧记录，但训练流程不会把它当作 T2I 验证集。

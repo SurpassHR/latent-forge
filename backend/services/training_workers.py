@@ -77,6 +77,7 @@ from .training_telemetry import (
     _pull_job_logs_incremental_ex,
     _record_job_telemetry,
     _reset_job_log_state,
+    _sync_job_loss_from_fizgig,
 )
 from .training_dataset_zip import (
     _build_fizgig_dataset_zips,
@@ -107,6 +108,8 @@ def _poll_fizgig_run(
     last_values: dict[str, Any] = {}
     last_heavy_at = 0.0
     last_heavy_epoch: int | None = None
+    last_loss_sync_at = 0.0
+    last_loss_sync_epoch: int | None = None
     while not stop_ev.is_set():
         try:
             run = client.run()
@@ -142,20 +145,37 @@ def _poll_fizgig_run(
         new_log_lines: list[dict[str, Any]] = []
         if state not in {"idle"}:
             _log_err, new_log_lines = _pull_job_logs_incremental_ex(job_id, client, wait=0.35)
-            if new_log_lines:
-                norm_stats = _fetch_and_store_system_stats(job_id, client)
-                if norm_stats:
-                    dev_name = str(norm_stats.get("deviceName") or "").strip()
-                    if dev_name:
-                        patch["gpu"] = dev_name
-                        try:
-                            with get_server_conn() as sconn:
-                                sconn.execute(
-                                    "UPDATE servers SET gpu = ? WHERE id = ? AND kind = 'fizgig' AND (gpu IS NULL OR gpu = '' OR gpu != ?)",
-                                    (dev_name, server_id, dev_name),
-                                )
-                        except Exception:  # noqa: BLE001
-                            pass
+            loss_changed = False
+            if (
+                last_loss_sync_at == 0.0
+                or epoch_now != last_loss_sync_epoch
+                or now_mono - last_loss_sync_at >= 30.0
+            ):
+                rid_sync = str(run.get("history_id") or log_st.get("runId") or "").strip()
+                if rid_sync:
+                    loss_changed = _sync_job_loss_from_fizgig(
+                        job_id,
+                        client,
+                        run_id=rid_sync,
+                        is_running=state not in {"completed", "done", "finished", "idle"},
+                    )
+                    last_loss_sync_at = now_mono
+                    last_loss_sync_epoch = epoch_now
+            if new_log_lines or loss_changed:
+                if new_log_lines:
+                    norm_stats = _fetch_and_store_system_stats(job_id, client)
+                    if norm_stats:
+                        dev_name = str(norm_stats.get("deviceName") or "").strip()
+                        if dev_name:
+                            patch["gpu"] = dev_name
+                            try:
+                                with get_server_conn() as sconn:
+                                    sconn.execute(
+                                        "UPDATE servers SET gpu = ? WHERE id = ? AND kind = 'fizgig' AND (gpu IS NULL OR gpu = '' OR gpu != ?)",
+                                        (dev_name, server_id, dev_name),
+                                    )
+                            except Exception:  # noqa: BLE001
+                                pass
                 # One refresh moment for training metrics + loss curve + logs.
                 _publish_log_update(job_id, new_log_lines)
 

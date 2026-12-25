@@ -656,6 +656,7 @@ def _persist_job_log_state(job_id: str, st: dict[str, Any]) -> None:
         "savedCheckpoints": list(st.get("savedCheckpoints") or []),
         "lastEpoch": int(st.get("lastEpoch") or 0),
         "systemStats": st.get("systemStats"),
+        "resumePending": bool(st.get("resumePending")),
         "updatedAt": int(st.get("updatedAt") or 0),
     }
     try:
@@ -718,6 +719,7 @@ def _ensure_job_log_state(job_id: str) -> dict[str, Any]:
                 if isinstance(persisted.get("systemStats"), dict)
                 else None
             ),
+            "resumePending": bool(persisted.get("resumePending")),
             "updatedAt": int(persisted.get("updatedAt") or 0),
         }
         lines_buf = st.get("lines") or []

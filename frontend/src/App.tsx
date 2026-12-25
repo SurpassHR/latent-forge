@@ -1082,6 +1082,7 @@ export function App() {
               onDeleteRemoteRun={store.deleteRemoteTrainingRun}
               onUploadToHf={store.uploadTrainingJobToHf}
               onContinue={store.continueTrainingJob}
+              onResume={store.resumeTrainingJob}
               onStop={store.stopTrainingJob}
               onRetry={store.retryTrainingJob}
               onDelete={store.deleteTrainingJob}

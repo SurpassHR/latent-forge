@@ -201,6 +201,10 @@ def test_collections_from_selection_export_zip_and_training(client: TestClient):
 
     assert client.post(f"/api/training/jobs/{jid}/continue", json={"extraEpochs": 5}).json()["epochs"] == 25
     assert client.post(f"/api/training/jobs/{jid}/stop").json()["phase"] == "stopped"
+    resumed = client.post(f"/api/training/jobs/{jid}/resume")
+    assert resumed.status_code == 200
+    assert resumed.json()["phase"] == "training"
+    assert resumed.json()["epochs"] == 25
     assert client.post(f"/api/training/jobs/{jid}/retry").json()["phase"] == "training"
     assert client.delete(f"/api/training/jobs/{jid}").json()["deleted"] == jid
 
@@ -5384,6 +5388,56 @@ def test_incremental_log_pull_drops_stale_previous_run_lines(
     assert texts[0].startswith("=== Fizgig run,")
     assert all("old-000001" not in t for t in texts)
     assert st["savedCheckpoints"] == ["/content/fizgig/output_loras/new-000001.safetensors"]
+
+
+def test_resume_log_pull_preserves_old_lines_and_loss_curve(
+    client: TestClient,
+) -> None:
+    """Continue/Resume restarts Fizgig line numbers but keeps the job's history."""
+    from backend.services import training_service
+
+    class BeforeClient:
+        def log_lines(self, since: int = 0, wait: float = 1.0):
+            return {
+                "lines": [
+                    {"line": 1, "text": "\x00clear\n"},
+                    {"line": 2, "text": "=== Fizgig run, 2026-12-21 23:00:00 ===\n"},
+                    {"line": 3, "text": "[save] /output/old-000001.safetensors\n"},
+                    {"line": 4, "text": "steps: 10%| 10/100 [00:10<01:30, 1.0s/it, avr_loss=0.5]"},
+                ],
+                "next": 4,
+            }
+
+    class AfterResumeClient:
+        def log_lines(self, since: int = 0, wait: float = 1.0):
+            return {
+                "lines": [
+                    {"line": 1, "text": "\x00clear\n"},
+                    {"line": 2, "text": "=== Continuing demo_v1 from demo_v1-000001-state: to 12 epochs ===\n"},
+                    {"line": 3, "text": "=== Fizgig run, 2026-12-21 23:10:00 ===\n"},
+                    {"line": 4, "text": "steps: 50%| 50/100 [01:00<01:00, 1.2s/it, avr_loss=0.4]"},
+                ],
+                "next": 4,
+            }
+
+    training_service._reset_job_log_state("tq_resume_log")
+    training_service._pull_job_logs_incremental("tq_resume_log", BeforeClient(), wait=0.1)
+    before = training_service._ensure_job_log_state("tq_resume_log")
+    assert [p["step"] for p in before["lossHistory"]] == [10]
+
+    training_service._reset_job_log_stream_cursor("tq_resume_log")
+    err = training_service._pull_job_logs_incremental("tq_resume_log", AfterResumeClient(), wait=0.1)
+    assert err == ""
+    st = training_service._ensure_job_log_state("tq_resume_log")
+    texts = [item["text"] for item in st["lines"]]
+    assert any("old-000001" in t for t in texts)
+    assert any("=== Continuing demo_v1" in t for t in texts) is False
+    assert any("50/100" in t for t in texts)
+    line_nums = [int(item["line"]) for item in st["lines"]]
+    assert len(line_nums) == len(set(line_nums))
+    assert line_nums == sorted(line_nums)
+    assert [(p["step"], p["loss"]) for p in st["lossHistory"]] == [(10, 0.5), (50, 0.4)]
+    assert st["savedCheckpoints"] == ["/output/old-000001.safetensors"]
 
 
 def test_paste_i2i_pairs_into_i2i_collection(client: TestClient) -> None:

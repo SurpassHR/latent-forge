@@ -24,6 +24,7 @@ export interface TrainingJobCardProps {
   setSelectedLoraFileByJob: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   nowMs: number;
   onContinue: (jobId: string, extraEpochs: number, serverId?: string) => void;
+  onResume: (jobId: string) => void;
   onUploadToHf: (
     jobId: string,
     executor?: 'auto' | 'modal-cpu' | 'fizgig-host',
@@ -52,6 +53,7 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
   setSelectedLoraFileByJob,
   nowMs,
   onContinue,
+  onResume,
   onUploadToHf,
   onStop,
   onRetry,
@@ -187,6 +189,20 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
           <MaterialIcon name="terminal" size={14} />
           <span>详情</span>
         </button>
+        {(job.phase === 'stopped' || job.phase === 'failed') &&
+          job.currentEpoch > 0 &&
+          job.currentEpoch < job.epochs && (
+            <button
+              type="button"
+              className="train-continue-btn"
+              title={`从最新保存的 state 继续完成原定 ${job.epochs} epochs（不增加训练轮数）`}
+              onClick={() => onResume(job.id)}
+            >
+              <MaterialIcon name="play_arrow" size={14} />
+              <span>继续完成</span>
+            </button>
+          )}
+
         {(job.phase === 'completed' || job.phase === 'stopped') && (() => {
           const origServerId =
             job.serverId ||

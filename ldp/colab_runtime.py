@@ -498,6 +498,80 @@ def build_stop_session_command(config: dict[str, Any], endpoint: str) -> list[st
     return [*_cli_prefix(config), "stop", "-s", target]
 
 
+ADOPT_SESSION_MARKER = "LATENT_FORGE_COLAB_ADOPT:"
+ADOPT_SESSION_SCRIPT = r"""
+import json, os, sys
+from colab_cli.auth import AuthProvider, get_credentials
+from colab_cli.client import Client, Prod
+from colab_cli.state import SessionState, StateStore, SettingsStore
+
+endpoint, name, auth_mode = sys.argv[1], sys.argv[2], sys.argv[3]
+provider = AuthProvider.ADC if auth_mode == "adc" else AuthProvider.OAUTH2
+try:
+    creds = get_credentials(
+        os.path.expanduser("~/.colab-cli-oauth-config.json"), provider=provider
+    )
+    client = Client(Prod(), creds, use_public_api=False, settings_store=SettingsStore())
+    assignment = next(
+        (a for a in client.list_assignments() if str(a.endpoint) == endpoint),
+        None,
+    )
+    if assignment is None:
+        print("LATENT_FORGE_COLAB_ADOPT:" + json.dumps({
+            "ok": False,
+            "error": f"找不到 Colab 会话：{endpoint}",
+        }, ensure_ascii=False))
+        raise SystemExit(2)
+    info = assignment.runtime_proxy_info
+    state = SessionState(
+        name=name,
+        token=info.token,
+        url=info.url,
+        endpoint=assignment.endpoint,
+        token_expires_at=info.expires_at(),
+        variant=getattr(assignment.variant, "name", str(assignment.variant)),
+        accelerator=getattr(assignment.accelerator, "value", str(assignment.accelerator)),
+        machine_shape=getattr(assignment.machine_shape, "name", str(assignment.machine_shape)),
+    )
+    StateStore().add(state)
+    print("LATENT_FORGE_COLAB_ADOPT:" + json.dumps({
+        "ok": True,
+        "name": name,
+        "endpoint": assignment.endpoint,
+        "accelerator": state.accelerator,
+    }, ensure_ascii=False))
+except SystemExit:
+    raise
+except Exception as exc:
+    print("LATENT_FORGE_COLAB_ADOPT:" + json.dumps({
+        "ok": False,
+        "error": str(exc),
+    }, ensure_ascii=False))
+    raise SystemExit(1)
+""".strip() + "\n"
+
+
+def _cli_python(cli_path: str) -> str:
+    """Resolve the Python interpreter behind the Colab CLI launcher script."""
+    path = Path(str(cli_path or "")).expanduser()
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            first = handle.readline().strip()
+        if first.startswith("#!"):
+            parts = shlex.split(first[2:].strip())
+            if parts and parts[0] != "/usr/bin/env":
+                candidate = Path(parts[0])
+                if candidate.is_file():
+                    return str(candidate)
+            elif parts and len(parts) >= 2:
+                found = shutil.which(parts[1])
+                if found:
+                    return found
+    except OSError:
+        pass
+    return str(path)
+
+
 def build_status_command(config: dict[str, Any]) -> list[str]:
     return [*_cli_prefix(config), "status", "-s", _session_name_or_raise(config)]
 
@@ -1846,8 +1920,67 @@ class ColabRuntime:
         if result.returncode != 0:
             detail = _clean_line(combined).strip()[-300:] or f"colab stop 退出码 {result.returncode}"
             raise ColabRuntimeError(detail)
-        self._append_log(f"已终止远端 Colab 会话：{target}")
+        self._log(f"已终止远端 Colab 会话：{target}", flush_state=True)
         return self.refresh_sessions()
+
+    def adopt_session(self, endpoint: str) -> dict[str, Any]:
+        """Adopt a server-side Colab assignment (e.g. requested in the web UI)
+        into the local CLI session store under the configured session name."""
+        config = self._config()
+        target = str(endpoint or "").strip()
+        if not target or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", target):
+            raise ColabRuntimeError("无效的 Colab 会话 ID")
+        name = _session_name_or_raise(config)
+        cli_path = resolve_cli(config)
+        if not cli_path:
+            raise ColabRuntimeError("未找到可执行的 Colab CLI（请安装 google-colab-cli 或填写 cli_path）")
+        python_bin = _cli_python(str(cli_path))
+        try:
+            proc = subprocess.run(
+                [
+                    python_bin,
+                    "-c",
+                    ADOPT_SESSION_SCRIPT,
+                    target,
+                    name,
+                    normalize_auth_mode(config.get("auth_mode")),
+                ],
+                stdin=subprocess.DEVNULL,
+                env=_colab_env(),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ColabRuntimeError(f"接管 Colab 会话失败：{exc}") from exc
+        combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
+        if looks_unauthenticated(combined):
+            raise ColabRuntimeError(build_auth_hint(config))
+        parsed: dict[str, Any] | None = None
+        for raw in (proc.stdout or "").splitlines():
+            line = raw.strip()
+            if line.startswith(ADOPT_SESSION_MARKER):
+                try:
+                    payload = json.loads(line[len(ADOPT_SESSION_MARKER):])
+                except ValueError:
+                    continue
+                if isinstance(payload, dict):
+                    parsed = payload
+        if proc.returncode != 0 or not parsed or not parsed.get("ok"):
+            detail = (
+                str((parsed or {}).get("error") or "")
+                or _clean_line(combined).strip()[-300:]
+                or f"接管 Colab 会话退出码 {proc.returncode}"
+            )
+            raise ColabRuntimeError(detail)
+        self._log(f"已接管 Colab 会话 {target} → 本地会话名 {name}", flush_state=True)
+        self.refresh_sessions()
+        return {
+            "ok": True,
+            "endpoint": target,
+            "name": name,
+            "accelerator": str(parsed.get("accelerator") or ""),
+        }
 
     # -- idle auto-stop -------------------------------------------------
     def ensure_monitor(self) -> None:

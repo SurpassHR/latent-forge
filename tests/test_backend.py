@@ -3704,6 +3704,56 @@ def test_pause_training_job_calls_fizgig_pause(client: TestClient, monkeypatch: 
     assert res2.status_code == 400
 
 
+def test_colab_session_adopt_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.services import colab_manager, training_service
+
+    adopted: list[tuple[str, str]] = []
+
+    class FakeRuntime:
+        def adopt_session(self, endpoint: str):
+            adopted.append(("adopt", endpoint))
+            return {"ok": True, "endpoint": endpoint, "name": "latent-forge"}
+
+    monkeypatch.setattr(
+        colab_manager,
+        "resolve_colab_config",
+        lambda srv, include_version=False: {"cli_resolved": "/fake/colab"},
+    )
+    monkeypatch.setattr(colab_manager, "is_running_or_starting", lambda server_id: False)
+    monkeypatch.setattr(colab_manager, "get_runtime", lambda server_id: FakeRuntime())
+    monkeypatch.setattr(
+        colab_manager,
+        "start_colab",
+        lambda server_id: {"id": server_id, "status": "starting"},
+    )
+    with training_service.get_server_conn() as sconn:
+        sconn.execute(
+            """
+            INSERT OR REPLACE INTO servers (
+                id, kind, name, url, status, active, latency_ms, gpu,
+                auto_stop_idle, token_set, config_json, created_at
+            ) VALUES (
+                'srv-colab-adopt', 'colab', 'colab', 'http://127.0.0.1:18082',
+                'offline', 0, NULL, 'L4 (24GB)', 1, 0, '{}', 1000
+            )
+            """
+        )
+    res = client.post(
+        "/api/servers/srv-colab-adopt/colab-sessions/adopt",
+        json={"endpoint": "gpu-l4-s-ass1a0-65on2rbqrhaz"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "starting"
+    assert body["runtime"]["adoptedEndpoint"] == "gpu-l4-s-ass1a0-65on2rbqrhaz"
+    assert adopted == [("adopt", "gpu-l4-s-ass1a0-65on2rbqrhaz")]
+
+    missing = client.post(
+        "/api/servers/srv-colab-adopt/colab-sessions/adopt", json={"endpoint": ""}
+    )
+    assert missing.status_code == 400
+
+
 def test_training_system_stats_enriches_ssh_sensors(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

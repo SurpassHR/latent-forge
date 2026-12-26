@@ -564,6 +564,11 @@ export const apiClient = {
     req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/colab-sessions/refresh`, {
       method: 'POST',
     }),
+  adoptColabSession: (id: string, endpoint: string) =>
+    req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/colab-sessions/adopt`, {
+      method: 'POST',
+      body: JSON.stringify({ endpoint }),
+    }),
   stopColabSession: (id: string, endpoint: string) =>
     req<ServerInstance>(`/api/servers/${encodeURIComponent(id)}/colab-sessions/stop`, {
       method: 'POST',

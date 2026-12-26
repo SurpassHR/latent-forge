@@ -918,6 +918,36 @@ def refresh_colab_sessions(server_id: str) -> dict[str, Any]:
     return _apply_session_snapshot(server_id, snap)
 
 
+def adopt_colab_session(server_id: str, endpoint: str) -> dict[str, Any]:
+    """Adopt a Colab assignment requested on the Colab website and start using it."""
+    srv = _load_colab_server(server_id)
+    cfg = resolve_colab_config(srv)
+    if not cfg["cli_resolved"]:
+        raise colab_runtime.ColabRuntimeError("未找到可执行的 Colab CLI")
+    target = colab_runtime.parse_session_endpoint(endpoint) or str(endpoint or "").strip()
+    if not target:
+        raise colab_runtime.ColabRuntimeError("未指定要接管的 Colab 会话 ID")
+    if is_running_or_starting(server_id):
+        raise colab_runtime.ColabRuntimeError(
+            "当前 Colab 节点正在运行或启动中，请先停止释放后再接管其他会话"
+        )
+    rt = get_runtime(server_id)
+    adopted = rt.adopt_session(target)
+    key = (_data_key(), server_id)
+    with _LOCK:
+        _PROBE_CACHE.pop(key, None)
+    event_bus.publish(
+        "toast",
+        {"message": f"已接管网页申请的 Colab 会话 {target}，正在连接并部署…"},
+    )
+    result = start_colab(server_id)
+    result = attach_colab_runtime(result)
+    result.setdefault("runtime", {})
+    if isinstance(result.get("runtime"), dict):
+        result["runtime"]["adoptedEndpoint"] = str(adopted.get("endpoint") or target)
+    return result
+
+
 def stop_colab_session(server_id: str, endpoint: str) -> dict[str, Any]:
     """Terminate any Colab session/endpoint via `colab stop -s <endpoint>` and refresh."""
     srv = _load_colab_server(server_id)

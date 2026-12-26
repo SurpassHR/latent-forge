@@ -121,6 +121,59 @@ def test_command_builders_drive_and_ssh_tunnel(
         colab_runtime.build_ssh_tunnel_command({**cfg, "ssh_identity": str(tmp_path / "missing")})
 
 
+def test_colab_runtime_adopts_orphan_assignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+
+    cli = tmp_path / "colab"
+    cli.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+    cli.chmod(0o755)
+    state_dir = tmp_path / "rt"
+    state_dir.mkdir()
+    cfg = {
+        "cli_path": str(cli),
+        "session_name": "latent-forge",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+        "startup_timeout_seconds": 60,
+        "auto_stop": True,
+        "idle_timeout_minutes": 60,
+    }
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            'LATENT_FORGE_COLAB_ADOPT:{"ok": true, "endpoint": "gpu-l4-s-abc", "name": "latent-forge", "accelerator": "L4"}\n',
+            "",
+        )
+
+    monkeypatch.setattr(colab_runtime.subprocess, "run", fake_run)
+    rt = colab_runtime.ColabRuntime(
+        lambda: state_dir,
+        config_getter=lambda: cfg,
+        autostart=False,
+    )
+    monkeypatch.setattr(rt, "refresh_sessions", lambda: {"active_sessions": []})
+    res = rt.adopt_session("gpu-l4-s-abc")
+    assert res == {
+        "ok": True,
+        "endpoint": "gpu-l4-s-abc",
+        "name": "latent-forge",
+        "accelerator": "L4",
+    }
+    assert len(calls) == 1
+    assert calls[0][0] == sys.executable
+    assert calls[0][1] == "-c"
+    assert "gpu-l4-s-abc" in calls[0]
+    assert "latent-forge" in calls[0]
+
+    with pytest.raises(colab_runtime.ColabRuntimeError):
+        rt.adopt_session("../not-valid")
+
+
 def test_colab_runtime_fizgig_lifecycle_and_queue_hold(tmp_path: Path) -> None:
     cli = _make_fake_cli(tmp_path)
     state_dir = tmp_path / "rt"

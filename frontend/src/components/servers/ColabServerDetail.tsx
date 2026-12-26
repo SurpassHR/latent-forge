@@ -491,6 +491,13 @@ export const ColabServerDetail: React.FC<ColabServerDetailProps> = ({
                   const match = /^\s*(?:\[[^\]]+\]\s*)?([^\s|]+)/.exec(row);
                   const endpoint = match ? match[1].trim() : row.trim();
                   const stoppingThis = colabSessionBusy === endpoint;
+                  const orphanSession = row.trim().startsWith('[?]');
+                  const adoptKey = `adopt:${endpoint}`;
+                  const adoptingThis = colabSessionBusy === adoptKey;
+                  const canAdopt =
+                    !colabSessionBusy &&
+                    selected.status !== 'online' &&
+                    selected.status !== 'starting';
                   return (
                     <div
                       key={`${endpoint}-${idx}`}
@@ -502,43 +509,98 @@ export const ColabServerDetail: React.FC<ColabServerDetailProps> = ({
                         padding: '5px 8px',
                         borderRadius: 6,
                         background: 'rgba(0,0,0,0.22)',
-                        border: '1px solid rgba(255,255,255,0.06)',
+                        border: orphanSession
+                          ? '1px solid rgba(253,214,99,0.18)'
+                          : '1px solid rgba(255,255,255,0.06)',
                       }}
                     >
                       <span
                         style={{
                           fontFamily: 'var(--font-mono, monospace)',
                           fontSize: 11.5,
-                          color: row.startsWith('[?]') ? '#fdd663' : 'rgba(255,255,255,0.85)',
+                          color: orphanSession ? '#fdd663' : 'rgba(255,255,255,0.85)',
                           wordBreak: 'break-all',
+                          flex: 1,
+                          minWidth: 0,
                         }}
                       >
                         {row}
+                        {orphanSession && (
+                          <span
+                            style={{
+                              marginLeft: 6,
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                              background: 'rgba(253,214,99,0.12)',
+                              color: '#fdd663',
+                              fontSize: 10.5,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            网页申请
+                          </span>
+                        )}
                       </span>
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        style={{
-                          padding: '2px 8px',
-                          fontSize: 11.5,
-                          color: '#f87171',
-                          flexShrink: 0,
-                        }}
-                        disabled={Boolean(colabSessionBusy)}
-                        onClick={async () => {
-                          setColabSessionBusy(endpoint);
-                          setColabSessionError('');
-                          try {
-                            await apiClient.stopColabSession(selected.id, endpoint);
-                          } catch (err) {
-                            setColabSessionError(err instanceof Error ? err.message : '终止会话失败');
-                          } finally {
-                            setColabSessionBusy('');
-                          }
-                        }}
-                      >
-                        {stoppingThis ? '终止中…' : '终止'}
-                      </button>
+                      <span style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+                        {orphanSession && (
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            style={{
+                              padding: '2px 8px',
+                              fontSize: 11.5,
+                              color: '#a8c7fa',
+                            }}
+                            title={
+                              selected.status === 'online' || selected.status === 'starting'
+                                ? '当前 Colab 节点正在运行；请先停止释放后再接管其他网页申请会话'
+                                : '把网页申请的会话接入本地 CLI 会话并启动使用'
+                            }
+                            disabled={!canAdopt}
+                            onClick={async () => {
+                              setColabSessionBusy(adoptKey);
+                              setColabSessionError('');
+                              try {
+                                await apiClient.adoptColabSession(selected.id, endpoint);
+                              } catch (err) {
+                                setColabSessionError(
+                                  err instanceof Error ? err.message : '接管会话失败'
+                                );
+                              } finally {
+                                setColabSessionBusy('');
+                              }
+                            }}
+                          >
+                            {adoptingThis ? '接管中…' : '接管'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          style={{
+                            padding: '2px 8px',
+                            fontSize: 11.5,
+                            color: '#f87171',
+                            flexShrink: 0,
+                          }}
+                          disabled={Boolean(colabSessionBusy)}
+                          onClick={async () => {
+                            setColabSessionBusy(endpoint);
+                            setColabSessionError('');
+                            try {
+                              await apiClient.stopColabSession(selected.id, endpoint);
+                            } catch (err) {
+                              setColabSessionError(
+                                err instanceof Error ? err.message : '终止会话失败'
+                              );
+                            } finally {
+                              setColabSessionBusy('');
+                            }
+                          }}
+                        >
+                          {stoppingThis ? '终止中…' : '终止'}
+                        </button>
+                      </span>
                     </div>
                   );
                 })}

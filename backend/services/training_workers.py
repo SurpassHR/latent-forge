@@ -235,6 +235,21 @@ def _poll_fizgig_run(
             if formatted_samples:
                 patch["samples_json"] = json.dumps(formatted_samples, ensure_ascii=False)
 
+        if state == "paused":
+            prog = run.get("progress") if isinstance(run.get("progress"), dict) else {}
+            p_ep = int(prog.get("epoch") or 0)
+            p_step = int(prog.get("step") or 0)
+            p_total = int(prog.get("total_steps") or 0)
+            reached_paused_goal = (
+                (target_epochs > 0 and p_ep >= target_epochs)
+                or (p_total > 0 and p_step >= p_total)
+            )
+            if reached_paused_goal:
+                try:
+                    client.stop()
+                except FizgigError:
+                    pass
+                state = "completed"
         if state in {"completed", "done", "finished", "idle"}:
             ended_ms = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
             hist_result = ""
@@ -305,6 +320,17 @@ def _poll_fizgig_run(
                 _release_colab_if_idle(server_id, job_id)
                 _maybe_shutdown_linux_host_after_train(job_id, server_id)
             _schedule_queue_drain(server_id, delay=2.0)
+            break
+        if state == "paused":
+            patch["phase"] = "stopped"
+            patch["error"] = "训练已暂停（Fizgig 已保存 state，可点击「继续完成」恢复）"
+            patch["eta_sec"] = 0
+            patch["ended_at"] = _epoch_sec_to_ms(run.get("ended_at")) or int(time.time() * 1000)
+            _update_job(job_id, patch)
+            event_bus.publish(
+                "toast",
+                {"message": f"训练已暂停 ({job_id})：可点击「继续完成」从 state 续跑"},
+            )
             break
         if state in {"stopped", "canceled"}:
             patch["phase"] = "stopped"
@@ -603,7 +629,9 @@ def _drain_queue_for_server(server_id: str) -> bool:
                     client = _resolve_fizgig_client(srv, timeout=5.0, reason="queue_drain")
                     run = client.run()
                     state_now = str(run.get("state") or "").lower()
-                    if state_now in {"starting", "running", "paused", "stopping"}:
+                    if state_now == "paused":
+                        return False
+                    if state_now in {"starting", "running", "stopping"}:
                         _schedule_queue_drain(server_id, delay=5.0)
                         return False
                 except Exception:  # noqa: BLE001

@@ -3657,6 +3657,53 @@ def test_drain_queue_starts_oldest_waiting_job(client: TestClient, monkeypatch: 
     assert row["phase"] == "uploading"
 
 
+def test_pause_training_job_calls_fizgig_pause(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.services import training_service
+
+    pause_calls: list[bool] = []
+
+    class PauseClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def pause(self):
+            pause_calls.append(True)
+            return {"ok": True}
+
+    monkeypatch.setattr(training_service, "FizgigClient", PauseClient)
+    with training_service.get_server_conn() as conn:
+        conn.execute(
+            "UPDATE servers SET status = 'online', url = 'http://127.0.0.1:18081' WHERE id = 'srv-fizgig-local'"
+        )
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, output_dir, error, fizgig_run_id, created_at
+            ) VALUES (
+                'tq_pause_job', 'col_p', 'pause_ds', 'rmtoon', 'i2i',
+                'moss_image', 'pause_v1', 'srv-fizgig-local', 'Local', 'L4', 16, 8, 2,
+                100, 192, 0.4, '1e-4', 0.14, 600,
+                'training', '[]', '{}',
+                '[]', '', '', 'run_pause_1', 7000
+            )
+            """
+        )
+    res = client.post("/api/training/jobs/tq_pause_job/pause")
+    assert res.status_code == 200
+    assert res.json()["id"] == "tq_pause_job"
+    assert pause_calls == [True]
+
+    with training_service.get_conn() as conn:
+        conn.execute("UPDATE training_jobs SET phase = 'stopped' WHERE id = 'tq_pause_job'")
+    res2 = client.post("/api/training/jobs/tq_pause_job/pause")
+    assert res2.status_code == 400
+
+
 def test_training_system_stats_enriches_ssh_sensors(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5219,6 +5266,134 @@ def test_colab_checkpoint_auto_archive_updates_training_card(
                 training_service._COLAB_CKPT_UPLOAD_INFLIGHT,
             ):
                 for key in [item for item in store if item[0] == "tq_colab_card"]:
+                    store.discard(key)
+
+
+def test_auto_archive_skips_nonexistent_checkpoint_candidates(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services import training_service
+    from backend.events import event_bus
+
+    cfg_res = client.patch(
+        "/api/training/hf-config",
+        json={
+            "enabled": True,
+            "repo": "SurpassHR/{target}",
+            "path": "{version}",
+            "private": True,
+            "token": "hf_test_archive_token",
+        },
+    )
+    assert cfg_res.status_code == 200
+    with training_service.get_server_conn() as conn:
+        conn.execute(
+            """
+            UPDATE servers SET status = 'online', url = 'http://127.0.0.1:18081',
+                config_json = '{"launcher_mode": "ssh"}'
+            WHERE id = 'srv-fizgig-local'
+            """
+        )
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, target_lora, server_id, server_name, gpu, rank, epochs,
+                current_epoch, step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json, samples_json,
+                output_dir, error, fizgig_run_id, hf_backup_json, created_at
+            ) VALUES (
+                'tq_archive_404', 'col_c', 'a2r_v3', '', 'i2i',
+                'moss_image', 'a2r_v3_v4', '', 'srv-fizgig-local', 'myhost',
+                'RTX 4070', 16, 10, 0, 0, 1920, 0.0, '3e-5', 0.0, 0,
+                'training', '[]', '{}', '[]',
+                '/output_loras', '', 'run_v4', '{}', 1000
+            )
+            """
+        )
+
+    opened: list[str] = []
+
+    class MissingClient:
+        def open_download(self, remote_path: str):
+            opened.append(remote_path)
+            raise training_service.FizgigError("HTTP 404: not a checkpoint")
+
+    class FakeHfApi:
+        def __init__(self, token=None):
+            pass
+
+        def create_repo(self, *args, **kwargs):
+            return None
+
+        def get_paths_info(self, *args, **kwargs):
+            return []
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeHfApi)
+    toasts: list[str] = []
+    monkeypatch.setattr(
+        event_bus,
+        "publish",
+        lambda evt, payload=None: toasts.append(str((payload or {}).get("message") or ""))
+        if evt == "toast"
+        else None,
+    )
+    training_service._reset_job_log_state("tq_archive_404")
+    st = training_service._ensure_job_log_state("tq_archive_404")
+    try:
+        # No real [save] line yet: cur_epoch from a stale progress snapshot must
+        # not synthesize epoch 1..N candidate paths.
+        training_service._maybe_upload_colab_checkpoints_to_hf(
+            "tq_archive_404",
+            "srv-fizgig-local",
+            MissingClient(),
+            lora_name="a2r_v3_v4",
+            cur_epoch=12,
+            run={"output_dir": "/output_loras"},
+        )
+        deadline = time.time() + 0.5
+        while time.time() < deadline:
+            with training_service._DISPATCH_LOCK:
+                inflight = [
+                    item for item in training_service._COLAB_CKPT_UPLOAD_INFLIGHT
+                    if item[0] == "tq_archive_404"
+                ]
+            if not inflight:
+                break
+            time.sleep(0.02)
+        assert opened == []
+
+        st["savedCheckpoints"] = ["/output_loras/a2r_v3_v4-000001.safetensors"]
+        training_service._maybe_upload_colab_checkpoints_to_hf(
+            "tq_archive_404",
+            "srv-fizgig-local",
+            MissingClient(),
+            lora_name="a2r_v3_v4",
+            cur_epoch=12,
+            run={"output_dir": "/output_loras"},
+        )
+        deadline = time.time() + 1.0
+        while time.time() < deadline:
+            with training_service._DISPATCH_LOCK:
+                inflight = [
+                    item for item in training_service._COLAB_CKPT_UPLOAD_INFLIGHT
+                    if item[0] == "tq_archive_404"
+                ]
+            if not inflight:
+                break
+            time.sleep(0.02)
+        assert opened == ["/output_loras/a2r_v3_v4-000001.safetensors"]
+        assert not any("自动备份 HF 失败" in msg for msg in toasts)
+    finally:
+        with training_service._DISPATCH_LOCK:
+            for store in (
+                training_service._COLAB_CKPT_UPLOAD_DONE,
+                training_service._COLAB_CKPT_UPLOAD_INFLIGHT,
+            ):
+                for key in [item for item in store if item[0] == "tq_archive_404"]:
                     store.discard(key)
 
 

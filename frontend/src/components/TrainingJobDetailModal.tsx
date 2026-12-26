@@ -17,6 +17,7 @@ interface TrainingJobDetailModalProps {
   phaseColor: string;
   nowMs: number;
   onClose: () => void;
+  onPause?: (jobId: string) => void;
   onStop: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onOpenSample: (sampleIndex: number) => void;
@@ -546,6 +547,7 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
   phaseColor,
   nowMs,
   onClose,
+  onPause,
   onStop,
   onRetry,
   onOpenSample,
@@ -825,6 +827,18 @@ export const TrainingJobDetailModal: React.FC<TrainingJobDetailModalProps> = ({
               >
                 <MaterialIcon name="save" size={13} />
                 <span>存为模板</span>
+              </button>
+            )}
+            {activeRunTime && onPause && (
+              <button
+                type="button"
+                className="train-hf-link-pill"
+                style={{ height: 30, background: 'rgba(253,214,99,0.16)', color: '#fdd663' }}
+                title="调用 Fizgig 在当前 epoch 结束时保存 state 并暂停"
+                onClick={() => onPause(job.id)}
+              >
+                <MaterialIcon name="pause" size={13} />
+                <span>暂停</span>
               </button>
             )}
             {activeRunTime && (

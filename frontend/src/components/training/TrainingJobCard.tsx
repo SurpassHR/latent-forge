@@ -31,6 +31,7 @@ export interface TrainingJobCardProps {
     targetLora?: string
   ) => Promise<void>;
   onStop: (jobId: string) => void;
+  onPause: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onDelete: (jobId: string) => void;
   onOpenDetail: (jobId: string) => void;
@@ -55,6 +56,7 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
   onContinue,
   onResume,
   onUploadToHf,
+  onPause,
   onStop,
   onRetry,
   onDelete,
@@ -394,6 +396,28 @@ export const TrainingJobCard: React.FC<TrainingJobCardProps> = ({
             </button>
           );
         })()}
+
+        {isRunning && (
+          <button
+            type="button"
+            title="调用 Fizgig 暂停：在当前 epoch 结束时保存 state 并暂停，之后可「继续完成」"
+            style={{
+              height: 30,
+              padding: '0 12px',
+              borderRadius: 999,
+              background: 'rgba(253,214,99,0.16)',
+              color: '#fdd663',
+              fontSize: 12,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+            onClick={() => onPause(job.id)}
+          >
+            <MaterialIcon name="pause" size={14} />
+            <span>暂停</span>
+          </button>
+        )}
 
         {isRunning && (
           <button

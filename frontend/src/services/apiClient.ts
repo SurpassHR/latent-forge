@@ -694,6 +694,10 @@ export const apiClient = {
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/resume`, {
       method: 'POST',
     }),
+  pauseTrainingJob: (jobId: string) =>
+    req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/pause`, {
+      method: 'POST',
+    }),
   stopTrainingJob: (jobId: string) =>
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/stop`, {
       method: 'POST',

@@ -1083,6 +1083,7 @@ export function App() {
               onUploadToHf={store.uploadTrainingJobToHf}
               onContinue={store.continueTrainingJob}
               onResume={store.resumeTrainingJob}
+              onPause={store.pauseTrainingJob}
               onStop={store.stopTrainingJob}
               onRetry={store.retryTrainingJob}
               onDelete={store.deleteTrainingJob}

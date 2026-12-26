@@ -563,6 +563,34 @@ def resume_job(job_id: str) -> dict[str, Any]:
         _start_continue_worker(job_id, target_epochs=target_epochs)
     return serialized
 
+def pause_job(job_id: str) -> dict[str, Any]:
+    """Ask Fizgig to pause the running job cleanly at the end of the epoch."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Training job not found: {job_id}")
+        phase = str(row["phase"] or "").strip().lower()
+        if phase not in {"training", "uploading"}:
+            raise ValueError("只有正在训练的任务可以暂停")
+        srv = _pick_training_server(conn, row["server_id"])
+        names = fetch_collection_names(conn)
+    if not srv or str(srv["status"]) != "online":
+        raise ValueError("训练节点当前离线，无法暂停")
+    try:
+        client = _resolve_fizgig_client(srv, timeout=8.0, reason="pause")
+        res = client.pause()
+    except FizgigError as exc:
+        raise ValueError(f"暂停失败：{exc}") from exc
+    if isinstance(res, dict) and res.get("error"):
+        raise ValueError(f"暂停失败：{res['error']}")
+    serialized = serialize_training_job(row, collection_names=names)
+    event_bus.publish(
+        "toast",
+        {"message": f"已请求暂停 {job_id}：当前 epoch 结束后保存 state 并暂停"},
+    )
+    return serialized
+
+
 def stop_job(job_id: str) -> dict[str, Any]:
     with _DISPATCH_LOCK:
         stop_ev = _ACTIVE_STOP_EVENTS.get(job_id)

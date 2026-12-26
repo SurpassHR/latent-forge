@@ -3157,6 +3157,19 @@ export function useFlowStore() {
     [showToast]
   );
 
+  const pauseTrainingJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const upd = await apiClient.pauseTrainingJob(jobId);
+        setTrainingJobs((prev) => upsertById(prev, upd));
+        showToast('已请求暂停：当前 epoch 结束后保存 state 并暂停');
+      } catch (err) {
+        showToast(`暂停失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
   const stopTrainingJob = useCallback(
     async (jobId: string) => {
       try {
@@ -3690,6 +3703,7 @@ export function useFlowStore() {
     enqueueTrainingJob,
     continueTrainingJob,
     resumeTrainingJob,
+    pauseTrainingJob,
     stopTrainingJob,
     retryTrainingJob,
     deleteTrainingJob,

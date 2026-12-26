@@ -48,6 +48,7 @@ interface TrainingQueueViewProps {
   ) => Promise<void>;
   onContinue: (jobId: string, extraEpochs: number, serverId?: string) => void;
   onResume: (jobId: string) => void;
+  onPause: (jobId: string) => void;
   onStop: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onDelete: (jobId: string) => void;
@@ -69,6 +70,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
   onUploadToHf,
   onContinue,
   onResume,
+  onPause,
   onStop,
   onRetry,
   onDelete,
@@ -552,6 +554,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                         onContinue={onContinue}
                         onResume={onResume}
                         onUploadToHf={onUploadToHf}
+                        onPause={onPause}
                         onStop={onStop}
                         onRetry={onRetry}
                         onDelete={onDelete}
@@ -608,6 +611,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
             nowMs={nowMs}
             onClose={() => setDetailJobId(null)}
             disableEscape={Boolean(sampleCompare)}
+            onPause={onPause}
             onStop={onStop}
             onRetry={onRetry}
             onSaveTemplate={(job) => {

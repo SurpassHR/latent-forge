@@ -532,6 +532,10 @@ class FizgigClient:
     def stop(self) -> dict:
         return self.json("POST", "/api/stop", json_body={})
 
+    def pause(self) -> dict:
+        """Request Fizgig to pause cleanly at the end of the current epoch."""
+        return self.json("POST", "/api/pause", json_body={})
+
     def upload_dataset(self, zip_path: Path, folder: str, *, nested: bool = False) -> dict:
         """Upload one dataset zip; Fizgig unpacks it into its training folder."""
         folder = ("/".join(_safe_name(part) for part in str(folder).split("/") if part)

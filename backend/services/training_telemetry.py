@@ -1060,12 +1060,6 @@ def _maybe_upload_colab_checkpoints_to_hf(
         return name == f"{lora_name}.safetensors" or name.startswith(f"{lora_name}-")
 
     candidates = [p for p in raw_candidates if _belongs_to_run(p)]
-    output_dir = str(run.get("output_dir") or "/content/fizgig/output_loras").strip().rstrip("/")
-    if output_dir and lora_name and cur_epoch > 1:
-        for ep in range(1, cur_epoch):
-            ep_path = f"{output_dir}/{lora_name}-{ep:06d}.safetensors"
-            if ep_path not in candidates:
-                candidates.append(ep_path)
 
     pending: list[str] = []
     with _DISPATCH_LOCK:
@@ -1123,7 +1117,15 @@ def _maybe_upload_colab_checkpoints_to_hf(
                             existing_size = int(getattr(existing[0], "size", -1) or -1)
                     except Exception:  # noqa: BLE001 - nothing landed yet
                         existing_size = -1
-                    with client.open_download(remote_path) as resp:
+                    try:
+                        resp_ctx = client.open_download(remote_path)
+                    except FizgigError as exc:
+                        msg = str(exc)
+                        if "HTTP 404" in msg or "not a checkpoint" in msg:
+                            _mark_done(key)
+                            continue
+                        raise
+                    with resp_ctx as resp:
                         if resp.status_code == 404:
                             _mark_done(key)
                             continue

@@ -285,6 +285,10 @@ class TrainingShutdownPatchIn(BaseModel):
     enabled: bool
 
 
+class TrainingStopIn(BaseModel):
+    releaseColab: bool | None = None
+
+
 class TrainingTemplateIn(BaseModel):
     name: str
     description: str = ""

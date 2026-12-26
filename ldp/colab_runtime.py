@@ -45,7 +45,7 @@ ACTIVE_PHASES = {
 DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/fizgig_cache"
 DEFAULT_LOCAL_PORT = 18082
 DEFAULT_REMOTE_PORT = 8081
-DEFAULT_MODEL_FAMILIES = "moss_image,krea2"
+DEFAULT_MODEL_FAMILIES = "moss_image"
 REMOTE_FIZGIG_BUNDLE_DIR = "/opt/colab-fizgig"
 REMOTE_FIZGIG_WORKSPACE = "/content/fizgig"
 REMOTE_FIZGIG_SOURCE = "/opt/fizgig"
@@ -956,6 +956,13 @@ class ColabRuntime:
         self._idle_since = self._state.get("idle_since")
         self._last_activity_at = self._state.get("last_activity_at")
         self._auto_stopped = bool(self._state.get("auto_stopped"))
+        self._keepalive = bool(self._state.get("keepalive"))
+        self._keepalive_reason = str(self._state.get("keepalive_reason") or "")
+        self._keepalive_at = (
+            float(self._state["keepalive_at"])
+            if self._state.get("keepalive_at") is not None
+            else None
+        )
         self._device = str(self._state.get("device") or "")
         self._resources: dict[str, Any] = (
             dict(self._state.get("resources") or {})
@@ -1007,6 +1014,9 @@ class ColabRuntime:
             "idle_since": self._idle_since,
             "last_activity_at": self._last_activity_at,
             "auto_stopped": self._auto_stopped,
+            "keepalive": self._keepalive,
+            "keepalive_reason": self._keepalive_reason,
+            "keepalive_at": self._keepalive_at,
             "device": self._device,
             "resources": self._resources,
             "session_url": self._session_url,
@@ -1078,7 +1088,12 @@ class ColabRuntime:
                 phase = "stopped"
             wait: int | None = None
             idle_mins = int(config["idle_timeout_minutes"])
-            if phase == "ready" and config["auto_stop"] and idle_mins > 0:
+            if (
+                phase == "ready"
+                and config["auto_stop"]
+                and idle_mins > 0
+                and not self._keepalive
+            ):
                 anchor = self._last_activity_at or self._ready_at or self._idle_since
                 if anchor is not None:
                     wait = max(0, int(idle_mins * 60 - (self._clock() - float(anchor))))
@@ -1116,6 +1131,10 @@ class ColabRuntime:
                 "last_sync_at": self._last_sync_at,
                 "last_probe_at": self._last_probe_at,
                 "auto_stopped": self._auto_stopped,
+                "keepalive": bool(self._keepalive),
+                "keepalive_reason": self._keepalive_reason,
+                "keepalive_at": self._keepalive_at,
+                "auto_release_blocked": bool(self._keepalive),
                 "device": self._device,
                 "resources": dict(self._resources),
                 "session_url": self._session_url,
@@ -1137,6 +1156,19 @@ class ColabRuntime:
                     for hold_id, reason in self._holds.items()
                 ],
             }
+
+    def set_keepalive(self, enabled: bool, reason: str = "") -> dict[str, Any]:
+        """Persistently keep the Colab VM alive across idle and post-train auto-release."""
+        with self._lock:
+            self._keepalive = bool(enabled)
+            self._keepalive_reason = str(reason or "") if enabled else ""
+            self._keepalive_at = self._clock() if enabled else None
+            if enabled:
+                now = self._clock()
+                self._idle_since = now
+                self._last_activity_at = now
+            self._save_state_locked()
+        return self.status()
 
     def hold_runtime(self, hold_id: str, reason: str = "") -> None:
         with self._lock:
@@ -1187,6 +1219,9 @@ class ColabRuntime:
                 self._idle_since = None
                 self._last_activity_at = None
                 self._auto_stopped = False
+                self._keepalive = False
+                self._keepalive_reason = ""
+                self._keepalive_at = None
                 self._cancel.clear()
                 self._save_state_locked()
                 thread = threading.Thread(
@@ -1461,6 +1496,8 @@ class ColabRuntime:
         with self._lock:
             if self._phase == "stopping":
                 already_stopping = True
+            elif auto and self._keepalive:
+                already_stopping = True
             else:
                 self._phase = "stopping"
                 self._error = ""
@@ -1522,6 +1559,9 @@ class ColabRuntime:
                 self._fizgig_url = ""
                 self._drive_mounted = False
                 self._active_sessions = active_sessions
+                self._keepalive = False
+                self._keepalive_reason = ""
+                self._keepalive_at = None
                 if usage_text:
                     self._usage = usage_text
                 if usage_info is not None:
@@ -1696,6 +1736,10 @@ class ColabRuntime:
                 self._fizgig_url = ""
                 if self._phase == "ready":
                     self._phase = "stopped"
+                if self._phase == "stopped":
+                    self._keepalive = False
+                    self._keepalive_reason = ""
+                    self._keepalive_at = None
                 self._error = ""
                 self._detail = detail
                 self._last_sync_at = now
@@ -1871,6 +1915,9 @@ class ColabRuntime:
                 self._usage_info = usage_info
             if self._phase == "ready" and not matching_active:
                 self._phase = "stopped"
+                self._keepalive = False
+                self._keepalive_reason = ""
+                self._keepalive_at = None
                 self._device = ""
                 self._resources = {}
                 self._session_url = ""
@@ -2041,6 +2088,8 @@ class ColabRuntime:
                 self._idle_since = now
                 self._last_activity_at = now
                 self._save_state_locked()
+                return
+            if self._keepalive:
                 return
             if not config["auto_stop"] or idle_mins <= 0 or self._holds:
                 return
@@ -2219,6 +2268,7 @@ class ColabRuntime:
             dl_cmd = (
                 f"python3 {REMOTE_FIZGIG_BUNDLE_DIR}/bootstrap.py download "
                 f"--families {shlex.quote(str(config['model_families']))} "
+                f"--training-only --no-include-tools "
                 f"--workspace {shlex.quote(REMOTE_FIZGIG_WORKSPACE)} "
                 f"--source {shlex.quote(REMOTE_FIZGIG_SOURCE)} "
                 f"--drive-cache-dir {shlex.quote(dl_drive_dir)}"

@@ -3171,9 +3171,9 @@ export function useFlowStore() {
   );
 
   const stopTrainingJob = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, releaseColab?: boolean) => {
       try {
-        const upd = await apiClient.stopTrainingJob(jobId);
+        const upd = await apiClient.stopTrainingJob(jobId, releaseColab);
         setTrainingJobs((prev) => upsertById(prev, upd));
       } catch (err) {
         showToast(`停止失败：${err instanceof Error ? err.message : String(err)}`);
@@ -3207,9 +3207,9 @@ export function useFlowStore() {
   );
 
   const stopRemoteTrainingRun = useCallback(
-    async (serverId: string) => {
+    async (serverId: string, releaseColab?: boolean) => {
       try {
-        await apiClient.stopRemoteTrainingRun(serverId);
+        await apiClient.stopRemoteTrainingRun(serverId, releaseColab);
         setRemoteActiveRuns((prev) => prev.filter((r) => r.serverId !== serverId));
         void refreshRemoteTrainingRuns(true, true, true, true);
       } catch (err) {

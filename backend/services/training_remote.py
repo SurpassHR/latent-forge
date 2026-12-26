@@ -20,6 +20,7 @@ from ..db import (
     get_server_conn,
 )
 from ..events import event_bus
+from . import colab_manager
 from .dataset_service import _ascii_slug
 from .training_adoption import _adopt_remote_run, _start_reattach_worker
 from .training_common import (
@@ -45,15 +46,44 @@ from .training_workers import (
     _update_job,
 )
 
-def stop_remote_run(server_id: str) -> dict[str, Any]:
+def stop_remote_run(server_id: str, *, release_colab: bool | None = None) -> dict[str, Any]:
     with get_server_conn() as sconn:
         srv = sconn.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
     if not srv:
         raise KeyError(f"Training server not found: {server_id}")
     _resolve_fizgig_client(srv, timeout=8.0, reason="stop_delete").stop()
-    event_bus.publish("toast", {"message": f"已向 {srv['name']} 发送停止训练指令"})
+    colab_srv = colab_manager.find_colab_server_for_training(server_id)
+    colab_id = str(colab_srv["id"]) if colab_srv else ""
+    if colab_id and release_colab is False:
+        colab_manager.set_colab_keepalive(
+            colab_id, True, "手动停止远端训练后保留 Colab 资源"
+        )
+        event_bus.publish(
+            "toast",
+            {
+                "message": (
+                    f"已向 {srv['name']} 发送停止训练指令；已保留 Colab 资源，"
+                    "空闲自动停止与训练结束自动释放已拦截"
+                )
+            },
+        )
+        return {"ok": True, "serverId": server_id}
+    if colab_id and release_colab is True:
+        colab_manager.set_colab_keepalive(colab_id, False)
+        released = _release_colab_if_idle(server_id, force=True)
+    else:
+        released = _release_colab_if_idle(server_id)
+    event_bus.publish(
+        "toast",
+        {
+            "message": (
+                f"已向 {srv['name']} 发送停止训练指令并释放 Colab 资源"
+                if released
+                else f"已向 {srv['name']} 发送停止训练指令"
+            )
+        },
+    )
     _release_modal_if_idle(server_id)
-    _release_colab_if_idle(server_id)
     return {"ok": True, "serverId": server_id}
 
 

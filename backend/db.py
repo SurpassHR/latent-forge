@@ -149,6 +149,7 @@ def init_servers_db(*, force: bool = False) -> None:
             _migrate_legacy_server_rows(conn)
             _seed_default_servers(conn)
             _migrate_colab_fizgig_servers(conn)
+            _migrate_colab_model_families(conn)
             conn.commit()
         try:
             os.chmod(target, 0o600)
@@ -638,7 +639,7 @@ def _migrate_colab_fizgig_servers(conn: sqlite3.Connection) -> None:
                         "drive_cache_dir": str(
                             ccfg.get("drive_cache_dir") or "/content/drive/MyDrive/fizgig_cache"
                         ),
-                        "model_families": str(ccfg.get("model_families") or "moss_image,krea2"),
+                        "model_families": str(ccfg.get("model_families") or "moss_image"),
                         "prefetch_models": bool(ccfg.get("prefetch_models", False)),
                         "ssh_identity": str(ccfg.get("ssh_identity") or ""),
                         "auto_stop_after_train": bool(ccfg.get("auto_stop_after_train", True)),
@@ -675,6 +676,37 @@ def _migrate_colab_fizgig_servers(conn: sqlite3.Connection) -> None:
             "UPDATE servers SET config_json = ? WHERE id = ?",
             (json.dumps(ccfg, ensure_ascii=False), colab_id),
         )
+
+
+def _migrate_colab_model_families(conn: sqlite3.Connection) -> None:
+    """One-time cleanup of the legacy default that prefetched Krea 2 for MOSS-Image."""
+    version = int((conn.execute("PRAGMA user_version").fetchone() or [0])[0] or 0)
+    if version >= 1:
+        return
+    rows = conn.execute(
+        "SELECT id, config_json FROM servers WHERE kind IN ('fizgig', 'colab')"
+    ).fetchall()
+    for row in rows:
+        try:
+            cfg = json.loads(row["config_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(cfg, dict):
+            continue
+        changed = False
+        if str(cfg.get("model_families") or "").strip() == "moss_image,krea2":
+            cfg["model_families"] = "moss_image"
+            changed = True
+        cf = cfg.get("colab_fizgig")
+        if isinstance(cf, dict) and str(cf.get("model_families") or "").strip() == "moss_image,krea2":
+            cf["model_families"] = "moss_image"
+            changed = True
+        if changed:
+            conn.execute(
+                "UPDATE servers SET config_json = ? WHERE id = ?",
+                (json.dumps(cfg, ensure_ascii=False), row["id"]),
+            )
+    conn.execute("PRAGMA user_version = 1")
 
 
 def _i2i_pairs_has_unique_end(conn: sqlite3.Connection) -> bool:
@@ -1417,7 +1449,7 @@ def default_server_config(kind: str, row: dict[str, Any]) -> dict[str, Any]:
                 "remote_port": 8081,
                 "drive_mount": False,
                 "drive_cache_dir": "/content/drive/MyDrive/fizgig_cache",
-                "model_families": "moss_image,krea2",
+                "model_families": "moss_image",
                 "prefetch_models": False,
                 "ssh_identity": "",
                 "auto_stop_after_train": True,

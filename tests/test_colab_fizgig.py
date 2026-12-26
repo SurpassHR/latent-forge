@@ -565,3 +565,250 @@ def test_resolve_hf_token_safe_uses_studio_token(monkeypatch: pytest.MonkeyPatch
         lambda: "  hf_test_token_dummy_12345  ",
     )
     assert colab_manager._resolve_hf_token_safe() == "hf_test_token_dummy_12345"
+
+
+def test_colab_runtime_keepalive_blocks_idle_auto_stop_and_persists(tmp_path: Path) -> None:
+    cli = _make_fake_cli(tmp_path)
+    state_dir = tmp_path / "rt"
+    state_dir.mkdir()
+    now = [3000.0]
+    stops: list[str] = []
+    probe_payload = {
+        "device": "NVIDIA L4",
+        "gpu_name": "NVIDIA L4",
+        "vram_total_mb": 23034,
+        "vram_used_mb": 512,
+    }
+    cfg = {
+        "cli_resolved": str(cli),
+        "session_name": "lf-keepalive",
+        "accelerator": "L4",
+        "auth_mode": "oauth2",
+        "auto_stop": True,
+        "idle_timeout_minutes": 5,
+        "startup_timeout_seconds": 60,
+        "fizgig_enabled": False,
+    }
+
+    def make_runtime() -> colab_runtime.ColabRuntime:
+        return colab_runtime.ColabRuntime(
+            lambda: state_dir,
+            config_getter=lambda: cfg,
+            create_session=lambda c, on_line: (0, "ok"),
+            probe_session=lambda c: (
+                0,
+                "LATENT_FORGE_COLAB_PROBE:" + json.dumps(probe_payload),
+            ),
+            get_url=lambda c: (0, "https://colab.research.google.com/notebooks/empty.ipynb"),
+            get_usage=lambda c: (
+                0,
+                "Current balance: 10.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 1",
+            ),
+            stop_session=lambda c: (stops.append("stop"), (0, "stopped"))[1],
+            clock=lambda: now[0],
+            autostart=False,
+            probe_interval=0.02,
+        )
+
+    rt = make_runtime()
+    rt.start(wait=True)
+    assert rt.status()["phase"] == "ready"
+
+    st = rt.set_keepalive(True, "手动停止任务后保留 Colab")
+    assert st["keepalive"] is True
+    assert st["auto_release_blocked"] is True
+    assert st["auto_stop_wait"] is None
+    persisted = json.loads((state_dir / colab_runtime.STATE_FILE).read_text(encoding="utf-8"))
+    assert persisted["keepalive"] is True
+
+    now[0] += 600.0
+    rt.auto_tick(wait=True)
+    assert rt.status()["phase"] == "ready"
+    assert stops == []
+
+    # A fresh runtime instance must still honour the persisted keepalive flag.
+    rt2 = make_runtime()
+    assert rt2.status()["keepalive"] is True
+    now[0] += 600.0
+    rt2.auto_tick(wait=True)
+    assert rt2.status()["phase"] == "ready"
+    assert stops == []
+
+    rt2.set_keepalive(False)
+    rt2.auto_tick(wait=True)
+    assert rt2.status()["phase"] == "stopped"
+    assert stops == ["stop"]
+
+
+def test_download_models_training_only_skips_krea2_tools_and_caption_clip(
+    tmp_path: Path,
+) -> None:
+    import json as _json
+
+    assert bootstrap.DEFAULT_FAMILIES == "moss_image"
+    assert colab_runtime.DEFAULT_MODEL_FAMILIES == "moss_image"
+    src = tmp_path / "src"
+    (src / "src" / "fizgig" / "families").mkdir(parents=True)
+    (src / "src" / "fizgig" / "scripts").mkdir(parents=True)
+    (src / "src" / "fizgig" / "__init__.py").write_text("", encoding="utf-8")
+    (src / "src" / "fizgig" / "families" / "__init__.py").write_text("", encoding="utf-8")
+    (src / "src" / "fizgig" / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (src / "src" / "fizgig" / "families" / "registry.py").write_text(
+        "\n".join(
+            [
+                "from types import SimpleNamespace",
+                "class MF:",
+                "    def __init__(self, pref_key, required=True, role=''):",
+                "        self.pref_key = pref_key",
+                "        self.required = required",
+                "        self.role = role",
+                "FAMILIES = {",
+                "    'moss_image': SimpleNamespace(model_files=(",
+                "        MF('moss_image_dit', True, 'dit'),",
+                "        MF('moss_image_vae', True, 'vae'),",
+                "        MF('moss_image_text_encoder', True, 'text_encoder'),",
+                "        MF('moss_image_sft_dit', True, 'preview_dit'),",
+                "        MF('moss_image_turbo_lora', False, 'speed_lora'),",
+                "        MF('moss_image_sft_look_lora', False, 'look_lora'),",
+                "    )),",
+                "}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (src / "src" / "fizgig" / "scripts" / "fetch_models.py").write_text(
+        "\n".join(
+            [
+                "import json, os",
+                "class Weight:",
+                "    def __init__(self, pref_key, filename):",
+                "        self.pref_key = pref_key",
+                "        self.filename = filename",
+                "class Strangers:",
+                "    pass",
+                "_CAPTION_TE = Weight('krea2_text_encoder', 'qwen3vl_4b_fp8_scaled.safetensors')",
+                "FAMILIES = {",
+                "    'moss_image': [",
+                "        Weight('moss_image_dit', 'moss_image_base_bf16.safetensors'),",
+                "        Weight('moss_image_vae', 'flux2-vae_small.safetensors'),",
+                "        Weight('moss_image_text_encoder', 'qwen3.5_9b_bf16.safetensors'),",
+                "        Weight('moss_image_sft_dit', 'moss_image_sft_int8_convrot.safetensors'),",
+                "        Weight('moss_image_turbo_lora', '8-steps-dmd-lora.safetensors'),",
+                "        Weight('moss_image_sft_look_lora', 'moss_image_sft_look_lora.safetensors'),",
+                "        Weight('krea2_text_encoder', 'qwen3vl_4b_fp8_scaled.safetensors'),",
+                "        Strangers(),",
+                "    ],",
+                "    'krea2': [Weight('krea2_text_encoder', 'qwen3vl_4b_fp8_scaled.safetensors')],",
+                "    'tools': [],",
+                "}",
+                "def fetch(families, models_dir=None, include_optional=False):",
+                "    picked = []",
+                "    for fam in families:",
+                "        if fam == 'tools':",
+                "            picked.append('TOOLS')",
+                "            continue",
+                "        for w in FAMILIES.get(fam, []):",
+                "            if isinstance(w, Strangers):",
+                "                picked.append('STRANGERS')",
+                "            else:",
+                "                picked.append(w.filename)",
+                "    with open(os.path.join(models_dir, 'picked.json'), 'w', encoding='utf-8') as fh:",
+                "        json.dump({'families': families, 'files': picked}, fh)",
+                "    return True",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    ws = tmp_path / "ws"
+    code = bootstrap.download_models(
+        "moss_image",
+        workspace=ws,
+        source=src,
+        drive_cache_dir=None,
+        local_cache_dir=tmp_path / "cache",
+    )
+    assert code == 0
+    picked = _json.loads((ws / "models" / "picked.json").read_text(encoding="utf-8"))
+    assert picked["families"] == ["moss_image"]
+    assert set(picked["files"]) == {
+        "moss_image_base_bf16.safetensors",
+        "flux2-vae_small.safetensors",
+        "qwen3.5_9b_bf16.safetensors",
+        "moss_image_sft_int8_convrot.safetensors",
+    }
+    assert "qwen3vl_4b_fp8_scaled.safetensors" not in picked["files"]
+    assert "8-steps-dmd-lora.safetensors" not in picked["files"]
+    assert "moss_image_sft_look_lora.safetensors" not in picked["files"]
+    assert "STRANGERS" not in picked["files"]
+    assert "TOOLS" not in picked["files"]
+
+
+def test_legacy_colab_model_families_default_migrates_to_moss_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend import db
+
+    monkeypatch.setenv("LATENT_FORGE_DATA_DIR", str(tmp_path / "data"))
+    db._INITIALIZED_PATH = None
+    db._SERVERS_INITIALIZED_PATH = None
+    db.init_db(force=True)
+    db.init_servers_db(force=True)
+    try:
+        with db.get_server_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO servers (
+                    id, kind, name, url, status, active, gpu, auto_stop_idle,
+                    token_set, config_json, created_at
+                ) VALUES (?, 'fizgig', ?, ?, 'offline', 0, 'L4', 1, 0, ?, 1000)
+                """,
+                (
+                    "srv-legacy-famas",
+                    "Legacy Colab Fizgig",
+                    "http://127.0.0.1:18082",
+                    json.dumps(
+                        {
+                            "launcher_mode": "colab",
+                            "colab_fizgig": {
+                                "colab_server_id": "srv-colab",
+                                "model_families": "moss_image,krea2",
+                            },
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO servers (
+                    id, kind, name, url, status, active, gpu, auto_stop_idle,
+                    token_set, config_json, created_at
+                ) VALUES (?, 'colab', ?, ?, 'offline', 0, 'L4', 1, 0, ?, 1001)
+                """,
+                (
+                    "srv-legacy-colab-famas",
+                    "Legacy Colab",
+                    "https://colab.research.google.com",
+                    json.dumps(
+                        {
+                            "session_name": "legacy",
+                            "model_families": "moss_image,krea2",
+                        }
+                    ),
+                ),
+            )
+            conn.execute("PRAGMA user_version = 0")
+            conn.commit()
+
+        db.init_servers_db(force=True)
+        with db.get_server_conn() as conn:
+            fizgig_row = conn.execute(
+                "SELECT config_json FROM servers WHERE id = 'srv-legacy-famas'"
+            ).fetchone()
+            colab_row = conn.execute(
+                "SELECT config_json FROM servers WHERE id = 'srv-legacy-colab-famas'"
+            ).fetchone()
+        assert json.loads(fizgig_row["config_json"])["colab_fizgig"]["model_families"] == "moss_image"
+        assert json.loads(colab_row["config_json"])["model_families"] == "moss_image"
+    finally:
+        db._INITIALIZED_PATH = None
+        db._SERVERS_INITIALIZED_PATH = None

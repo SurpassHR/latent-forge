@@ -21,6 +21,7 @@ from ..db import (
     serialize_training_job,
 )
 from ..events import event_bus
+from . import colab_manager
 from .dataset_service import (
     _ascii_slug,
     _compose_caption,
@@ -591,7 +592,7 @@ def pause_job(job_id: str) -> dict[str, Any]:
     return serialized
 
 
-def stop_job(job_id: str) -> dict[str, Any]:
+def stop_job(job_id: str, *, release_colab: bool | None = None) -> dict[str, Any]:
     with _DISPATCH_LOCK:
         stop_ev = _ACTIVE_STOP_EVENTS.get(job_id)
         if stop_ev is not None:
@@ -613,11 +614,49 @@ def stop_job(job_id: str) -> dict[str, Any]:
         )
         upd = conn.execute("SELECT * FROM training_jobs WHERE id = ?", (job_id,)).fetchone()
         names = fetch_collection_names(conn)
+    colab_srv = colab_manager.find_colab_server_for_training(row["server_id"])
+    colab_id = str(colab_srv["id"]) if colab_srv else ""
+    kept_colab = False
+    released_colab = False
+    if colab_id and release_colab is False:
+        colab_manager.set_colab_keepalive(
+            colab_id,
+            True,
+            f"手动停止训练任务 {job_id} 后保留 Colab 资源",
+        )
+        kept_colab = True
+    elif colab_id and release_colab is True:
+        colab_manager.set_colab_keepalive(colab_id, False)
     serialized = serialize_training_job(upd, collection_names=names)
     event_bus.publish("training.updated", {"job": serialized})
-    event_bus.publish("toast", {"message": f"已停止训练任务 {job_id}"})
     _release_modal_if_idle(row["server_id"])
-    _release_colab_if_idle(row["server_id"], job_id)
+    if kept_colab:
+        event_bus.publish(
+            "toast",
+            {
+                "message": (
+                    f"已停止训练任务 {job_id}；已保留 Colab 资源，"
+                    "空闲自动停止与训练结束自动释放已拦截"
+                )
+            },
+        )
+    else:
+        if release_colab is True:
+            released_colab = _release_colab_if_idle(
+                row["server_id"], job_id, force=True
+            )
+        else:
+            released_colab = _release_colab_if_idle(row["server_id"], job_id)
+        event_bus.publish(
+            "toast",
+            {
+                "message": (
+                    f"已停止训练任务 {job_id} 并释放 Colab 资源"
+                    if released_colab
+                    else f"已停止训练任务 {job_id}"
+                )
+            },
+        )
     if row["server_id"]:
         _schedule_queue_drain(str(row["server_id"]), delay=3.0)
     return serialized

@@ -144,7 +144,7 @@ export const FizgigServerDetail: React.FC<FizgigServerDetailProps> = ({
                     remote_port: 8081,
                     drive_mount: false,
                     drive_cache_dir: '/content/drive/MyDrive/fizgig_cache',
-                    model_families: 'moss_image,krea2',
+                    model_families: 'moss_image',
                     prefetch_models: false,
                     ssh_identity: '',
                     auto_stop_after_train: true,
@@ -237,7 +237,7 @@ export const FizgigServerDetail: React.FC<FizgigServerDetailProps> = ({
                       className="server-config-input"
                       value={cf.model_families}
                       onChange={(e) => updateCf({ model_families: e.target.value })}
-                      placeholder="moss_image,krea2"
+                      placeholder="moss_image"
                     />
                   </label>
                   <label className="server-config-field">
@@ -291,6 +291,9 @@ export const FizgigServerDetail: React.FC<FizgigServerDetailProps> = ({
                     <span>隧道：{selected.runtime.tunnelActive ? '已建立' : '未启动'}</span>
                     <span>Fizgig：{selected.runtime.fizgigReady ? '就绪' : '未就绪'}</span>
                     <span>Drive：{selected.runtime.driveMounted ? '已挂载' : '本地回退'}</span>
+                    {selected.runtime.keepalive && (
+                      <span style={{ color: '#fdd663' }}>保留资源（自动释放已拦截）</span>
+                    )}
                   </div>
                 )}
               </>

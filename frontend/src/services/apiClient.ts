@@ -703,9 +703,12 @@ export const apiClient = {
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/pause`, {
       method: 'POST',
     }),
-  stopTrainingJob: (jobId: string) =>
+  stopTrainingJob: (jobId: string, releaseColab?: boolean) =>
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/stop`, {
       method: 'POST',
+      ...(releaseColab === undefined
+        ? {}
+        : { body: JSON.stringify({ releaseColab }) }),
     }),
   patchTrainingJobShutdown: (jobId: string, enabled: boolean) =>
     req<TrainingJob>(`/api/training/jobs/${encodeURIComponent(jobId)}/shutdown`, {
@@ -724,10 +727,15 @@ export const apiClient = {
     req<RemoteTrainingSnapshot>(
       `/api/training/remote-runs?include_history=${includeHistory ? 'true' : 'false'}&manual=${manual ? 'true' : 'false'}`
     ),
-  stopRemoteTrainingRun: (serverId: string) =>
+  stopRemoteTrainingRun: (serverId: string, releaseColab?: boolean) =>
     req<{ ok: boolean; serverId: string }>(
       `/api/training/remote-runs/${encodeURIComponent(serverId)}/stop`,
-      { method: 'POST' }
+      {
+        method: 'POST',
+        ...(releaseColab === undefined
+          ? {}
+          : { body: JSON.stringify({ releaseColab }) }),
+      }
     ),
   deleteRemoteTrainingRun: (serverId: string, runId: string) =>
     req<{ deleted: string; serverId: string }>(

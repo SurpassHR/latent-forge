@@ -32,7 +32,7 @@ FIZGIG_COMMIT = os.environ.get(
     "FIZGIG_COMMIT",
     "b60745b77a890e0ee566161b6f9f3664c511d76f",
 )
-DEFAULT_FAMILIES = "moss_image,krea2"
+DEFAULT_FAMILIES = "moss_image"
 DEFAULT_WORKSPACE = Path(os.environ.get("FIZGIG_WORKSPACE", "/content/fizgig"))
 DEFAULT_SOURCE = Path(os.environ.get("FIZGIG_SOURCE_DIR", "/opt/fizgig"))
 DEFAULT_DRIVE_CACHE = Path(
@@ -40,6 +40,49 @@ DEFAULT_DRIVE_CACHE = Path(
 )
 DEFAULT_LOCAL_CACHE = Path(os.environ.get("FIZGIG_LOCAL_CACHE_DIR", "/content/fizgig-cache"))
 PATCH_NAMES: tuple[str, ...] = ()
+
+TRAINING_ONLY_FETCH_SCRIPT = r'''
+import sys
+from fizgig.families.registry import FAMILIES as DESCRIPTIONS
+from fizgig.scripts import fetch_models as fm
+
+families = [f.strip() for f in sys.argv[1].split(",") if f.strip()]
+include_tools = sys.argv[2] == "1"
+include_optional = sys.argv[3] == "1"
+models_dir = sys.argv[4]
+
+def _training_allowed():
+    for fam in families:
+        desc = DESCRIPTIONS.get(fam)
+        allowed = None
+        if desc is not None:
+            allowed = {
+                f.pref_key
+                for f in desc.model_files
+                if f.required or f.role == "training_adapter"
+            }
+        entries = []
+        for w in fm.FAMILIES.get(fam, []):
+            if not isinstance(w, fm.Weight):
+                continue
+            caption_key = getattr(getattr(fm, "_CAPTION_TE", None), "pref_key", "")
+            if allowed is None:
+                if caption_key and w.pref_key == caption_key:
+                    continue
+            elif w.pref_key not in allowed:
+                continue
+            entries.append(w)
+        yield fam, entries
+
+filtered = dict(_training_allowed())
+fm.FAMILIES = {**filtered, "tools": fm.FAMILIES.get("tools", [])}
+if include_tools:
+    families = [*families, "tools"]
+else:
+    families = [f for f in families if f != "tools"]
+ok = fm.fetch(families, models_dir=models_dir, include_optional=include_optional)
+sys.exit(0 if ok else 1)
+'''
 _SKIP_REQ_PKGS_IF_TORCH = frozenset({"torch", "torchvision", "torchaudio"})
 _WINDOWS_ONLY_PKGS = frozenset({"pywin32", "triton-windows", "colorama", "msvc-runtime"})
 _PKG_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
@@ -367,8 +410,9 @@ def setup_fizgig(
 def download_models(
     families: str,
     *,
-    include_tools: bool = True,
+    include_tools: bool = False,
     include_optional: bool = False,
+    training_only: bool = True,
     workspace: Path = DEFAULT_WORKSPACE,
     source: Path = DEFAULT_SOURCE,
     drive_cache_dir: Path | None = None,
@@ -382,22 +426,37 @@ def download_models(
     )
     env = runtime_env(workspace=workspace, source=source, hf_cache_root=hf_cache_root)
     _prepare_runtime_dirs(env)
-    command = [
-        sys.executable,
-        "-m",
-        "fizgig.scripts.fetch_models",
-        "--models-dir",
-        str(models_root),
-    ]
-    for family in (item.strip() for item in families.split(",")):
-        if family:
-            command.extend(["--family", family])
-    if include_tools:
-        command.extend(["--family", "tools"])
-    if include_optional:
-        command.append("--include-optional")
+    if training_only:
+        command = [
+            sys.executable,
+            "-c",
+            TRAINING_ONLY_FETCH_SCRIPT,
+            str(families or ""),
+            "1" if include_tools else "0",
+            "1" if include_optional else "0",
+            str(models_root),
+        ]
+    else:
+        command = [
+            sys.executable,
+            "-m",
+            "fizgig.scripts.fetch_models",
+            "--models-dir",
+            str(models_root),
+        ]
+        for family in (item.strip() for item in families.split(",")):
+            if family:
+                command.extend(["--family", family])
+        if include_tools:
+            command.extend(["--family", "tools"])
+        if include_optional:
+            command.append("--include-optional")
     where = "Google Drive" if using_drive else "local SSD"
-    print(f"[fizgig-colab] Downloading families ({families}) -> {models_root} [{where}]", flush=True)
+    scope = "training-required" if training_only else "all"
+    print(
+        f"[fizgig-colab] Downloading {scope} files ({families}) -> {models_root} [{where}]",
+        flush=True,
+    )
     print("[fizgig-colab] " + shlex.join(command), flush=True)
     return subprocess.run(command, cwd=source, env=env, check=False).returncode
 
@@ -534,8 +593,9 @@ def main(argv: list[str] | None = None) -> int:
 
     dl_p = sub.add_parser("download", help="Prefetch model weights into persistent cache")
     dl_p.add_argument("--families", default=DEFAULT_FAMILIES)
-    dl_p.add_argument("--include-tools", action=argparse.BooleanOptionalAction, default=True)
+    dl_p.add_argument("--include-tools", action=argparse.BooleanOptionalAction, default=False)
     dl_p.add_argument("--include-optional", action="store_true")
+    dl_p.add_argument("--training-only", action=argparse.BooleanOptionalAction, default=True)
     dl_p.add_argument("--workspace", default=str(DEFAULT_WORKSPACE))
     dl_p.add_argument("--source", default=str(DEFAULT_SOURCE))
     dl_p.add_argument("--drive-cache-dir", default=str(DEFAULT_DRIVE_CACHE))
@@ -574,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
             args.families,
             include_tools=args.include_tools,
             include_optional=args.include_optional,
+            training_only=args.training_only,
             workspace=Path(args.workspace),
             source=Path(args.source),
             drive_cache_dir=drive_arg,

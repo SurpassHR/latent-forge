@@ -574,6 +574,19 @@ export const ServersView: React.FC<ServersViewProps> = ({
                         >
                           {STATUS_LABELS[selected.status].label}
                         </span>
+                        {selected.runtime?.keepalive && (
+                          <span
+                            className="forge-micro-badge"
+                            style={{
+                              background: 'rgba(253,214,99,0.12)',
+                              borderColor: 'rgba(253,214,99,0.38)',
+                              color: '#fdd663',
+                            }}
+                            title="已保留 Colab 资源：空闲自动停止与训练结束自动释放已拦截"
+                          >
+                            ● 保留资源
+                          </span>
+                        )}
                         {selected.kind === 'colab' && (() => {
                           const sInfo = colabSessionSummary(selected);
                           if (!sInfo.known) return null;

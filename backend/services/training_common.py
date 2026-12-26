@@ -131,7 +131,9 @@ def _release_modal_if_idle(server_id: str | None) -> bool:
         return False
 
 
-def _release_colab_if_idle(server_id: str | None, job_id: str | None = None) -> bool:
+def _release_colab_if_idle(
+    server_id: str | None, job_id: str | None = None, *, force: bool = False
+) -> bool:
     """Stop the associated Colab VM immediately when no active Colab jobs or HF uploads remain."""
     if not _ENABLE_LIVE_DISPATCH or not server_id:
         return False
@@ -155,16 +157,21 @@ def _release_colab_if_idle(server_id: str | None, job_id: str | None = None) -> 
                 sc = {}
             job_wants_shutdown = isinstance(sc, dict) and bool(sc.get("shutdownAfterTrain"))
 
-    if not job_wants_shutdown and not cfg.get("auto_stop_after_train", True):
-        return False
-    if not cfg.get("auto_stop", True) or not cfg.get("cli_resolved"):
-        return False
-
     rt_status: dict[str, Any] = {}
     try:
         rt_status = colab_manager.get_runtime(colab_id).status()
     except Exception:  # noqa: BLE001
         rt_status = {}
+    if not force:
+        if bool(rt_status.get("keepalive")) or bool(rt_status.get("auto_release_blocked")):
+            return False
+        if not job_wants_shutdown and not cfg.get("auto_stop_after_train", True):
+            return False
+        if not cfg.get("auto_stop", True):
+            return False
+    if not cfg.get("cli_resolved"):
+        return False
+
     is_up = (
         colab_manager.is_running_or_starting(colab_id)
         or str(colab_srv.get("status") or "").lower() in {"online", "starting", "stopping"}

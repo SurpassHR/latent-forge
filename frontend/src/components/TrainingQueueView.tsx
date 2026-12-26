@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../services/apiClient';
 import type {
   ColabServerConfig,
+  FizgigServerConfig,
   HfBackupConfig,
   RemoteTrainingHistoryRun,
   RemoteTrainingRun,
@@ -39,7 +40,7 @@ interface TrainingQueueViewProps {
     force?: boolean,
     manual?: boolean
   ) => Promise<void>;
-  onStopRemoteRun: (serverId: string) => Promise<void>;
+  onStopRemoteRun: (serverId: string, releaseColab?: boolean) => Promise<void>;
   onDeleteRemoteRun: (serverId: string, runId: string) => Promise<void>;
   onUploadToHf: (
     jobId: string,
@@ -49,7 +50,7 @@ interface TrainingQueueViewProps {
   onContinue: (jobId: string, extraEpochs: number, serverId?: string) => void;
   onResume: (jobId: string) => void;
   onPause: (jobId: string) => void;
-  onStop: (jobId: string) => void;
+  onStop: (jobId: string, releaseColab?: boolean) => void | Promise<void>;
   onRetry: (jobId: string) => void;
   onDelete: (jobId: string) => void;
   onOpenPushNew: () => void;
@@ -81,6 +82,11 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
   const [sampleCompare, setSampleCompare] = useState<SampleCompareContext | null>(null);
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
   const [templateJob, setTemplateJob] = useState<TrainingJob | null>(null);
+  type StopColabPrompt =
+    | { kind: 'job'; jobId: string; label: string; serverName: string }
+    | { kind: 'remote'; serverId: string; label: string; serverName: string };
+  const [stopColabPrompt, setStopColabPrompt] = useState<StopColabPrompt | null>(null);
+  const [stopColabBusy, setStopColabBusy] = useState(false);
   const { map: continueExtraByJob, setEntry: setContinueExtraByJob } = useTrainingJobMap<number>();
   const { map: continueServerByJob, setEntry: setContinueServerByJob } = useTrainingJobMap<string>();
   const trainServers = useMemo(
@@ -302,6 +308,17 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
     return () => window.clearInterval(timer);
   }, [visibleRemoteRuns.length, onRefreshRemoteRuns]);
 
+  const isColabTrainingServer = (server?: ServerInstance): boolean => {
+    if (!server) return false;
+    if (server.runtime?.colabServerId) return true;
+    if (server.kind === 'colab') return true;
+    if (server.kind === 'fizgig') {
+      const cfg = server.config as Partial<FizgigServerConfig> | undefined;
+      return Boolean(cfg?.colab_fizgig?.colab_server_id);
+    }
+    return false;
+  };
+
   const handleCopyCommand = async (cmd: string, label: string) => {
     try {
       let finalCmd = cmd;
@@ -341,11 +358,61 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
   };
 
   const handleStopRemoteRun = async (run: RemoteTrainingRun) => {
+    const runServer = servers.find((s) => s.id === run.serverId) ||
+      servers.find((s) => s.name === run.serverName);
+    if (isColabTrainingServer(runServer)) {
+      setStopColabPrompt({
+        kind: 'remote',
+        serverId: run.serverId,
+        label: run.loraName || run.serverName || run.id,
+        serverName: runServer?.name || run.serverName || 'Colab',
+      });
+      return;
+    }
     setStoppingServerId(run.serverId);
     try {
       await onStopRemoteRun(run.serverId);
     } finally {
       setStoppingServerId(null);
+    }
+  };
+
+  const handleStopJobRequest = (jobId: string) => {
+    const job = jobs.find((item) => item.id === jobId);
+    const jobServer = job
+      ? servers.find((s) => s.id === job.serverId) ||
+        servers.find((s) => s.name === job.serverName)
+      : undefined;
+    if (job && isColabTrainingServer(jobServer)) {
+      setStopColabPrompt({
+        kind: 'job',
+        jobId,
+        label: job.loraName || job.datasetName || job.id,
+        serverName: jobServer?.name || job.serverName || 'Colab',
+      });
+      return;
+    }
+    void onStop(jobId);
+  };
+
+  const executeStopColab = async (releaseColab: boolean) => {
+    const target = stopColabPrompt;
+    if (!target || stopColabBusy) return;
+    setStopColabBusy(true);
+    try {
+      if (target.kind === 'job') {
+        await onStop(target.jobId, releaseColab);
+      } else {
+        setStoppingServerId(target.serverId);
+        try {
+          await onStopRemoteRun(target.serverId, releaseColab);
+        } finally {
+          setStoppingServerId(null);
+        }
+      }
+      setStopColabPrompt(null);
+    } finally {
+      setStopColabBusy(false);
     }
   };
 
@@ -555,7 +622,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
                         onResume={onResume}
                         onUploadToHf={onUploadToHf}
                         onPause={onPause}
-                        onStop={onStop}
+                        onStop={handleStopJobRequest}
                         onRetry={onRetry}
                         onDelete={onDelete}
                         onOpenDetail={setDetailJobId}
@@ -612,7 +679,7 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
             onClose={() => setDetailJobId(null)}
             disableEscape={Boolean(sampleCompare)}
             onPause={onPause}
-            onStop={onStop}
+            onStop={handleStopJobRequest}
             onRetry={onRetry}
             onSaveTemplate={(job) => {
               setDetailJobId(null);
@@ -641,6 +708,72 @@ export const TrainingQueueView: React.FC<TrainingQueueViewProps> = ({
         }}
         onToast={onToast}
       />
+
+      {stopColabPrompt && (
+        <div
+          className="flow-modal-backdrop flow-modal-backdrop--stacked"
+          onClick={() => {
+            if (!stopColabBusy) setStopColabPrompt(null);
+          }}
+        >
+          <div
+            className="flow-modal-card stop-colab-confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="停止 Colab 训练任务"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <MaterialIcon name="power_settings_new" size={20} style={{ color: '#fdd663' }} />
+              <span style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 500 }}>
+                停止 Colab 训练任务
+              </span>
+              <span className="forge-micro-badge" style={{ marginLeft: 'auto' }}>
+                {stopColabPrompt.serverName}
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: 'rgba(255,255,255,0.78)' }}>
+              即将停止任务「{stopColabPrompt.label}」。是否同时释放该 Colab 会话资源？
+            </p>
+            <div className="stop-colab-choice-hint">
+              <div>
+                <strong>停止并释放 Colab</strong>：立即停止训练并释放 Colab 算力。
+              </div>
+              <div>
+                <strong>仅停止训练，保留 Colab</strong>：保留当前 Colab 会话；空闲自动停止与训练结束后的自动释放都会被拦截，直到你在节点卡片手动点击「停止释放」。
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="server-config-btn"
+                onClick={() => setStopColabPrompt(null)}
+                disabled={stopColabBusy}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="server-config-btn"
+                onClick={() => void executeStopColab(false)}
+                disabled={stopColabBusy}
+              >
+                <MaterialIcon name="keep" size={14} />
+                <span>仅停止训练，保留 Colab</span>
+              </button>
+              <button
+                type="button"
+                className="template-danger-btn"
+                onClick={() => void executeStopColab(true)}
+                disabled={stopColabBusy}
+              >
+                <MaterialIcon name="power_settings_new" size={14} />
+                <span>停止并释放 Colab</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

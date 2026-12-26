@@ -13,6 +13,7 @@ from ..schemas import (
     TrainingContinueIn,
     TrainingEnqueueIn,
     TrainingShutdownPatchIn,
+    TrainingStopIn,
     TrainingTemplateIn,
     TrainingTemplatePatchIn,
     TrainingTemplateSaveFromJobIn,
@@ -171,9 +172,10 @@ def pause_job(job_id: str) -> dict:
 
 
 @router.post("/jobs/{job_id}/stop")
-def stop_job(job_id: str) -> dict:
+def stop_job(job_id: str, body: TrainingStopIn | None = None) -> dict:
+    release_colab = body.releaseColab if body is not None else None
     try:
-        return _run_job_action(job_id, training_service.stop_job)
+        return _run_job_action(job_id, training_service.stop_job, release_colab=release_colab)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -209,9 +211,10 @@ def get_remote_runs(include_history: bool = True, manual: bool = False) -> dict:
 
 
 @router.post("/remote-runs/{server_id}/stop")
-def stop_remote_run(server_id: str) -> dict:
+def stop_remote_run(server_id: str, body: TrainingStopIn | None = None) -> dict:
+    release_colab = body.releaseColab if body is not None else None
     try:
-        return training_service.stop_remote_run(server_id)
+        return training_service.stop_remote_run(server_id, release_colab=release_colab)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FizgigError as exc:

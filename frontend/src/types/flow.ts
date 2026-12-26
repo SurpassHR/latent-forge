@@ -781,6 +781,9 @@ export interface ModalRuntimeState {
   driveCacheDir?: string;
   colabServerId?: string;
   colabServerName?: string;
+  keepalive?: boolean;
+  keepaliveReason?: string;
+  autoReleaseBlocked?: boolean;
 }
 
 export interface ComfyServerConfig {

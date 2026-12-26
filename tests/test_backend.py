@@ -4865,6 +4865,110 @@ def test_colab_job_shutdown_after_train_overrides_server_auto_stop(
     assert stop_calls == ["srv-colab-job"]
 
 
+def test_stop_job_keep_colab_blocks_auto_release_and_manual_release_clears_keepalive(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services import colab_manager, training_service
+
+    monkeypatch.setattr(training_service, "_ENABLE_LIVE_DISPATCH", True)
+    keep_calls: list[tuple[str, bool, str]] = []
+    stop_calls: list[str] = []
+
+    class StubRuntime:
+        def __init__(self, keepalive: bool = True) -> None:
+            self.keepalive = keepalive
+
+        def status(self):
+            return {
+                "keepalive": self.keepalive,
+                "auto_release_blocked": self.keepalive,
+                "active_sessions": ["[lf] gpu-l4 | Hardware: L4"],
+                "tunnel_active": True,
+            }
+
+    runtime_holder = {"rt": StubRuntime(True)}
+    monkeypatch.setattr(
+        colab_manager,
+        "find_colab_server_for_training",
+        lambda sid: (
+            {"id": "srv-colab-keep", "kind": "colab", "status": "online"}
+            if sid == "srv-fizgig-keep"
+            else None
+        ),
+    )
+    monkeypatch.setattr(
+        colab_manager,
+        "set_colab_keepalive",
+        lambda cid, enabled, reason="": (
+            keep_calls.append((cid, enabled, reason)) or {}
+        ),
+    )
+    monkeypatch.setattr(
+        colab_manager,
+        "stop_colab",
+        lambda cid, **kw: (stop_calls.append(cid), {})[1],
+    )
+    monkeypatch.setattr(
+        colab_manager,
+        "resolve_colab_config",
+        lambda _srv: {
+            "auto_stop_after_train": True,
+            "auto_stop": True,
+            "cli_resolved": "/usr/bin/colab",
+        },
+    )
+    monkeypatch.setattr(colab_manager, "get_runtime", lambda _cid: runtime_holder["rt"])
+    monkeypatch.setattr(colab_manager, "is_running_or_starting", lambda _cid: True)
+
+    with training_service.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO training_jobs (
+                id, dataset_id, dataset_name, trigger_word, train_mode,
+                family, lora_name, server_id, server_name, gpu, rank, epochs, current_epoch,
+                step, total_steps, loss, lr, speed_it_per_sec, eta_sec,
+                phase, sample_prompts_json, sample_config_json,
+                samples_json, hf_backup_json, created_at
+            ) VALUES (
+                'tq_colab_keep', 'col1', 'ds1', 'trig', 't2i',
+                'moss_image', 'cb_keep_v1', 'srv-fizgig-keep', 'Colab Fizgig', 'L4', 16, 10, 1,
+                10, 100, 0.2, '1e-4', 1.0, 10,
+                'training', '[]', '{"shutdownAfterTrain": true}',
+                '[]', '{}', 1000
+            )
+            """
+        )
+
+    res = client.post(
+        "/api/training/jobs/tq_colab_keep/stop",
+        json={"releaseColab": False},
+    )
+    assert res.status_code == 200
+    assert res.json()["phase"] == "stopped"
+    assert keep_calls and keep_calls[-1][0] == "srv-colab-keep"
+    assert keep_calls[-1][1] is True
+    assert "保留" in keep_calls[-1][2]
+    assert stop_calls == []
+
+    # Even a completed/stopped job with shutdownAfterTrain must not auto-release while kept alive.
+    assert (
+        training_service._release_colab_if_idle(
+            "srv-fizgig-keep", job_id="tq_colab_keep"
+        )
+        is False
+    )
+    assert stop_calls == []
+
+    # Choosing explicit release clears keepalive and forces release when idle.
+    res2 = client.post(
+        "/api/training/jobs/tq_colab_keep/stop",
+        json={"releaseColab": True},
+    )
+    assert res2.status_code == 200
+    assert keep_calls[-1][0:2] == ("srv-colab-keep", False)
+    assert stop_calls == ["srv-colab-keep"]
+
+
 def test_probe_hysteresis_keeps_node_online_until_threshold(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):

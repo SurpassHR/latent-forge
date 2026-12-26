@@ -418,6 +418,8 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         tunnel_active = bool(st.get("tunnel_active"))
         drive_mounted = bool(st.get("drive_mounted"))
         drive_auth_waiting = bool(st.get("drive_auth_waiting"))
+        keepalive = bool(st.get("keepalive"))
+        keepalive_reason = str(st.get("keepalive_reason") or "")
     else:
         persisted = _read_persisted_state(sid)
         raw_phase = str(
@@ -469,6 +471,8 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         tunnel_active = fizgig_ready
         drive_mounted = bool(persisted.get("drive_mounted"))
         drive_auth_waiting = False
+        keepalive = bool(persisted.get("keepalive"))
+        keepalive_reason = str(persisted.get("keepalive_reason") or "")
 
     if probe:
         if server_dict.get("status") == "online" and probe.get("online"):
@@ -542,6 +546,9 @@ def attach_colab_runtime(server_dict: dict[str, Any]) -> dict[str, Any]:
         "driveMounted": bool(drive_mounted),
         "driveAuthWaiting": bool(drive_auth_waiting),
         "driveCacheDir": str(cfg["drive_cache_dir"]),
+        "keepalive": bool(keepalive),
+        "keepaliveReason": keepalive_reason,
+        "autoReleaseBlocked": bool(keepalive),
     }
     if server_dict.get("status") == "online" and cfg["cli_resolved"]:
         _maybe_refresh_usage_async(sid)
@@ -877,6 +884,25 @@ def stop_colab(server_id: str) -> dict[str, Any]:
         "toast",
         {"message": f"正在停止 {serialized['name']} 并释放 Colab 算力…"},
     )
+    return serialized
+
+
+def set_colab_keepalive(server_id: str, enabled: bool, reason: str = "") -> dict[str, Any]:
+    """Persist whether auto-release must leave this Colab VM running."""
+    srv = _load_colab_server(server_id)
+    rt = get_runtime(server_id)
+    rt.set_keepalive(bool(enabled), reason)
+    serialized = attach_colab_runtime(serialize_server(srv))
+    event_bus.publish("server.updated", {"server": serialized})
+    for fz in find_linked_fizgig_servers(server_id):
+        fz_id = str(fz.get("id") or "")
+        if not fz_id:
+            continue
+        with get_server_conn() as conn:
+            fz_row = conn.execute("SELECT * FROM servers WHERE id = ?", (fz_id,)).fetchone()
+        if fz_row is not None:
+            fz_ser = attach_linked_colab_runtime(serialize_server(fz_row))
+            event_bus.publish("server.updated", {"server": fz_ser})
     return serialized
 
 

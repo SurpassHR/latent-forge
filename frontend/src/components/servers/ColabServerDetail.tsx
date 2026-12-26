@@ -320,6 +320,27 @@ export const ColabServerDetail: React.FC<ColabServerDetailProps> = ({
               </span>
             ) : null}
           </div>
+          {selected.runtime?.keepalive && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 9px',
+                borderRadius: 8,
+                background: 'rgba(253,214,99,0.1)',
+                border: '1px solid rgba(253,214,99,0.32)',
+                color: '#fdd663',
+              }}
+            >
+              <MaterialIcon name="keep" size={14} />
+              <span>
+                已保留 Colab 资源：空闲自动停止与训练结束自动释放已拦截
+                {selected.runtime.keepaliveReason ? ` · ${selected.runtime.keepaliveReason}` : ''}
+                ；点击「停止释放」可立即释放
+              </span>
+            </div>
+          )}
           {selected.runtime?.fizgigEnabled && (
             <div>
               Fizgig 隧道：

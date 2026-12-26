@@ -196,6 +196,19 @@ export const ServersOverview: React.FC<ServersOverviewProps> = ({
                         {srv.kind === 'colab' && srv.runtime?.authenticated === true && (
                           <span className="forge-micro-badge captioned">已认证</span>
                         )}
+                        {srv.runtime?.keepalive && (
+                          <span
+                            className="forge-micro-badge"
+                            style={{
+                              background: 'rgba(253,214,99,0.12)',
+                              borderColor: 'rgba(253,214,99,0.38)',
+                              color: '#fdd663',
+                            }}
+                            title={srv.runtime.keepaliveReason || '空闲自动停止与训练结束自动释放已拦截'}
+                          >
+                            ● 保留资源
+                          </span>
+                        )}
                         {srv.kind === 'colab' && srv.runtime?.authenticated === false && (
                           <span className="forge-micro-badge warn">未登录</span>
                         )}
